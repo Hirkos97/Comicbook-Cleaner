@@ -55,7 +55,7 @@ import comic_cleaner_gui as g
 REAL_ASK = g.ask_choice
 ASKED = []                                  # every question the program asked: (message, button texts)
 def _ask(parent, title, message, choices, default=0, cancel=None):
-    ASKED.append((message, [c[0] for c in choices])); return choices[0][1]      # the first button = go ahead
+    ASKED.append((message, [c[0] for c in choices])); return "start" if any(c[1] == "start" for c in choices) else choices[0][1]      # the first button = go ahead (the load question: review page by page, as before 0.36.53)
 g.ask_choice = _ask
 # 0.36.31: a saved page now opens from its saved copy and is cleaned again only when a fix tool is clicked. The older checks below open saved
 # pages and then work with the cleaned picture, so by default they 'click a tool' straight after showing one; the tests that are about the
@@ -559,6 +559,57 @@ app._book_check()
 assert app.jobs[5].review.count("book check") == 1, "a second run must not add the reason again"
 app.jobs = _saved_jobs
 print("book check ok")
+
+# v0.36.53: "Start cleaning" on a loaded folder cleans and saves EVERY page (not only the cover); "Review page by page" keeps the old behaviour
+import shutil
+_srcs = sorted((S / "fp3").glob("*.webp"))[:3]
+_fold = S / "start_all_in" / "Comic"
+shutil.rmtree(S / "start_all_in", ignore_errors=True); shutil.rmtree(S / "start_all_out", ignore_errors=True)
+_fold.mkdir(parents=True)
+for _p in _srcs:
+    shutil.copy(_p, _fold / _p.name)
+app2 = g.App()
+_old_ask = g.ask_choice
+_asked_start = []
+def _ask_all(parent, title, message, choices, default=0, cancel=None):
+    if any(c[1] == "all" for c in choices):
+        _asked_start.append([c[0] for c in choices]); return "all"
+    return "yes"
+g.ask_choice = _ask_all
+app2.output_root = str(S / "start_all_out")
+app2._begin([str(_fold)])
+assert _asked_start == [["Start cleaning", "Review page by page", "Change save location...", "Cancel"]], _asked_start
+assert app2.auto_accept, "Start cleaning must start the batch"
+pump(app2, lambda: all(j.state != "pending" for j in app2.jobs) and not app2.saver.pending())
+assert len(app2.jobs) == len(_srcs) and all(j.state == "saved" for j in app2.jobs), [j.state for j in app2.jobs]
+_outs = sorted(p.name for p in (S / "start_all_out").rglob("*") if p.is_file() and p.suffix.lower() in (".webp", ".png", ".jpg"))
+assert len(_outs) == len(_srcs), _outs
+# v0.36.53: per-page save status and "Save all again"
+for _j in app2.jobs:
+    _st = app2.save_status(_j)
+    assert _st.startswith("saved ") and ":" in _st, _st
+_f0 = sorted((S / "start_all_out").rglob("*.webp"))[0]; _m0 = _f0.stat().st_mtime_ns
+time.sleep(1.1)
+assert app2.save_all_again(ask=False) == len(_srcs)
+pump(app2, lambda: not any(j.resave for j in app2.jobs) and not app2.saver.pending(), timeout=240)
+assert _f0.stat().st_mtime_ns > _m0, "Save all again did not rewrite the file"
+assert all(app2.save_status(j).startswith("saved ") for j in app2.jobs), [app2.save_status(j) for j in app2.jobs]
+_blocker = S / "start_all_out" / "blocker.txt"; _blocker.write_text("x")
+_real_dst = app2._dst
+app2._dst = lambda job, _d=_blocker / "sub" / "x.webp": _d              # a file where a folder is needed: the write must fail
+app2.saver.submit(app2._dst(app2.jobs[0]), _np.zeros((8, 8, 3), _np.uint8), {}, 80, "x", None)
+pump(app2, lambda: not app2.saver.pending())
+assert app2.save_status(app2.jobs[0]).startswith("SAVE FAILED"), app2.save_status(app2.jobs[0])
+app2._dst = _real_dst
+assert not app2.save_status(app2.jobs[0]).startswith("SAVE FAILED")
+_pj = app2.jobs[0]; _pj.state = "skipped"; assert app2.save_status(_pj).startswith("skipped"); _pj.state = "pending"; assert app2.save_status(_pj) == "not saved yet"; _pj.state = "saved"
+print("save status and save all again ok")
+g.ask_choice = lambda parent, title, message, choices, default=0, cancel=None: "start" if any(c[1] == "start" for c in choices) else "yes"
+app2._begin([str(_fold)])
+assert not app2.auto_accept, "Review page by page must not start a batch"
+g.ask_choice = _old_ask
+print("start cleaning cleans every page ok")
+app2.destroy() if hasattr(app2, "destroy") else None
 
 # dialogs carry the scope choice
 pgs = [(k, j) for k, j in enumerate(app.jobs) if j.clean is not None] or [(0, app.jobs[0])]

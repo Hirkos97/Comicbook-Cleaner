@@ -1204,14 +1204,18 @@ class ContactSheet(tk.Toplevel):
     deck for the next images), No -> on_done(False) (everything stays open for more edits). With `ask_on_close` (the sheet that pops up
     by itself after a batch), closing the window without answering asks the same question in a message box."""
 
-    def __init__(self, app, jobs, on_pick, on_done=None, ask_on_close=False):
+    def __init__(self, app, jobs, on_pick, on_done=None, ask_on_close=False, status_of=None, on_resave=None):
         super().__init__(app)
+        self._status_of = status_of
         self.title("All pages - before and after")
         self.geometry("1100x760")
         self.configure(bg=BG)
         self._on_pick, self._on_done, self._ask_on_close, self._answered = on_pick, on_done, ask_on_close, False
         ttk.Label(self, text="Original (left) and cleaned (right) for every page. Click a page to open it; the 'Show all pages' button (or the A key) brings this sheet back. "
                              "Orange = flagged for a check, blue dot = hand-edited.", foreground=MUTED).pack(anchor="w", padx=10, pady=6)
+        if on_resave is not None:                               # v0.36.53: write every saved page again (asks first)
+            self.btn_resave = ttk.Button(self, text="Save all again...", command=lambda: (self.destroy(), on_resave()))
+            self.btn_resave.pack(anchor="e", padx=10, pady=(0, 4))
         if on_done is not None:                                 # packed before the picture area so it is never pushed out of the window
             qbar = ttk.Frame(self, padding=(10, 8))
             qbar.pack(side="bottom", fill="x")
@@ -1243,8 +1247,14 @@ class ContactSheet(tk.Toplevel):
                 ph = ImageTk.PhotoImage(t)
                 self._photos.append(ph)
                 cv.create_image(x + 4 + side * (cw // 2), y + 4, image=ph, anchor="nw", tags="c%d" % k)
-            cv.create_text(x + 6, y + ch - 12, text="%d  %s%s" % (k + 1, j.rel.name[:26], "  \u25cf" if j.edits else ""), fill=FG,
+            cv.create_text(x + 6, y + ch - 22, text="%d  %s%s" % (k + 1, j.rel.name[:26], "  \u25cf" if j.edits else ""), fill=FG,
                            anchor="w", font=("Segoe UI", 8), tags="c%d" % k)
+            if self._status_of is not None:                     # v0.36.53: what happened to the file (saved at ..., SAVE FAILED ...)
+                try:
+                    _st = self._status_of(j)
+                except Exception:
+                    _st = ""
+                cv.create_text(x + 6, y + ch - 9, text=_st[:48], fill="#ff453a" if _st.startswith("SAVE FAILED") else MUTED, anchor="w", font=("Segoe UI", 8), tags="c%d" % k)
             cv.tag_bind("c%d" % k, "<Button-1>", lambda e, k=k: self._pick(k))
         rows = (len(jobs) + per - 1) // per
         cv.configure(scrollregion=(0, 0, 10 + per * (cw + 12), 12 + rows * (ch + 12)))
@@ -2576,6 +2586,7 @@ class Saver(threading.Thread):
         self._file_locks = {}        # file -> lock held while it is written
         self._busy = {}              # file -> writes of it that are queued or running (v0.36.43)
         self._eras = {}              # folder key -> the era its sample pages vote for (v0.36.44: the 300 DPI canvas of 'Auto')
+        self.result = {}             # v0.36.53: file -> ("ok" | "error", "HH:MM:SS", text) of the newest write that finished (what the page shows as its save status)
 
     def era_of(self, key, paths):
         """The era the pages of one folder agree on (cached: up to 6 scans are read the first time)."""
@@ -2597,6 +2608,15 @@ class Saver(threading.Thread):
             self._latest[str(dst)] = seq
             self._busy[str(dst)] = self._busy.get(str(dst), 0) + 1
         self.q.put((dst, arr, meta, quality, label, seq, canvas))
+
+    def _note(self, dst, kind, text):
+        """Remember the result of the newest write of a file (v0.36.53). Never raises: a status note must not stop the saver."""
+        try:
+            import time as _t
+            with self._lock:
+                self.result[str(dst)] = (kind, _t.strftime("%H:%M:%S"), text)
+        except Exception:
+            pass
 
     def pending(self):
         return self.q.unfinished_tasks
@@ -2633,9 +2653,12 @@ class Saver(threading.Thread):
                         if ci and not ci.get("skipped"):
                             meta = cc.canvas_meta(meta)
                             extra = ", %s canvas %dx%d" % (ci["era"], ci["canvas"][0], ci["canvas"][1])
-                    self.done.append((label, cc.save_image(arr, dst, meta or {}, quality) + extra))
+                    _msg = cc.save_image(arr, dst, meta or {}, quality) + extra
+                    self.done.append((label, _msg))
+                    self._note(dst, "ok", _msg)
             except Exception as e:
                 self.errors.append((label, "%s: %s" % (type(e).__name__, e)))
+                self._note(dst, "error", "%s: %s" % (type(e).__name__, e))
                 traceback.print_exc()
             finally:
                 with self._lock:
@@ -3911,6 +3934,42 @@ class App(_TkBase):
         except Exception:
             return repr((len(job.edits), job_sig(job)))
 
+    def save_status(self, job):
+        """v0.36.53: what happened to this page's file, in words: not saved yet, skipped, saving, saved at HH:MM:SS, SAVE FAILED, or changed since saved."""
+        if job.state == "skipped":
+            return "skipped (no file written)"
+        if job.state != "saved":
+            return "not saved yet"
+        dst = self._dst(job)
+        if self.saver.busy_for(dst):
+            return "saving..."
+        with self.saver._lock:
+            res = self.saver.result.get(str(dst))
+        if res and res[0] == "error":
+            return "SAVE FAILED at %s: %s" % (res[1], res[2])
+        txt = ("saved %s" % res[1]) if res else "saved"
+        if self._changed_since_save(job):
+            txt += ", changed since (not saved again yet)"
+        return txt
+
+    def save_all_again(self, ask=True):
+        """v0.36.53: every page saved in this run is cleaned with its present settings and written again over its file (a page whose save
+        failed is tried again too). Skipped pages stay skipped. Returns how many pages were queued."""
+        ks = [j for j in self.jobs if j.state == "saved"]
+        if not ks:
+            self.status.configure(text="No saved pages to save again.")
+            return 0
+        if ask and ask_choice(self, APP_TITLE, "Save all %d saved page(s) again?\n\nEach is cleaned again with its present settings and written over its file "
+                                               "(the file's date changes). Skipped pages stay skipped; your originals are never changed." % len(ks),
+                              [("Save all again", "yes"), ("Cancel", "no")], default=1, cancel="no") != "yes":
+            return 0
+        for j in ks:
+            j.resave = True
+            j.resave_asked = False
+        self._start_resave()
+        self.status.configure(text="Saving %d page(s) again..." % len(ks))
+        return len(ks)
+
     def _changed_since_save(self, job):
         return job.state == "saved" and job.saved_sig is not None and job.saved_sig != self._edit_sig(job)
 
@@ -4025,9 +4084,10 @@ class App(_TkBase):
             where = "\n".join(str(out / f) for f in folders[:4]) + ("\n..." if len(folders) > 4 else "")
             r = ask_choice(
                 self, APP_TITLE,
-                "%d page(s) ready to clean.\n\nEach page is cleaned one at a time and you check it before it is saved. "
-                "Saved pages go in:\n%s\n\nYour original files are never changed." % (len(pairs), where),
-                [("Start cleaning", "start"), ("Change save location...", "where"), ("Cancel", "cancel")], default=0, cancel="cancel")
+                "%d page(s) ready to clean.\n\n\"Start cleaning\" cleans and saves every page of the folder(s) now, with the automatic settings; "
+                "pages the cleaner is unsure about are saved too and marked for you to check. \"Review page by page\" shows each page for your "
+                "check before it is saved. Saved pages go in:\n%s\n\nYour original files are never changed." % (len(pairs), where),
+                [("Start cleaning", "all"), ("Review page by page", "start"), ("Change save location...", "where"), ("Cancel", "cancel")], default=0, cancel="cancel")
             if r == "cancel":
                 return
             if r == "where":
@@ -4075,6 +4135,10 @@ class App(_TkBase):
         self.progress.configure(maximum=len(self.jobs), value=0)
         self._prefetch(0)
         self.next_page()
+        if r == "all":                         # v0.36.53: "Start cleaning" = every page of the chosen folder(s), saved without a preview
+            self.accept_all(ask=False)
+            self._refresh_changes()
+            return
         try:                                   # carry on where you left off last time in this folder
             last = int(self._last_pages.get(self._folder_key, -1))
             if 0 < last < len(self.jobs) and self.jobs[last].state == "pending" and self.idx != last:
@@ -4630,7 +4694,7 @@ class App(_TkBase):
         tag = {"saved": "   [already saved]", "skipped": "   [skipped]"}.get(job.state, "")
         if job.held:
             tag = "   [held back - not saved until you review it]"
-        self.lbl_page.configure(text="Page %d of %d:  %s%s" % (i + 1, len(self.jobs), job.rel, tag))
+        self.lbl_page.configure(text="Page %d of %d:  %s%s%s" % (i + 1, len(self.jobs), job.rel, tag, ("   [%s]" % self.save_status(job)) if job.state in ("saved", "skipped") else ""))
         self.after(30, self._fit_info)
         self._set_info("")
         self.progress.configure(value=sum(j.state != "pending" for j in self.jobs))
@@ -5648,7 +5712,7 @@ class App(_TkBase):
         for k, j in pages:
             if j.thumb is None:
                 j.thumb = self.thumbs.done.get(j.path)
-        ContactSheet(self, pages, self._sheet_pick, on_done=self._sheet_answer, ask_on_close=ask_done)
+        ContactSheet(self, pages, self._sheet_pick, on_done=self._sheet_answer, ask_on_close=ask_done, status_of=self.save_status, on_resave=self.save_all_again)
 
     def _sheet_pick(self, k):
         """A page was clicked on the before / after sheet: open it, and say how to get the sheet back (it closes when a page is picked)."""
@@ -6118,7 +6182,7 @@ class App(_TkBase):
         self.refresh_strip()
         self.next_page()
 
-    def accept_all(self):
+    def accept_all(self, ask=True):
         """Start a batch: every remaining page is cleaned with ITS OWN settings (the strength and ticked changes set
         for that page in the assistant; pages not looked at yet use the automatic recommendation and the
         all-pages strength) and saved without a preview. Pages the cleaner flagged as needing a check are saved too,
@@ -6127,12 +6191,12 @@ class App(_TkBase):
             self._set_batch(False, "Batch stopped. Pages already saved stay saved.")
             return
         self._batch_ran = True
-        if not self.jobs or ask_choice(
+        if not self.jobs or (ask and ask_choice(
                 self, APP_TITLE, "Clean and save every remaining page without previewing them?\n\n"
                                  "Each page uses its own settings: pages you have adjusted keep their strength and ticked changes. "
                                  "Pages the cleaner flags for a check are saved too, but stay outlined in red until you review them; "
                                  "a change you make to one is saved over its copy.",
-                [("Clean all remaining pages", "yes"), ("Cancel", "no")], default=1, cancel="no") != "yes":
+                [("Clean all remaining pages", "yes"), ("Cancel", "no")], default=1, cancel="no") != "yes"):
             return
         if self._rerun_id is not None:                         # a tick box change is waiting: apply it to this page first
             self.after_cancel(self._rerun_id)
