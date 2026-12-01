@@ -1,0 +1,6397 @@
+#!/usr/bin/env python3
+"""
+Comic Page Cleaner (GUI)
+
+Pick a folder of comic page images. Pages are cleaned one at a time; for each
+page you see the ORIGINAL and the CLEANED result side by side and decide whether
+to save it. Originals are never modified - accepted pages are written to a
+separate output folder.
+
+Built on comic_cleaner.py (same folder).
+"""
+from __future__ import annotations
+
+import functools
+import heapq
+import json
+import math
+import multiprocessing
+import os
+import sys
+import queue
+import time
+import re
+import threading
+import traceback
+from dataclasses import asdict, replace
+from pathlib import Path
+
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+import cv2
+import numpy as np
+from PIL import Image, ImageTk
+
+import comic_cleaner as cc
+import restoration_session as rs
+
+try:                                          # optional: drop folders / images onto the window
+    from tkinterdnd2 import DND_FILES, TkinterDnD
+    _TkBase = TkinterDnD.Tk
+except Exception:
+    DND_FILES, TkinterDnD, _TkBase = None, None, tk.Tk
+
+
+# Controls that use a key themselves. A window-wide shortcut stands aside for them (see App._hotkey).
+_TEXT_OWNERS = (tk.Entry, ttk.Entry, tk.Text, ttk.Combobox)      # every key
+_PRESS_OWNERS = (ttk.Button, ttk.Checkbutton)                      # Space presses them
+_SLIDE_OWNERS = (ttk.Scale,)                                       # arrow keys, Home and End move them
+
+
+def _edits_file() -> Path:
+    return cc.config_path().parent / "hand_edits.json"
+
+
+def load_edits() -> dict:
+    """Hand edits of pages not yet saved, kept between sessions: {original path: [edit, ...]}."""
+    try:
+        with open(_edits_file(), "r", encoding="utf-8") as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_edits(db: dict) -> None:
+    try:
+        cc.write_json_atomic(_edits_file(), db)
+    except Exception:
+        pass
+
+APP_NAME = "Comic Page Cleaner"
+EDGE_LABELS = {"pad": "Nothing cut off (trim blank edges)", "crop": "Crop the corners", "same": "Keep the page size"}
+EDGE_VALUES = {v: k for k, v in EDGE_LABELS.items()}
+FMT_LABELS = {"webp": "WebP (small files)", "webp-lossless": "WebP (lossless)", "png": "PNG (exact, large)", "jpg": "JPG",
+              "same": "Same as the original"}                         # what the "Save as" list shows; the saved setting keeps the short name
+FMT_VALUES = {v: k for k, v in FMT_LABELS.items()}
+FOLDER_WELCOME = "Choose a folder or images to begin"
+APP_TITLE = "%s v%s" % (APP_NAME, cc.__version__)
+ACCEPT_ALL_TEXT, STOP_BATCH_TEXT = "Accept all remaining...", "Stop batch"
+BRUSH_W = 0.0035        # repair brush width, as a fraction of the page width
+FIX_OFF_TEXT, FIX_ON_TEXT = "Fix stain on art  (X)", "Fixing stain on art - click to stop  (X)"
+KEEP_OFF_TEXT, KEEP_ON_TEXT = "Revert  (R)", "Reverting - click to stop  (R)"
+TEXT_OFF_TEXT, TEXT_ON_TEXT = "Clean text box  (T)", "Cleaning a text box - click to stop  (T)"
+TEXT_HINT = ("Clean text box: drag a box round a caption or balloon with smudges or ghost text behind the lettering. "
+             "Smudges and ghost text behind the letters are lifted, and soft or faint letters are sharpened and darkened "
+             "(wording unchanged). Z undoes. Right-drag pans.")
+COLOUR_OFF_TEXT, COLOUR_ON_TEXT = "Strengthen colour  (C)", "Strengthening colour - click to stop  (C)"
+COLOUR_HINT = ("Strengthen colour: drag a box round pale colour (skin, sky). What cleaning took off compared with the original is put back, "
+               "and the colour is then made clearly stronger (the Strength slider sets how much). Paper, white, black ink and linework "
+               "are left alone, and colours stop short of clipping. Z undoes, V compares. Right-drag pans.")
+RECOVER_OFF_TEXT, RECOVER_ON_TEXT = "Recover faded colour  (E)", "Recovering faded colour - click to stop  (E)"
+RECOVER_HINT = ("Recover faded colour: drag a box round a washed-out area or panel. Its colour is raised toward how rich the same "
+                "colour is elsewhere on this page; paper, highlights, black ink and linework are left alone and lightness is not changed. "
+                "Colour only - nothing is drawn. The Strength slider sets how far; drag again to go further. Z undoes, V compares. Right-drag pans.")
+KEEPCOL_OFF_TEXT, KEEPCOL_ON_TEXT = "Keep colour  (N)", "Keeping colour - click to stop  (N)"
+KEEPCOL_HINT = ("Keep colour: drag a box round a dark area that should keep its own colour (a navy jacket turned black). Inside the box Deep "
+                "black ink is undone, so it shows the colour it had before that step; nothing outside the box changes. "
+                "Z undoes, V compares. Right-drag pans.")
+SPECKS_OFF_TEXT, SPECKS_ON_TEXT = "Remove specks  (D)", "Removing specks - click to stop  (D)"
+SPECKS_HINT = ("Remove specks: drag a box. Dust dots in flat colour or on blank paper are filled in from around them; dots near "
+               "lettering, lines or halftone are left alone. Z undoes. Right-drag pans.")
+REPAIR_OFF_TEXT, REPAIR_ON_TEXT = "Repair tear / crease  (B)", "Repairing - click to stop  (B)"
+REPAIR_HINT = ("Repair tear / crease: paint along the crease, scratch or tear line. Only the painted pixels are replaced, filled in "
+               "from the colours and lines right around them - nothing new is drawn. Z undoes. Right-drag pans.")
+TOOL_BANNER = {"fix": "drag a box round the stain (click a clean spot to pick the colour)",
+               "text": "drag a box round the caption", "keep": "drag a box to undo a hand fix / show the original",
+               "colour": "drag a box round pale colour", "recover": "drag a box round the washed-out area", "keepcol": "drag a box round the dark colour that turned black", "specks": "drag a box round the dust",
+               "repair": "paint along the tear or crease", "redraw": "drag a box round the caption, then type its words",
+               "tape": "drag a box just round the smudge", "dots": "drag a box round the area with white dots",
+               "black": "click a spot that should be true black"}
+BLACK_OFF_TEXT, BLACK_ON_TEXT = "Set true black  (P)", "Setting true black - click to stop  (P)"
+BLACK_HINT = ("Set true black: click a spot that should be pure black. If it reads dark grey, the page's darks are moved so it becomes black "
+              "(paper, highlights and light colours are not touched, and the shift is limited so shadows are not crushed). If it is a dark BLUE, "
+              "purple or brown that should be black ink, that ink - the connected area of the same hue, as dark or darker - is turned black. "
+              "A spot that is not dark is refused. You can also drag a small box. Z undoes, V compares. Right-drag pans.")
+TRIM_HINT = ("Trim / rotate: cut a strip off any side (left, top, right, bottom) and straighten or turn the page. Z undoes.")
+TAPE_OFF_TEXT, TAPE_ON_TEXT = "Remove tape smudge  (G)", "Removing tape smudge - click to stop  (G)"
+TAPE_HINT = ("Remove tape smudge: drag a box just round the smudge, with a little clean art around it. The brown / yellow stain is found "
+             "and rebuilt from the clean artwork or paper next to it (halftone dots included); ink lines that cross it stay. It never "
+             "copies from the smudge, ink or a different colour. Z undoes, V compares. Right-drag pans.")
+DOTS_OFF_TEXT, DOTS_ON_TEXT = "Fill white dots  (H)", "Filling white dots - click to stop  (H)"
+DOTS_HINT = ("Fill white dots: drag a box round the area. Tiny stray white dots completely surrounded by coloured print are filled with "
+             "that colour. Highlights, balloons, lettering, dots beside black ink, halftone / texture and page margins are left alone. "
+             "Z undoes, V compares. Right-drag pans.")
+REDRAW_OFF_TEXT, REDRAW_ON_TEXT = "Redraw lettering  (W)", "Redrawing lettering - click to stop  (W)"
+REDRAW_HINT = ("Redraw lettering: drag a box round the caption, then type its words as they should read (one line per line). "
+               "Lines that already match are kept as scanned; a line with missing letters is redrawn from the letters of this "
+               "same page. Z undoes. Right-drag pans.")
+KEEP_HINT = ("Revert: drag a box. Where you made a hand fix it goes back to the automatic cleaning; where you did not, "
+             "the ORIGINAL scan shows again (for art that cleaning lightened or changed). Z undoes. Right-drag pans.")
+FIX_HINT = ("Fix a stain: drag a box round the stain - the clean colour is found automatically. "
+            "If it is wrong, click a spot that has the correct colour. Right-drag pans.")
+MAX_PREVIEW_ZOOM = 8.0
+ZOOM_HINT = ("Click the picture to zoom in on that spot, right-click to zoom out (F shows the whole page). "
+             "Scroll wheel zooms too, drag pans (both views stay in sync).")
+ZOOM_STEP = 2.0          # one click / key press zooms in or out by this factor (steps back to "whole page" at either end)
+CLICK_SLOP = 4           # a press that moves less than this many pixels is a click, not a pan
+TUNE_TIP = "  [Mouse wheel or Shift+click: stronger by 10%.  Ctrl+click: weaker by 10%.]"
+RECOVER_DEFAULT = 1.5    # Strength slider start for Strengthen / Recover colour (0.5 = gentle ... 2.5 = strongest)
+STRENGTH_MIN, STRENGTH_MAX = 0.5, 2.5
+
+# Dark theme: black background, white text.
+BG, PANEL, FG, MUTED = "#000000", "#141414", "#ffffff", "#b4b4b4"
+LINE, ACCENT, BTN, BTN_HOT, OFF = "#3a3a3a", "#2f81f7", "#1f1f1f", "#343434", "#6b6b6b"
+TAGS = {"on": "#5fd37a", "off": "#a0a0a0", "warn": "#ffb454", "run": "#6cb2ff"}
+VIEW_BG = "#c8c8c8"          # light grey behind the page images: black borders and other flaws stand out
+FONT, FONT_B = ("Segoe UI", 10), ("Segoe UI", 10, "bold")
+# 0.36.25 (interface review), all measured against the black window: SELECT is the fill behind white text on a lit tool or a pressed button
+# (4.6:1; ACCENT gave 3.8:1), EDGE outlines buttons and boxes (4.1:1; LINE gave 1.9:1), DISABLED_FG is greyed text (5.5:1 on a disabled
+# button; OFF gave 3.5:1), FOCUS is the outline that shows which control the keyboard is on (it used to be hidden).
+SELECT, EDGE, DISABLED_FG, FOCUS = "#1f6feb", "#6e6e6e", "#8c8c8c", "#ffd60a"
+
+
+def apply_dark_theme(root):
+    """Black interface with white characters (ttk 'clam' theme restyled; system dialogs stay native)."""
+    root.configure(bg=BG)
+    st = ttk.Style(root)
+    try:
+        st.theme_use("clam")
+    except tk.TclError:
+        pass
+    st.configure(".", background=BG, foreground=FG, fieldbackground=PANEL, bordercolor=LINE, lightcolor=BG,
+                 darkcolor=BG, troughcolor=PANEL, focuscolor=FOCUS, insertcolor=FG, font=FONT)
+    st.map(".", foreground=[("disabled", DISABLED_FG)])
+    st.configure("TButton", background=BTN, foreground=FG, bordercolor=EDGE, padding=(10, 4))
+    st.map("TButton", background=[("disabled", PANEL), ("pressed", SELECT), ("active", BTN_HOT)])
+    st.configure("Toolbutton", background=BTN, foreground=FG, bordercolor=EDGE, padding=(8, 2))
+    st.map("Toolbutton", background=[("selected", SELECT), ("active", BTN_HOT)])
+    st.configure("TCheckbutton", background=BG, indicatorbackground=PANEL, indicatorforeground=FG)
+    st.map("TCheckbutton", background=[("active", BG)],
+           indicatorbackground=[("selected", SELECT), ("disabled", PANEL)])
+    st.configure("TCombobox", fieldbackground=PANEL, background=BTN, foreground=FG, arrowcolor=FG, bordercolor=EDGE)
+    st.map("TCombobox", fieldbackground=[("readonly", PANEL)], foreground=[("readonly", FG)],
+           background=[("active", BTN_HOT)])
+    st.configure("TEntry", fieldbackground=PANEL, foreground=FG, bordercolor=EDGE)
+    st.configure("Horizontal.TScale", background=BTN_HOT, troughcolor=PANEL)
+    st.configure("Horizontal.TProgressbar", background=ACCENT, troughcolor=PANEL, bordercolor=LINE)
+    st.configure("TSeparator", background=LINE)
+    st.configure("TPanedwindow", background=LINE)
+    for opt, val in (("background", PANEL), ("foreground", FG), ("selectBackground", SELECT), ("selectForeground", FG)):
+        root.option_add("*TCombobox*Listbox." + opt, val)
+
+
+# --------------------------------------------------------------------------- #
+# Toolbar icons (drawn here, so the exe needs no image files)
+# --------------------------------------------------------------------------- #
+ICON_PX = 22
+
+
+def draw_icon(kind, px=ICON_PX, color=(255, 255, 255, 255)):
+    """White line icon on a transparent background: gear, add_image, folder, back, next, reset."""
+    import math
+    from PIL import ImageDraw
+    S = 8
+    n = px * S
+    im = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    u = n / 24.0                                              # drawing grid: 24 x 24
+    w = max(2, int(round(2.0 * u)))
+    P = lambda x, y: (x * u, y * u)
+    def plus_badge():
+        """Round badge with a plus in the lower-right corner (cut out of whatever lies beneath it)."""
+        d.ellipse([P(13, 13), P(24, 24)], fill=(0, 0, 0, 255))
+        d.ellipse([P(13.6, 13.6), P(23.4, 23.4)], fill=color)
+        d.line([P(18.5, 15.8), P(18.5, 21.2)], fill=(0, 0, 0, 255), width=w)
+        d.line([P(15.8, 18.5), P(21.2, 18.5)], fill=(0, 0, 0, 255), width=w)
+        ring = Image.new("L", (n, n), 0)
+        ImageDraw.Draw(ring).ellipse([P(13, 13), P(24, 24)], fill=255)
+        ImageDraw.Draw(ring).ellipse([P(13.6, 13.6), P(23.4, 23.4)], fill=0)
+        alpha = im.split()[3]
+        alpha.paste(0, mask=ring)
+        im.putalpha(alpha)
+
+    if kind == "gear":
+        cx = cy = 12 * u
+        for k in range(8):                                    # teeth
+            a = math.radians(k * 45)
+            c, s = math.cos(a), math.sin(a)
+            pts = [(-2.0, 8.0), (2.0, 8.0), (1.6, 11.2), (-1.6, 11.2)]
+            d.polygon([(cx + (x * c - y * s) * u, cy + (x * s + y * c) * u) for x, y in pts], fill=color)
+        d.ellipse([cx - 8 * u, cy - 8 * u, cx + 8 * u, cy + 8 * u], fill=color)
+        d.ellipse([cx - 3.6 * u, cy - 3.6 * u, cx + 3.6 * u, cy + 3.6 * u], fill=(0, 0, 0, 0))
+    elif kind == "add_image":
+        d.rounded_rectangle([P(2, 4), P(19, 19)], radius=2 * u, outline=color, width=w)
+        d.polygon([P(4.5, 17), P(9, 10.5), P(12, 14.5), P(14, 12), P(17, 17)], fill=color)      # hills
+        d.ellipse([P(13, 6.2), P(16, 9.2)], fill=color)                                             # sun
+        plus_badge()
+    elif kind == "folder":                                    # a partially open folder, with a plus like "Add images"
+        d.polygon([P(1.5, 4), P(8, 4), P(10, 6.5), P(18, 6.5), P(18, 16), P(1.5, 16)], outline=color, width=w)   # back panel + tab
+        d.polygon([P(4, 18.5), P(19, 18.5), P(17, 9.5), P(1, 9.5)], fill=color)                                  # front flap, tilted open
+        plus_badge()
+    elif kind in ("fix_stain", "clean_text", "specks"):       # a glyph with a broom in front
+        if kind == "fix_stain":
+            d.rounded_rectangle([P(2, 3), P(20, 18)], radius=2 * u, outline=color, width=w)
+            d.polygon([P(4.5, 16), P(9, 9.5), P(12, 13.5), P(14.5, 11), P(18, 16)], fill=color)
+            d.ellipse([P(13.5, 5), P(17, 8.5)], fill=color)
+        elif kind == "clean_text":
+            d.rectangle([P(3, 3), P(21, 7.5)], fill=color)                                      # the letter T
+            d.rectangle([P(10, 3), P(14.5, 21)], fill=color)
+        else:                                                                                   # dust specks
+            for cx_, cy_, r_ in ((5, 6, 1.6), (12, 4, 1.2), (19, 7, 1.7), (16, 14, 1.4), (7, 12, 1.2), (21, 18, 1.3)):
+                d.ellipse([P(cx_ - r_, cy_ - r_), P(cx_ + r_, cy_ + r_)], fill=color)
+        broom = Image.new("L", (n, n), 0)
+        bd = ImageDraw.Draw(broom)
+        ux, uy = 0.66, -0.75                                   # handle direction: up and to the right
+        sx, sy = 10.5, 15.0                                    # where bristles meet the handle
+        bd.line([P(sx, sy), P(sx + ux * 9.5, sy + uy * 9.5)], fill=255, width=int(1.5 * u))
+        px_, py_ = -uy, ux                                     # perpendicular
+        dx, dy = -ux, -uy                                      # bristle direction (down-left)
+        head = [(sx + px_ * 1.4, sy + py_ * 1.4), (sx - px_ * 1.4, sy - py_ * 1.4),
+                (sx + dx * 6.4 - px_ * 3.3, sy + dy * 6.4 - py_ * 3.3), (sx + dx * 6.4 + px_ * 3.3, sy + dy * 6.4 + py_ * 3.3)]
+        bd.polygon([P(*p) for p in head], fill=255)
+        from PIL import ImageFilter
+        halo = broom.filter(ImageFilter.MaxFilter(int(2.0 * u) | 1))        # a gap round the broom so it reads as 'in front'
+        alpha = im.split()[3]
+        alpha.paste(0, mask=halo)
+        im.putalpha(alpha)
+        im.paste(Image.new("RGBA", (n, n), color), (0, 0), broom)
+    elif kind == "colour":                                    # a droplet with an up arrow cut out of it
+        d.ellipse([P(4.5, 8.5), P(19.5, 23.5)], fill=color)
+        d.polygon([P(12, 0.8), P(18.2, 13), P(5.8, 13)], fill=color)
+        cut = Image.new("L", (n, n), 0)
+        cd = ImageDraw.Draw(cut)
+        cd.polygon([P(12, 11), P(16, 16), P(13.3, 16), P(13.3, 20.5), P(10.7, 20.5), P(10.7, 16), P(8, 16)], fill=255)
+        alpha = im.split()[3]
+        alpha.paste(0, mask=cut)
+        im.putalpha(alpha)
+    elif kind == "recover":                                   # a droplet with a plus sign cut out of it
+        d.ellipse([P(4.5, 8.5), P(19.5, 23.5)], fill=color)
+        d.polygon([P(12, 0.8), P(18.2, 13), P(5.8, 13)], fill=color)
+        cut = Image.new("L", (n, n), 0)
+        cd = ImageDraw.Draw(cut)
+        cd.rectangle([P(10.7, 11.5), P(13.3, 20.5)], fill=255)
+        cd.rectangle([P(7.5, 14.7), P(16.5, 17.3)], fill=255)
+        alpha = im.split()[3]
+        alpha.paste(0, mask=cut)
+        im.putalpha(alpha)
+    elif kind == "keepcol":                                   # a droplet with a ring cut out of it
+        d.ellipse([P(4.5, 8.5), P(19.5, 23.5)], fill=color)
+        d.polygon([P(12, 0.8), P(18.2, 13), P(5.8, 13)], fill=color)
+        cut = Image.new("L", (n, n), 0)
+        cd = ImageDraw.Draw(cut)
+        cd.ellipse([P(8.2, 12.4), P(15.8, 20)], fill=255)
+        cd.ellipse([P(10.4, 14.6), P(13.6, 17.8)], fill=0)
+        alpha = im.split()[3]
+        alpha.paste(0, mask=cut)
+        im.putalpha(alpha)
+    elif kind == "blackpoint":                                # a black dot in a ring with cross-hair ticks
+        d.ellipse([P(7.5, 7.5), P(16.5, 16.5)], fill=color)
+        d.ellipse([P(3.5, 3.5), P(20.5, 20.5)], outline=color, width=max(1, int(1.3 * u)))
+        for a_, b_, c_, e_ in ((12, 0.8, 12, 5), (12, 19, 12, 23.2), (0.8, 12, 5, 12), (19, 12, 23.2, 12)):
+            d.line([P(a_, b_), P(c_, e_)], fill=color, width=max(1, int(1.3 * u)))
+    elif kind == "trim":                                      # crop marks
+        lw = max(2, int(2.2 * u))
+        d.line([P(7, 2), P(7, 17)], fill=color, width=lw)
+        d.line([P(7, 17), P(22, 17)], fill=color, width=lw)
+        d.line([P(17, 22), P(17, 7)], fill=color, width=lw)
+        d.line([P(17, 7), P(2, 7)], fill=color, width=lw)
+    elif kind == "tape":                                      # a strip of tape lying slanted over a smudge
+        lay = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+        ld = ImageDraw.Draw(lay)
+        ld.rectangle([P(2, 7.5), P(22, 16.5)], outline=color, width=w)
+        for xx in (4.2, 7.0):                                                                   # torn / serrated ends
+            ld.line([P(xx, 7.5), P(xx - 1.2, 10), P(xx, 12.5), P(xx - 1.2, 15), P(xx, 16.5)], fill=color, width=max(1, int(0.9 * u)))
+        for cx_, cy_, r_ in ((12, 10.5, 1.1), (15.5, 13.5, 1.3), (18.5, 10.2, 1.0), (11, 14, 0.9)):   # smudge flecks
+            ld.ellipse([P(cx_ - r_, cy_ - r_), P(cx_ + r_, cy_ + r_)], fill=color)
+        lay = lay.rotate(-22, resample=Image.BICUBIC)
+        im.alpha_composite(lay)
+    elif kind == "whitedot":                                  # a coloured square with white dots punched out and one filled
+        d.rounded_rectangle([P(2.5, 2.5), P(21.5, 21.5)], radius=3 * u, fill=color)
+        cut = Image.new("L", (n, n), 0)
+        cd = ImageDraw.Draw(cut)
+        for cx_, cy_, r_ in ((8, 8, 1.9), (16, 7, 1.5), (14, 15.5, 2.1), (6.8, 16.2, 1.4)):
+            cd.ellipse([P(cx_ - r_, cy_ - r_), P(cx_ + r_, cy_ + r_)], fill=255)
+        alpha = im.split()[3]
+        alpha.paste(0, mask=cut)
+        im.putalpha(alpha)
+    elif kind == "redraw":                                    # the letter A with a pen
+        d.polygon([P(2, 21), P(7.5, 3), P(10, 3), P(15.5, 21), P(12.8, 21), P(11.7, 17.4), P(5.8, 17.4), P(4.7, 21)], fill=color)
+        d.polygon([P(6.6, 14.6), P(8.75, 7.2), P(10.9, 14.6)], fill=(0, 0, 0, 0))
+        pen = Image.new("L", (n, n), 0)
+        pd = ImageDraw.Draw(pen)
+        pd.polygon([P(13, 20.5), P(14.2, 16.3), P(21.8, 8.7), P(24, 10.9), P(16.4, 18.5)], fill=255)
+        from PIL import ImageFilter
+        halo = pen.filter(ImageFilter.MaxFilter(int(2.0 * u) | 1))
+        alpha = im.split()[3]
+        alpha.paste(0, mask=halo)
+        im.putalpha(alpha)
+        im.paste(Image.new("RGBA", (n, n), color), (0, 0), pen)
+    elif kind == "repair":                                    # a bandage
+        lay = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+        ld = ImageDraw.Draw(lay)
+        ld.rounded_rectangle([P(1, 8), P(23, 16)], radius=3.5 * u, fill=color)
+        ld.rectangle([P(8.5, 8), P(15.5, 16)], fill=(0, 0, 0, 0))
+        ld.rectangle([P(8.5, 8), P(15.5, 16)], outline=color, width=max(1, int(0.9 * u)))
+        for cx_, cy_ in ((10.5, 10.5), (13.5, 10.5), (10.5, 13.5), (13.5, 13.5)):
+            ld.ellipse([P(cx_ - 0.7, cy_ - 0.7), P(cx_ + 0.7, cy_ + 0.7)], fill=color)
+        lay = lay.rotate(45, resample=Image.BICUBIC)
+        im.alpha_composite(lay)
+    elif kind in ("first", "last"):                           # end bar + double chevron
+        sgn = -1 if kind == "first" else 1
+        x = lambda v: (12 + sgn * v) * u
+        lw = int(w * 1.5)
+        d.line([(x(9.5), 5 * u), (x(9.5), 19 * u)], fill=color, width=lw)
+        for apex in (6.0, -1.5):
+            d.line([(x(apex), 12 * u), (x(apex - 5.5), 5.8 * u)], fill=color, width=lw)
+            d.line([(x(apex), 12 * u), (x(apex - 5.5), 18.2 * u)], fill=color, width=lw)
+    elif kind in ("back", "next"):
+        sgn = -1 if kind == "back" else 1
+        x = lambda v: (12 + sgn * v) * u
+        d.line([(x(-8), 12 * u), (x(8), 12 * u)], fill=color, width=int(w * 1.6))
+        d.line([(x(8), 12 * u), (x(1.5), 5.5 * u)], fill=color, width=int(w * 1.6))
+        d.line([(x(8), 12 * u), (x(1.5), 18.5 * u)], fill=color, width=int(w * 1.6))
+    elif kind == "reset":                                     # curved back (undo) arrow
+        cx, cy, r = 12.5, 13.0, 7.0
+        d.arc([P(cx - r, cy - r), P(cx + r, cy + r)], start=200, end=20, fill=color, width=int(w * 1.2))
+        th = math.radians(200)
+        px0, py0 = cx + r * math.cos(th), cy + r * math.sin(th)                # arrow tip end of the arc
+        tx, ty = math.sin(th) * -1.0, math.cos(th)                             # direction of travel (counter-clockwise)
+        tx, ty = -math.sin(th), math.cos(th)
+        nx, ny = -ty, tx
+        tip = (px0 + tx * 4.2, py0 + ty * 4.2)
+        d.polygon([P(*tip), P(px0 + nx * 3.4, py0 + ny * 3.4), P(px0 - nx * 3.4, py0 - ny * 3.4)], fill=color)
+    return im.resize((px, px), Image.LANCZOS)
+
+
+def make_icon(kind, px=ICON_PX):
+    """A PhotoImage for the toolbar, or None when images cannot be made (the button then shows its text)."""
+    try:
+        return ImageTk.PhotoImage(draw_icon(kind, px))
+    except Exception:
+        return None
+
+
+def _dim_icon(kind, px, keep):
+    """The greyed version of an icon, shown while its button is disabled (a plain white icon looked live when it was not)."""
+    try:
+        dim = ImageTk.PhotoImage(draw_icon(kind, px, (118, 118, 118, 255)))
+    except Exception:
+        return None
+    keep.append(dim)
+    return dim
+
+
+def icon_button(parent, kind, text, command, keep, px=ICON_PX, show_text=None, **kw):
+    """Button showing an icon (text only if the icon cannot be made). `keep` is a list that holds the image.
+    show_text: a short word shown beside the icon, because an icon alone is easy to miss."""
+    img = make_icon(kind, px)
+    if img is None:
+        return ttk.Button(parent, text=show_text or text, command=command, **kw)
+    keep.append(img)                                          # tkinter drops images that nothing refers to
+    dim = _dim_icon(kind, px, keep)
+    extra = dict(text=show_text, compound="left") if show_text else {}
+    if dim is not None:
+        try:
+            return ttk.Button(parent, image=(img, "disabled", dim), command=command, padding=(6, 4), **extra, **kw)
+        except Exception:
+            pass
+    return ttk.Button(parent, image=img, command=command, padding=(6, 4), **extra, **kw)
+
+
+def tool_button(parent, kind, text, command, var, keep, px=36):
+    """Large toggle button with an icon (lit while its tool is on); text only if the icon cannot be made."""
+    img = make_icon(kind, px)
+    if img is None:
+        return ttk.Checkbutton(parent, text=text, style="Toolbutton", variable=var, command=command)
+    keep.append(img)
+    dim = _dim_icon(kind, px, keep)
+    if dim is not None:
+        try:
+            return ttk.Checkbutton(parent, image=(img, "disabled", dim), style="Toolbutton", variable=var, command=command, padding=(8, 6))
+        except Exception:
+            pass
+    return ttk.Checkbutton(parent, image=img, style="Toolbutton", variable=var, command=command, padding=(8, 6))
+
+
+def _box_chroma(rgb01, box):
+    """Average colour strength (Lab chroma) of the coloured pixels inside a box (fractions of the page) - for status messages."""
+    H, W = rgb01.shape[:2]
+    y0, y1 = max(int(box[1] * H), 0), min(int(round(box[3] * H)), H)
+    x0, x1 = max(int(box[0] * W), 0), min(int(round(box[2] * W)), W)
+    if y1 - y0 < 2 or x1 - x0 < 2:
+        return 0.0
+    lab = cv2.cvtColor(np.ascontiguousarray(rgb01[y0:y1, x0:x1], dtype=np.float32), cv2.COLOR_RGB2Lab)
+    c = np.hypot(lab[..., 1], lab[..., 2])
+    m = c > 8.0
+    return float(c[m].mean()) if m.any() else 0.0
+
+
+def hover_text(widget, setter, text, tip=False):
+    """Show `text` through `setter` while the pointer is over `widget`. tip=True (the icon-only buttons) also pops the text up beside
+    the pointer after a short wait, where a person is looking, and shows it while the button has the keyboard focus."""
+    widget.bind("<Enter>", lambda e: setter(text), add="+")
+    widget.bind("<Leave>", lambda e: setter(""), add="+")
+    if not tip:
+        return
+    widget.bind("<FocusIn>", lambda e: setter(text), add="+")
+    widget.bind("<FocusOut>", lambda e: setter(""), add="+")
+    state = {"id": None, "win": None}
+
+    def hide(_e=None):
+        if state["id"] is not None:
+            try:
+                widget.after_cancel(state["id"])
+            except Exception:
+                pass
+            state["id"] = None
+        if state["win"] is not None:
+            try:
+                state["win"].destroy()
+            except Exception:
+                pass
+            state["win"] = None
+
+    def show(x, y):
+        state["id"] = None
+        try:
+            tw = tk.Toplevel(widget)
+            tw.wm_overrideredirect(True)
+            tw.configure(bg=EDGE)
+            tk.Label(tw, text=text, bg="#1a1a1a", fg=FG, font=("Segoe UI", 9), justify="left", wraplength=380,
+                     padx=8, pady=5).pack(padx=1, pady=1)
+            tw.update_idletasks()
+            w_, h_ = tw.winfo_reqwidth(), tw.winfo_reqheight()
+            l_, t_, vw, vh = tw.winfo_vrootx(), tw.winfo_vrooty(), tw.winfo_vrootwidth(), tw.winfo_vrootheight()
+            if vw <= 1 or vh <= 1:                                   # no virtual screen reported: the main screen
+                l_, t_, vw, vh = 0, 0, tw.winfo_screenwidth(), tw.winfo_screenheight()
+            tw.geometry("+%d+%d" % tip_position(x, y, w_, h_, (l_, t_, l_ + vw, t_ + vh)))
+            state["win"] = tw
+        except Exception:
+            state["win"] = None
+
+    def arm(e):
+        hide()
+        try:
+            state["id"] = widget.after(450, lambda x=e.x_root, y=e.y_root: show(x, y))
+        except Exception:
+            state["id"] = None
+
+    widget.bind("<Enter>", arm, add="+")
+    widget.bind("<Leave>", hide, add="+")
+    widget.bind("<ButtonPress>", hide, add="+")
+    widget.bind("<Destroy>", hide, add="+")
+
+
+def _unbind_all_one(widget, seq, funcid):
+    """Remove ONE bind_all handler. (Tk's unbind_all(seq) would remove every handler bound to that sequence, other
+    windows' included.)"""
+    try:
+        lines = widget.tk.call("bind", "all", seq).split("\n")
+        keep = "\n".join(ln for ln in lines if not ln.startswith('if {"[%s ' % funcid))
+        widget.tk.call("bind", "all", seq, keep if keep.strip() else "")
+        widget.deletecommand(funcid)
+    except Exception:
+        pass
+
+
+def bind_wheel(widget, scroll, step=1):
+    """Mouse-wheel scrolling for `widget` (a frame or a window): scroll(n) is called while the pointer is anywhere over
+    it. The handlers are added to the global ones (never replacing another window's) and exactly these are removed
+    again when `widget` is destroyed, so opening and closing windows does not pile them up. Returns the remover."""
+    def over(e):
+        try:
+            w = widget.winfo_containing(e.x_root, e.y_root)
+        except Exception:
+            return False
+        while w is not None:
+            if w is widget:
+                return True
+            w = getattr(w, "master", None)
+        return False
+
+    def on_wheel(e, direction=None):
+        if over(e):
+            d = direction if direction is not None else (-1 if getattr(e, "delta", 0) > 0 else 1)
+            scroll(d * step)
+
+    ids = [(seq, widget.bind_all(seq, lambda e, d=d: on_wheel(e, d), add="+"))
+           for seq, d in (("<MouseWheel>", None), ("<Button-4>", -1), ("<Button-5>", 1))]       # Button-4/5: Linux
+
+    def remove():
+        for seq, fid in ids:
+            _unbind_all_one(widget, seq, fid)
+        ids.clear()
+
+    widget.bind("<Destroy>", lambda e: remove() if e.widget is widget else None, add="+")
+    return remove
+
+
+def safe_tool(label):
+    """Decorator for the hand-fix tools: an error inside the core must not make the tool silently do nothing (the windowed
+    exe has no console). It is logged, the person is told, and the page is left as it was (the edit is only put on the
+    page after the core has returned)."""
+    def deco(fn):
+        @functools.wraps(fn)
+        def wrapper(self, *a, **k):
+            try:
+                return fn(self, *a, **k)
+            except Exception as e:
+                log_error("%s: %s" % (label, traceback.format_exc()))
+                self.status.configure(text="%s could not be applied: %s: %s. The page was not changed." % (label, type(e).__name__, e))
+        return wrapper
+    return deco
+
+
+def log_error(text):
+    """Append an error to error.log next to the settings (never raises), so a problem in the windowed exe can be looked at."""
+    try:
+        import datetime
+        p = cc.config_path().parent / "error.log"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if p.exists() and p.stat().st_size > 500_000:
+            p.write_text("")
+        with open(p, "a", encoding="utf-8") as fh:
+            fh.write("%s  v%s\n%s\n\n" % (datetime.datetime.now().isoformat(timespec="seconds"), cc.__version__, text))
+    except Exception:
+        pass
+    try:
+        print(text, flush=True)                                      # the console, when there is one
+    except Exception:
+        pass
+
+
+def tip_position(x_root, y_root, w, h, bounds):
+    """Where to put a pop-up tip of size w x h for a pointer at (x_root, y_root): above the pointer, or below it when
+    there is no room above, and always inside `bounds` = (left, top, right, bottom) of the screen."""
+    left, top, right, bottom = bounds
+    x = min(max(x_root + 12, left), max(right - w - 4, left))
+    y = y_root - h - 12
+    if y < top + 4:
+        y = y_root + 24
+    y = min(max(y, top), max(bottom - h - 4, top))
+    return x, y
+
+
+# Cleaning strength shown on the main screen: a three-position slide.
+PRESET_ORDER = ["light", "normal", "strong"]
+PRESET_LABELS = {"light": "Gentle", "normal": "Normal", "strong": "Strong"}
+PRESET_HELP = {
+    "light": "Gentle: lighter noise reduction and sharpening, softer colour and lighting changes.",
+    "normal": "Normal: the recommended balance.",
+    "strong": "Strong: firmer noise reduction, sharpening, lighting and stain removal; allows more rotation.",
+}
+STRENGTH_FIELDS = ("denoise", "deblur", "color_strength", "light_strength", "max_angle", "max_gain")
+
+CANVAS_LABELS = {"off": "Off (each page keeps its own size)", "auto": "Auto (tell the age from the pages)", "golden": "Golden Age  2325 x 3150",
+                 "silver": "Silver Age  2063 x 3150", "bronze": "Bronze Age  1988 x 3075", "modern": "Modern  1988 x 3056"}
+CANVAS_VALUES = {v: k for k, v in CANVAS_LABELS.items()}
+
+
+def canvas_row(ci):
+    """The Changes-list row for the 300 DPI canvas a saved page was put on (or why it was not)."""
+    if ci.get("skipped"):
+        return ("warn", "300 DPI canvas", "not applied: %s" % ci["skipped"])
+    src = {"chosen": "the age you chose", "batch": "the age the folder's pages agree on", "page": "the age this page looks like"}.get(ci.get("source"), "")
+    return (True, "300 DPI canvas", "saved on the %s canvas, %d x %d px at 300 x 300 DPI (%s%s): art centred in proportion%s on %s paper, scale x%.2f%s" % (
+        ci["era"].capitalize(), ci["canvas"][0], ci["canvas"][1], src, ", an uncertain call: pick an age in Settings to override" if ci.get("uncertain") else "",
+        "" if ci.get("cover") else " inside safe margins", ci.get("ground", ""), ci.get("scale", 1.0), "; enlargement limited to x3" if ci.get("scale_clamped") else ""))
+
+
+# Changes the cleaner can recommend for a page, each with the option value that switches it off.
+REC_STEPS = rs.AUTO_STEPS        # (key, label, Options that switch it off): the table lives in restoration_session.py (v0.36.46)
+REC_KEYS = [k for k, _, _ in REC_STEPS]
+# Extra changes that are never recommended automatically but can be switched on for a page.
+STEP_HELP = {
+    "deskew": "Rotates the page so panels and lettering are level. Nothing is cut off: the corners are padded with paper, then any empty paper left along a side is trimmed off again and the art is centred in its margins, so the page keeps close to its original size (a border stays only where the tilt needs one). Covers are handled separately.",
+    "fix_frame": "Removes the black scan edge and fills slide-mount wedges with the paper colour. On the finished page, a torn, shaded or hinge / staple strip along a side of the margin (and the smear a straightened page leaves there) is rebuilt as plain paper, in one straight cut; nothing deeper than that strip is changed.",
+    "crop_cover": "The first page is always the cover. Covers are printed to the edge, so on each side what comes before the art (a pale paper strip, a thin or worn line, dark scan edging) is cropped off, up to a safe limit, and nothing is added back. An edge next to artwork, a masthead or a printed border is left alone; the Changes list and status line say which edge was trimmed or held back and why.",
+    "color": "Removes the yellow-brown tint and stains from the blank paper only.",
+    "edge_paper": "Removes brown / yellow / pink stain from the blank paper along the page edges and margins, up to 1.4 in in. Art and linework stop it.",
+    "ink_fix": "Removes brown stain that starts within 1.4 in of a page edge and bleeds in, including over printed colour. A stain floating further in is left for 'Fix stain on art'.",
+    "consistency": "Gives this page the same paper colour and black point as the other pages in the batch.",
+    "levels": "Evens out shadows, brightness and contrast.",
+    "denoise": "Smooths scan grain and speckle while keeping lines and lettering.",
+    "deblur": "Sharpens a soft scan; backs off where it would make the lettering heavier.",
+    "lettering": "Inside lettering only: sharpens blurred letters, thins bled ones, darkens faint ones. Words unchanged.",
+    "restore_colour": "Adds back printed colour (skin, clothing) that removing the paper tint faded, back toward what the original showed (a little more is allowed, never clipped).",
+    "palette": "Colour only: printed colour that is close to one of the Golden Age comic inks (the 48-colour yellow / red / blue chart, paper white) is moved toward it, judged from the original scan with its own paper made white. Halftone stays halftone; paper, black ink and linework are not touched (black is handled by 'Deep black ink'); colours far from any ink are left alone.",
+    "black_anchor": "Lettering and the black outlines of word balloons are always black ink, so their darkest part is the page's own black. If it reads dark grey (the scan lifted the blacks), the page's black point is moved to it, which deepens every printed colour by the amount the scan lifted it - the same way on every page. It is measured before the lettering step darkens faint letters. Paper white stays white; shapes, lettering and hues are not moved. Small, soft lettering is not used; the thicker balloon outlines still are.",
+    "deep_black": "Large areas of black ink (a musical note, a shadow, black hair) lose their blue / brown tint and are made a deep, neutral black, as when the book was new. Thin lines and lettering keep their weight (only the tint goes). Dark colours that really are coloured, and everything lighter, are not changed.",
+    "enrich": "Colour only: gives printed colour more strength in its own hue, as when the book was new. Coloured areas may deepen slightly (fresh ink is deeper than faded ink). Paper, black ink and lettering are not changed.",
+    "paper_tone": "Vintage pages (their paper was yellowed or toned and was corrected) end with the paper and balloon white as fresh newsprint, cream #F2EBD9, not pure white. Only paper-like pixels change: printed colour, black ink and lettering are not touched. Pages whose paper was already white (modern coated stock) and digital pages are never toned. Switch off for white paper.",
+    "remove_smudges": "Older inside pages: the grey dotted streaks and smudges that lie OUTSIDE the art (beside the panel frames and in the margins) and the grey / pink smears inside white word balloons are painted as the paper / balloon white around them. Black ink, lettering and printed colour are never touched, and grey that is part of the drawing (a cloud, a shadow, hatching) is kept because it lies inside the art or has no lettering around it. The loosened art rule: this is a repair, not a copy of the scan.",
+    "blend_colour": "Older inside pages: old comics print flat colour inside black outlines, so a patch that is lighter, darker or off-hue inside ONE outlined area (a face paler on one side) is ageing, not drawing. Each smooth area of colour is evened out (blotches and gradients go; halftone dots, linework and the edges between areas stay). Nothing moves by more than 16 Lab units, black ink, paper and white balloons are not touched, and a page where the art changed a lot is flagged ('Check this page').",
+    "centre_art": "Older inside pages: the art is put in the middle of the page (equal empty paper left / right and top / bottom) by trimming the wider empty margin down to the narrower one. Nothing is added or shifted, so the page is never larger than before (and never larger than 0.36.39 gave it); only empty paper is cut, never more than 12% of a side; not done to covers or modern white pages.",
+    "thin_text": "Thins heavy, blobby small lettering. Off unless you switch it on.",
+    "crease_fix": "Off unless you switch it on. A fold that cuts a page corner off: a straight line at 20-70 degrees between two page edges, through blank margin paper (a shadow and highlight pair, a narrow ridge or the edge of a folded flap). Blended from the paper on either side with its grain; never across a printed frame, lettering or art, and nothing is done where the line is not found.",
+    "stain_spot": "Off unless you switch it on. A small, compact grey-brown blotch lying wholly inside a flesh area (darker and greyer than the flesh around it, no ink in it, flesh on every side) is blended into the flesh with its halftone. Skin shading, lips, blush, hair and linework are not touched, and anything doubtful is skipped: use the Repair brush for those.",
+    "cool_fringe": "Off unless you switch it on. The blue cast the paper step leaves on the soft edge of black lines, on the greys of halftone and on paper is eased back (at most 60% of it). Real blue, green, purple and plum inks, warm and flesh colours and flat printed tints are not touched. Inside pages only.",
+}
+CHANGED_DOT = "#ffb454"
+ROW_ON, ROW_OFF = "#14301c", "#1c1c1c"
+OPTIONAL_STEPS = rs.OPTIONAL_STEPS
+
+
+def edge_bits(r):
+    """Plain-language pieces describing what was done at the page edge (trim, paper margin added back, wedge fill)."""
+    tr = r.get("trim") or [0, 0, 0, 0]
+    bits = []
+    if any(tr):
+        bits.append("black scan edge trimmed (" + ", ".join(
+            "%s %d px" % (n, v) for n, v in zip(("left", "top", "right", "bottom"), tr) if v) + ")"
+            + (", paper margin added back" if r.get("extended") else ""))
+    if r.get("frame_fill"):
+        bits.append("%.1f%% of the page filled with paper" % (100 * r["frame_fill"]))
+    sr = r.get("side_rebuild")
+    if sr:
+        bits.append("damaged edge rebuilt as paper (" + ", ".join("%s %d px" % (k, v) for k, v in sr.items()) + ")")
+    sl = r.get("side_lines")
+    if sl:
+        bits.append("slanted line left at the page edge by the straightening removed (" + ", ".join("%s, rows %d-%d" % (k, v["rows"][0], v["rows"][1]) for k, v in sl.items()) + ")")
+    return bits
+
+
+def applied_steps(r):
+    """{step key: short detail} for the changes the cleaner actually made to a page."""
+    notes = r.get("notes") or ""
+    if "fidelity guard: page left UNCHANGED" in notes:
+        return {}
+    d = {}
+    if r.get("angle"):
+        d["deskew"] = "rotate %+.2f deg" % r["angle"]
+    bits = edge_bits(r)
+    if bits:
+        d["fix_frame"] = "; ".join(bits)
+    if any(r.get("cover_crop") or ()):
+        d["crop_cover"] = cc.cover_edge_text(r.get("cover_edges")) or "cropped " + ", ".join(
+            "%s %d px" % (n, v) for n, v in zip(("left", "top", "right", "bottom"), r["cover_crop"]) if v)
+    pb, pa = r.get("paper_before"), r.get("paper_after")
+    if (pb and pa and pb != pa) or "stain/toning" in notes:
+        d["color"] = "%s -> %s" % (pb, pa) if pb and pa and pb != pa else "stain levelled"
+    if r.get("edge_paper"):
+        d["edge_paper"] = "%.1f%% of the page" % (100 * r["edge_paper"])
+    if "stain on printed colour" in notes:
+        d["ink_fix"] = "stain at the page edge removed (%d%% of the page)" % max(1, round(100 * (r.get("ink_area") or 0)))
+    if "matched to batch" in notes:
+        d["consistency"] = "paper colour and black point matched"
+    if r.get("lighting"):
+        d["levels"] = r["lighting"]
+    if r.get("denoise_h"):
+        d["denoise"] = "strength %.1f" % r["denoise_h"]
+    if r.get("deblur_sigma"):
+        d["deblur"] = "blur ~%.1f px" % (r.get("blur_sigma") or 0)
+    if r.get("lettering"):
+        d["lettering"] = r["lettering"]
+    if r.get("colour_restored"):
+        d["restore_colour"] = "%.1f%% of the page" % (100 * r["colour_restored"])
+    if (r.get("palette") or 0) > 0.001:
+        d["palette"] = "moved toward the comic inks on %.0f%% of the page" % (100 * r["palette"])
+    _ba = r.get("black_anchor")
+    if _ba and _ba.get("bp") and max(_ba["bp"]) >= 0.02:
+        d["black_anchor"] = "black point %s (from %s)" % ("/".join(str(int(round(v * 255))) for v in _ba["bp"]), " and ".join(_ba.get("from") or ["lettering"]))
+    if (r.get("deep_black") or 0) > 0.001:
+        d["deep_black"] = "deepened on %.1f%% of the page" % (100 * r["deep_black"])
+    if (r.get("enriched") or 0) > 0.001:
+        d["enrich"] = "lifted on %.0f%% of the page" % (100 * r["enriched"])
+    if (r.get("paper_tone") or 0) > 0.001:
+        d["paper_tone"] = "paper toned to cream newsprint #F2EBD9 (%.0f%% of the page)" % (100 * r["paper_tone"])
+    _sm = r.get("smudges") or {}
+    if (_sm.get("margin") or 0) > 0.0 or (_sm.get("balloon") or 0) > 0.0:
+        d["remove_smudges"] = "%.1f%% of the page painted as paper / balloon white" % (100 * ((_sm.get("margin") or 0) + (_sm.get("balloon") or 0)))
+    _bl = r.get("blend") or {}
+    if (_bl.get("share") or 0) > 0.002:
+        d["blend_colour"] = "colour evened in %d area(s) (%.1f%% of the page)" % (_bl.get("areas", 0), 100 * _bl["share"])
+    _ft = r.get("face_tone")
+    if _ft and _ft.get("pulled"):                       # (face tone is part of 'Blend colour': the same switch turns it off)
+        _t = "%d face(s) brought back toward the page's flesh tone" % len(_ft["pulled"])
+        d["blend_colour"] = (d["blend_colour"] + "; " + _t) if d.get("blend_colour") else _t
+    if r.get("centre_shift"):
+        _c = r["centre_shift"]
+        d["centre_art"] = "empty paper trimmed: %d px left / right, %d px top / bottom (nothing added)" % (_c["cut"][0] + _c["cut"][2], _c["cut"][1] + _c["cut"][3])
+    return d
+
+
+# --------------------------------------------------------------------------- #
+# Plain-language list of what was changed on a page
+# --------------------------------------------------------------------------- #
+def review_help(reason):
+    """(suggested fix text, step keys to highlight) for a 'Check this page' reason from the cleaner."""
+    reason = reason or ""
+    tips, keys = [], set()
+    if "paper is still uneven" in reason:
+        tips.append("Stain or shading is still on the paper: raise the cleaning strength (slide), or drag a box round it "
+                    "with Fix stain on art (X). If it is pale artwork, not stain, just save it.")
+        keys |= {"color", "edge_paper", "levels"}
+    if "heavy staining was removed" in reason:
+        tips.append("Compare the colour near the stained edge with the ORIGINAL. If art looks lighter or changed, use "
+                    "Keep as is (K); if stain remains, use Fix stain on art (X).")
+        keys |= {"color", "edge_paper"}
+    if "stain was removed from printed colour" in reason:
+        tips.append("Check the printed colour near the edges. If it looks wrong, use Keep as is (K) there, or click the "
+                    "highlighted step to switch it off.")
+        keys |= {"ink_fix"}
+    if "art was changed a lot" in reason:
+        tips.append("The stronger colour blending / smudge removal changed a lot of the picture. Compare with the ORIGINAL (V); "
+                    "use Revert (R) on any area that went too far, or switch off 'Blend colour inside outlined areas' / 'Paint out grey smudges' for this page.")
+        keys |= {"blend_colour", "remove_smudges"}
+    if "safety check" in reason:
+        tips.append("The page was left unchanged. Try the Gentle strength, or keep the original (Esc).")
+    if not tips and reason:
+        tips.append("Look at the CLEANED view next to the ORIGINAL and fix or keep as needed.")
+    return " ".join(tips), keys
+
+
+def describe_changes(r, opts=None):
+    """Plain-language list of (applied?, step, detail) for one cleaning report."""
+    notes = [n.strip() for n in (r.get("notes") or "").split(";") if n.strip()]
+    rows = []
+    if r.get("review"):
+        rows.append(("warn", "Check this page", r["review"]))
+        rows.append(("warn", "Suggested fix", review_help(r["review"])[0]))
+    if r.get("geometry"):
+        rows.append((True, "Trimmed / rotated by hand", "%d change(s): %s (the page is only cut or turned; nothing is redrawn)" % (r["geometry"], r.get("geometry_text", ""))))
+    if r.get("black_clicks"):
+        rows.append((True, "True black set", "%d click(s): the darks moved so the clicked spot is pure black (paper, highlights and light colours unchanged)" % r["black_clicks"]))
+    if r.get("colour_boxes"):
+        rows.append((True, "Colour strengthened", "%d marked area(s): colour lost in cleaning put back, then made clearly stronger (colour only; paper, white, black ink and linework unchanged; never clipped)" % r["colour_boxes"]))
+    if r.get("tape_smudges"):
+        rows.append((True, "Tape smudge removed", "%d marked area(s): the smudge rebuilt from the clean artwork / paper next to it (ink lines kept)" % r["tape_smudges"]))
+    if r.get("dots_filled"):
+        rows.append((True, "White dots filled", "%d stray white dot(s) filled with the colour printed around them" % r["dots_filled"]))
+    if r.get("kept_colours"):
+        rows.append((True, "Colour kept", "%d marked area(s): dark colour that Deep black ink had turned black shows its own colour again" % r["kept_colours"]))
+    if r.get("recovered_boxes"):
+        rows.append((True, "Faded colour recovered", "%d marked area(s): washed-out colour raised toward the same colour elsewhere on the page (colour only; lightness, paper and linework unchanged)" % r["recovered_boxes"]))
+    if r.get("specks_removed"):
+        rows.append((True, "Specks removed", "%d dust speck(s) filled in from the flat colour around them" % r["specks_removed"]))
+    if r.get("repairs"):
+        rows.append((True, "Tear / crease repaired", "%d stroke(s) filled in from the surrounding colours and lines (nothing new drawn)" % r["repairs"]))
+    if r.get("redraws"):
+        rows.append((True, "Lettering redrawn from typed text", "%d line(s) redrawn from the page's own letters: %s" % (r["redraws"], r.get("redraw_text", ""))))
+    if r.get("text_boxes"):
+        rows.append((True, "Text box cleaned", "%d caption(s): smudges and ghost text behind the lettering lifted%s; the wording is unchanged"
+                     % (r["text_boxes"], ("; letters " + r["text_fixed"]) if r.get("text_fixed") else "")))
+    if r.get("keeps"):
+        rows.append((True, "Reverted to the original", "%d marked area(s) show the original scan again (art the cleaning had changed)" % r["keeps"]))
+    if r.get("reverts"):
+        rows.append((True, "Hand fix undone", "%d marked area(s) went back to the automatic cleaning" % r["reverts"]))
+    if r.get("fixes"):
+        rows.append((True, "Fixed by hand", "%d marked spot(s) matched to a clean sample of the same ink" % r["fixes"]))
+    if "fidelity guard" in (r.get("notes") or ""):
+        rows.append((False, "Safety check", "the cleaned result changed the page too much, so the ORIGINAL is shown "
+                                              "unchanged. Nothing was altered."))
+        return rows
+    ang = r.get("angle")
+    rows.append((bool(ang), "Straighten", "rotated %+.2f deg (nothing is stretched; empty corners get the page's edge colour)" % ang
+                 if ang else "not needed" + (" (no clear skew found)" if any("skew evidence weak" in n for n in notes) else "")))
+    bits = edge_bits(r)
+    rows.append((bool(bits), "Page edge", "; ".join(bits) or "no black scan edge found"))
+    ce = cc.cover_edge_text(r.get("cover_edges"))
+    if ce:                                                  # the cover (page 1): each edge trimmed or held back, with the guardrail
+        rows.append((any((e or {}).get("cut") for e in (r.get("cover_edges") or {}).values()), "Cover edges", ce))
+    pb, pa = r.get("paper_before"), r.get("paper_after")
+    rows.append((bool(pb and pa and pb != pa), "Paper colour",
+                 "%s  ->  %s" % (pb, pa) if pb and pa and pb != pa else "not needed"))
+    stain = next((n for n in notes if n.startswith("stain/toning")), None)
+    if stain:
+        rows.append((True, "Stain / toning", stain.replace("stain/toning levelled", "levelled across the page")))
+    ink = next((n for n in notes if n.startswith("stain on printed colour")), None)
+    if ink:
+        rows.append((True, "Stain on colour", ink.replace("stain on printed colour levelled",
+                                                          "brown tint removed from printed colour, matched to the same ink elsewhere")))
+    batch = next((n for n in notes if "batch" in n or "differs from" in n), None)
+    if batch:
+        rows.append((True, "Match to batch", "paper colour and black point matched to the other pages"
+                     if "matched to batch" in batch else "this page's paper differs from the rest, corrected on its own"))
+    light = [x.strip() for x in (r.get("lighting") or "").split(",") if x.strip()]
+    rows.append((bool(light), "Lighting", "; ".join(light) if light else "not needed"))
+    if r.get("denoise_h"):
+        rows.append((True, "Noise reduction", "applied (strength %.1f), edges protected" % r["denoise_h"]))
+    else:
+        rows.append((False, "Noise reduction", "not needed" + (" (noise %.1f)" % r["noise_sigma"] if r.get("noise_sigma") is not None else "")))
+    if r.get("deblur_sigma"):
+        rows.append((True, "Sharpen / deblur", "sharpened (estimated blur %.1f px), halos limited" % (r.get("blur_sigma") or 0)))
+    else:
+        rows.append((False, "Sharpen / deblur", "not needed"))
+    if r.get("edge_paper"):
+        rows.append((True, "Edge stain on paper", "brown/yellow/pink stain cleaned from the page margin and edges (%.1f%% of the page)" % (100 * r["edge_paper"])))
+    if (r.get("palette") or 0) > 0.001:
+        rows.append((True, "Newsstand colour", "printed colour moved toward the Golden Age comic inks (%.0f%% of the page; halftone, paper, black ink and linework unchanged)" % (100 * r["palette"])))
+    _ba = r.get("black_anchor")
+    if _ba and _ba.get("bp") and max(_ba["bp"]) >= 0.02:
+        rows.append((True, "Black from lettering", "tones set from the page's own black (%s; black point %s): printed colour deepened by the amount this scan lifted its blacks; paper white, shapes and lettering unchanged" % (" and ".join(_ba.get("from") or ["lettering"]), "/".join(str(int(round(v * 255))) for v in _ba["bp"]))))
+    elif _ba and _ba.get("skipped"):
+        rows.append((False, "Black from lettering", "no lettering or balloon outline dark enough to read the page's black from"))
+    if (r.get("deep_black") or 0) > 0.001:
+        rows.append((True, "Deep black ink", "large black areas made a deep neutral black (%.1f%% of the page; thin lines and lettering keep their weight)" % (100 * r["deep_black"])
+                     + ("; the blue cast the paper correction leaves in dark ink taken out on %.1f%% of the page (blue, green and purple inks, and a brown horse, are not touched)" % (100 * r["neutral_dark"]) if (r.get("neutral_dark") or 0) > 0.001 else "")))
+    elif (r.get("neutral_dark") or 0) > 0.001:
+        rows.append((True, "Neutral black", "the blue cast the paper correction leaves in dark ink taken out on %.1f%% of the page (blue, green and purple inks, and a brown horse, are not touched)" % (100 * r["neutral_dark"])))
+    if (r.get("enriched") or 0) > 0.001:
+        rows.append((True, "Colour enrichment", "printed colour given more strength in its own hue (%.0f%% of the page; paper, black ink and lettering unchanged)" % (100 * r["enriched"])))
+    if (r.get("highlights") or 0) > 0.0005:
+        rows.append((True, "Colour highlights", "pale highlights inside printed colour (a light cheek, a gleam) kept near the colour around them, as light as they were in the original and no lighter (%.1f%% of the page; their texture is kept)" % (100 * r["highlights"])))
+    _ft = r.get("face_tone")
+    if _ft and _ft.get("pulled"):
+        rows.append((True, "Face tone", "%d of %d faces redder than the others on the page brought back toward the page's typical flesh tone (chroma -%s, at most %d; shading, linework and lightness kept; a face lit differently is left alone)" % (len(_ft["pulled"]), _ft.get("faces", 0), "/".join("%.0f" % p["pull"] for p in _ft["pulled"]), int(cc.FACE_MAX_DC))))
+    if r.get("colour_restored"):
+        rows.append((True, "Colour strength", "faded printed colour strengthened back toward the original (%.1f%% of the page; lightness and linework unchanged)" % (100 * r["colour_restored"])))
+    else:
+        rows.append((False, "Colour strength", "no faded colour"))
+    if r.get("lettering"):
+        rows.append((True, "Lettering", r["lettering"] + " (only inside the lettering; words unchanged)"))
+    elif r.get("lettering_info") is not None:
+        rows.append((False, "Lettering", "already clear" if "core" in r["lettering_info"] else "no lettering found"))
+    if r.get("thinned"):
+        rows.append((True, "Lettering weight", "blobby lettering / narrow lines thinned (strength %.2f); words unchanged" % r["thinned"]))
+    _sm = r.get("smudges") or {}
+    if (_sm.get("margin") or 0) > 0.0 or (_sm.get("balloon") or 0) > 0.0:
+        rows.append((True, "Smudges", "grey smudges and dotted streaks outside the art (%.1f%% of the page) and smears in word balloons (%.1f%%) painted as paper / balloon white; black ink, lettering and printed colour untouched" % (100 * (_sm.get("margin") or 0), 100 * (_sm.get("balloon") or 0))))
+    _bl = r.get("blend") or {}
+    if (_bl.get("share") or 0) > 0.002:
+        rows.append((True, "Colour blend", "colour evened inside %d outlined area(s) (%.1f%% of the page moved, %.1f Lab units on average); halftone, linework and black ink kept" % (_bl.get("areas", 0), 100 * _bl["share"], _bl.get("mean", 0.0))))
+    if r.get("centre_shift"):
+        _c = r["centre_shift"]
+        rows.append((True, "Centre art", "art centred by trimming %d px left / right and %d px top / bottom of empty paper (nothing added; the page is not larger)" % (_c["cut"][0] + _c["cut"][2], _c["cut"][1] + _c["cut"][3])))
+    _cr = r.get("crease")
+    if _cr and _cr.get("creases"):
+        rows.append((True, "Corner crease", "%d fold(s) across a page corner (%s) blended away with the paper tone and grain beside the line (%.2f%% of the page; ink, frames and art untouched)" % (
+            len(_cr["creases"]), ", ".join("%s %s %.0f deg" % ({"tl": "top-left", "tr": "top-right", "bl": "bottom-left", "br": "bottom-right"}.get(c_["corner"], c_["corner"]), c_["kind"], c_["angle"]) for c_ in _cr["creases"]), 100 * _cr.get("share", 0.0))))
+    _sp = r.get("stain_spots")
+    if _sp and _sp.get("spots"):
+        rows.append((True, "Stain spot", "%d small blotch(es) on skin blended into the flesh around them (%.2f%% of the page; ink and linework untouched)" % (len(_sp["spots"]), 100 * _sp.get("share", 0.0))))
+    if (r.get("cool_fringe") or 0) > 0.001:
+        rows.append((True, "Cool fringe", "blue cast eased on line fringes, halftone greys and paper (%.1f%% of the page; blue, green, purple and plum inks and flesh tones untouched)" % (100 * r["cool_fringe"])))
+    _ac = r.get("art_changed") or {}
+    if _ac.get("flag"):
+        rows.append(("warn", "Art changed a lot", "%.0f%% of the printed art moved clearly (%.1f Lab units on average) because of the stronger smudge / colour-blend steps: compare with the ORIGINAL and use Revert (R) or switch the step off if it went too far" % (100 * (_ac.get("share") or 0), _ac.get("mean") or 0)))
+    other = [n for n in notes if n not in (stain, ink, batch) and "skew evidence" not in n and not n.startswith("FLAGGED")]
+    for n in other:
+        rows.append((False, "Note", n))
+    if r.get("fidelity_edge") is not None:
+        rows.append((True, "Safety check", "lines and lettering match the original %d%%" % round(100 * r["fidelity_edge"])))
+    return rows
+
+
+KIND_SHORT = {"paper": "paper", "full_bleed": "full-bleed art", "printed_ground": "printed ground", "digital": "digital", "modern": "modern release", "cover": "cover"}
+
+
+def job_options(base, preset=None, overrides=None):
+    """Options for one page: the person's own settings (`base`, never changed by the strength slide), with a strength
+    preset on top (Normal = the settings exactly as they are) and then this page's switched-off steps."""
+    o = base
+    if preset and preset != "normal":
+        p = replace(cc.Options(), **cc.PRESETS[preset])
+        vals = {f: getattr(p, f) for f in STRENGTH_FIELDS}
+        for f in ("denoise", "deblur"):
+            if getattr(base, f) <= 0:                     # keep a step the person has turned off in Settings
+                vals[f] = 0.0
+        o = replace(o, **vals)
+    if overrides:
+        o = replace(o, **overrides)
+    return o
+
+
+def job_sig(job):
+    return repr((job.preset, sorted(job.overrides.items())))
+
+
+# --------------------------------------------------------------------------- #
+# Background worker: cleans pages ahead of the user
+# --------------------------------------------------------------------------- #
+def apply_edit(clean, ref, base, e, aux=None):
+    """Apply one recorded hand edit to a cleaned page (uint8 RGB). Returns (new uint8 image, {report key: amount})
+    or None when the edit no longer applies (nothing found where it was made). Used for the live edit's replay after a
+    page is cleaned again, so hand fixes are not lost."""
+    f = clean.astype(np.float32) / 255.0
+    k = e["kind"]
+    if k == "fix":
+        out, st = cc.fix_spot(f, e["box"], e.get("ref"))
+        return (cc.to_u8(out), {"fixes": 1}) if st.get("fixed_area") else None
+    if k == "text":
+        info = {}
+        out, n = cc.clean_text_box(f, e["box"], info_out=info)
+        bits = [w for kk, w in (("sharpen", "sharpened"), ("thin", "thinned"), ("darken", "darkened")) if info.get(kk, 0) > 0.05]
+        return (cc.to_u8(out), {"text_boxes": 1, "text_fixed": ", ".join(bits)}) if n else None
+    if k == "colour":
+        if "strength" in e:                                   # 0.36.6: restore + a clear, bounded lift (works without the original too)
+            r_ = ref.astype(np.float32) / 255.0 if ref is not None and ref.shape == clean.shape else None
+            out, frac = cc.strengthen_colour(r_, f, e["box"], float(e["strength"]))
+            return (cc.to_u8(out), {"colour_boxes": 1}) if frac > 0 else None
+        if ref is None or ref.shape != clean.shape:           # an edit saved by an older version
+            return None
+        out, frac = cc.restore_colour(ref.astype(np.float32) / 255.0, f, 1.0, box=e["box"])
+        return (cc.to_u8(out), {"colour_boxes": 1}) if frac > 0 else None
+    if k == "setblack":
+        out, info = cc.set_black_point(f, pt=e.get("pt"), box=e.get("box"))
+        return (cc.to_u8(out), {"black_clicks": 1}) if info.get("applied") else None
+    if k == "tape":
+        out, share = cc.remove_tape_smudge(f, e["box"])
+        return (cc.to_u8(out), {"tape_smudges": 1}) if share > 0 else None
+    if k == "whitedots":
+        out, n = cc.fill_white_dots(f, e["box"])
+        return (cc.to_u8(out), {"dots_filled": n}) if n else None
+    if k == "recover":
+        if ref is None or ref.shape != clean.shape:
+            return None
+        out, share = cc.recover_faded_colour(ref.astype(np.float32) / 255.0, f, e["box"], float(e.get("strength", 1.0)))
+        return (cc.to_u8(out), {"recovered_boxes": 1}) if share > 0 else None
+    if k == "keepcol":                                        # the page as it was before Deep black ink, inside the box
+        kc = aux.get("keepcol") if aux else None
+        if kc is None or kc.shape != clean.shape:
+            return None
+        out, n = cc.keep_region(kc.astype(np.float32) / 255.0, f, e["box"])
+        return (cc.to_u8(out), {"kept_colours": 1}) if n and float(np.abs(out - f).max()) > 0.004 else None
+    if k == "specks":
+        out, n = cc.remove_specks(f, e["box"])
+        return (cc.to_u8(out), {"specks_removed": n}) if n else None
+    if k == "repair":
+        out, n = cc.repair_strokes(f, [e["pts"]], e["width"])
+        return (cc.to_u8(out), {"repairs": 1}) if n else None
+    if k == "redraw":
+        out, done = cc.redraw_lettering(f, e["box"], e["text"], {})
+        lines = e["text"].strip().splitlines()
+        return (cc.to_u8(out), {"redraws": len(done), "redraw_text": " | ".join(lines[i - 1] for i in done if i - 1 < len(lines))}) if done else None
+    if k == "keep":
+        if ref is None or ref.shape != clean.shape:
+            return None
+        cur, target, key = f, ref.astype(np.float32) / 255.0, "keeps"
+        if base is not None and base.shape == clean.shape:
+            H, W = f.shape[:2]
+            b = e["box"]
+            x0, y0, x1, y1 = int(b[0] * W), int(b[1] * H), int(b[2] * W), int(b[3] * H)
+            reg = (slice(max(y0, 0), max(y1, 1)), slice(max(x0, 0), max(x1, 1)))
+            if cur[reg].size and float(np.abs(cur[reg] - base[reg].astype(np.float32) / 255.0).mean()) > 0.003:
+                target, key = base.astype(np.float32) / 255.0, "reverts"
+        out, n = cc.keep_region(target, cur, e["box"])
+        return (cc.to_u8(out), {key: 1}) if n else None
+    return None
+
+
+
+ALIGNED = ("ref", "base", "keepcol", "plain")      # the pictures kept in the same geometry as `clean`
+GEOM_KINDS = ("trim", "rotate")                    # hand edits that change the page's shape (they move all of those with it)
+
+
+def geometry_job(job, e):
+    """Apply a recorded trim / rotate edit to the page AND to every picture kept aligned with it (the original in the cleaned geometry,
+    the automatic result, the without-deep-black and before-enrichment pages), so the other hand tools still line up. Returns
+    (new clean uint8, {report key: amount}, undo snapshot), or None when the edit cannot be made (nothing is changed then)."""
+    clean = job.clean
+    new_clean = cc.geometry_edit(clean, e)
+    if new_clean is None:
+        return None
+    new_al = {}
+    for n in ALIGNED:
+        a = getattr(job, n)
+        new_al[n] = cc.geometry_edit(a, e) if (a is not None and a.shape == clean.shape) else None
+    snap = (tuple(getattr(job, n) for n in ALIGNED), job.pre_geom)
+    if job.pre_geom is None:
+        job.pre_geom = tuple(getattr(job, n) for n in ALIGNED)       # what Full reset / removing the edit goes back to
+    for n in ALIGNED:
+        setattr(job, n, new_al[n])
+    job._ref_img = None
+    return new_clean, {"geometry": 1, "geometry_text": geometry_text(e)}, snap
+
+
+def restore_geometry(job, snap):
+    """Undo of geometry_job: put the aligned pictures back as they were."""
+    al, pre = snap
+    for n, v in zip(ALIGNED, al):
+        setattr(job, n, v)
+    job.pre_geom = pre
+    job._ref_img = None
+
+
+def geometry_text(e):
+    """A few words for a trim / rotate edit (for the report and the Changes list)."""
+    if e.get("kind") == "rotate":
+        bits = []
+        if int(e.get("quarter", 0)) % 4:
+            bits.append("turned %d degrees" % (90 * (int(e.get("quarter", 0)) % 4)))
+        if abs(float(e.get("angle", 0.0))) >= 0.01:
+            bits.append("straightened %+.2f degrees" % float(e["angle"]))
+        return ", ".join(bits) or "rotated"
+    fr = list(e.get("frac", (0, 0, 0, 0)))
+    names = ("left", "top", "right", "bottom")
+    bits = ["%s %.1f%%" % (n, 100 * float(v)) for n, v in zip(names, fr) if float(v) > 0]
+    return "trimmed " + ", ".join(bits) + ("; paper margin added back to keep the page size" if e.get("keep") else "")
+
+
+THUMB_H = 72
+STATE_COLOURS = {"saved": "#34c759", "skipped": "#8e8e93", "flag": "#ff3b30", "pending": "#3a3a3c", "now": "#ffd60a"}
+
+
+def make_thumb(img, h=160):
+    im = img.copy()
+    im.thumbnail((h * 2, h), Image.LANCZOS)
+    return im
+
+
+class ThumbMaker(threading.Thread):
+    """Makes a small picture of every page in the background (the pages themselves are loaded one at a time)."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.q = queue.Queue()
+        self.done = {}                  # path -> PIL thumbnail (None if it could not be read)
+
+    def add(self, paths):
+        for p in paths:
+            self.q.put(p)
+
+    def run(self):
+        while True:
+            p = self.q.get()
+            if p in self.done:
+                continue
+            try:
+                with Image.open(p) as im:
+                    try:
+                        im.draft("RGB", (400, 400))
+                    except Exception:
+                        pass
+                    self.done[p] = make_thumb(im.convert("RGB"), 160)
+            except Exception:
+                self.done[p] = None
+
+
+class ThumbStrip(tk.Frame):
+    """A row of page thumbnails along the bottom. Border colour = state; click a page to go to it."""
+
+    def __init__(self, master, on_pick, on_hover=None):
+        super().__init__(master, bg=BG)
+        self.on_pick, self.on_hover = on_pick, on_hover
+        top = tk.Frame(self, bg=BG)
+        top.pack(fill="x")
+        self.lbl = tk.Label(top, text="", bg=BG, fg=STATE_COLOURS["flag"], font=("Segoe UI", 9, "bold"), anchor="w")
+        self.lbl.pack(side="left", fill="x", expand=True)
+        self.show_after = True                       # saved pages show their CLEANED picture (False: the original)
+        self.btn_ba = ttk.Button(top, text="Showing: AFTER (cleaned)  - click for BEFORE", command=self.toggle_ba, padding=(6, 0))
+        self.btn_ba.pack(side="right")
+        self._jobs, self._tip = [], None
+        self.canvas = tk.Canvas(self, bg=BG, height=THUMB_H + 22, highlightthickness=0)
+        self.sb = ttk.Scrollbar(self, orient="horizontal", command=self.canvas.xview)
+        self.canvas.configure(xscrollcommand=self.sb.set)
+        self.canvas.pack(fill="x")
+        self.sb.pack(fill="x")
+        self._photos = {}
+        self.canvas.bind("<MouseWheel>", lambda e: self.canvas.xview_scroll(-1 if e.delta > 0 else 1, "units"))
+
+    def toggle_ba(self):
+        self.show_after = not self.show_after
+        self.btn_ba.configure(text="Showing: AFTER (cleaned)  - click for BEFORE" if self.show_after
+                              else "Showing: BEFORE (originals)  - click for AFTER")
+        if self._jobs:
+            self.redraw(self._jobs, self._idx, self._thumbs)
+
+    def _show_tip(self, k, event):
+        """Hovering a saved page: the other version (before when the strip shows after, and the other way round)."""
+        self._hide_tip()
+        if not (0 <= k < len(self._jobs)):
+            return
+        j = self._jobs[k]
+        if j.state != "saved" or j.thumb_clean is None:
+            return
+        other = self._thumbs.get(j.path) if self.show_after else j.thumb_clean
+        if other is None:
+            return
+        try:
+            tip = tk.Toplevel(self)
+            tip.wm_overrideredirect(True)
+            tip.configure(bg="#ffd60a")
+            ph = ImageTk.PhotoImage(other)
+            lab = tk.Label(tip, image=ph, bg="#262626", bd=0, text="BEFORE" if self.show_after else "AFTER", compound="top",
+                           fg="#ffd60a", font=("Segoe UI", 9, "bold"))
+            lab.image = ph
+            lab.pack(padx=2, pady=2)
+            tip.update_idletasks()
+            w_, h_ = tip.winfo_reqwidth(), tip.winfo_reqheight()
+            l_, t_, vw, vh = tip.winfo_vrootx(), tip.winfo_vrooty(), tip.winfo_vrootwidth(), tip.winfo_vrootheight()
+            if vw <= 1 or vh <= 1:                                   # no virtual screen reported: the main screen
+                l_, t_, vw, vh = 0, 0, tip.winfo_screenwidth(), tip.winfo_screenheight()
+            tip.geometry("+%d+%d" % tip_position(event.x_root, event.y_root, w_, h_, (l_, t_, l_ + vw, t_ + vh)))
+            self._tip = tip
+        except Exception:
+            self._tip = None
+
+    def _hide_tip(self):
+        if self._tip is not None:
+            try:
+                self._tip.destroy()
+            except Exception:
+                pass
+            self._tip = None
+
+    def redraw(self, jobs, idx, thumbs):
+        self._jobs, self._idx, self._thumbs = jobs, idx, thumbs
+        c = self.canvas
+        c.delete("all")
+        x = 6
+        for k, j in enumerate(jobs):
+            t = thumbs.get(j.path)
+            which = "o"
+            if self.show_after and j.state == "saved" and j.thumb_clean is not None and not (j.review and not j.reviewed):
+                t, which = j.thumb_clean, "c"                      # finished pages show how they came out
+            if t is not None:
+                key = (j.path, which, t.size)
+                if key not in self._photos:
+                    self._photos[key] = ImageTk.PhotoImage(t.resize((max(1, int(t.width * THUMB_H / t.height)), THUMB_H)))
+                ph = self._photos[key]
+                w = ph.width()
+            else:
+                ph, w = None, int(THUMB_H * 0.66)
+            needs = bool(j.review and not j.reviewed)
+            if k == idx:
+                col, wd = STATE_COLOURS["now"], 3
+            elif needs:                                      # needs a look: red, even if a batch already saved it
+                col, wd = STATE_COLOURS["flag"], 4
+            elif j.state == "saved":
+                col, wd = STATE_COLOURS["saved"], 2
+            elif j.state == "skipped":
+                col, wd = STATE_COLOURS["skipped"], 2
+            else:
+                col, wd = STATE_COLOURS["pending"], 1
+            tag = "p%d" % k
+            if ph is not None:
+                c.create_image(x, 4, image=ph, anchor="nw", tags=tag)
+            c.create_rectangle(x - 1, 3, x + w + 1, THUMB_H + 5, outline=col, width=wd, tags=tag)
+            if needs and k == idx:                           # the page you are on still needs attention: red inside the yellow
+                c.create_rectangle(x + 3, 7, x + w - 3, THUMB_H + 1, outline=STATE_COLOURS["flag"], width=3, tags=tag)
+            if j.edits:
+                c.create_oval(x + 3, 7, x + 11, 15, fill="#0a84ff", outline="", tags=tag)         # hand-edited
+            if needs:
+                c.create_text(x + w - 3, 11, text="!", fill=STATE_COLOURS["flag"], anchor="e", font=("Segoe UI", 11, "bold"), tags=tag)
+            c.create_text(x + w // 2, THUMB_H + 15, text=str(k + 1), fill=FG if k == idx else MUTED, font=("Segoe UI", 8), tags=tag)
+            c.tag_bind(tag, "<Button-1>", lambda e, k=k: (self._hide_tip(), self.on_pick(k)))
+            if self.on_hover:
+                c.tag_bind(tag, "<Enter>", lambda e, k=k: (self.on_hover(k), self._show_tip(k, e)))
+                c.tag_bind(tag, "<Leave>", lambda e: (self.on_hover(None), self._hide_tip()))
+            x += w + 8
+        n_need = sum(1 for j in jobs if j.review and not j.reviewed)
+        n_other = sum(1 for k, j in enumerate(jobs) if j.review and not j.reviewed and k != idx)
+        if n_other:                                          # (other pages to go to: say how many; the page you are ON needs no 'click to open')
+            self.lbl.configure(text="%d %spage(s) need attention - outlined in red; click one to open it" % (n_other, "other " if n_need > n_other else ""))
+        elif n_need:
+            self.lbl.configure(text="This page needs a check - see the note in the middle panel")
+        else:
+            self.lbl.configure(text="")
+        c.configure(scrollregion=(0, 0, x + 6, THUMB_H + 22))
+        if 0 <= idx < len(jobs):                                            # keep the current page in view
+            try:
+                bb = c.bbox("p%d" % idx)
+                if bb:
+                    lo, hi = c.xview()
+                    width = max(x + 6, 1)
+                    if bb[0] / width < lo or bb[2] / width > hi:
+                        c.xview_moveto(max(0.0, (bb[0] - 40) / width))
+            except Exception:
+                pass
+
+
+SHEET_BUTTON_TEXT = "Show all pages  (A)"
+SHEET_BUTTON_TIP = ("Show all pages (A): the before / after sheet of every saved page, the one that pops up after a batch. Click a page on it to open that page; "
+                    "this button brings the sheet back.")
+DONE_QUESTION = "Are you done with these images?"
+DONE_YES, DONE_NO = "Yes, I'm done - clear them", "No, keep editing"
+
+
+class ContactSheet(tk.Toplevel):
+    """Before / after thumbnails of every page, to spot a page that went wrong. Click a page to open it (that is 'keep editing').
+    With `on_done`, the bottom of the window asks 'Are you done with these images?': Yes -> on_done(True) (the program clears the
+    deck for the next images), No -> on_done(False) (everything stays open for more edits). With `ask_on_close` (the sheet that pops up
+    by itself after a batch), closing the window without answering asks the same question in a message box."""
+
+    def __init__(self, app, jobs, on_pick, on_done=None, ask_on_close=False):
+        super().__init__(app)
+        self.title("All pages - before and after")
+        self.geometry("1100x760")
+        self.configure(bg=BG)
+        self._on_pick, self._on_done, self._ask_on_close, self._answered = on_pick, on_done, ask_on_close, False
+        ttk.Label(self, text="Original (left) and cleaned (right) for every page. Click a page to open it; the 'Show all pages' button (or the A key) brings this sheet back. "
+                             "Orange = flagged for a check, blue dot = hand-edited.", foreground=MUTED).pack(anchor="w", padx=10, pady=6)
+        if on_done is not None:                                 # packed before the picture area so it is never pushed out of the window
+            qbar = ttk.Frame(self, padding=(10, 8))
+            qbar.pack(side="bottom", fill="x")
+            ttk.Label(qbar, text=DONE_QUESTION, font=FONT_B).pack(side="left")
+            ttk.Button(qbar, text=DONE_NO, command=lambda: self._answer(False)).pack(side="right")
+            ttk.Button(qbar, text=DONE_YES, command=lambda: self._answer(True)).pack(side="right", padx=(0, 8))
+            self.protocol("WM_DELETE_WINDOW", self._closed)
+        outer = ttk.Frame(self)
+        outer.pack(fill="both", expand=True)
+        cv = tk.Canvas(outer, bg=BG, highlightthickness=0)
+        sb = ttk.Scrollbar(outer, orient="vertical", command=cv.yview)
+        cv.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        cv.pack(side="left", fill="both", expand=True)
+        bind_wheel(self, lambda n: cv.yview_scroll(n, "units"))     # scrolls while the pointer is over this window only
+        self._photos = []
+        cw, ch = 250, 190
+        per = 4
+        for n, (k, j) in enumerate(jobs):
+            r, col = divmod(n, per)
+            x, y = 10 + col * (cw + 12) + 0, 6 + r * (ch + 12)
+            flagged = bool(j.review)
+            cv.create_rectangle(x, y, x + cw, y + ch, outline="#ff9f0a" if flagged else "#3a3a3c", width=2 if flagged else 1, tags="c%d" % k)
+            for side, im in ((0, j.thumb), (1, j.thumb_clean)):
+                if im is None:
+                    continue
+                t = im.copy()
+                t.thumbnail((cw // 2 - 8, ch - 30))
+                ph = ImageTk.PhotoImage(t)
+                self._photos.append(ph)
+                cv.create_image(x + 4 + side * (cw // 2), y + 4, image=ph, anchor="nw", tags="c%d" % k)
+            cv.create_text(x + 6, y + ch - 12, text="%d  %s%s" % (k + 1, j.rel.name[:26], "  \u25cf" if j.edits else ""), fill=FG,
+                           anchor="w", font=("Segoe UI", 8), tags="c%d" % k)
+            cv.tag_bind("c%d" % k, "<Button-1>", lambda e, k=k: self._pick(k))
+        rows = (len(jobs) + per - 1) // per
+        cv.configure(scrollregion=(0, 0, 10 + per * (cw + 12), 12 + rows * (ch + 12)))
+        try:                                                    # v0.36.36: come to the front (a window opened right after a dialog closed can end up behind the main one)
+            self.lift()
+            self.attributes("-topmost", True)
+            self.after(500, self._not_topmost)
+            self.focus_force()
+        except Exception:
+            pass
+
+    def _not_topmost(self):
+        try:
+            self.attributes("-topmost", False)
+        except Exception:
+            pass
+
+    def _pick(self, k):
+        """A page was clicked: the person wants to look at it / edit it, so the question is answered ('No')."""
+        self._answered = True
+        self.destroy()
+        self._on_pick(k)
+
+    def _answer(self, done):
+        self._answered = True
+        self.destroy()
+        if self._on_done is not None:
+            self._on_done(bool(done))
+
+    def _closed(self):
+        """The window was closed without a choice. After a batch that is asked in a message box; the sheet opened by hand just closes."""
+        if self._answered or not self._ask_on_close or self._on_done is None:
+            self._answered = True
+            self.destroy()
+            return
+        try:
+            done = bool(messagebox.askyesno(APP_NAME, DONE_QUESTION + "\n\nYes: the images are cleared, ready for the next ones (the cleaned pages "
+                                            "stay saved).\nNo: everything stays open so you can keep editing.", parent=self))
+        except Exception:
+            done = False
+        self._answer(done)
+
+
+def edit_applied(e):
+    """True when a recorded hand edit is part of the page now (not switched off in the Changes list, not left out by a margin that leaves nothing to cut)."""
+    return e.get("enabled", True) is not False and not e.get("skipped")
+
+
+def edit_label(e):
+    """One short line naming a recorded hand edit and roughly where on the page it was made (with a note when it is switched off)."""
+    lab = _edit_label(e)
+    if e.get("pad"):
+        lab += " (margin %+d px)" % int(e["pad"])
+    if e.get("enabled", True) is False:
+        lab += " [off]"
+    elif e.get("skipped"):
+        lab += " [not applied now]"
+    return lab
+
+
+def _edit_label(e):
+    k = e["kind"]
+    if k in GEOM_KINDS:
+        return ("Page %s" % geometry_text(e))[:70]
+    if k == "setblack" and e.get("pt"):
+        e = dict(e, box=(e["pt"][0], e["pt"][1], e["pt"][0], e["pt"][1]))
+    if k == "repair" and e.get("pts"):
+        cx, cy = e["pts"][0]
+    else:
+        b = e.get("box") or (0.5, 0.5, 0.5, 0.5)
+        cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+    where = "%s %s" % ("top" if cy < 0.34 else ("bottom" if cy > 0.66 else "middle"),
+                       "left" if cx < 0.34 else ("right" if cx > 0.66 else "centre"))
+    what = {"fix": "Stain fixed", "text": "Text box cleaned", "colour": "Colour strengthened", "recover": "Faded colour recovered", "keepcol": "Colour kept", "specks": "Specks removed",
+            "repair": "Tear / crease repaired", "redraw": "Lettering redrawn", "keep": "Reverted",
+            "tape": "Tape smudge removed", "whitedots": "White dots filled", "setblack": "True black set"}.get(k, k)
+    if k == "redraw":
+        first = (e.get("text") or "").strip().splitlines()[:1]
+        what += (" (" + first[0][:18] + ("..." if len(first[0]) > 18 else "") + ")") if first else ""
+    return "%s - %s" % (what, where)
+
+
+COLOUR_REACH = 1.6          # how far 'Match colour' reaches for paler faded colours (never past the original)
+COLOUR_WEAK = 0.92          # a page keeping less than this share of the original's colour is a candidate
+COLOUR_MIN_GAIN = 0.02      # ... and is listed only if matching would bring back at least this much
+
+
+def _small_pair(job, side=1000):
+    """The cleaned page and its aligned original, reduced to `side` px (float 0..1), or None."""
+    clean, ref = job.clean, job.ref                     # read once: a page can be released (set to None) at any moment
+    if clean is None or ref is None or ref.shape != clean.shape:
+        return None
+    s = min(1.0, side / max(clean.shape[:2]))
+    f = lambda a: (cv2.resize(a, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else a).astype(np.float32) / 255.0
+    return f(ref), f(clean)
+
+
+def analyse_colour(jobs, progress=None):
+    """Colour check of every cleaned page: how much of the original's printed colour each page kept, and what
+    'Match colour' would bring back. Returns (rows, median kept). Row = dict(k, job, kept, after, gain, listed).
+    Only colour is looked at (lightness is never touched) and nothing is changed."""
+    rows = []
+    for n, (k, j) in enumerate(jobs):
+        if progress:
+            progress(n, len(jobs))
+        pair = _small_pair(j)
+        if pair is None:
+            continue
+        ref, now = pair
+        kept = cc.colour_retention(ref, now)
+        if kept is None:
+            continue
+        after = kept
+        if kept < COLOUR_WEAK:
+            try:
+                matched, _f = cc.restore_colour(ref, now, 1.0, reach=COLOUR_REACH)
+                a = cc.colour_retention(ref, matched)
+                after = kept if a is None else max(kept, a)
+            except Exception:
+                pass
+        rows.append(dict(k=k, job=j, kept=kept, after=after, gain=after - kept,
+                         listed=kept < COLOUR_WEAK and after - kept >= COLOUR_MIN_GAIN))
+    med = float(np.median([r["kept"] for r in rows])) if rows else None
+    return rows, med
+
+
+class ColourMatchDialog(tk.Toplevel):
+    """'Match colour': checks the colour of every cleaned page against its original, lists the pages whose colour
+    came out weaker than the original showed, previews them (ORIGINAL / NOW / MATCHED) and changes nothing until
+    you press Apply. Matching only strengthens colour toward what the original showed; lightness is never touched."""
+
+    def __init__(self, app, jobs, on_apply, unloaded=0):
+        super().__init__(app)
+        self.title("Match colour")
+        self.geometry("1100x640")
+        self.configure(bg=BG)
+        self.app, self.on_apply, self._jobs, self.unloaded = app, on_apply, jobs, unloaded
+        self.rows, self.vars, self._photos, self._shown = [], {}, [], None
+        self.head = ttk.Label(self, text="Checking the colour of %d page(s)..." % len(jobs), font=FONT_B, padding=(10, 8))
+        self.head.pack(anchor="w")
+        self.note = ttk.Label(self, foreground=MUTED, padding=(10, 0), wraplength=1050, justify="left",
+                              text="Only colour is looked at: lightness, paper, linework and lettering are never touched, and a colour "
+                                   "is never pushed past what the original showed. Nothing changes until you press Apply."
+                                   + ((" %d saved or skipped page(s) are not loaded, so they are not checked here; open one with "
+                                       "Back / Next (it is cleaned again) to include it." % unloaded) if unloaded else ""))
+        self.note.pack(anchor="w")
+        body = ttk.Frame(self)
+        body.pack(fill="both", expand=True, padx=10, pady=8)
+        left = ttk.Frame(body)
+        left.pack(side="left", fill="y")
+        self.list_fr = ttk.Frame(left)
+        self.list_fr.pack(fill="y")
+        self.view = tk.Canvas(body, bg=BG, highlightthickness=0)
+        self.view.pack(side="left", fill="both", expand=True, padx=(12, 0))
+        bar = ttk.Frame(self, padding=(10, 6))
+        bar.pack(fill="x", side="bottom")
+        self.btn_apply = ttk.Button(bar, text="Apply", command=self._apply, state="disabled")
+        self.btn_apply.pack(side="right")
+        ttk.Button(bar, text="Close", command=self.destroy).pack(side="right", padx=8)
+        self.scope = tk.StringVar(value="ticked")
+        self.rb_page = ttk.Radiobutton(bar, text="Only the page I'm reviewing" + ((" (page %d)" % (self.cur + 1)) if self.cur >= 0 else ""), value="page", variable=self.scope,
+                                       command=self._scope_changed)
+        self.rb_page.pack(side="right", padx=8)
+        ttk.Radiobutton(bar, text="Ticked pages", value="ticked", variable=self.scope, command=self._scope_changed).pack(side="right", padx=8)
+        ttk.Label(bar, text="Apply to:").pack(side="right")
+        self._res = None
+        self._shown_key = None                                  # (page index, id of its picture) the preview was made from
+        self._shown_obj = None
+        threading.Thread(target=self._work, daemon=True).start()
+        self.after(150, self._poll)
+        self.after(600, self._follow)
+
+    @property
+    def cur(self):
+        """The page on screen in the main window, read when needed (it changes while this window is open)."""
+        return self.app.idx
+
+    def _current_row(self):
+        """Colour check of the page on screen right now (its picture as it is after any hand fixes), or None when it is not ready."""
+        i = self.cur
+        if not (0 <= i < len(self.app.jobs)):
+            return None
+        j = self.app.jobs[i]
+        rows, _med = analyse_colour([(i, j)])
+        return rows[0] if rows else None
+
+    def _show_current(self):
+        """Preview the page being reviewed: ORIGINAL, NOW (its current picture) and MATCHED, whether or not it was listed."""
+        i = self.cur
+        j = self.app.jobs[i] if 0 <= i < len(self.app.jobs) else None
+        self.rb_page.configure(text="Only the page I'm reviewing" + ((" (page %d)" % (i + 1)) if i >= 0 else ""))
+        r = self._current_row()
+        self.view.delete("all")
+        if r is None:
+            self._shown_key = (i, id(j.clean) if j is not None else None)
+            self._shown_obj = j.clean if j is not None else None
+            self.view.create_text(4, 4, anchor="nw", fill=FG, font=FONT_B, width=600,
+                                  text="Page %d cannot be compared yet: it is still being cleaned, or its original could not be lined up with "
+                                       "the cleaned picture (or it has hardly any printed colour). Wait a moment, or go to another page." % (i + 1))
+            self.btn_apply.configure(state="disabled")
+            return
+        self._shown_key = (i, id(j.clean))
+        self._shown_obj = j.clean                               # keeps that picture alive, so its id can never be reused by a newer one
+        self._preview(r)
+        self.btn_apply.configure(state="normal")
+
+    def _scope_changed(self):
+        if self.scope.get() == "page":
+            self._show_current()
+        else:
+            listed = [r for r in self.rows if r["listed"]]
+            if listed:
+                self._preview(next((r for r in listed if r["k"] == self.cur), listed[0]))
+            self.btn_apply.configure(state="normal" if self.rows else "disabled")
+
+    def _follow(self):
+        """While 'only the page I'm reviewing' is chosen, keep the preview on the page on screen (it follows Back / Next and any hand fix)."""
+        try:
+            if not self.winfo_exists():
+                return
+            if self.scope.get() == "page" and self._res is not None:
+                i = self.cur
+                j = self.app.jobs[i] if 0 <= i < len(self.app.jobs) else None
+                key = (i, id(j.clean) if j is not None else None)
+                if key != self._shown_key:
+                    self._show_current()
+            self.after(600, self._follow)
+        except Exception:
+            pass
+
+    def _work(self):
+        try:
+            self._res = analyse_colour(self._jobs)
+        except Exception:
+            self._res = ([], None)
+
+    def _poll(self):
+        if self._res is None:
+            self.after(150, self._poll)
+            return
+        self.rows, med = self._res
+        listed = [r for r in self.rows if r["listed"]]
+        if not self.rows:
+            self.head.configure(text="No colour to compare yet.")
+            self.note.configure(text="Colour is compared on pages that have been cleaned and have enough printed colour. "
+                                     "Open or finish a few pages first, then try again.")
+            self.scope.set("page")                              # the page on screen can still be tried on its own
+            self._show_current()
+            return
+        self.head.configure(text="Colour kept from the originals: %d%% typical across %d pages.  %s" % (
+            round(100 * (med or 0)), len(self.rows),
+            ("%d page(s) came out weaker than the rest:" % len(listed)) if listed else "No page needs matching."))
+        for r in listed:
+            k = r["k"]
+            self.vars[k] = tk.BooleanVar(value=True)
+            row = ttk.Frame(self.list_fr)
+            row.pack(fill="x", pady=1)
+            ttk.Checkbutton(row, variable=self.vars[k]).pack(side="left")
+            lbl = ttk.Label(row, cursor="hand2", text="Page %d   %d%% -> about %d%%" % (k + 1, round(100 * r["kept"]), round(100 * r["after"])))
+            lbl.pack(side="left")
+            lbl.bind("<Button-1>", lambda e, r=r: self._preview(r))
+        self.btn_apply.configure(state="normal")
+        if self.scope.get() == "page":
+            self._show_current()
+        elif listed:
+            first = next((r for r in listed if r["k"] == self.cur), listed[0])     # start on the page on screen when it is listed
+            self._preview(first)
+        else:
+            self.scope.set("page")                              # nothing was listed: offer the page on screen instead of an empty window
+            self._show_current()
+
+    def _preview(self, r):
+        pair = _small_pair(r["job"], 520)
+        if pair is None:
+            return
+        ref, now = pair
+        try:
+            matched, _f = cc.restore_colour(ref, now, 1.0, reach=COLOUR_REACH)
+        except Exception:
+            matched = now
+        self.view.delete("all")
+        self._photos = []
+        try:
+            avail = int(self.view.winfo_height()) - 64
+        except Exception:
+            avail = 520
+        side = max(260, min(520, avail if avail > 100 else 520))      # fit the visible canvas so nothing is cut off
+        mine = "you are reviewing this page" if r["k"] == self.cur else "you are on page %d" % (self.cur + 1)
+        extra = "" if r["listed"] else " - this page does not need matching, so the change is small"
+        self.view.create_text(4, 2, anchor="nw", fill=FG, font=FONT_B, text="Previewing page %d (%s): colour kept %d%% now, about %d%% matched%s." % (
+            r["k"] + 1, mine, round(100 * r["kept"]), round(100 * r["after"]), extra))
+        x = 0
+        for title, a in (("ORIGINAL", ref), ("NOW", now), ("MATCHED", matched)):
+            im = Image.fromarray(np.clip(a * 255 + 0.5, 0, 255).astype(np.uint8))
+            im.thumbnail((330, side))
+            ph = ImageTk.PhotoImage(im)
+            self._photos.append(ph)
+            self.view.create_text(x + 4, 24, text=title, fill=FG, anchor="nw", font=FONT_B)
+            self.view.create_image(x, 44, image=ph, anchor="nw")
+            x += im.width + 10
+
+    def _apply(self):
+        if self.scope.get() == "page":
+            i = self.cur
+            j = self.app.jobs[i] if 0 <= i < len(self.app.jobs) else None
+            if j is None or j.clean is None or j.ref is None or j.ref.shape != j.clean.shape:
+                self.view.delete("all")
+                self.view.create_text(4, 4, anchor="nw", fill=FG, font=FONT_B, width=600,
+                                      text="The page on screen is not ready to be matched (still being cleaned, or no original to compare). "
+                                           "Wait a moment and press Apply again.")
+                return
+            ks = [i]
+        else:
+            ks = [r["k"] for r in self.rows if r["listed"] and self.vars.get(r["k"]) is not None and self.vars[r["k"]].get()]
+        self.destroy()
+        self.on_apply(ks)
+
+
+class FoldersDialog(tk.Toplevel):
+    """'Open folders': pick one folder or several. Add them one at a time, or add all the sub-folders of a parent folder at once
+    (a folder of comics). Each folder is cleaned as its own comic."""
+
+    def __init__(self, app, on_open, start_dir=None, exclude=None):
+        super().__init__(app)
+        self.title("Open folders")
+        self.configure(bg=BG)
+        self.app, self.on_open, self.start_dir = app, on_open, start_dir
+        self.picks = cc.FolderPicks(exclude)
+        try:
+            self.transient(app)
+        except Exception:
+            pass
+        ttk.Label(self, text="Choose the folder(s) of comic pages to clean", font=FONT_B, padding=(14, 12, 14, 2)).pack(anchor="w")
+        ttk.Label(self, foreground=MUTED, padding=(14, 0, 14, 8), wraplength=560, justify="left",
+                  text="Each folder is cleaned as its own comic (its first page is the cover, and its pages are matched to each other). "
+                       "Use \"Add all sub-folders of...\" to take every comic inside a folder at once.").pack(anchor="w")
+        bar = ttk.Frame(self, padding=(14, 8, 14, 14))
+        bar.pack(fill="x", side="bottom")
+        self.btn_open = ttk.Button(bar, text="Open", command=self._open, padding=(18, 6), state="disabled")
+        self.btn_open.pack(side="right")
+        ttk.Button(bar, text="Cancel", command=self.destroy, padding=(18, 6)).pack(side="right", padx=(0, 10))
+        self.lbl_total = ttk.Label(bar, text="", foreground=MUTED)
+        self.lbl_total.pack(side="left")
+        body = ttk.Frame(self, padding=(14, 0, 14, 0))
+        body.pack(fill="both", expand=True)
+        self.box = tk.Listbox(body, selectmode="extended", width=84, height=12, activestyle="none")
+        sb = ttk.Scrollbar(body, orient="vertical", command=self.box.yview)
+        self.box.configure(yscrollcommand=sb.set)
+        self.box.pack(side="left", fill="both", expand=True)
+        sb.pack(side="left", fill="y")
+        side = ttk.Frame(body, padding=(10, 0, 0, 0))
+        side.pack(side="left", fill="y")
+        for text, cmd in (("Add folder...", self._add_one), ("Add all sub-folders of...", self._add_children),
+                          ("Remove selected", self._remove), ("Clear", self._clear)):
+            ttk.Button(side, text=text, command=cmd).pack(fill="x", pady=2)
+        self.bind("<Return>", lambda e: self._open())
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.bind("<Delete>", lambda e: self._remove())
+        self._refresh()
+        try:
+            self.grab_set()
+        except Exception:
+            pass
+        self.after(150, self._add_one)                    # the usual first step: choose a folder
+
+    def _where(self):
+        last = self.picks.items[-1].parent if self.picks.items else None
+        return str(last or self.start_dir or "") or None
+
+    def _add_one(self):
+        d = filedialog.askdirectory(parent=self, title="Add a folder of comic pages", mustexist=True, initialdir=self._where())
+        if d:
+            if not self.picks.add(d):
+                messagebox.showinfo(APP_TITLE, "That folder is already in the list.", parent=self)
+            self._refresh()
+
+    def _add_children(self):
+        d = filedialog.askdirectory(parent=self, title="Choose a folder that holds the comic folders", mustexist=True, initialdir=self._where())
+        if d:
+            n = self.picks.add_children(d)
+            if not n:
+                messagebox.showinfo(APP_TITLE, "No new sub-folders with pages (jpg, png, webp, bmp, tif) were found in that folder.", parent=self)
+            self._refresh()
+
+    def _remove(self):
+        self.picks.remove(self.box.curselection())
+        self._refresh()
+
+    def _clear(self):
+        self.picks.clear()
+        self._refresh()
+
+    def _refresh(self):
+        self.box.delete(0, "end")
+        for i in range(len(self.picks.items)):
+            self.box.insert("end", self.picks.label(i))
+        n = len(self.picks.items)
+        self.lbl_total.configure(text="%d folder(s), %d page(s)" % (n, self.picks.total_pages()) if n else "No folder chosen yet")
+        self.btn_open.configure(state="normal" if n else "disabled")
+
+    def _open(self):
+        items = list(self.picks.items)
+        if not items:
+            return
+        self.destroy()
+        self.on_open(items)
+
+
+class TrimRotateDialog(tk.Toplevel):
+    """'Trim / rotate': cut a strip off any side and turn / straighten the page. Each side is a percentage of that side's length, so what you
+    see is what is cut whatever the page size; a red band on the preview shows each strip. Rotation: 90-degree turns and a fine straighten
+    (the empty corners get the page's own edge colour). Apply puts it on the page (Z undoes, Full reset takes it off)."""
+
+    SIDES = (("Left", "left"), ("Top", "top"), ("Right", "right"), ("Bottom", "bottom"))
+    MAX_PCT = 30.0
+
+    def __init__(self, app, job, on_apply):
+        super().__init__(app)
+        self.title("Trim / rotate this page")
+        self.configure(bg=BG)
+        self.app, self.on_apply = app, on_apply
+        self.quarter = 0
+        self._photo = None
+        try:
+            img = Image.fromarray(job.clean)
+            img.thumbnail((420, 520), Image.LANCZOS)
+        except Exception:
+            img = Image.new("RGB", (4, 4), (255, 255, 255))
+        self.base = img
+        try:
+            self.k = float(job.clean.shape[1]) / max(img.width, 1)          # preview pixels -> real pixels
+        except Exception:
+            self.k = 1.0
+        self.vars = {k: tk.DoubleVar(value=0.0) for _n, k in self.SIDES}
+        self.var_angle = tk.DoubleVar(value=0.0)
+        self.var_keep = tk.BooleanVar(value=False)                # off: the strip is really cut off and the page gets smaller (on: it is painted over with paper)
+        self.lbl_px = {}
+        # buttons first (at the bottom), so a small window or a scaled display shrinks the preview, never the buttons
+        bar = ttk.Frame(self, padding=(16, 10, 16, 14))
+        bar.pack(fill="x", side="bottom")
+        self.btn_apply = ttk.Button(bar, text="Apply", command=self._apply, padding=(18, 6))
+        self.btn_apply.pack(side="right")
+        ttk.Button(bar, text="Close", command=self.destroy, padding=(18, 6)).pack(side="right", padx=(0, 10))
+        ttk.Button(bar, text="Reset", command=self._reset, padding=(14, 6)).pack(side="left")
+        body = ttk.Frame(self, padding=(16, 12, 16, 0))
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(0, weight=1)
+        body.rowconfigure(0, weight=1)
+        self.view = tk.Canvas(body, width=440, height=540, bg="#1a1a1a", highlightthickness=0)
+        self.view.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
+        side = ttk.Frame(body)
+        side.grid(row=0, column=1, sticky="n")
+        ttk.Label(side, text="Trim a strip off each side", font=FONT_B).pack(anchor="w", pady=(0, 6))
+        grid = ttk.Frame(side)
+        grid.pack(anchor="w")
+        for r, (name, key) in enumerate(self.SIDES):
+            ttk.Label(grid, text=name + ":", width=8).grid(row=r, column=0, sticky="w", pady=3)
+            sp = ttk.Spinbox(grid, from_=0.0, to=self.MAX_PCT, increment=0.1, textvariable=self.vars[key], width=6, format="%.1f",
+                             command=self._draw)
+            sp.grid(row=r, column=1, pady=3)
+            ttk.Label(grid, text="%").grid(row=r, column=2, padx=(4, 8))
+            self.lbl_px[key] = ttk.Label(grid, text="", foreground=MUTED, width=10)
+            self.lbl_px[key].grid(row=r, column=3, sticky="w")
+            self.vars[key].trace_add("write", lambda *a: self._draw())
+        ttk.Checkbutton(side, text="Fill the cut strip with plain paper\ninstead of cropping (keeps page size)", variable=self.var_keep).pack(anchor="w", pady=(8, 2))
+        ttk.Separator(side).pack(fill="x", pady=12)
+        ttk.Label(side, text="Rotate / straighten", font=FONT_B).pack(anchor="w", pady=(0, 6))
+        turn = ttk.Frame(side)
+        turn.pack(anchor="w")
+        ttk.Button(turn, text="\u21b6 Turn left 90\u00b0", command=lambda: self._turn(1), padding=(10, 4)).pack(side="left")
+        ttk.Button(turn, text="Turn right 90\u00b0 \u21b7", command=lambda: self._turn(-1), padding=(10, 4)).pack(side="left", padx=(8, 0))
+        self.lbl_turn = ttk.Label(side, text="", foreground=MUTED)
+        self.lbl_turn.pack(anchor="w", pady=(4, 6))
+        fine = ttk.Frame(side)
+        fine.pack(anchor="w")
+        ttk.Label(fine, text="Straighten:", width=10).pack(side="left")
+        ttk.Spinbox(fine, from_=-10.0, to=10.0, increment=0.05, textvariable=self.var_angle, width=7, format="%.2f",
+                    command=self._draw).pack(side="left")
+        ttk.Label(fine, text="degrees").pack(side="left", padx=(6, 0))
+        self.var_angle.trace_add("write", lambda *a: self._draw())
+        self.lbl_note = ttk.Label(side, foreground=MUTED, wraplength=300, justify="left",
+                                  text="Positive turns the page anticlockwise. The preview is small; the result is made from the full picture. "
+                                       "Nothing is stretched, and no artwork is added.")
+        self.lbl_note.pack(anchor="w", pady=(10, 0))
+        self.view.bind("<Configure>", lambda e: self._draw())
+        try:
+            self.update_idletasks()
+            w = max(820, self.winfo_reqwidth() + 20)
+            h = max(640, self.winfo_reqheight() + 20)
+            self.minsize(min(w, 760), min(h, 600))
+            self.geometry("%dx%d" % (w, h))
+        except Exception:
+            pass
+        self._draw()
+
+    def _num(self, var, lo, hi):
+        try:
+            v = float(var.get())
+        except Exception:
+            return 0.0
+        return min(max(v, lo), hi) if math.isfinite(v) else 0.0
+
+    def fractions(self):
+        return tuple(round(self._num(self.vars[k], 0.0, self.MAX_PCT) / 100.0, 4) for _n, k in self.SIDES)
+
+    def angle(self):
+        return round(self._num(self.var_angle, -10.0, 10.0), 2)
+
+    def _turn(self, q):
+        self.quarter = (self.quarter + q) % 4
+        self._draw()
+
+    def _reset(self):
+        self.quarter = 0
+        for v in self.vars.values():
+            v.set(0.0)
+        self.var_angle.set(0.0)
+        self._draw()
+
+    def result_edits(self, mode="pad"):
+        """The hand edits this dialog stands for, in the order they are applied: rotate first, then trim."""
+        edits = []
+        ang = self.angle()
+        if self.quarter or abs(ang) >= 0.01:
+            edits.append({"kind": "rotate", "quarter": int(self.quarter), "angle": ang, "mode": mode})
+        fr = self.fractions()
+        if any(v > 0 for v in fr):
+            edits.append({"kind": "trim", "frac": list(fr), "keep": bool(self.var_keep.get())})
+        return edits
+
+    def _preview(self):
+        img = self.base
+        if self.quarter:
+            img = img.rotate(90 * self.quarter, expand=True)
+        ang = self.angle()
+        if abs(ang) >= 0.01:
+            try:
+                px = np.asarray(img.convert("RGB"))
+                fill = tuple(int(v) for v in np.median(np.concatenate([px[0], px[-1], px[:, 0], px[:, -1]]), axis=0))
+            except Exception:
+                fill = (255, 255, 255)
+            img = img.rotate(ang, resample=Image.BILINEAR, expand=True, fillcolor=fill)
+        return img
+
+    def _draw(self):
+        try:
+            img = self._preview()
+            cw, ch = max(self.view.winfo_width(), 100), max(self.view.winfo_height(), 100)
+            sc = min((cw - 8) / img.width, (ch - 8) / img.height, 1.5)
+            w, h = max(1, int(img.width * sc)), max(1, int(img.height * sc))
+            shown = img.resize((w, h), Image.BILINEAR)
+            self._photo = ImageTk.PhotoImage(shown)
+            x0, y0 = (cw - w) // 2, (ch - h) // 2
+            self.view.delete("all")
+            self.view.create_image(x0, y0, anchor="nw", image=self._photo)
+            l, t, r, b = self.fractions()
+            for (ax, ay, bx, by) in ((0, 0, l * w, h), (0, 0, w, t * h), (w - r * w, 0, w, h), (0, h - b * h, w, h)):
+                if bx - ax > 0.5 and by - ay > 0.5:
+                    self.view.create_rectangle(x0 + ax, y0 + ay, x0 + bx, y0 + by, fill="#ff3b30", stipple="gray50", outline="")
+            self.view.create_rectangle(x0, y0, x0 + w, y0 + h, outline="#6b6b6b")
+            ow, oh = img.width * self.k, img.height * self.k
+            for (_n, k), full in zip(self.SIDES, (ow, oh, ow, oh)):
+                self.lbl_px[k].configure(text="~%d px" % round(self._num(self.vars[k], 0.0, self.MAX_PCT) / 100.0 * full) if full else "")
+            self.lbl_turn.configure(text="Turned: %d\u00b0 %s" % (90 * self.quarter, "anticlockwise") if self.quarter else "Not turned")
+        except Exception:
+            pass
+
+    def _apply(self):
+        mode = "pad"
+        try:
+            mode = self.app.rotate_mode()
+        except Exception:
+            pass
+        edits = self.result_edits(mode)
+        if not edits:
+            self.destroy()
+            return
+        if self.on_apply(edits):
+            self.destroy()
+
+
+ENRICH_LEVELS = (("Off", 0.0), ("Gentle", 0.4), ("Medium", 0.7), ("Rich", 1.0))
+
+
+class TestSampleDialog(tk.Toplevel):
+    """'Test sample': say what looks wrong on this page, and it is saved as one .zip (the original scan, the cleaned page, the
+    report, the settings and your note) that can be sent for testing."""
+
+    TAGS = ("Colour washed out or lost", "Stain left behind", "Colour or tint wrong", "Too dark or too light", "Edge or crop wrong",
+            "Lettering damaged", "Art changed or smeared", "Something else")
+
+    def __init__(self, app, on_save):
+        super().__init__(app)
+        self.title("Save test sample")
+        self.configure(bg=BG)
+        self.on_save = on_save
+        # Buttons and the tick box are placed FIRST (at the bottom), so a window that is a little small or a Windows display scaled to
+        # 125-150% shrinks the note box, never the buttons.
+        bar = ttk.Frame(self, padding=(16, 10, 16, 14))
+        bar.pack(fill="x", side="bottom")
+        ttk.Button(bar, text="Save sample", command=self._save, padding=(18, 6)).pack(side="right")
+        ttk.Button(bar, text="Cancel", command=self.destroy, padding=(18, 6)).pack(side="right", padx=(0, 10))
+        self.var_orig = tk.BooleanVar(value=True)
+        ttk.Checkbutton(self, text="Include the original scan (needed to test it)", variable=self.var_orig).pack(
+            side="bottom", anchor="w", padx=16, pady=(4, 6))
+        self.var_good = tk.BooleanVar(value=False)
+        self.var_tags = [tk.BooleanVar(value=False) for _t in self.TAGS]
+        tg = ttk.Frame(self, padding=(16, 0, 16, 0))
+        tg.pack(side="bottom", fill="x")
+        ttk.Checkbutton(tg, text="This page came out RIGHT (keep it as a good example)", variable=self.var_good).grid(
+            row=0, column=0, columnspan=2, sticky="w", pady=(0, 4))
+        for i, (t, v) in enumerate(zip(self.TAGS, self.var_tags)):
+            ttk.Checkbutton(tg, text=t, variable=v).grid(row=1 + i // 2, column=i % 2, sticky="w", padx=(0, 20))
+        ttk.Label(self, text="What looks wrong (tick all that apply):", foreground=MUTED, padding=(16, 0, 16, 2)).pack(side="bottom", anchor="w")
+        head = ttk.Label(self, font=FONT_B, padding=(16, 14, 16, 4), text="Save this page as a test sample")
+        head.pack(anchor="w")
+        self._lbl = ttk.Label(self, foreground=MUTED, padding=(16, 0, 16, 6), wraplength=560, justify="left",
+                              text="One zip with the original scan, the cleaned page, a before / after picture, a step-by-step log of what each "
+                                   "cleaning step did to the page, the cleaning report and your settings. Only file names are stored, never "
+                                   "folders. Say in words what looks wrong (or right) on this page, and where:")
+        self._lbl.pack(anchor="w", fill="x")
+        self.note = tk.Text(self, height=8, width=60, wrap="word", bg=PANEL, fg=FG, insertbackground=FG, relief="flat",
+                            padx=8, pady=6, font=FONT)
+        self.note.pack(fill="both", expand=True, padx=16, pady=(4, 8))
+        try:
+            self.update_idletasks()
+            w = max(640, self.winfo_reqwidth() + 20)
+            h = max(520, self.winfo_reqheight() + 20)
+            self.minsize(min(w, 560), min(h, 520))
+            self.geometry("%dx%d" % (w, h))
+            self.bind("<Configure>", self._rewrap)
+            self.note.focus_set()
+        except Exception:
+            pass
+
+    def _rewrap(self, e=None):
+        try:
+            self._lbl.configure(wraplength=max(260, self.winfo_width() - 40))
+        except Exception:
+            pass
+
+    def _save(self):
+        try:
+            text = self.note.get("1.0", "end")
+        except Exception:
+            text = ""
+        tags = [t for t, v in zip(self.TAGS, self.var_tags) if v.get()]
+        if self.on_save(str(text), bool(self.var_orig.get()), tags, bool(self.var_good.get())) is not None:
+            self.destroy()
+
+
+class ColourEnrichDialog(tk.Toplevel):
+    """'Enrich colour': a colour-only lift for clean pages that look flat next to the book when it was new. Pick a level and
+    flip through the pages that are loaded to compare NOW with the chosen level; nothing changes until you press Apply,
+    and then it is used for every page (pages already saved are saved again). Lightness, paper, black ink and
+    lettering are never changed."""
+
+    def __init__(self, app, pages, current, on_apply):
+        super().__init__(app)
+        self.title("Enrich colour")
+        self.geometry("1100x700")
+        self.configure(bg=BG)
+        self.pages, self.on_apply, self.at, self._photos = pages, on_apply, 0, []
+        self.cur = app.idx
+        self.scope = tk.StringVar(value="all")
+        self.level = tk.StringVar(value=next((n for n, v in ENRICH_LEVELS if abs(v - current) < 0.05), "Medium"))
+        ttk.Label(self, font=FONT_B, padding=(10, 8), text="Enrich colour - a colour-only lift, as the book looked when new").pack(anchor="w")
+        ttk.Label(self, foreground=MUTED, padding=(10, 0), wraplength=1050, justify="left",
+                  text="Weak colours are lifted more than strong ones, flesh tones less, and coloured areas may deepen slightly, as fresh ink is "
+                       "deeper than faded ink. Paper, black ink and lettering are never changed, so no stain comes back. Pick a level, flip through the pages, choose All pages or just the page you are reviewing, then Apply "
+                       "(pages already saved are saved again). Nothing changes until you press Apply.").pack(anchor="w")
+        row = ttk.Frame(self, padding=(10, 8))
+        row.pack(fill="x")
+        ttk.Label(row, text="Level:").pack(side="left")
+        for name, _v in ENRICH_LEVELS:
+            ttk.Radiobutton(row, text=name, value=name, variable=self.level, command=self._draw).pack(side="left", padx=8)
+        self.lbl_page = ttk.Label(row, foreground=MUTED)
+        self.lbl_page.pack(side="right")
+        ttk.Button(row, text="Next page >", command=lambda: self._step(1)).pack(side="right", padx=4)
+        ttk.Button(row, text="< Previous page", command=lambda: self._step(-1)).pack(side="right", padx=4)
+        self.view = tk.Canvas(self, bg=BG, highlightthickness=0)
+        self.view.pack(fill="both", expand=True, padx=10, pady=6)
+        bar = ttk.Frame(self, padding=(10, 6))
+        bar.pack(fill="x", side="bottom")
+        ttk.Button(bar, text="Apply", command=self._apply).pack(side="right")
+        ttk.Button(bar, text="Close", command=self.destroy).pack(side="right", padx=8)
+        ttk.Radiobutton(bar, text="This page only (page %d)" % (self.cur + 1), value="page", variable=self.scope).pack(side="right", padx=8)
+        ttk.Radiobutton(bar, text="All pages", value="all", variable=self.scope).pack(side="right", padx=8)
+        ttk.Label(bar, text="Apply to:").pack(side="right")
+        self.after(50, self._draw)
+
+    def _step(self, d):
+        n = len(self.pages)
+        for _ in range(n):                                  # skip pages that were saved / skipped (released) meanwhile
+            self.at = (self.at + d) % n
+            if self._base(self.at) is not None:
+                break
+        self._draw()
+
+    def _base(self, i):
+        job = self.pages[i][1]
+        plain, clean = job.plain, job.clean                 # read once: the page can be released at any moment
+        return plain if plain is not None else clean
+
+    def value(self):
+        return dict(ENRICH_LEVELS)[self.level.get()]
+
+    def _draw(self):
+        if self._base(self.at) is None:                      # look for a page that is still loaded
+            self.at = next((i for i in range(len(self.pages)) if self._base(i) is not None), self.at)
+        k, job = self.pages[self.at]
+        base = self._base(self.at)
+        if base is None:
+            self.view.delete("all")
+            self.view.create_text(12, 12, anchor="nw", fill=MUTED, font=FONT_B, width=900,
+                                  text="Every page that was loaded when this window opened has been saved or skipped since, so "
+                                       "there is nothing to compare. You can still choose a level and Apply it to all pages.")
+            self.lbl_page.configure(text="")
+            return
+        s = min(1.0, 640.0 / max(base.shape[:2]))
+        small = (cv2.resize(base, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else base).astype(np.float32) / 255.0
+        v = self.value()
+        new = cc.enrich_colour(small, v)[0] if v > 0 else small
+        self.view.delete("all")
+        self._photos = []
+        x = 0
+        for title, a in (("NOW (without enrichment)", small), ("WITH: %s" % self.level.get(), new)):
+            im = Image.fromarray(np.clip(a * 255 + 0.5, 0, 255).astype(np.uint8))
+            im.thumbnail((520, 640))
+            ph = ImageTk.PhotoImage(im)
+            self._photos.append(ph)
+            self.view.create_text(x + 4, 2, text=title, fill=FG, anchor="nw", font=FONT_B)
+            self.view.create_image(x, 24, image=ph, anchor="nw")
+            x += im.width + 16
+        self.lbl_page.configure(text="Page %d  (%d of %d loaded)" % (k + 1, self.at + 1, len(self.pages)))
+
+    def _apply(self):
+        v, sc = self.value(), self.scope.get()
+        self.destroy()
+        self.on_apply(v, sc, self.cur)                      # the page named on the button, not whichever page is open now
+
+
+class BatchSummaryDialog(tk.Toplevel):
+    """End-of-batch summary. A header, then every problem page with its full reason in a scrolling list, then the question and its
+    buttons. The buttons are packed first, at the bottom, so a long list can never push them out of the window."""
+
+    def __init__(self, app, head, sections, question=None, warn=False):
+        super().__init__(app)
+        self.title(APP_NAME)
+        self.configure(bg=BG)
+        self.result = False
+        try:
+            self.transient(app)
+        except Exception:
+            pass
+        try:
+            sw, sh = int(self.winfo_screenwidth()), int(self.winfo_screenheight())
+        except Exception:
+            sw, sh = 1366, 768
+        w = max(480, min(860, sw - 120))
+        cpl = max(40, (w - 90) // 7)                                  # characters per line at this width, roughly
+        rows = sum(1 + sum(1 + len(x) // cpl for x in items) for _h, items in sections) + 1
+        want = 120 + 16 * head.count("\n") + 20 * min(rows, 24) + (70 if question else 40)
+        h = max(260, min(want, int(sh * 0.82)))
+        try:
+            x = max(0, app.winfo_rootx() + (app.winfo_width() - w) // 2)
+            y = max(0, app.winfo_rooty() + max(0, (app.winfo_height() - h) // 3))
+            self.geometry("%dx%d+%d+%d" % (w, h, min(x, max(0, sw - w)), min(y, max(0, sh - h))))
+        except Exception:
+            self.geometry("%dx%d" % (w, h))
+        bar = ttk.Frame(self, padding=(12, 8))
+        bar.pack(fill="x", side="bottom")                             # first, so it keeps its place however long the list is
+        if question:
+            ttk.Button(bar, text="Yes", command=lambda: self._close(True)).pack(side="right")
+            ttk.Button(bar, text="No", command=lambda: self._close(False)).pack(side="right", padx=8)
+            ttk.Label(self, text=question, wraplength=w - 30, justify="left", font=FONT_B, padding=(12, 6)).pack(fill="x", side="bottom")
+        else:
+            ttk.Button(bar, text="OK", command=lambda: self._close(False)).pack(side="right")
+        ttk.Label(self, text=head, wraplength=w - 30, justify="left", padding=(12, 10, 12, 4)).pack(fill="x", side="top")
+        if sections:
+            frame = ttk.Frame(self)
+            frame.pack(fill="both", expand=True, padx=12, pady=(0, 4))
+            sb = ttk.Scrollbar(frame, orient="vertical")
+            self.text = tk.Text(frame, wrap="word", bg=PANEL, fg=FG, relief="flat", height=6, font=FONT, yscrollcommand=sb.set)
+            sb.configure(command=self.text.yview)
+            sb.pack(side="right", fill="y")
+            self.text.pack(side="left", fill="both", expand=True)
+            self.text.tag_configure("h", font=FONT_B, spacing1=8, spacing3=3)
+            self.text.tag_configure("item", lmargin1=12, lmargin2=30, spacing3=2)
+            for heading, items in sections:
+                self.text.insert("end", heading + "\n", "h")
+                for it in items:
+                    self.text.insert("end", it + "\n", "item")
+            self.text.configure(state="disabled")
+        self.bind("<Return>", lambda e: self._close(bool(question)))
+        self.bind("<Escape>", lambda e: self._close(False))
+        self.protocol("WM_DELETE_WINDOW", lambda: self._close(False))
+        try:
+            self.grab_set()
+            self.focus_set()
+        except Exception:
+            pass
+
+    def _close(self, result):
+        self.result = bool(result)
+        try:
+            self.destroy()
+        except Exception:
+            pass
+
+
+class ChoiceDialog(tk.Toplevel):
+    """A question whose buttons say what they do ("Start over" / "Keep working") instead of Yes / No / Cancel.
+    choices: [(button text, value), ...] from left to right. Enter picks `default` (the safe choice for anything that throws work away);
+    Esc or the close box gives `cancel`. The first line of the message is shown in bold as the question."""
+
+    def __init__(self, parent, title, message, choices, default=0, cancel=None):
+        super().__init__(parent)
+        self.title(title)
+        self.configure(bg=BG)
+        self.resizable(False, False)
+        self.result = cancel
+        try:
+            self.transient(parent)
+        except Exception:
+            pass
+        head, _, rest = str(message).partition("\n\n")
+        body = ttk.Frame(self, padding=(16, 14, 16, 6))
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text=head, font=FONT_B if rest else FONT, wraplength=460, justify="left").pack(anchor="w")
+        if rest:
+            ttk.Label(body, text=rest, wraplength=460, justify="left").pack(anchor="w", pady=(8, 0))
+        bar = ttk.Frame(self, padding=(16, 10, 16, 14))
+        bar.pack(fill="x")
+        self.buttons = []
+        for text, value in choices:
+            b = ttk.Button(bar, text=text, command=lambda v=value: self._close(v), padding=(12, 5))
+            b.pack(side="left", padx=(0, 8))
+            b.bind("<Return>", lambda e, v=value: (self._close(v), "break")[1])      # Enter on a focused button presses that button
+            self.buttons.append(b)
+        self.bind("<Escape>", lambda e: self._close(cancel))
+        self.bind("<Return>", lambda e: self._close(choices[default][1]))
+        self.protocol("WM_DELETE_WINDOW", lambda: self._close(cancel))
+        try:                                                     # centred over the main window
+            self.update_idletasks()
+            w_, h_ = int(self.winfo_reqwidth()), int(self.winfo_reqheight())
+            x = parent.winfo_rootx() + (parent.winfo_width() - w_) // 2
+            y = parent.winfo_rooty() + max(0, (parent.winfo_height() - h_) // 3)
+            sw, sh = int(self.winfo_screenwidth()), int(self.winfo_screenheight())
+            self.geometry("+%d+%d" % (max(0, min(x, sw - w_)), max(0, min(y, sh - h_))))
+        except Exception:
+            pass
+        try:
+            self.grab_set()
+            self.buttons[default].focus_set()
+        except Exception:
+            pass
+
+    def _close(self, value):
+        self.result = value
+        try:
+            self.destroy()
+        except Exception:
+            pass
+
+
+def ask_choice(parent, title, message, choices, default=0, cancel=None):
+    """Ask with action-labelled buttons and wait. Returns the chosen button's value (`cancel` for Esc / the close box)."""
+    try:
+        dlg = ChoiceDialog(parent, title, message, choices, default=default, cancel=cancel)
+    except Exception:                                            # last resort: a plain Yes / No box
+        return choices[0][1] if messagebox.askyesno(title, message) else cancel
+    try:
+        dlg.wait_window()
+    except Exception:
+        pass
+    return dlg.result
+
+
+class Job:
+    """One page: original + cleaned arrays (uint8 RGB), report, state."""
+
+    def __init__(self, path: Path, rel: Path):
+        self.path, self.rel = path, rel
+        self.orig = self.clean = self.meta = self._f = None
+        self.report = {}
+        self.error = None
+        self.done = threading.Event()
+        self.generation = -1          # settings generation used for `clean`
+        self.state = "pending"        # pending / saved / skipped (navigating never changes it)
+        self.review = None            # why this page deserves a second look (from the cleaner), or None
+        self.plain = None             # the cleaned page before colour enrichment (only kept while enrichment is on)
+        self.keepcol = None           # the page as it would be without Deep black ink (for the Keep colour tool)
+        self.held = False             # a batch cleaned this flagged page but did not save it: it waits for your review
+        self.reviewed = False         # the person has looked at this flagged page and saved / skipped it
+        self.history = []             # earlier versions of `clean` (before each manual spot fix)
+        self.reset_snap = None        # what Full reset took away (edits, step choices, strength, picture), so Undo can bring it back
+        self._ref_img = None
+        self.saved_sig = None                  # edits + settings at the moment the page was saved (to tell if it changed since)
+        self.thumb = self.thumb_clean = None   # small pictures for the strip / contact sheet
+        self.cover = False            # the first page of a folder: crop its pale paper strip (covers are printed to the edge)
+        self.resave = False           # re-clean finished -> save again (colour matching of an already saved page)
+        self.resave_asked = False     # ... and its re-clean has been requested (they are asked for a few at a time)
+        self.base_report = {}         # the report of the automatic cleaning (before any hand edit)
+        self.edits = []               # the hand edits made on this page, in order (replayed when the page is cleaned again)
+        self.replay_msg = ""          # what happened to them after the last cleaning
+        self.spot_box = self.spot_ref = None
+        self.base = None              # the automatic cleaning, before any hand fix
+        self.ref = None               # the original in the same geometry as `clean` (for 'Keep as is')
+        self.pre_geom = None          # (ref, base, keepcol, plain) as they were before the first hand trim / rotate (None = none made)
+        self.last_fix = None          # box of the last automatic stain fix (a click on a clean spot redoes it with that colour)
+        self.peek = False             # showing the version before the last fix
+        self.preset = None            # strength chosen for this page on the main screen (None = same as all pages)
+        self.overrides = {}           # option -> value for steps switched off (or on) for this page only
+        self.steps = None             # v0.36.46: the page's step list (RestorationSession; created when first needed). `overrides` is derived from it
+        self.opts = None              # options used for this page (None = the global options)
+        self.recommended = []         # step keys the cleaner recommended for this page (kept even when switched off)
+        self.stages = []              # live progress: (step, detail)
+        self.want_sig = job_sig(self)
+        self.done_sig = None          # want_sig of the last finished run
+        self._slow_logged = False     # a very slow page has been written to error.log
+        self.trace = None             # the debug log of the last cleaning: a small picture + numbers per step (goes into a test sample)
+        self.profile_used = None      # the batch profile this page was matched to
+        self.canvas_ref = None        # v0.36.44: what the saver was given for the 300 DPI canvas (its 'info' says what was done; None = canvas off)
+
+
+def default_workers():
+    """How many pages may be cleaned at once: a cleaning needs about 1 GB of memory and several cores, so the number follows the
+    computer (one worker on a small machine). COMIC_CLEANER_WORKERS=n in the environment overrides it."""
+    try:
+        v = int(os.environ.get("COMIC_CLEANER_WORKERS", ""))
+        return max(1, min(v, 8))
+    except Exception:
+        pass
+    cpus = os.cpu_count() or 1
+    ram_gb = None
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            class _MS(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong), ("ullTotalPhys", ctypes.c_ulonglong),
+                            ("ullAvailPhys", ctypes.c_ulonglong), ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong), ("sullAvailExtendedVirtual", ctypes.c_ulonglong)]
+            ms = _MS()
+            ms.dwLength = ctypes.sizeof(_MS)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):
+                ram_gb = ms.ullTotalPhys / 2 ** 30
+        else:
+            ram_gb = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2 ** 30
+    except Exception:
+        ram_gb = None
+    by_cpu = max(1, cpus // 2)
+    by_ram = max(1, int((ram_gb - 3.0) // 2.0)) if ram_gb else 1       # leave room for the window, the pictures kept for review and the saver
+    return max(1, min(3, by_cpu, by_ram))
+
+
+class Cleaner(threading.Thread):
+    """Processes requested jobs in order. Re-queues work when settings change."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.q: "queue.PriorityQueue" = queue.PriorityQueue()
+        self.opts = cc.Options()
+        self.generation = 0
+        self._n = 0
+        self._stop_evt = threading.Event()
+        self.paths = []               # every page of the current batch (for the consistency profile)
+        self.profile = None
+        self.profile_failed = False   # the last sample analysis failed (pages are then cleaned without matching)
+        self.profile_gen = -1         # generation the profile was measured for
+        self.profile_batch = -1
+        self._group = {}              # page path -> the folder (comic) it belongs to, when the batch holds several folders
+        self._group_paths = {}        # folder -> its page paths: pages are matched to the others of their own folder only
+        self._profiles = {}           # folder -> (generation, batch, profile, failed)
+        self.batch = 0
+        self.note = ""                # short status text the UI can show
+        self._active = {}             # worker thread id (or a test's key) -> (page being cleaned, when it started)
+        self._alock = threading.RLock()
+        self._plock = threading.Lock()   # one worker at a time measures the sample pages (the others wait and then use the result)
+        self._deferred = []           # pages a second request for which arrived while another worker was cleaning them
+        self.n_workers = default_workers()
+        self.on_flagged = None        # v0.36.42: called (job, options, profile) when a cleaned page is flagged for review (the window saves its test sample)
+        self._extra = []              # the additional worker threads
+        self._revived = 0
+        self._worker = None           # the thread that is running `run` (the first one, or a revived one)
+
+    # -- what the workers are doing (several pages can be cleaned at once on a computer with the cores and memory for it)
+    @property
+    def current(self):
+        """The page most recently started by a worker (None when all are idle)."""
+        with self._alock:
+            best = max(self._active.values(), key=lambda v: v[1], default=None)
+        return best[0] if best else None
+
+    @current.setter
+    def current(self, job):
+        with self._alock:
+            if job is None:
+                self._active.pop("manual", None)
+            else:
+                self._active["manual"] = (job, time.time())
+
+    @property
+    def current_since(self):
+        with self._alock:
+            best = max(self._active.values(), key=lambda v: v[1], default=None)
+        return best[1] if best else 0.0
+
+    def is_active(self, job):
+        with self._alock:
+            return any(j is job for j, _t in self._active.values())
+
+    def active_since(self, job):
+        with self._alock:
+            return next((t for j, t in self._active.values() if j is job), 0.0)
+
+    def active_count(self):
+        with self._alock:
+            return len({id(j) for j, _t in self._active.values()})
+
+    def _claim(self, job):
+        """Start work on `job` unless another worker is already on it. Returns False when it is."""
+        with self._alock:
+            if any(j is job for j, _t in self._active.values()):
+                if not any(j is job for j in self._deferred):
+                    self._deferred.append(job)
+                return False
+            self._active[threading.get_ident()] = (job, time.time())
+            return True
+
+    def _finish_claim(self, job):
+        """Work on `job` is over. If another request for it arrived meanwhile and its result is out of date, queue it again."""
+        again = False
+        with self._alock:
+            self._active.pop(threading.get_ident(), None)
+            if any(j is job for j in self._deferred):
+                self._deferred = [j for j in self._deferred if j is not job]
+                again = job.generation != self.generation or job.done_sig != job.want_sig or (job.clean is None and not job.error)
+        if again:
+            self.request(job, -1)
+
+    def start(self):
+        """Start the first worker (this thread object) and the additional ones."""
+        super().start()
+        for _i in range(max(0, self.n_workers - 1)):
+            t = threading.Thread(target=self.run, daemon=True, name="cleaner-%d" % (_i + 2))
+            self._extra.append(t)
+            t.start()
+
+    def set_batch(self, paths, groups=None):
+        """`groups` (optional, one folder name per path): a batch of several folders is several comics, each matched to its own pages."""
+        self.paths = list(paths)
+        self.batch += 1
+        self.profile, self.profile_failed = None, False
+        self._group, self._group_paths, self._profiles = {}, {}, {}
+        if groups is not None and len(set(groups)) > 1 and len(groups) == len(self.paths):
+            for p_, g_ in zip(self.paths, groups):
+                self._group[p_] = g_
+                self._group_paths.setdefault(g_, []).append(p_)
+
+    def set_options(self, opts):
+        self.opts = opts
+        self.generation += 1
+
+    def _ensure_profile(self, gen, key=None):
+        """Measure a few evenly spaced pages so every page is matched to the same paper/black point (those of its own folder when the
+        batch has several). Returns the profile (None when matching is off or failed)."""
+        paths = self._group_paths.get(key, self.paths) if key is not None else self.paths
+        if not (self.opts.consistency and len(paths) > 1):
+            self.profile, self.profile_failed = None, False
+            self.profile_gen, self.profile_batch = gen, self.batch
+            if key is not None:
+                self._profiles[key] = (gen, self.batch, None, False)
+            return None
+        with self._plock:
+            if key is None:
+                if self.profile_gen == gen and self.profile_batch == self.batch:
+                    return self.profile                           # (another worker measured it while this one waited)
+            else:
+                have = self._profiles.get(key)
+                if have and have[0] == gen and have[1] == self.batch:
+                    return have[2]
+            self.note = "Analysing sample pages so all pages match..."
+            prof, failed = None, False
+            try:
+                prof = cc.build_profile(paths, self.opts, workers=self.n_workers)
+            except Exception:
+                log_error("Matching pages to each other: " + traceback.format_exc())
+                failed = True
+            self.profile, self.profile_failed = prof, failed
+            self.profile_gen, self.profile_batch = gen, self.batch
+            if key is not None:
+                self._profiles[key] = (gen, self.batch, prof, failed)
+            self.note = ""
+            return prof
+
+    def _profile_note(self, rep, opts, prof, key=None):
+        """If the sample analysis failed, say so in the page's notes (they show in the Changes list)."""
+        failed = self.profile_failed if key is None else bool((self._profiles.get(key) or (0, 0, None, False))[3])
+        n = len(self.paths) if key is None else len(self._group_paths.get(key, ()))
+        if prof is None and opts.consistency and n > 1 and failed:
+            rep["notes"] = (rep.get("notes") + "; " if rep.get("notes") else "") + \
+                "pages could not be matched to each other (the sample analysis failed), this page was cleaned on its own"
+
+    def clear(self):
+        """Forget all queued work (used when a new batch replaces the old one)."""
+        try:
+            while True:
+                self.q.get_nowait()
+        except queue.Empty:
+            pass
+
+    def request(self, job: Job, priority: int):
+        job.done.clear()
+        self._n += 1
+        self.q.put((priority, self._n, job))
+
+    def cancel(self, job):
+        """Forget every queued request for `job` (it has been let go of; opening it again asks again)."""
+        with self.q.mutex:
+            keep = [e for e in self.q.queue if e[2] is not job]
+            if len(keep) != len(self.q.queue):
+                self.q.queue[:] = keep
+                heapq.heapify(self.q.queue)
+
+    def front(self, job):
+        """`job` is the page on screen: it goes first. Pages that were on screen earlier (asked for at priority -1, one after another as
+        you moved through the book) fall back behind everything else, so paging through flagged pages never leaves the page in front of
+        you waiting for the ones you have already left. They keep their place in line among themselves and are asked for first again
+        if you return to them. A page that is neither being cleaned nor queued gets a first-in-line request (it can never be forgotten)."""
+        with self.q.mutex:
+            items = list(self.q.queue)
+            changed = False
+            for k, (p, n, j) in enumerate(items):
+                if p < 0 and j is not job:
+                    items[k] = (10_000 + n, n, j)
+                    changed = True
+            if changed:
+                self.q.queue[:] = items
+                heapq.heapify(self.q.queue)
+            has_first = any(p < 0 and j is job for p, n, j in self.q.queue)
+        if not has_first and not self.is_active(job) and not job.done.is_set():
+            self.request(job, -1)
+        return changed
+
+    def ahead(self, job):
+        """How many other pages the worker will do before `job`: the one it is busy with, plus every queued page that comes first."""
+        try:
+            with self.q.mutex:
+                entries = list(self.q.queue)
+            mine = [(p, n) for p, n, j in entries if j is job]
+            first = min(mine) if mine else None
+            with self._alock:
+                working = {id(j) for j, _t in self._active.values() if j is not job}
+            queued = len({id(j) for p, n, j in entries if j is not job and id(j) not in working and (p, n) < first}) if first is not None else 0
+            return queued + (1 if working else 0)       # (the workers are busy in parallel: the page waits for the first of them to be free)
+        except Exception:
+            return 0
+
+    def revive(self):
+        """If the worker thread ever died (it should not), start another one on the same queue so a page can never wait for ever."""
+        w = self._worker
+        if self._stop_evt.is_set() or w is None:
+            return False
+        revived = False
+        for k, t in enumerate(list(self._extra)):          # an additional worker that died is replaced quietly
+            if not t.is_alive():
+                self._extra[k] = nt = threading.Thread(target=self.run, daemon=True, name=t.name)
+                nt.start()
+        if w.is_alive():
+            return revived
+        self._revived += 1
+        log_error("The cleaning thread had stopped; starting it again (%d)." % self._revived)
+        threading.Thread(target=self.run, daemon=True).start()
+        return True
+
+    def run(self):
+        if self._worker is None or not self._worker.is_alive():
+            self._worker = threading.current_thread()       # (the first thread, or the one that replaced a dead first thread)
+        while not self._stop_evt.is_set():
+            try:
+                _, _, job = self.q.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            claimed = True
+            try:
+                claimed = self._do(job) is not False
+            except BaseException as e:          # nothing may kill the worker: the page gets an error message and the next one carries on
+                log_error("Cleaning thread: " + traceback.format_exc())
+                try:
+                    job.error = "%s: %s" % (type(e).__name__, e)
+                    job.generation, job.done_sig = self.generation, job.want_sig
+                    job.done.set()
+                except Exception:
+                    pass
+            finally:
+                if claimed:
+                    self._finish_claim(job)
+
+    def _do(self, job):
+        if True:
+            if not self._claim(job):                       # another worker is on this very page: it will say when it is done
+                return False
+            gen = self.generation
+            want = job.want_sig
+            if job.generation == gen and job.clean is not None and job.done_sig == want:
+                job.done.set()
+                return
+            job.stages = []
+            try:
+                if job.orig is None:
+                    rgb, meta = cc.load_rgb(job.path)
+                    job.orig, job.meta = cc.to_u8(rgb), meta
+                    job._f = rgb
+                key = self._group.get(job.path)
+                got = self._ensure_profile(gen, key)
+                opts = job.opts or self.opts
+                if job.cover:
+                    opts = replace(opts, cover=True)
+                prof = (got if key is not None else self.profile) if opts.consistency else None
+                holder = {}
+                tr = []
+                out, rep = cc.clean_array(job._f, opts, profile=prof, ref_out=holder, trace=tr,
+                                          progress=lambda step, detail="...", _j=job: _j.stages.append((step, detail)))
+                cc.trace_close(tr, out)
+                job.trace, job.profile_used = tr, prof
+                self._profile_note(rep, opts, prof, key)
+                job.ref = cc.to_u8(holder["ref"]) if "ref" in holder else None
+                job.plain = cc.to_u8(holder["plain"]) if "plain" in holder else None
+                job.keepcol = cc.to_u8(holder["keepcol"]) if "keepcol" in holder else None
+                job.clean, job.report, job.error = cc.to_u8(out), rep, None
+                job.base = job.clean                           # the automatic result (Revert goes back to it)
+                job.base_report = dict(rep)
+                job.review, job.history, job.spot_box, job.spot_ref, job.peek = rep.get("review"), [], None, None, False
+                job.pre_geom = None                            # the pictures above are fresh: no hand trim / rotate has been made on them
+                self._replay(job)
+                job.generation = gen
+                job.done_sig = want
+                if self.on_flagged is not None and job.review and job.clean is not None:
+                    try:                                       # a test sample must never stop the cleaning
+                        self.on_flagged(job, opts, prof)
+                    except Exception:
+                        log_error("Auto test sample hook: " + traceback.format_exc())
+            except Exception as e:
+                job.error = "%s: %s" % (type(e).__name__, e)
+                job.generation = gen          # settled: don't retry until settings change
+                job.done_sig = want
+                traceback.print_exc()
+                log_error("Cleaning %s: %s" % (job.path, traceback.format_exc()))
+            job.done.set()
+
+    @staticmethod
+    def _replay(job):
+        """Put the page's hand edits back on the fresh cleaning, in the order they were made."""
+        old, job.edits, job.replay_msg = job.edits, [], ""
+        if job.pre_geom is not None:                           # a hand trim / rotate had moved the aligned pictures: back to the first geometry
+            for n, v in zip(ALIGNED, job.pre_geom):
+                setattr(job, n, v)
+            job.pre_geom, job._ref_img = None, None
+        job.clean, job.report, job.history = job.base, dict(job.base_report or job.report), []
+        lost, inactive = 0, 0
+        for e in old:
+            e.pop("skipped", None)
+        for e in old:
+            snap = None
+            if e.get("enabled", True) is False:                    # switched off in the Changes list: kept (with its settings), not applied
+                job.edits.append(e)
+                inactive += 1
+                continue
+            try:
+                if e.get("kind") in GEOM_KINDS:
+                    ee = rs.trim_effective(e, (job.clean.shape[1], job.clean.shape[0])) if e.get("kind") == "trim" else e
+                    if ee is None:                                  # the margin leaves nothing to cut: the edit stays, not applied
+                        e["skipped"] = True
+                        job.edits.append(e)
+                        inactive += 1
+                        continue
+                    g = geometry_job(job, ee)
+                    res, snap = ((g[0], g[1]), g[2]) if g else (None, None)
+                else:
+                    res = apply_edit(job.clean, job.ref, job.base, e, {"keepcol": job.keepcol})
+            except Exception:
+                traceback.print_exc()
+                res = None
+            if res is None:
+                if inactive:                                        # an earlier edit is switched off: this one may only fail because of that, so it is kept, not applied
+                    e["skipped"] = True
+                    job.edits.append(e)
+                    inactive += 1
+                    continue
+                lost += 1
+                continue
+            img, delta = res
+            job.history.append((job.clean, dict(job.report)) + ((snap,) if snap is not None else ()))
+            job.clean = img
+            rpt = dict(job.report)
+            for k, v in delta.items():
+                if k in ("text_fixed", "geometry_text"):
+                    rpt[k] = v if k == "text_fixed" or not rpt.get(k) else rpt[k] + "; " + v
+                elif k == "redraw_text":
+                    rpt[k] = (rpt.get(k, "") + (" / " if rpt.get(k) else "") + v)
+                else:
+                    rpt[k] = int(rpt.get(k, 0)) + v
+            job.report = rpt
+            job.edits.append(e)
+        if old:
+            kept = len(old) - lost - inactive
+            job.replay_msg = ("%d hand fix(es) put back on the new cleaning." % kept) + (
+                " %d no longer applied (nothing left to fix where they were made, or the original was not available) and were dropped." % lost if lost else "")
+
+    def stop(self):
+        self._stop_evt.set()
+
+
+class Saver(threading.Thread):
+    """Writes accepted pages in the background (the WebP quality search takes several seconds per page, so the next page is shown
+    without waiting for it). Two threads write at once on a computer with the cores for it, so Accept all is not held up by the saves
+    once the cleaning is parallel. A page saved twice in a row ends with the newer copy (writes to one file never overlap)."""
+
+    def __init__(self, workers=None):
+        super().__init__(daemon=True)
+        self.q: "queue.Queue" = queue.Queue()
+        self.done, self.errors = [], []
+        self.n_workers = workers if workers is not None else (2 if (os.cpu_count() or 1) >= 4 else 1)
+        self._lock = threading.Lock()
+        self._seq = 0
+        self._latest = {}            # file -> number of the newest request for it
+        self._file_locks = {}        # file -> lock held while it is written
+        self._busy = {}              # file -> writes of it that are queued or running (v0.36.43)
+        self._eras = {}              # folder key -> the era its sample pages vote for (v0.36.44: the 300 DPI canvas of 'Auto')
+
+    def era_of(self, key, paths):
+        """The era the pages of one folder agree on (cached: up to 6 scans are read the first time)."""
+        with self._lock:
+            have = self._eras.get(key)
+        if have is None:
+            try:
+                have = cc.batch_era(paths)
+            except Exception:
+                have = {"era": None, "share": 0.0, "n": 0}
+            with self._lock:
+                self._eras[key] = have
+        return have
+
+    def submit(self, dst, arr, meta, quality, label, canvas=None):
+        with self._lock:
+            self._seq += 1
+            seq = self._seq
+            self._latest[str(dst)] = seq
+            self._busy[str(dst)] = self._busy.get(str(dst), 0) + 1
+        self.q.put((dst, arr, meta, quality, label, seq, canvas))
+
+    def pending(self):
+        return self.q.unfinished_tasks
+
+    def busy_for(self, dst):
+        """True while a write of THIS file is queued or running (v0.36.43: a page's saved copy was treated as 'not there' while ANY page was
+        being saved, so paging back through finished pages during a save cleaned them all again)."""
+        with self._lock:
+            return self._busy.get(str(dst), 0) > 0
+
+    def start(self):
+        super().start()
+        for _i in range(max(0, self.n_workers - 1)):
+            threading.Thread(target=self.run, daemon=True, name="saver-%d" % (_i + 2)).start()
+
+    def run(self):
+        while True:
+            dst, arr, meta, quality, label, seq, canvas = self.q.get()
+            try:
+                with self._lock:
+                    flock = self._file_locks.setdefault(str(dst), threading.Lock())
+                with flock:
+                    if self._latest.get(str(dst)) != seq:
+                        self.done.append((label, "replaced by a newer save"))       # a later request for the same file will write it
+                        continue
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    extra = ""
+                    if canvas and cc.canvas_choice(canvas.get("choice")) != "off":
+                        # v0.36.44: the 300 DPI era canvas is put on the finished page here, as it is written: the page on screen and every fix tool (Undo, Reset page,
+                        # Trim / rotate) keep working on the cleaned art itself. A failure leaves the page as it was cleaned (the reason is in canvas["info"]).
+                        cons = self.era_of(canvas.get("key"), canvas.get("paths") or []) if cc.canvas_choice(canvas.get("choice")) == "auto" and len(canvas.get("paths") or []) > 1 else None
+                        arr, ci = cc.apply_canvas(arr, canvas.get("choice"), canvas.get("report"), cons, cover=bool(canvas.get("cover")))
+                        canvas["info"] = ci
+                        if ci and not ci.get("skipped"):
+                            meta = cc.canvas_meta(meta)
+                            extra = ", %s canvas %dx%d" % (ci["era"], ci["canvas"][0], ci["canvas"][1])
+                    self.done.append((label, cc.save_image(arr, dst, meta or {}, quality) + extra))
+            except Exception as e:
+                self.errors.append((label, "%s: %s" % (type(e).__name__, e)))
+                traceback.print_exc()
+            finally:
+                with self._lock:
+                    n_ = self._busy.get(str(dst), 0) - 1
+                    if n_ > 0:
+                        self._busy[str(dst)] = n_
+                    else:
+                        self._busy.pop(str(dst), None)
+                self.q.task_done()
+
+
+# --------------------------------------------------------------------------- #
+# Zoom / pan image pane
+# --------------------------------------------------------------------------- #
+class ImagePane(tk.Canvas):
+    """Canvas showing one image; view state (zoom + centre) is shared via `view`."""
+
+    def __init__(self, master, title, view, on_change):
+        super().__init__(master, bg=VIEW_BG, highlightthickness=0, cursor="fleur")
+        self.title, self.view, self.on_change = title, view, on_change
+        self.img = None                  # PIL image (full res)
+        self.photo = None
+        self._drag = None
+        self._click = self._rclick = None    # where a left / right press started while it can still turn out to be a click (zoom in / out)
+        self._map = (0.0, 0.0, 1.0)      # canvas -> image mapping of the last draw: x0, y0, zoom
+        self.on_stroke, self.brush, self.brush_w = None, False, BRUSH_W     # freehand brush (Repair tool)
+        self._stroke, self._stroke_xy = None, []
+        self.split = None                 # split compare: x position of the divider as a fraction of the width (None = off)
+        self.other_getter = None          # returns the original in the same geometry (PIL) for the split view, or None
+        self._split_drag = False
+        self.empty_text = ""              # shown while no picture is loaded
+        self.banner_reserve = 0           # width kept free at the right of the banner (for buttons placed over the image)
+        self.banner = ""                  # tool name + instruction shown at the bottom of the image while a tool is on
+        self.on_box = self.on_ref = None  # set on the CLEANED pane: drag a box round a stain / click a clean sample
+        self.fix_mode = False             # 'Fix a stain' on: plain drag draws the box, plain click picks the clean colour
+        self.mark_box = self.mark_ref = None
+        self._rubber = None
+        self.bind("<Configure>", lambda e: self.redraw())
+        self.bind("<ButtonPress-1>", self._press)
+        self.bind("<B1-Motion>", self._move)
+        self.bind("<ButtonRelease-1>", self._release)
+        self.bind("<ButtonPress-3>", self._press_pan)               # right button always pans (even while fixing a stain)
+        self.bind("<B3-Motion>", self._move)
+        self.bind("<ButtonRelease-3>", self._release_pan)
+        self.bind("<Motion>", self._hover)
+        self.bind("<Leave>", lambda e: self.delete("brushcur"))
+        self.bind("<MouseWheel>", self._wheel)          # Windows / macOS
+        self.bind("<Button-4>", lambda e: self._zoom(1.15, e))   # Linux
+        self.bind("<Button-5>", lambda e: self._zoom(1 / 1.15, e))
+
+    def set_image(self, pil):
+        self.img = pil
+        self.redraw()
+
+    # -- geometry
+    def fit_zoom(self):
+        if self.img is None:
+            return 1.0
+        w, h = max(self.winfo_width(), 1), max(self.winfo_height(), 1)
+        return min(w / self.img.width, h / self.img.height)
+
+    def redraw(self):
+        self.delete("all")
+        if self.img is None:
+            if self.empty_text:
+                w_, h_ = max(self.winfo_width(), 2), max(self.winfo_height(), 2)
+                self.create_text(w_ / 2, h_ / 2, text=self.empty_text, fill="#7a7a7a", font=("Segoe UI", 13), justify="center",
+                                 width=max(w_ - 60, 100))
+            return
+        cw, ch = max(self.winfo_width(), 2), max(self.winfo_height(), 2)
+        fz = self.fit_zoom()
+        z = fz if self.view["fit"] else self.view["zoom"]
+        iw, ih = self.img.size
+        cx, cy = self.view["cx"] * iw, self.view["cy"] * ih
+        if self.view["fit"]:
+            cx, cy = iw / 2, ih / 2
+        # source rectangle (in image px) that fills the canvas
+        sw, sh = cw / z, ch / z
+        x0, y0 = cx - sw / 2, cy - sh / 2
+        x0 = min(max(x0, min(0, iw - sw)), max(0, iw - sw)) if sw < iw else (iw - sw) / 2
+        y0 = min(max(y0, min(0, ih - sh)), max(0, ih - sh)) if sh < ih else (ih - sh) / 2
+        box = (max(0, x0), max(0, y0), min(iw, x0 + sw), min(ih, y0 + sh))
+        if box[2] <= box[0] or box[3] <= box[1]:
+            return
+        crop = self.img.crop(tuple(int(round(v)) for v in box))
+        tw, th = max(1, int(round(crop.width * z))), max(1, int(round(crop.height * z)))
+        resample = Image.LANCZOS if z < 1 else (Image.NEAREST if z >= 3 else Image.BICUBIC)
+        crop = crop.resize((tw, th), resample)
+        split_x = None
+        if self.split is not None and self.other_getter:
+            other = self.other_getter()
+            if other is not None and other.size == self.img.size:
+                split_x = int(self.split * cw)
+                oc = other.crop(tuple(int(round(v)) for v in box)).resize((tw, th), resample)
+                left = int(split_x - (box[0] - x0) * z)               # divider position inside the drawn picture
+                if left > 0:
+                    crop = crop.copy()
+                    crop.paste(oc.crop((0, 0, min(left, tw), th)), (0, 0))
+        self.photo = ImageTk.PhotoImage(crop)
+        self._map = (x0, y0, z)
+        self.create_image((box[0] - x0) * z, (box[1] - y0) * z, image=self.photo, anchor="nw")
+        self._draw_marks()
+        if split_x is not None:
+            self.create_line(split_x, 0, split_x, ch, fill="#ffd60a", width=2, tags="split")
+            self.create_oval(split_x - 14, ch // 2 - 14, split_x + 14, ch // 2 + 14, fill="#262626", outline="#ffd60a", width=2, tags="split")
+            self.create_text(split_x, ch // 2, text="\u25c0\u25b6", fill="#ffd60a", font=("Segoe UI", 8, "bold"), tags="split")
+            self.create_text(split_x - 8, 44, text="ORIGINAL", fill="#ffd60a", anchor="e", font=("Segoe UI", 9, "bold"), tags="split")
+            self.create_text(split_x + 8, 44, text="CLEANED", fill="#ffd60a", anchor="w", font=("Segoe UI", 9, "bold"), tags="split")
+        self._draw_title()
+        if self.banner:                                              # a plate exactly as wide as the text (measured, not guessed)
+            avail = max(cw - self.banner_reserve, 200) - 6
+            txt = self.create_text(16, ch - 18, text=self.banner, fill="#ffd60a", anchor="w", font=("Segoe UI", 10, "bold"),
+                                   width=max(120, avail - 20), tags="banner")       # wraps to two lines on a narrow view
+            try:
+                x0, y0, x1, y1 = self.bbox(txt)
+            except Exception:
+                x0, y0, x1, y1 = 16, ch - 28, 6 + 8 * len(self.banner) + 20, ch - 8
+            plate = self.create_rectangle(6, min(y0, ch - 30) - 4, x1 + 10, max(y1, ch - 8) + 4, fill="#262626", outline="#ff9f0a",
+                                          tags="banner")
+            self.tag_lower(plate, txt)
+
+    def _draw_title(self):
+        """The ORIGINAL / CLEANED badge: a dark plate that is exactly as wide as the text (measured, not guessed)."""
+        txt = self.create_text(13, 16, text=self.title, fill=FG, anchor="w", font=("Segoe UI", 9, "bold"))
+        try:
+            right = self.bbox(txt)[2] + 7
+        except Exception:
+            right = 6 + 8 * len(self.title) + 14                     # could not measure: the old estimate
+        plate = self.create_rectangle(6, 6, right, 26, fill="#262626", outline="")
+        self.tag_lower(plate, txt)
+
+    # -- marks for "fix this spot"
+    def _to_img(self, ex, ey):
+        x0, y0, z = self._map
+        iw, ih = self.img.size
+        return min(max((x0 + ex / z) / iw, 0.0), 1.0), min(max((y0 + ey / z) / ih, 0.0), 1.0)
+
+    def _to_canvas(self, fx, fy):
+        x0, y0, z = self._map
+        iw, ih = self.img.size
+        return (fx * iw - x0) * z, (fy * ih - y0) * z
+
+    def _draw_marks(self):
+        if self.img is None:
+            return
+        if self.mark_box:
+            a, b = self._to_canvas(self.mark_box[0], self.mark_box[1]), self._to_canvas(self.mark_box[2], self.mark_box[3])
+            self.create_rectangle(a[0], a[1], b[0], b[1], outline="#ff3b30", width=2, dash=(6, 3))
+        if self.mark_ref:
+            x, y = self._to_canvas(*self.mark_ref)
+            self.create_oval(x - 9, y - 9, x + 9, y + 9, outline="#34c759", width=3)
+            self.create_line(x - 14, y, x + 14, y, fill="#34c759", width=2)
+            self.create_line(x, y - 14, x, y + 14, fill="#34c759", width=2)
+
+    def set_marks(self, box=None, ref=None):
+        self.mark_box, self.mark_ref = box, ref
+        self.redraw()
+
+    # -- interaction (updates shared view, then asks both panes to redraw)
+    def set_banner(self, text):
+        if text != self.banner:
+            self.banner = text
+            self.redraw()
+
+    def _hover(self, e):
+        """Repair tool: show the brush as a circle of its real size on the cursor."""
+        self.delete("brushcur")
+        if self.brush and self.img is not None:
+            r = max(2.0, self.brush_w * self.img.size[0] * self._map[2] / 2.0)
+            self.create_oval(e.x - r, e.y - r, e.x + r, e.y + r, outline="#ff3b30", width=1, tags="brushcur")
+
+    def set_fix_mode(self, on, brush=False):
+        self.fix_mode = on
+        self.brush = bool(on and brush)                              # brush: paint a stroke instead of dragging a box
+        self.configure(cursor="pencil" if self.brush else ("crosshair" if on else "fleur"))
+
+    def _press(self, e):
+        if self.split is not None and abs(e.x - self.split * max(self.winfo_width(), 1)) <= 14:
+            self._split_drag = True                          # grab the divider (works whatever tool is on)
+            return
+        if self.img is not None and self.fix_mode and self.brush and self.on_stroke:
+            self._stroke = [self._to_img(e.x, e.y)]
+            self._stroke_xy = [(e.x, e.y)]
+            return
+        if self.img is not None and self.on_box and self.fix_mode:
+            self._rubber = (e.x, e.y)                                # drag = box round the stain, click = clean colour
+            return
+        self._drag = (e.x, e.y)
+        self._click = (e.x, e.y)                                     # no tool on: a click without moving zooms in on that spot
+
+    def _press_pan(self, e):
+        self._drag = (e.x, e.y)
+        self._rclick = (e.x, e.y)                                    # right-click without moving zooms back out
+
+    def _release_pan(self, e):
+        click, self._rclick, self._drag = self._rclick, None, None
+        if click is not None and self.img is not None and abs(e.x - click[0]) <= CLICK_SLOP and abs(e.y - click[1]) <= CLICK_SLOP:
+            self.step_zoom(-1, e.x, e.y)
+
+    def _release(self, e):
+        if self._split_drag:
+            self._split_drag = False
+            return
+        if self._stroke is not None and self.img is not None:
+            pts, self._stroke, self._stroke_xy = self._stroke, None, []
+            self.delete("rubber")
+            if self.on_stroke and pts:
+                self.on_stroke(pts)
+            self._drag = None
+            return
+        if self._rubber is not None and self.img is not None:
+            start, self._rubber = self._rubber, None
+            self.delete("rubber")
+            a, b = self._to_img(*start), self._to_img(e.x, e.y)
+            if abs(e.x - start[0]) < 5 and abs(e.y - start[1]) < 5:
+                if self.on_ref:
+                    self.on_ref(*b)                                  # a click: this spot has the correct colour
+            elif abs(a[0] - b[0]) > 0.005 and abs(a[1] - b[1]) > 0.005:
+                self.on_box(min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1]))
+        click, self._click, self._drag = self._click, None, None
+        if click is not None and self.img is not None and abs(e.x - click[0]) <= CLICK_SLOP and abs(e.y - click[1]) <= CLICK_SLOP:
+            self.step_zoom(1, e.x, e.y)                                # a plain click on the picture: zoom in on that spot
+
+    def _move(self, e):
+        if self._split_drag:
+            self.split = min(max(e.x / max(self.winfo_width(), 1), 0.02), 0.98)
+            self.redraw()
+            return
+        if self._stroke is not None:
+            self._stroke.append(self._to_img(e.x, e.y))
+            self._stroke_xy.append((e.x, e.y))
+            self.delete("rubber")
+            self._hover(e)
+            if len(self._stroke_xy) > 1 and self.img is not None:
+                wpx = max(3, int(self.brush_w * self.img.size[0] * self._map[2]))
+                self.create_line(*[c for p in self._stroke_xy for c in p], fill="#ff3b30", width=wpx, capstyle="round",
+                                 joinstyle="round", tags="rubber", stipple="gray50")
+            return
+        if self._rubber is not None:
+            self.delete("rubber")
+            self.create_rectangle(self._rubber[0], self._rubber[1], e.x, e.y, outline="#ff3b30", width=2, dash=(6, 3), tags="rubber")
+            return
+        if self._drag is None or self.img is None:
+            return
+        start = self._click or self._rclick
+        if start is not None:
+            if abs(e.x - start[0]) <= CLICK_SLOP and abs(e.y - start[1]) <= CLICK_SLOP:
+                return                                               # still within a click: do not pan yet
+            self._click = self._rclick = None                        # it is a drag: pans, never zooms
+        self._enter_manual()
+        z = self.view["zoom"]
+        dx, dy = (e.x - self._drag[0]) / z, (e.y - self._drag[1]) / z
+        self._drag = (e.x, e.y)
+        iw, ih = self.img.size
+        self.view["cx"] = min(max(self.view["cx"] - dx / iw, 0.0), 1.0)
+        self.view["cy"] = min(max(self.view["cy"] - dy / ih, 0.0), 1.0)
+        self.on_change()
+
+    def _wheel(self, e):
+        self._zoom(1.15 if e.delta > 0 else 1 / 1.15, e)
+
+    def _zoom(self, factor, e):
+        """Scroll wheel: zoom about the point under the cursor; zooming out past the whole page snaps back to it."""
+        if self.img is None:
+            return
+        fz, cur = self.fit_zoom(), self.current_zoom()
+        new = min(cur * factor, MAX_PREVIEW_ZOOM)
+        if new <= fz * 1.02:
+            self.reset_zoom()
+            return
+        iw, ih = self.img.size
+        fx, fy = self._to_img(e.x, e.y)                              # the picture point under the cursor stays under it
+        cw, ch = max(self.winfo_width(), 2), max(self.winfo_height(), 2)
+        self.view.update(fit=False, zoom=new, cx=min(max(fx - (e.x - cw / 2) / new / iw, 0.0), 1.0),
+                         cy=min(max(fy - (e.y - ch / 2) / new / ih, 0.0), 1.0))
+        self.on_change()
+
+    def current_zoom(self):
+        return self.fit_zoom() if self.view["fit"] else self.view["zoom"]
+
+    def reset_zoom(self):
+        """Back to the whole page in the window (the way every page opens)."""
+        self.view.update(fit=True, cx=0.5, cy=0.5)
+        self.on_change()
+
+    def step_zoom(self, direction, x=None, y=None):
+        """One zoom step in (+1) or out (-1), centred on the canvas point (x, y) (the view centre when None). Stepping in past the
+        biggest zoom, or out to the whole page, returns to the whole page - the view can never get stuck zoomed in."""
+        if self.img is None:
+            return
+        fz, cur = self.fit_zoom(), self.current_zoom()
+        if direction > 0:
+            if cur >= MAX_PREVIEW_ZOOM * 0.98:
+                self.reset_zoom()
+                return
+            new = min(cur * ZOOM_STEP, MAX_PREVIEW_ZOOM)
+        else:
+            new = cur / ZOOM_STEP
+            if new <= fz * 1.1:
+                self.reset_zoom()
+                return
+        if x is not None:
+            fx, fy = self._to_img(x, y)
+        elif self.view["fit"]:
+            fx, fy = 0.5, 0.5
+        else:
+            fx, fy = self.view["cx"], self.view["cy"]
+        self.view.update(fit=False, zoom=new, cx=fx, cy=fy)
+        self.on_change()
+
+    def _enter_manual(self):
+        if self.view["fit"]:
+            self.view["fit"] = False
+            self.view["zoom"] = self.fit_zoom()
+            self.view["cx"] = self.view["cy"] = 0.5
+
+
+# --------------------------------------------------------------------------- #
+# Settings dialog
+# --------------------------------------------------------------------------- #
+class SettingsDialog(tk.Toplevel):
+    def __init__(self, master, opts, apply_cb, output_root="", auto_sample=False, sample_cb=None, canvas_era=None, canvas_cb=None):
+        super().__init__(master)
+        if canvas_era is None:
+            canvas_era = getattr(master, "canvas_era", "off")           # v0.36.44: the window's own saved choice and setter (the call above is unchanged from 0.36.42)
+        if canvas_cb is None:
+            canvas_cb = getattr(master, "set_canvas_era", None)
+        self.title("Cleaning settings")
+        self.configure(bg=BG)
+        self.resizable(False, False)
+        self.transient(master)
+        self.apply_cb = apply_cb
+        self.sample_cb = sample_cb
+        self.canvas_cb = canvas_cb
+        self.canvas_var = tk.StringVar(value=CANVAS_LABELS.get(cc.canvas_choice(canvas_era), CANVAS_LABELS["off"]))      # v0.36.44: a save-time choice, like the test samples: it never cleans a page again
+        self.auto_sample_var = tk.BooleanVar(value=bool(auto_sample))      # v0.36.42: a workflow choice, not a cleaning option (switching it never cleans a page again)
+        self.base_opts = opts
+        self.vars = {
+            "deskew": tk.BooleanVar(value=opts.deskew),
+            "color": tk.BooleanVar(value=opts.color),
+            "levels": tk.BooleanVar(value=opts.levels),
+            "denoise_on": tk.BooleanVar(value=opts.denoise > 0),
+            "deblur_on": tk.BooleanVar(value=opts.deblur > 0),
+            "denoise": tk.DoubleVar(value=opts.denoise if opts.denoise > 0 else 1.0),
+            "deblur": tk.DoubleVar(value=opts.deblur if opts.deblur > 0 else 1.0),
+            "thin_text": tk.DoubleVar(value=opts.thin_text),
+            "color_strength": tk.DoubleVar(value=opts.color_strength),
+            "saturation": tk.DoubleVar(value=opts.saturation),
+            "max_angle": tk.DoubleVar(value=opts.max_angle),
+            "light_strength": tk.DoubleVar(value=opts.light_strength),
+            "consistency": tk.BooleanVar(value=opts.consistency),
+            "ink_fix": tk.BooleanVar(value=opts.ink_fix),
+            "edge_ink_fix": tk.BooleanVar(value=opts.edge_ink_fix),
+            "edge_paper": tk.BooleanVar(value=opts.edge_paper),
+            "fix_frame": tk.BooleanVar(value=opts.fix_frame),
+            "lettering": tk.BooleanVar(value=opts.lettering > 0),
+            "restore_colour": tk.BooleanVar(value=opts.restore_colour > 0),
+            "remove_smudges": tk.BooleanVar(value=opts.remove_smudges),
+            "blend_colour": tk.BooleanVar(value=opts.blend_colour > 0),
+            "centre_art": tk.BooleanVar(value=opts.centre_art),
+            "crease_fix": tk.BooleanVar(value=opts.crease_fix > 0),         # v0.36.44: the three guarded repair passes (all off unless ticked)
+            "stain_spot": tk.BooleanVar(value=opts.stain_spot > 0),
+            "cool_fringe": tk.BooleanVar(value=opts.cool_fringe > 0),
+            "edges": tk.StringVar(value=EDGE_LABELS.get(opts.rotate_edges, EDGE_LABELS["pad"])),
+        }
+        pad = dict(padx=10, pady=3)
+        foot = ttk.Frame(self, padding=(12, 6, 12, 12))
+        foot.pack(side="bottom", fill="x")                           # packed first: the buttons stay in view however tall the list is
+        body = ScrollFrame(self)
+        body.pack(side="top", fill="both", expand=True)
+        f = ttk.Frame(body.inner, padding=(12, 12, 12, 0))
+        f.grid()
+        r = 0
+        ttk.Label(f, foreground=MUTED, text="Cleaning strength (Gentle / Normal / Strong) is the slide in the "
+                                             "Page assistant window.").grid(row=r, column=0, columnspan=3, sticky="w", **pad)
+        r += 1
+        for key, label, note in (("deskew", "Straighten (deskew)", ""),
+                                 ("color", "Fix yellowing / paper colour", ""),
+                                 ("levels", "Auto lighting: shadows, brightness, contrast", ""),
+                                 ("consistency", "Match pages to each other", "Same paper colour, and stains removed the same way on every page."),
+                                 ("edge_paper", "Clean stains on the blank paper along page edges and margins", ""),
+                                 ("edge_ink_fix", "Remove stains that start at a page edge, even over art",
+                                  "Within 1.4 in of the edge. Stains in the middle of a page are left for you to mark."),
+                                 ("ink_fix", "Also try to remove stains anywhere on printed colour", "A best guess, so it is off by default."),
+                                 ("fix_frame", "Trim black scan edges and repair damaged page sides",
+                                  "Also fills slide-mount wedges; damaged sides are rebuilt as paper."),
+                                 ("lettering", "Make lettering readable", "Sharpens blurred letters, thins bled ones, darkens faint ones."),
+                                 ("restore_colour", "Strengthen printed colour that cleaning faded", "Flesh tones, sky and the like."),
+                                 ("blend_colour", "Blend colour inside outlined areas", "Evens out ageing stains and off-colour patches (a face paler on one side); soft shading is kept as printed. Also brings a face that came out redder than the other faces on the page back toward the page's typical flesh tone (only its chroma, by a limited amount; a face lit differently is left alone). Pages where the art changes a lot are flagged."),
+                                 ("remove_smudges", "Paint out grey smudges and dirt specks beside the art and in white balloons", "Dotted streaks, smears and tiny specks of dirt in the margins; page numbers, small print, lettering and colour are never touched."),
+                                 ("centre_art", "Centre the art on older pages", "Equal empty paper left / right and top / bottom, by trimming the wider margin; nothing is added, the page is never larger."),
+                                 ("crease_fix", "Blend away a fold across a page corner (strict; off by default)", "Only a straight 20-70 degree line between two page edges, through blank paper; never across a panel frame, lettering or art."),
+                                 ("stain_spot", "Blend away a small isolated blotch on skin (off by default)", "Only a compact grey-brown spot ringed by flesh; anything doubtful is left for the Repair brush."),
+                                 ("cool_fringe", "Ease the blue cast on line fringes and halftone greys (off by default)", "Blue, green, purple and plum inks and flesh tones are kept; covers are not touched.")):
+            ttk.Checkbutton(f, text=label, variable=self.vars[key]).grid(row=r, column=0, columnspan=3, sticky="w", **pad)
+            r += 1
+            if note:
+                ttk.Label(f, text=note, foreground=MUTED, font=("Segoe UI", 9)).grid(
+                    row=r, column=0, columnspan=3, sticky="w", padx=(34, 10), pady=(0, 3))
+                r += 1
+        for key, label, lo, hi in (("denoise", "Noise reduction", 0.2, 2.5), ("deblur", "Sharpen / deblur", 0.2, 2.5)):
+            ttk.Checkbutton(f, text=label, variable=self.vars[key + "_on"]).grid(row=r, column=0, sticky="w", **pad)
+            ttk.Scale(f, from_=lo, to=hi, variable=self.vars[key], length=180).grid(row=r, column=1, **pad)
+            self._val_label(f, self.vars[key]).grid(row=r, column=2)
+            r += 1
+        for key, label, lo, hi in (("thin_text", "Thin blobby lettering (0 = off)", 0.0, 0.8),
+                                   ("light_strength", "Lighting strength", 0.2, 1.5),
+                                   ("color_strength", "Paper tint removal", 0.0, 1.0),
+                                   ("saturation", "Colour saturation", 0.5, 1.5),
+                                   ("max_angle", "Max rotation (deg)", 0.5, 6.0)):
+            ttk.Label(f, text=label).grid(row=r, column=0, sticky="w", **pad)
+            ttk.Scale(f, from_=lo, to=hi, variable=self.vars[key], length=180).grid(row=r, column=1, **pad)
+            self._val_label(f, self.vars[key]).grid(row=r, column=2)
+            r += 1
+        ttk.Label(f, text="After straightening").grid(row=r, column=0, sticky="w", **pad)
+        ttk.Combobox(f, textvariable=self.vars["edges"], values=list(EDGE_LABELS.values()), state="readonly",
+                     width=30).grid(row=r, column=1, columnspan=2, sticky="w", **pad)
+        r += 1
+        ttk.Separator(f, orient="horizontal").grid(row=r, column=0, columnspan=3, sticky="ew", pady=6)
+        r += 1
+        ttk.Checkbutton(f, text="Auto-save a test sample for flagged pages", variable=self.auto_sample_var).grid(
+            row=r, column=0, columnspan=3, sticky="w", **pad)
+        r += 1
+        ttk.Label(f, foreground=MUTED, justify="left", wraplength=430,
+                  text="Every page the cleaner flags for review is also bundled as a test sample (a .zip with the original, the cleaned page, the report, "
+                       "the settings and why it was flagged) in a _test_samples folder next to your cleaned pages. The same page is never saved twice, "
+                       "and a full disk or a folder you cannot write to only shows a warning: cleaning goes on.").grid(
+            row=r, column=0, columnspan=3, sticky="w", padx=(34, 10), pady=(0, 3))
+        r += 1
+        ttk.Label(f, text="Standard 300 DPI canvas").grid(row=r, column=0, sticky="w", **pad)
+        ttk.Combobox(f, textvariable=self.canvas_var, values=list(CANVAS_LABELS.values()), state="readonly", width=34).grid(
+            row=r, column=1, columnspan=2, sticky="w", **pad)
+        r += 1
+        ttk.Label(f, foreground=MUTED, justify="left", wraplength=430,
+                  text="Off keeps each page at its own size. Otherwise every page is saved on the canvas of a comic age (Golden 2325x3150, Silver 2063x3150, Bronze 1988x3075, "
+                       "Modern 1988x3056 pixels at 300 x 300 DPI): the art is centred in proportion inside safe margins on a paper-matched ground (cream #F2EBD9 or white #FAFAFA). "
+                       "Auto tells the age from the pages' proportions and paper (one age for the whole folder when its pages agree); pick an age to override it. "
+                       "Applied as each page is saved: Undo, Reset page and Trim / rotate work on the cleaned art, and pages already saved keep the size they have. "
+                       "Wide spreads are left as they are.").grid(
+            row=r, column=0, columnspan=3, sticky="w", padx=(34, 10), pady=(0, 3))
+        r += 1
+        ttk.Separator(f, orient="horizontal").grid(row=r, column=0, columnspan=3, sticky="ew", pady=6)
+        r += 1
+        ttk.Label(f, text="Save cleaned pages in:", font=("Segoe UI", 9, "bold")).grid(
+            row=r, column=0, columnspan=3, sticky="w", **pad)
+        r += 1
+        self.root_var = tk.StringVar(value=output_root or "")
+        ttk.Entry(f, textvariable=self.root_var, width=46).grid(row=r, column=0, columnspan=2, sticky="we", padx=10)
+        ttk.Button(f, text="Browse...", command=self._browse).grid(row=r, column=2, padx=(0, 10))
+        r += 1
+        ttk.Label(f, foreground=MUTED, justify="left",
+                  text="A sub-folder named after each original folder is created here.\n"
+                       "Leave empty to use a 'Cleaned' folder next to the originals.").grid(
+            row=r, column=0, columnspan=3, sticky="w", padx=10, pady=(0, 6))
+        ttk.Button(foot, text="Close", command=self.destroy).pack(side="right")
+        ttk.Button(foot, text="Apply to this and later pages", command=self._apply).pack(side="right", padx=(0, 8))
+        self.bind("<Escape>", lambda e: self.destroy())
+        self._fit(body, f, foot)
+        self.grab_set()
+
+    def _fit(self, body, content, foot):
+        """Size the window to its list, but never taller than the screen: a tall list scrolls and the buttons stay in view."""
+        try:
+            self.update_idletasks()
+            want_w, want_h = int(content.winfo_reqwidth()) + 4, int(content.winfo_reqheight())
+            room = int(self.winfo_screenheight() * 0.88) - int(foot.winfo_reqheight()) - 40
+            body.canvas.configure(width=want_w, height=max(200, min(want_h, room)))
+        except Exception:
+            pass
+
+    def _browse(self):
+        d = filedialog.askdirectory(parent=self, title="Choose where cleaned pages are saved",
+                                    initialdir=self.root_var.get() or None)
+        if d:
+            self.root_var.set(d)
+
+    @staticmethod
+    def _val_label(parent, var):
+        sv = tk.StringVar(value="%.2f" % var.get())
+        var.trace_add("write", lambda *a: sv.set("%.2f" % var.get()))
+        return ttk.Label(parent, textvariable=sv, width=5)
+
+    def _apply(self):
+        v = self.vars
+        opts = replace(
+            self.base_opts,
+            deskew=v["deskew"].get(), color=v["color"].get(), levels=v["levels"].get(),
+            consistency=v["consistency"].get(), ink_fix=v["ink_fix"].get(), edge_ink_fix=v["edge_ink_fix"].get(), edge_paper=v["edge_paper"].get(), fix_frame=v["fix_frame"].get(),
+            lettering=1.0 if v["lettering"].get() else 0.0,
+            restore_colour=1.0 if v["restore_colour"].get() else 0.0,
+            blend_colour=1.0 if v["blend_colour"].get() else 0.0,
+            remove_smudges=v["remove_smudges"].get(), centre_art=v["centre_art"].get(),
+            crease_fix=1.0 if v["crease_fix"].get() else 0.0, stain_spot=1.0 if v["stain_spot"].get() else 0.0, cool_fringe=1.0 if v["cool_fringe"].get() else 0.0,
+            rotate_edges=EDGE_VALUES.get(v["edges"].get(), "pad"),
+            thin_text=round(v["thin_text"].get(), 2),
+            denoise=round(v["denoise"].get(), 2) if v["denoise_on"].get() else 0.0,
+            deblur=round(v["deblur"].get(), 2) if v["deblur_on"].get() else 0.0,
+            color_strength=round(v["color_strength"].get(), 2),
+            saturation=round(v["saturation"].get(), 2),
+            max_angle=round(v["max_angle"].get(), 2),
+            light_strength=round(v["light_strength"].get(), 2),
+        )
+        self.apply_cb(opts, self.root_var.get().strip())
+        if self.sample_cb is not None:
+            self.sample_cb(self.auto_sample_var.get())
+        if self.canvas_cb is not None:
+            self.canvas_cb(CANVAS_VALUES.get(self.canvas_var.get(), "off"))
+
+
+class ScrollFrame(ttk.Frame):
+    """A frame whose content scrolls (vertical scroll bar + mouse wheel while the pointer is over it)."""
+
+    def __init__(self, master):
+        super().__init__(master)
+        self.canvas = tk.Canvas(self, bg=BG, highlightthickness=0, borderwidth=0, width=1, height=1)
+        self.bar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.bar.set)
+        self.bar.pack(side="right", fill="y")
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.inner = tk.Frame(self.canvas, bg=BG)
+        self._win = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
+        self.inner.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self._win, width=e.width))
+        # scrolls while the pointer is anywhere over this frame (rows included); removed again when the frame is destroyed
+        bind_wheel(self, lambda n: self.canvas.yview_scroll(n, "units"), step=2)
+
+
+class _StatusHint:
+    """Stand-in for a label: hover explanations are shown in the window's status line instead of taking panel room."""
+
+    def __init__(self, widget):
+        self.widget = widget
+
+    def configure(self, text=""):
+        try:
+            self.widget.winfo_toplevel().status.configure(text=text or "")
+        except Exception:
+            pass
+
+
+class AssistantPanel(ttk.Frame):
+    """Fixed panel between the ORIGINAL and CLEANED views. TOP: what is being changed and the status, live (v0.36.46: the Gentle - Strong
+    slide that used to head this panel is gone). The step list lives in its own pop-up window (button 'Changes (active/total)...'): one row
+    per change, a tick box (on / off - nothing is deleted), the name and a value badge with - / + (10 % steps, or 10 px for Crop / Trim).
+    Clicking a row selects it; the buttons under the list tune the selected row. Below the rows, a collapsed group 'Other automatic steps'
+    keeps every one of the 20 automatic on / off steps (and the 4 optional extras); noise, sharpen and lighting also have a value."""
+    WIDTH = 350
+    POP_WIDTH = 440
+
+    def __init__(self, master, on_toggle, on_reset, on_select, on_tune, on_default, on_switch, on_box):
+        super().__init__(master, width=self.WIDTH)
+        self.pack_propagate(False)                                   # fixed width
+        self.on_toggle, self.on_reset, self.on_select = on_toggle, on_reset, on_select
+        self.on_tune, self.on_default, self.on_switch, self.on_box = on_tune, on_default, on_switch, on_box
+        self.on_remove_edit = None                                   # set by the app: remove hand edit number i
+        wrap = self.WIDTH - 30
+        self._keep = []
+
+        # ---- the report (what is being changed, live, then the finished list) fills the column
+        top = ttk.Frame(self)
+        self.btn_changes = ttk.Button(top, text="Changes (0/0)...", command=self.toggle_window)   # opens the pop-up list
+        self.btn_changes.pack(side="bottom", fill="x", padx=10, pady=(4, 8))
+        top.pack(fill="both", expand=True)
+        self.head = ttk.Label(top, text="", font=FONT_B, padding=(10, 8, 10, 0), wraplength=wrap)
+        self.head.pack(fill="x")
+        row = ttk.Frame(top, padding=(10, 2, 10, 4))
+        row.pack(fill="x")
+        self.bar = ttk.Progressbar(row, mode="indeterminate", length=70)       # shown only while a page is being cleaned
+        self._bar_row = row
+        self.status = ttk.Label(row, text="", foreground=MUTED, wraplength=wrap - 90)
+        self.status.pack(side="left", padx=8)
+        tf = ttk.Frame(top)
+        tf.pack(fill="both", expand=True)
+        sb = ttk.Scrollbar(tf, orient="vertical")
+        sb.pack(side="right", fill="y")
+        self.txt = tk.Text(tf, wrap="word", relief="flat", padx=10, pady=2, font=FONT, cursor="arrow", height=5,
+                           bg=BG, fg=FG, insertbackground=FG, highlightthickness=0, width=1, yscrollcommand=sb.set)
+        self.txt.pack(side="left", fill="both", expand=True)
+        sb.configure(command=self.txt.yview)
+        for tag, col in TAGS.items():
+            self.txt.tag_configure(tag, foreground=col)
+        self.txt.tag_configure("name", font=FONT_B, foreground=FG)
+        self.txt.configure(state="disabled")
+
+        # ---- the step list lives in its own movable pop-up window that stays open beside the pages
+        self.win = tk.Toplevel(self.winfo_toplevel())
+        self.win.title("Changes made to this page")
+        self.win.geometry("%dx%d" % (self.POP_WIDTH, 560))
+        self.win.minsize(320, 240)
+        self.win.configure(bg=BG)
+        self.win.withdraw()
+        self.win.protocol("WM_DELETE_WINDOW", self.win.withdraw)
+        self.win.bind("<Escape>", lambda e: self.win.withdraw())
+        self.win_title = ttk.Label(self.win, text="Changes made to this page", font=FONT_B, padding=(10, 8, 10, 0))
+        self.win_title.pack(fill="x")
+        self.hint = _StatusHint(self)                                # hover explanations go to the main window's status line
+        self.foot = ttk.Frame(self.win, padding=(10, 4, 10, 8))
+        self.foot.pack(fill="x", side="bottom")
+        tune = ttk.Frame(self.foot)
+        tune.pack(fill="x", pady=(0, 6))
+        self.lbl_tune = ttk.Label(tune, text="Click a step, then use - / + (or the mouse wheel over its value).", foreground=MUTED,
+                                  wraplength=self.POP_WIDTH - 190, justify="left")
+        self.btn_dflt = ttk.Button(tune, text="Default", width=8, command=self._default)
+        self.btn_plus = ttk.Button(tune, text="+", width=3, command=lambda: self._tune(1))
+        self.btn_minus = ttk.Button(tune, text="−", width=3, command=lambda: self._tune(-1))
+        self.btn_dflt.pack(side="right")
+        self.btn_plus.pack(side="right", padx=2)
+        self.btn_minus.pack(side="right")
+        self.lbl_tune.pack(side="left", fill="x", expand=True)
+        self.btn_reset = ttk.Button(self.foot, text="Reset to recommended", command=self.on_reset)
+        self.btn_reset.pack(side="left")
+        self.scroll = ScrollFrame(self.win)                          # step rows: scroll bar when they do not all fit
+        self.scroll.pack(fill="both", expand=True, padx=(10, 0))
+        self.box = self.scroll.inner
+        self.row_ids, self.enabled, self.group_open = [], True, False
+        self.selected = None                                         # id of the selected row
+        self.highlight = set()                                      # step keys to outline as 'check this'
+        hover_text(self.btn_changes, lambda s: self.hint.configure(text=s), "Open the list of changes made to this page: switch them on or off and tune them there (key L).")
+        for b_, t_ in ((self.btn_minus, "Less: 10 % weaker (Crop / Trim: 10 px less margin)"), (self.btn_plus, "More: 10 % stronger (greyed at the strongest setting)"),
+                       (self.btn_dflt, "Back to the default value of the selected step")):
+            hover_text(b_, lambda s, t=t_: self.hint.configure(text=t if s else ""), "on")
+
+    # -- pop-up window
+    def toggle_window(self):
+        if self.win.state() == "withdrawn":
+            self.open_window()
+        else:
+            self.win.withdraw()
+
+    def open_window(self):
+        self.win.deiconify()
+        self.win.lift()
+
+    def window_open(self):
+        try:
+            return self.win.state() != "withdrawn"
+        except Exception:
+            return False
+
+    # -- top
+    def _set_text(self, pieces):
+        self.txt.configure(state="normal")
+        self.txt.delete("1.0", "end")
+        for text, tag in pieces:
+            self.txt.insert("end", text, tag)
+        self.txt.configure(state="disabled")
+
+    def show_live(self, title, status, stages):
+        """Steps of the page being cleaned right now, each marked as it starts and finishes."""
+        self.head.configure(text=title)
+        self.status.configure(text=status)
+        if not self.bar.winfo_manager():
+            self.bar.pack(side="left", before=self.status)
+        self.bar.start(15)
+        order, last = [], {}
+        for step, detail in stages:
+            if step not in last:
+                order.append(step)
+            last[step] = detail
+        pieces = []
+        for step in order:
+            detail = last[step]
+            running = detail == "..."
+            pieces += [("… " if running else "✔ ", "run" if running else "on"), (step, "name"),
+                       ("  working...\n" if running else "  %s\n" % detail, "run" if running else "on")]
+        self._set_text(pieces or [("Starting...\n", "run")])
+
+    def show_report(self, title, rows, message=None, status="", edits=None):
+        self.bar.stop()
+        self.bar.pack_forget()
+        self.head.configure(text=title)
+        self.win_title.configure(text=title)
+        self.status.configure(text=status)
+        pieces = [(message + "\n", "off")] if message else []
+        for on, name, detail in rows:
+            tag = "warn" if on == "warn" else ("on" if on else "off")
+            pieces += [("⚠ " if on == "warn" else ("✔ " if on else "– "), tag), (name, "name"),
+                       ("  " + detail + "\n", tag)]
+        if edits:
+            pieces += [("\nYour hand edits (click ✖ to take one off):\n", "name")]
+            for i, label in enumerate(edits):
+                pieces += [("  ✖ ", "x%d" % i), (label + "\n", "on")]
+        self._set_text(pieces)
+        for i in range(len(edits or [])):
+            tag = "x%d" % i
+            try:
+                self.txt.tag_configure(tag, foreground="#ff6b6b", font=("Segoe UI", 10, "bold"))
+                self.txt.tag_bind(tag, "<Button-1>", lambda e, i=i: self.on_remove_edit and self.on_remove_edit(i))
+                self.txt.tag_bind(tag, "<Enter>", lambda e: self.txt.configure(cursor="hand2"))
+                self.txt.tag_bind(tag, "<Leave>", lambda e: self.txt.configure(cursor=""))
+            except Exception:
+                pass
+
+    # -- the step list
+    def _row_flag(self, r):
+        return any(k in self.highlight for k in rs.SLOT[r["tool_id"]].switches)
+
+    def set_enabled(self, on):
+        """The - / + / Default buttons follow whether the list can be changed right now (not while a page is being cleaned)."""
+        if not on:
+            for b in (self.btn_minus, self.btn_plus, self.btn_dflt):
+                b.configure(state="disabled")
+            self.btn_reset.configure(state="disabled")
+
+    def show_steps(self, rows, group, counts, enabled=True, note="", target=None):
+        """rows / group / counts come from the session (RestorationSession.view / group_view / counts); `target` = target_info() of the selected row."""
+        for w in self.box.winfo_children():
+            w.destroy()
+        self.enabled = enabled
+        self.row_ids = [r["id"] for r in rows]
+        sel = next((r for r in rows if r["selected"]), None)
+        self.selected = (sel["id"] if sel else None) or (target or {}).get("id")
+        if not rows and not group:
+            ttk.Label(self.box, foreground=MUTED, text=note or "Nothing to adjust on this page.").pack(anchor="w", pady=4)
+        elif not rows:
+            ttk.Label(self.box, foreground=MUTED, text=note or "No changes listed yet. Pressing a tool in the toolbar adds its row.", wraplength=self.POP_WIDTH - 60).pack(anchor="w", pady=4)
+        for n, r in enumerate(rows, 1):
+            self._step_row(r, n)
+        if group:
+            self._group(group)
+        self.btn_reset.configure(state="normal" if enabled else "disabled")
+        flagged = sum(1 for r in rows if self._row_flag(r)) + sum(1 for g in group or () if g.get("key") in self.highlight and g.get("available"))
+        self.btn_changes.configure(text="Changes (%d/%d)%s..." % (counts[0], counts[1], "  -  %d to check" % flagged if flagged else ""))
+        self._tune_state(target)
+
+    def _tune_state(self, target):
+        on = self.enabled and bool(target)
+        if target:
+            self.lbl_tune.configure(text="%s: %s" % (target["label"], target["text"]))
+        else:
+            self.lbl_tune.configure(text="Click a step, then use - / + (or the mouse wheel over its value).")
+        self.btn_minus.configure(state="normal" if on and target["can_down"] else "disabled")
+        self.btn_plus.configure(state="normal" if on and target["can_up"] else "disabled")
+        self.btn_dflt.configure(state="normal" if on and target["kind"] in ("engine", "pad") else "disabled")
+
+    def _tune(self, d):
+        if self.enabled and self.selected:
+            self.on_tune(d, self.selected)
+
+    def _default(self):
+        if self.enabled and self.selected:
+            self.on_default(self.selected)
+
+    def _tuner(self, parent, bg, ident, text, can_up, can_down, fg, size=10):
+        """[-] value [+] packed from the right: - / + are greyed at the ends (a capped row has a greyed + at its default). The wheel over the value tunes too."""
+        plus = tk.Label(parent, text="+", bg=bg, fg=FG if (can_up and self.enabled) else OFF, font=("Segoe UI", size + 3, "bold"), width=2,
+                        cursor="hand2" if (can_up and self.enabled) else "arrow")
+        val = tk.Label(parent, text=text, bg=bg, fg=fg, font=("Segoe UI", size, "bold"), width=8, anchor="e")
+        minus = tk.Label(parent, text="−", bg=bg, fg=FG if (can_down and self.enabled) else OFF, font=("Segoe UI", size + 3, "bold"), width=2,
+                         cursor="hand2" if (can_down and self.enabled) else "arrow")
+        plus.pack(side="right")
+        val.pack(side="right")
+        minus.pack(side="right")
+        if self.enabled:
+            if can_up:
+                plus.bind("<Button-1>", lambda e: self.on_tune(1, ident))
+            if can_down:
+                minus.bind("<Button-1>", lambda e: self.on_tune(-1, ident))
+            val.bind("<Button-1>", lambda e: self.on_select(ident))
+            for seq, d in (("<MouseWheel>", None), ("<Button-4>", 1), ("<Button-5>", -1)):
+                def wheel(e, d=d):
+                    dd = d if d is not None else (1 if e.delta > 0 else -1)
+                    self.on_tune(dd, ident)
+                    return "break"
+                val.bind(seq, wheel)
+        return [plus, val, minus]
+
+    def _step_row(self, r, num):
+        """One row: [number] [tick] name + what it did ... [-] value [+]; boxes of the row are listed under it, each with its own tick."""
+        on, flag, sel = r["active"], self._row_flag(r), r["selected"]
+        bg = ROW_ON if on else ROW_OFF
+        fr = tk.Frame(self.box, bg=bg, highlightthickness=3 if flag else (2 if sel else 1),
+                      highlightbackground=CHANGED_DOT if flag else (ACCENT if sel else (LINE if on else OFF)),
+                      cursor="hand2" if self.enabled else "arrow")
+        fr.pack(fill="x", pady=(2, 0 if r["boxes"] else 2))
+        kids, sel_w = [fr], [fr]
+        n_l = tk.Label(fr, text=str(num) if num <= 9 else "", bg=bg, fg=MUTED, font=FONT, width=2)
+        n_l.pack(side="left", padx=(4, 0), pady=4)
+        mark = "▣" if r["partial"] else ("☑" if on else "☐")
+        tick = tk.Label(fr, text=mark, bg=bg, fg=FG if on else MUTED, font=("Segoe UI", 15), width=2)
+        tick.pack(side="left", padx=(0, 4), pady=2)
+        kids += [n_l]
+        sel_w.append(n_l)
+        if flag:                                                    # packed BEFORE the text column: Tk gives space in packing order, so these stay whole
+            rv = tk.Label(fr, text="REVIEW", bg=bg, fg=CHANGED_DOT, font=("Segoe UI", 9, "bold"))
+            rv.pack(side="right", padx=6)
+            kids.append(rv)
+        if r["pct"] is not None or (r["tool_id"] == "shape_1" and r["tunable"]):
+            kids += self._tuner(fr, bg, r["id"], r["badge"], r["can_up"], r["can_down"], FG if on else MUTED)
+        else:
+            val = tk.Label(fr, text=r["badge"], bg=bg, fg=FG if on else MUTED, font=("Segoe UI", 10, "bold"), width=8, anchor="e")
+            val.pack(side="right", padx=(0, 8))
+            kids.append(val)
+            sel_w.append(val)
+        txt = tk.Frame(fr, bg=bg)
+        txt.pack(side="left", fill="x", expand=True, pady=3)
+        wrap_ = self.POP_WIDTH - 210 - (60 if flag else 0)
+        t1 = tk.Label(txt, text=r["label"], bg=bg, fg=FG if on else MUTED, font=FONT_B, anchor="w", justify="left", wraplength=wrap_)
+        t1.pack(fill="x")
+        kids += [txt, t1]
+        sel_w += [txt, t1]
+        if r["detail"]:
+            t2 = tk.Label(txt, text=r["detail"], bg=bg, fg=MUTED, font=("Segoe UI", 9), anchor="w", justify="left", wraplength=wrap_)
+            t2.pack(fill="x")
+            kids.append(t2)
+            sel_w.append(t2)
+        for w in kids + [tick]:
+            w.bind("<Enter>", lambda e, h=r["help"]: self.hint.configure(text=h), add="+")
+            w.bind("<Leave>", lambda e: self.hint.configure(text=""), add="+")
+        if self.enabled:
+            tick.bind("<Button-1>", lambda e, i=r["id"]: self.on_toggle(i))
+            for w in sel_w:
+                w.bind("<Button-1>", lambda e, i=r["id"]: self.on_select(i), add="+")
+                w.bind("<Shift-Button-1>", lambda e, i=r["id"]: (self.on_tune(1, i), "break")[1])         # Shift+click = one step more, Ctrl+click = one step less
+                w.bind("<Control-Button-1>", lambda e, i=r["id"]: (self.on_tune(-1, i), "break")[1])
+        for b in r["boxes"]:
+            self._box_row(r, b, bg)
+
+    def _box_row(self, r, b, row_bg):
+        bg = "#101a14" if b["on"] else "#141414"
+        fr = tk.Frame(self.box, bg=bg, highlightthickness=2 if b["selected"] else 1,
+                      highlightbackground=ACCENT if b["selected"] else LINE, cursor="hand2" if self.enabled else "arrow")
+        fr.pack(fill="x", padx=(26, 0), pady=(0, 1))
+        tick = tk.Label(fr, text="☑" if b["on"] else "☐", bg=bg, fg=FG if b["on"] else MUTED, font=("Segoe UI", 12), width=2)
+        tick.pack(side="left", padx=(4, 2))
+        x = tk.Label(fr, text="✖", bg=bg, fg="#ff6b6b", font=("Segoe UI", 10, "bold"), cursor="hand2" if self.enabled else "arrow")
+        x.pack(side="right", padx=6)
+        badge = ""
+        if b.get("pct") is not None:
+            badge = "%d%%" % b["pct"] if b["on"] else "off"
+        elif b.get("pad") is not None and b.get("kind") == "trim":
+            badge = "%+dpx" % int(b["pad"] or 0)
+        val = tk.Label(fr, text=badge, bg=bg, fg=FG if b["on"] else MUTED, font=("Segoe UI", 9, "bold"), width=6, anchor="e")
+        val.pack(side="right")
+        lab = tk.Label(fr, text=b.get("label", b.get("kind", "")), bg=bg, fg=FG if b["on"] else MUTED, font=("Segoe UI", 9), anchor="w", justify="left",
+                       wraplength=self.POP_WIDTH - 220)
+        lab.pack(side="left", fill="x", expand=True, pady=2)
+        if self.enabled:
+            tick.bind("<Button-1>", lambda e, i=b["edit_id"]: self.on_box("toggle", i))
+            for w in (fr, lab, val):
+                w.bind("<Button-1>", lambda e, i=b["edit_id"]: self.on_box("select", i))
+            x.bind("<Button-1>", lambda e, i=b.get("index"): self.on_remove_edit and i is not None and self.on_remove_edit(i))
+
+    def _group(self, group):
+        """The collapsed 'Other automatic steps' group: all 20 automatic steps and the 4 optional extras, each still switchable."""
+        n_on = sum(1 for g in group if g["on"] and g["available"])
+        n_all = sum(1 for g in group if g["available"])
+        head = ttk.Label(self.box, foreground=FG, cursor="hand2", wraplength=self.POP_WIDTH - 60, font=FONT_B)
+        head.pack(anchor="w", pady=(10, 2))
+
+        def title():
+            head.configure(text="%s Other automatic steps (%d of %d on)" % ("▼" if self.group_open else "▶", n_on, n_all))
+        title()
+        body = ttk.Frame(self.box)
+        shown_opt = False
+        for g in group:
+            if g.get("optional") and not shown_opt:
+                shown_opt = True
+                ttk.Label(body, foreground=MUTED, text="Optional - not recommended automatically").pack(anchor="w", pady=(6, 2))
+            self._group_row(body, g)
+
+        def flip(_e=None):
+            self.group_open = not self.group_open
+            title()
+            if self.group_open:
+                body.pack(fill="x", padx=(8, 0))
+            else:
+                body.pack_forget()
+        head.bind("<Button-1>", flip)
+        if self.group_open:
+            body.pack(fill="x", padx=(8, 0))
+
+    def _group_row(self, body, g):
+        on, avail = g["on"], g["available"]
+        bg = ROW_ON if (on and avail) else ROW_OFF
+        flag = g["key"] in self.highlight and avail
+        fr = tk.Frame(body, bg=bg, highlightthickness=3 if flag else 1, highlightbackground=CHANGED_DOT if flag else (LINE if (on and avail) else OFF),
+                      cursor="hand2" if (self.enabled and avail) else "arrow")
+        fr.pack(fill="x", pady=1)
+        mark = "☑" if on else "☐"
+        tick = tk.Label(fr, text=mark if avail else "–", bg=bg, fg=FG if (on and avail) else MUTED, font=("Segoe UI", 13), width=2)
+        tick.pack(side="left", padx=(4, 2), pady=2)
+        kids = [fr, tick]
+        t = g.get("tune")
+        if t and avail:
+            kids += self._tuner(fr, bg, t["id"], "%d%%" % t["pct"], t["can_up"], t["can_down"], FG if on else MUTED, size=9)
+        txt = tk.Frame(fr, bg=bg)
+        txt.pack(side="left", fill="x", expand=True, pady=2)
+        wrap_ = self.POP_WIDTH - (200 if t else 110)
+        name = g["label"] if avail else g["label"].split(" (")[0]
+        t1 = tk.Label(txt, text=name, bg=bg, fg=FG if (on and avail) else MUTED, font=("Segoe UI", 9, "bold"), anchor="w", justify="left", wraplength=wrap_)
+        t1.pack(fill="x")
+        kids += [txt, t1]
+        click_w = [tick, txt, t1]
+        extra = g["detail"] if avail else "not needed on this page"
+        if g.get("owner") and avail:
+            extra = (extra + "  " if extra else "") + "(also a row above)"
+        if extra:
+            t2 = tk.Label(txt, text=extra, bg=bg, fg=MUTED, font=("Segoe UI", 8), anchor="w", justify="left", wraplength=wrap_)
+            t2.pack(fill="x")
+            kids.append(t2)
+            click_w.append(t2)
+        help_ = STEP_HELP.get(g["key"], "")
+        for w in kids:
+            w.bind("<Enter>", lambda e, h=help_: self.hint.configure(text=h), add="+")
+            w.bind("<Leave>", lambda e: self.hint.configure(text=""), add="+")
+        if self.enabled and avail:
+            for w in click_w:
+                w.bind("<Button-1>", lambda e, k=g["key"], v=not on: self.on_switch(k, v))
+            if t:                                                   # the name of a step with a value also selects it for the - / + buttons
+                for w in (txt, t1):
+                    w.bind("<Button-1>", lambda e, i=t["id"]: self.on_select(i), add="+")
+
+    def toggle_row_number(self, n):
+        """Number key n (1-9) switches the nth row of the list."""
+        if self.enabled and 1 <= n <= len(self.row_ids):
+            self.on_toggle(self.row_ids[n - 1])
+
+
+# --------------------------------------------------------------------------- #
+# Main application
+# --------------------------------------------------------------------------- #
+class App(_TkBase):
+    def __init__(self):
+        super().__init__()
+        self.title(APP_TITLE)
+        self.geometry("1560x900")
+        self.minsize(900, 600)
+        try:                                   # the window size / place from last time (only if it is still on screen)
+            m = re.fullmatch(r"(\d+)x(\d+)([+-]\d+)([+-]\d+)", str(cc.load_config().get("geometry", "")))
+            if m:
+                w, h, x, y = int(m[1]), int(m[2]), int(m[3]), int(m[4])
+                sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+                w, h = min(max(w, 900), sw), min(max(h, 600), sh)
+                self.geometry("%dx%d" % (w, h) + ("+%d+%d" % (x, y) if -20 <= x <= sw - 200 and 0 <= y <= sh - 150 else ""))
+        except Exception:
+            pass
+        try:                                   # always start maximised (the remembered size is used when you restore it)
+            self.state("zoomed")
+        except Exception:
+            try:
+                self.attributes("-zoomed", True)
+            except Exception:
+                pass
+        self.cleaner = Cleaner()
+        self.cleaner.start()
+        self.saver = Saver()
+        self._done0 = self._err0 = 0
+        self.saver.start()
+        self.sampler = cc.AutoSampler(log=log_error)       # v0.36.42: automatic test samples of flagged pages (background; off unless switched on in Settings)
+        self.sampler.start()
+        self._sample0 = 0
+        self.cleaner.on_flagged = self._auto_sample_job
+        self.opts = self.cleaner.opts
+        try:                                   # the colour enrichment level chosen last time
+            _cfg = cc.load_config()
+            v_ = float(_cfg.get("vibrance", self.opts.vibrance)) if "vibrance" in _cfg else self.opts.vibrance   # no saved choice: the built-in default
+            if 0.0 <= v_ <= 1.0 and abs(v_ - self.opts.vibrance) > 1e-9:
+                self.opts = replace(self.opts, vibrance=v_)
+                self.cleaner.set_options(self.opts)         # (the strength is Normal at start-up, so this is the default)
+        except Exception:
+            pass
+        self.in_dir: Path | None = None
+        self.out_dir: Path | None = None
+        self.jobs: list[Job] = []
+        self.idx = -1
+        self.saved = self.skipped = 0
+        self.auto_accept = False
+        self.fix_mode = False              # 'Fix stain on art' tool on?
+        self.keep_mode = False             # 'Keep as is' tool on?
+        self.text_mode = False             # 'Clean text box' tool on?
+        self.colour_mode = self.specks_mode = self.repair_mode = self.redraw_mode = self.recover_mode = self.keepcol_mode = False   # Strengthen colour / Remove specks / Repair
+        self.tape_mode = self.dots_mode = False                                                                                 # Remove tape smudge / Fill white dots
+        self.black_mode = False                                                                                                 # Set true black (click)
+        self.review_only = False           # show only the pages flagged for a check
+        self._batch_failed = []            # pages a batch could not clean (skipped, listed in the summary)
+        self._batch_flagged = []           # pages the cleaner flagged for a check during a batch (they are saved too, and stay red until reviewed)
+        self.view = {"fit": True, "zoom": 1.0, "cx": 0.5, "cy": 0.5}
+        cfg = cc.load_config()
+        self.output_root = cfg.get("output_root") or ""
+        self.auto_sample = bool(cfg.get("auto_sample"))     # v0.36.42: save a test sample of every page flagged for review (Settings; off by default)
+        self.canvas_era = cc.canvas_choice(cfg.get("canvas_era"))     # v0.36.44: standardized 300 DPI comic-age canvas at save time (Settings; off by default)
+        self._where = []
+        self._edits_db = load_edits()
+        lp_ = cfg.get("last_pages")
+        self._last_pages = dict(lp_) if isinstance(lp_, dict) else {}
+        self._folder_key = ""
+        self._finished = False             # the run is over: no page is the current one in the strip
+        self._info_full, self._info_wrap = "", 600
+        self._summary_shown = False        # the end-of-run summary has been shown (afterwards, saving a red page goes to the next one)
+        self._batch_ran = False
+        self._sheet_due = False
+        self.fmt = tk.StringVar(value=cfg.get("format") if cfg.get("format") in
+                                ("webp", "webp-lossless", "png", "jpg", "same") else "webp")
+        self.fmt.trace_add("write", lambda *a: cc.save_config({"format": self.fmt.get()}))
+        self.fmt_label = tk.StringVar(value=FMT_LABELS.get(self.fmt.get(), FMT_LABELS["webp"]))     # what the list shows (see FMT_LABELS)
+        self.fmt.trace_add("write", lambda *a: self.fmt_label.set(FMT_LABELS.get(self.fmt.get(), FMT_LABELS["webp"])))
+        self.preset_name = "normal"        # strength used for every page unless a page's own slide says otherwise
+        self._tok = 0                      # identifies the current wait-for-page loop
+        self._sw_tok = 0                   # v0.36.43: counts showings of a page (a wait for a page's own save belongs to one of them)
+        self._rerun_id = None              # pending (debounced) re-clean after a tick box change
+        self._resave_after = None          # the one watcher that saves pages again (_start_resave / _resave_poll)
+        self._shown_stages = -1            # stage count last drawn in the assistant (live view)
+        self._busy_t = 0.0                 # when the 'what is it waiting for' text was last updated
+        apply_dark_theme(self)
+        self._build_ui()
+        self.protocol("WM_DELETE_WINDOW", self._quit)
+        hk = self._hotkey
+        self.bind("<Return>", hk(self.accept))
+        self.bind("<space>", hk(self.accept, press=True))
+        self.bind("<Right>", hk(lambda: self.go(1), slide=True))
+        self.bind("<Left>", hk(lambda: self.go(-1), slide=True))
+        self.bind("<Home>", hk(self.go_first, slide=True))
+        self.bind("<End>", hk(self.go_last, slide=True))
+        self.bind("<Escape>", hk(self._escape))
+        for key, fn in (("x", self.toggle_fix_mode), ("k", self.toggle_keep_mode), ("r", self.toggle_keep_mode), ("t", self.toggle_text_mode),
+                        ("c", self.toggle_colour_mode), ("e", self.toggle_recover_mode), ("n", self.toggle_keepcol_mode),
+                        ("d", self.toggle_specks_mode), ("b", self.toggle_repair_mode), ("w", self.toggle_redraw_mode),
+                        ("g", self.toggle_tape_mode), ("h", self.toggle_dots_mode), ("p", self.toggle_black_mode),
+                        ("m", self.open_trim_rotate), ("s", self.toggle_split), ("a", self.open_contact_sheet)):
+            self.bind(key, hk(fn))
+        self.bind("<F11>", lambda e: self.toggle_fullscreen())
+        pop = self.assistant.win                # keys keep working while the changes window has the focus
+        for key, fn in (("z", self.undo_fix), ("v", self.peek_before), ("l", self.assistant.toggle_window)):
+            for win in (self, pop):             # the same three keys in both windows
+                win.bind(key, lambda e, fn=fn: fn())
+        for key, fn in (("<Return>", self.accept), ("<Right>", lambda: self.go(1)), ("<Left>", lambda: self.go(-1))):
+            pop.bind(key, lambda e, fn=fn: fn())
+        for _n in range(1, 10):                 # number keys switch the rows of the changes list (main window and Changes window)
+            row_key = lambda e, n=_n: self.assistant.toggle_row_number(n)
+            pop.bind(str(_n), row_key)
+            self.bind(str(_n), row_key)
+        self.bind("f", lambda e: self.fit())                      # keyboard only: back to the whole page (there is no Fit button)
+        for key, direction in (("plus", 1), ("equal", 1), ("KP_Add", 1), ("minus", -1), ("KP_Subtract", -1)):
+            self.bind(key, lambda e, d=direction: self.pane_c.step_zoom(d))
+        try:                                    # reopen the changes window where it was last time
+            cfg_ = cc.load_config()
+            g = str(cfg_.get("changes_geometry", ""))
+            m = re.fullmatch(r"(\d+)x(\d+)([+-]\d+)([+-]\d+)", g)
+            if m and -20 <= int(m[3]) <= self.winfo_screenwidth() - 200 and 0 <= int(m[4]) <= self.winfo_screenheight() - 150:
+                pop.geometry(g)
+            if cfg_.get("changes_open"):
+                self.after(300, self.assistant.open_window)
+        except Exception:
+            pass
+        self._set_controls(False)
+
+    def report_callback_exception(self, exc, val, tb):
+        """Any error inside a button / key handler: written to error.log and shown in the status line instead of vanishing."""
+        log_error("".join(traceback.format_exception(exc, val, tb)))
+        try:
+            self.status.configure(text="Something went wrong (%s: %s). Details are in error.log next to the settings."
+                                  % (getattr(exc, "__name__", "Error"), val))
+        except Exception:
+            pass
+
+    # -- UI
+    def _build_ui(self):
+        top = ttk.Frame(self, padding=(8, 6))
+        top.pack(fill="x")
+        ttk.Label(top, text="%s" % APP_NAME, font=("Segoe UI", 11, "bold")).pack(side="left")
+        ttk.Label(top, text=" v%s" % cc.__version__, font=("Segoe UI", 9), foreground=MUTED).pack(side="left", padx=(0, 14))
+        self.lbl_folder = ttk.Label(top, text=FOLDER_WELCOME)
+        self._folder_full = FOLDER_WELCOME
+        self._icons = []
+        b_folder = icon_button(top, "folder", "Open folder(s)...", self.choose_folder, self._icons, show_text="Open folder")
+        b_add = icon_button(top, "add_image", "Add images...", self.choose_files, self._icons, show_text="Add images")
+        b_set = icon_button(top, "gear", "Settings...", self.open_settings, self._icons, show_text="Settings")
+        # Right-hand end, left to right: Start over, Add images, Open folder, "Save as" box, Settings (packed from the right)
+        b_set.pack(side="right")
+        cb_fmt = ttk.Combobox(top, textvariable=self.fmt_label, values=list(FMT_LABELS.values()), state="readonly", width=19)
+        cb_fmt.bind("<<ComboboxSelected>>", lambda e: self.fmt.set(FMT_VALUES.get(self.fmt_label.get(), "webp")))
+        cb_fmt.pack(side="right", padx=(0, 14))
+        ttk.Label(top, text="Save as:").pack(side="right", padx=(0, 4))
+        b_folder.pack(side="right", padx=(6, 18))
+        b_add.pack(side="right")
+        self.btn_startover = ttk.Button(top, text="Start over", command=self.start_over, padding=(8, 4))
+        self.btn_startover.pack(side="right", padx=(0, 18))
+        self.lbl_folder.pack(side="left", fill="x", expand=True)         # packed last: it takes what is left and never pushes the buttons away
+        self.lbl_folder.bind("<Configure>", lambda e: self._fit_folder())
+        self.lbl_folder.bind("<Enter>", lambda e: self.status.configure(text=self._folder_full), add="+")
+        self.lbl_folder.bind("<Leave>", lambda e: self.status.configure(text=""), add="+")
+        for b, t in ((b_folder, "Open folder(s)...: choose a folder of comic pages, or several folders (each is cleaned as its own comic)"),
+                     (b_add, "Add images...: pick individual page images"),
+                     (b_set, "Settings...: cleaning options, and where cleaned pages are saved"),
+                     (self.btn_startover, "Start over: clear the loaded pages and everything done to them, back to the opening screen")):
+            hover_text(b, lambda s, t=t: self.status.configure(text=s), t, tip=True)
+
+        panes = ttk.Frame(self)
+        panes.pack(fill="both", expand=True, padx=8)
+        panes.columnconfigure((0, 2), weight=1, uniform="p")
+        panes.columnconfigure(1, weight=0, minsize=AssistantPanel.WIDTH)
+        panes.rowconfigure(0, weight=1)
+        self.pane_o = ImagePane(panes, "ORIGINAL", self.view, self._redraw_both)
+        self.pane_c = ImagePane(panes, "CLEANED", self.view, self._redraw_both)
+        self.assistant = AssistantPanel(panes, self.step_toggled, self.reset_steps, self.step_selected, self.step_tuned, self.step_default,
+                                        self.switch_toggled, self.box_action)
+        msg = ('To begin, click "Open folder" (top right) and choose a folder of comic pages, or click "Add images" to pick individual files.'
+               + ("\n\nYou can also drag a folder or images onto this window." if DND_FILES else ""))
+        self._welcome = msg
+        self.pane_o.empty_text = self.pane_c.empty_text = msg
+        if DND_FILES:
+            for w_ in (self.pane_o, self.pane_c):
+                try:
+                    w_.drop_target_register(DND_FILES)
+                    w_.dnd_bind("<<Drop>>", self._on_drop)
+                except Exception:
+                    pass
+        self.pane_o.grid(row=0, column=0, sticky="nsew")
+        self.assistant.grid(row=0, column=1, sticky="ns", padx=3)
+        self.pane_c.grid(row=0, column=2, sticky="nsew")
+        self.pane_c.on_box, self.pane_c.on_ref = self._set_box, self._set_ref
+        self.pane_c.on_stroke = self.repair_stroke
+        self.assistant.on_remove_edit = self.remove_edit
+        self.lbl_busy = tk.Label(self.pane_c, text="", bg="#1a1a1a", fg=FG, font=("Segoe UI", 14), wraplength=420, justify="center", padx=14, pady=8)
+
+        info = ttk.Frame(self, padding=(8, 4))
+        info.pack(fill="x")
+        self.lbl_page = ttk.Label(info, text="", font=("Segoe UI", 10, "bold"))
+        self.lbl_page.pack(side="left")
+        self.lbl_info = ttk.Label(info, text="", foreground=MUTED, justify="left")
+        self.lbl_info.pack(side="left", padx=14)
+        info.bind("<Configure>", lambda e: self._fit_info(info))
+        self.progress = ttk.Progressbar(info, length=110)
+        self.progress.pack(side="right")
+
+        bar2 = ttk.Frame(self, padding=(8, 2, 8, 0))
+        bar2.pack(fill="x")
+        self.var_fix, self.var_keep, self.var_text = tk.BooleanVar(value=False), tk.BooleanVar(value=False), tk.BooleanVar(value=False)
+        self.var_colour, self.var_specks, self.var_repair = tk.BooleanVar(value=False), tk.BooleanVar(value=False), tk.BooleanVar(value=False)
+        self.var_redraw, self.var_recover = tk.BooleanVar(value=False), tk.BooleanVar(value=False)
+        self.var_tape, self.var_dots = tk.BooleanVar(value=False), tk.BooleanVar(value=False)
+        self.var_keepcol = tk.BooleanVar(value=False)
+        self.var_black = tk.BooleanVar(value=False)
+
+        def group(title):                      # a small captioned group of buttons, with a divider before it
+            if bar2.winfo_children():
+                ttk.Separator(bar2, orient="vertical").pack(side="left", fill="y", padx=8, pady=2)
+            fr = ttk.Frame(bar2)
+            fr.pack(side="left")
+            ttk.Label(fr, text=title, foreground=MUTED, font=("Segoe UI", 9)).pack(anchor="w")
+            row = ttk.Frame(fr)
+            row.pack(anchor="w")
+            return row
+        g_page, g_text, g_col, g_shape, g_undo = group("Page"), group("Lettering"), group("Colour"), group("Shape"), group("Undo")
+        self.btn_fix = tool_button(g_page, "fix_stain", FIX_OFF_TEXT, self.toggle_fix_mode, self.var_fix, self._icons)
+        self.btn_specks = tool_button(g_page, "specks", SPECKS_OFF_TEXT, self.toggle_specks_mode, self.var_specks, self._icons)
+        self.btn_repair = tool_button(g_page, "repair", REPAIR_OFF_TEXT, self.toggle_repair_mode, self.var_repair, self._icons)
+        self.btn_tape = tool_button(g_page, "tape", TAPE_OFF_TEXT, self.toggle_tape_mode, self.var_tape, self._icons)
+        self.btn_text = tool_button(g_text, "clean_text", TEXT_OFF_TEXT, self.toggle_text_mode, self.var_text, self._icons)
+        self.btn_redraw = tool_button(g_text, "redraw", REDRAW_OFF_TEXT, self.toggle_redraw_mode, self.var_redraw, self._icons)
+        self.btn_colour = tool_button(g_col, "colour", COLOUR_OFF_TEXT, self.toggle_colour_mode, self.var_colour, self._icons)
+        self.btn_recover = tool_button(g_col, "recover", RECOVER_OFF_TEXT, self.toggle_recover_mode, self.var_recover, self._icons)
+        self.btn_keepcol = tool_button(g_col, "keepcol", KEEPCOL_OFF_TEXT, self.toggle_keepcol_mode, self.var_keepcol, self._icons)
+        self.btn_dots = tool_button(g_col, "whitedot", DOTS_OFF_TEXT, self.toggle_dots_mode, self.var_dots, self._icons)
+        self.btn_black = tool_button(g_col, "blackpoint", BLACK_OFF_TEXT, self.toggle_black_mode, self.var_black, self._icons)
+        self.btn_trim = icon_button(g_shape, "trim", "Trim / rotate...", self.open_trim_rotate, self._icons, px=26)
+        self.btn_keep = tool_button(g_undo, "reset", KEEP_OFF_TEXT, self.toggle_keep_mode, self.var_keep, self._icons)
+        tunable_keys = (("fix", self.btn_fix), ("tape", self.btn_tape), ("text", self.btn_text), ("redraw", self.btn_redraw), ("colour", self.btn_colour),
+                        ("recover", self.btn_recover), ("keepcol", self.btn_keepcol), ("black", self.btn_black), ("dots", self.btn_dots),
+                        ("trim", self.btn_trim))
+        tunable = {b for _k, b in tunable_keys}
+        for b_, t in ((self.btn_fix, "Fix stain on art (X): drag a box round a stain on art"),
+                      (self.btn_text, "Clean text box (T): drag a box round smudged lettering"),
+                      (self.btn_keep, "Revert (R): drag a box to undo a hand fix there, or to show the original scan again"),
+                      (self.btn_tape, "Remove tape smudge (G): drag a box just round a tape smudge; it is rebuilt from the clean art or paper around it"),
+                      (self.btn_dots, "Fill white dots (H): drag a box; tiny stray white dots inside coloured print are filled with the colour around them"),
+                      (self.btn_colour, "Strengthen colour (C): drag a box round pale colour; it is made clearly stronger (see the Strength slider)"),
+                      (self.btn_recover, "Recover faded colour (E): drag a box round a washed-out area; its colour is raised toward the same colour elsewhere on the page"),
+                      (self.btn_keepcol, "Keep colour (N): drag a box round a dark area that turned black but should keep its colour (a navy jacket)"),
+                      (self.btn_black, "Set true black (P): click a spot that should be pure black (a grey black is deepened; a dark blue / purple / brown ink is turned black)"),
+                      (self.btn_trim, "Trim / rotate (M): cut a strip off the left, top, right or bottom, turn the page 90 degrees, or straighten it"),
+                      (self.btn_specks, "Remove specks (D): drag a box; dust dots in flat areas are removed"),
+                      (self.btn_repair, "Repair tear / crease (B): paint along the damage to fill it in from its surroundings"),
+                      (self.btn_redraw, "Redraw lettering (W): type the words of a damaged caption; missing letters are redrawn from the page's own letters")):
+            hover_text(b_, lambda s, t=t: self.status.configure(text=s), t + (TUNE_TIP if b_ in tunable else ""), tip=True)
+        for key_, b_ in tunable_keys:
+            self._bind_tuning(key_, b_)
+        self.btn_undo = ttk.Button(g_undo, text="Undo fix  (Z)", command=self.undo_fix)
+        self.btn_full = ttk.Button(g_undo, text="Reset page", command=self.full_reset)
+        hover_text(self.btn_full, lambda s, t=None: self.status.configure(text=s),
+                   "Reset page: take every hand fix and every step / strength change off this page and show it as first cleaned. "
+                   "Undo (Z) brings it all back.", tip=True)
+        self.btn_peek = ttk.Button(g_undo, text="Show before fix  (V)", command=self.peek_before)
+        for b_, pad in ((self.btn_fix, 0), (self.btn_specks, 4), (self.btn_repair, 0), (self.btn_tape, 4), (self.btn_text, 0), (self.btn_redraw, 4),
+                        (self.btn_colour, 0), (self.btn_recover, 4), (self.btn_keepcol, 4), (self.btn_dots, 4), (self.btn_black, 4), (self.btn_trim, 0), (self.btn_keep, 0)):
+            b_.pack(side="left", padx=(pad, 0))
+        self.btn_undo.pack(side="left", padx=(8, 0))
+        self.btn_full.pack(side="left", padx=4)
+        self.btn_peek.pack(side="left", padx=(0, 4))
+        self.brush_box = ttk.Frame(bar2)                                # brush size, shown only while Repair is on
+        ttk.Label(self.brush_box, text="Brush size", foreground=MUTED).pack(side="left", padx=(0, 6))
+        self.var_brush = tk.DoubleVar(value=BRUSH_W * 1000)
+        ttk.Scale(self.brush_box, from_=1.5, to=12.0, variable=self.var_brush, length=120,
+                  command=lambda v: setattr(self.pane_c, "brush_w", float(v) / 1000.0)).pack(side="left")
+        self.recover_box = ttk.Frame(bar2)                              # strength, shown only while Recover faded colour is on
+        ttk.Label(self.recover_box, text="Strength:  Subtle", foreground=MUTED).pack(side="left", padx=(0, 6))
+        self.var_recover_strength = tk.DoubleVar(value=RECOVER_DEFAULT)
+        ttk.Scale(self.recover_box, from_=STRENGTH_MIN, to=STRENGTH_MAX, variable=self.var_recover_strength, length=120).pack(side="left")
+        ttk.Label(self.recover_box, text="Strong", foreground=MUTED).pack(side="left", padx=(6, 0))
+        self.lbl_tool_hint = ttk.Label(bar2, foreground=MUTED,
+                                       text="Pick a tool, then drag a box on the CLEANED view. Hover a tool to read what it does; Esc turns it off.")
+        self.lbl_tool_hint.pack(side="left", padx=12)
+        self.strip = ThumbStrip(self, self._goto_page, self._strip_hover)
+        self.strip.pack(fill="x", padx=8, pady=(4, 0))
+        self.thumbs = ThumbMaker()
+        self.thumbs.start()
+        self._strip_after = None
+        bar = ttk.Frame(self, padding=(8, 4, 8, 10))
+        bar.pack(fill="x")
+        self.btn_back = icon_button(bar, "back", "\u25c0 Back  (\u2190)", lambda: self.go(-1), self._icons, px=26)
+        self.btn_next = icon_button(bar, "next", "Next \u25b6  (\u2192)", lambda: self.go(1), self._icons, px=26)
+        self.btn_first = icon_button(bar, "first", "|\u25c0\u25c0", self.go_first, self._icons, px=26)
+        self.btn_last = icon_button(bar, "last", "\u25b6\u25b6|", self.go_last, self._icons, px=26)
+        hover_text(self.btn_first, lambda s: self.status.configure(text=s), "First page  (Home)", tip=True)
+        hover_text(self.btn_last, lambda s: self.status.configure(text=s), "Last page  (End)", tip=True)
+        hover_text(self.btn_back, lambda s: self.status.configure(text=s), "Back  (Left arrow key)", tip=True)
+        hover_text(self.btn_next, lambda s: self.status.configure(text=s), "Next  (Right arrow key)", tip=True)
+        self.btn_accept = ttk.Button(bar, text="Save cleaned  (Enter)", command=self.accept)
+        self.btn_skip = ttk.Button(bar, text="Skip - keep original  (Esc)", command=self.skip)
+        self.btn_orig = ttk.Button(bar, text="Save original copy", command=self.copy_original)
+        zoom = tk.Frame(info, bg=BG)                                             # right-hand end of the row under the images
+        self.btn_split = ttk.Button(zoom, text="Split  (S)", command=self.toggle_split, padding=(8, 2))
+        self.btn_split.pack(side="left")
+        self._kind_var = tk.StringVar(value="auto")                              # v0.36.49: what kind of page this is (the program's guess, or the person's word)
+        self.btn_kind = ttk.Menubutton(zoom, text="Page type: Automatic", padding=(8, 2))
+        self._kind_menu = tk.Menu(self.btn_kind, tearoff=0)
+        for _k, _lab in cc.PAGE_KINDS.items():
+            self._kind_menu.add_radiobutton(label=_lab, value=_k, variable=self._kind_var, command=lambda k=_k: self.set_page_kind(k))
+        self.btn_kind.configure(menu=self._kind_menu)
+        self.btn_kind.pack(side="left", padx=(6, 0))
+        hover_text(self.btn_kind, lambda s: self.status.configure(text=s), "What kind of page this is. Automatic lets the program decide; choose another to tell it (this page only).", tip=True)
+        zoom.pack(side="right", padx=(0, 12))                                  # not over the picture
+        self.btn_all = ttk.Button(bar, text=ACCEPT_ALL_TEXT, command=self.accept_all)
+        self.btn_sheet = ttk.Button(bar, text=SHEET_BUTTON_TEXT, command=self.open_contact_sheet)       # v0.36.35: beside Back / Next (it was far right, easy to miss, and the first to be pushed off a narrow window)
+        hover_text(self.btn_sheet, lambda s: self.status.configure(text=s), SHEET_BUTTON_TIP, tip=True)
+        self.btn_match = ttk.Button(bar, text="Match colour...", command=self.open_colour_match)
+        self.btn_enrich = ttk.Button(bar, text="Enrich colour...", command=self.open_colour_enrich)
+        self.btn_sample = ttk.Button(bar, text="Test sample...", command=self.open_test_sample)
+        self.btn_back.pack(side="left")
+        self.btn_first.pack(side="left", padx=(4, 0))
+        self.btn_last.pack(side="left", padx=(4, 0))
+        self.btn_next.pack(side="left", padx=(4, 8))
+        self.btn_sheet.pack(side="left", padx=(0, 14))
+        self.btn_accept.pack(side="left")
+        self.btn_skip.pack(side="left", padx=6)
+        self.btn_orig.pack(side="left")
+        self.review_var = tk.BooleanVar(value=False)
+        self.btn_review = ttk.Checkbutton(bar, text="Flagged only (0)", style="Toolbutton", variable=self.review_var,
+                                          command=self.toggle_review)
+        self.btn_review.pack(side="left", padx=(14, 0))
+        self.btn_all.pack(side="right")
+        self.btn_match.pack(side="right", padx=(0, 6))
+        self.btn_enrich.pack(side="right", padx=(0, 6))
+        self.btn_sample.pack(side="right", padx=(0, 6))
+        self.status = ttk.Label(self, text=ZOOM_HINT,
+                                anchor="w", padding=(8, 2), foreground=MUTED)
+        self.status.pack(fill="x", side="bottom")
+
+    def _set_controls(self, on):
+        st = "normal" if on else "disabled"
+        for b in (self.btn_accept, self.btn_skip, self.btn_orig):
+            b.configure(state=st)
+        self.btn_all.configure(state="normal" if on or self.auto_accept else "disabled")   # "Stop batch" stays live
+        self._set_nav()
+        self._set_fix_buttons()
+        self.assistant.set_enabled(on)
+
+    @staticmethod
+    def _edit_sig(job):
+        try:
+            return json.dumps([job.edits, job_sig(job)], default=str, sort_keys=True)
+        except Exception:
+            return repr((len(job.edits), job_sig(job)))
+
+    def _changed_since_save(self, job):
+        return job.state == "saved" and job.saved_sig is not None and job.saved_sig != self._edit_sig(job)
+
+    def _set_decision_buttons(self):
+        """Pages already saved need no Save / Skip: 'Next page' until something is changed, then 'Save changes'."""
+        job = self.jobs[self.idx] if 0 <= self.idx < len(self.jobs) else None
+        for b in (self.btn_accept, self.btn_skip, self.btn_orig):
+            b.pack_forget()
+        anchor = {"before": self.btn_review} if getattr(self, "btn_review", None) is not None else {}
+        if job is not None and job.state == "saved":
+            if self._changed_since_save(job):
+                self.btn_accept.configure(text="Save changes  (Enter)")
+                self.btn_orig.configure(text="Replace with original...")
+                self.btn_accept.pack(side="left", **anchor)
+                self.btn_orig.pack(side="left", padx=6, **anchor)
+            elif job.review and not job.reviewed:                  # saved by a batch but flagged: confirm it, or put the original there
+                self.btn_accept.configure(text="Looks fine - next  (Enter)")
+                self.btn_orig.configure(text="Replace with original...")
+                self.btn_accept.pack(side="left", **anchor)
+                self.btn_orig.pack(side="left", padx=6, **anchor)
+            else:
+                self.btn_accept.configure(text="Next page  (Enter)")
+                self.btn_accept.pack(side="left", **anchor)
+            return
+        self.btn_accept.configure(text="Save cleaned  (Enter)")
+        self.btn_orig.configure(text="Save original copy")
+        self.btn_accept.pack(side="left", **anchor)
+        self.btn_skip.pack(side="left", padx=6, **anchor)
+        self.btn_orig.pack(side="left", **anchor)
+
+    def _set_fix_buttons(self):
+        job = self.jobs[self.idx] if 0 <= self.idx < len(self.jobs) else None
+        self._set_decision_buttons()
+        ready = bool(job and job.clean is not None and job.error is None)
+        tools = ready or (bool(job) and bool(getattr(self, "_tools_lazy", False)))     # (a saved page shown from its saved copy: clicking a tool gets them ready)
+        self.btn_fix.configure(state="normal" if tools or self.fix_mode else "disabled")
+        self.btn_keep.configure(state="normal" if tools or self.keep_mode else "disabled")
+        self.btn_text.configure(state="normal" if tools or self.text_mode else "disabled")
+        self.btn_colour.configure(state="normal" if tools or self.colour_mode else "disabled")
+        self.btn_recover.configure(state="normal" if tools or self.recover_mode else "disabled")
+        self.btn_keepcol.configure(state="normal" if tools or self.keepcol_mode else "disabled")
+        self.btn_match.configure(state="normal" if tools else "disabled")
+        self._refresh_kind_button(job, tools)
+        self.btn_sample.configure(state="normal" if tools else "disabled")
+        self.btn_specks.configure(state="normal" if tools or self.specks_mode else "disabled")
+        self.btn_repair.configure(state="normal" if tools or self.repair_mode else "disabled")
+        self.btn_redraw.configure(state="normal" if tools or self.redraw_mode else "disabled")
+        self.btn_tape.configure(state="normal" if tools or self.tape_mode else "disabled")
+        self.btn_dots.configure(state="normal" if tools or self.dots_mode else "disabled")
+        self.btn_black.configure(state="normal" if tools or self.black_mode else "disabled")
+        self.btn_trim.configure(state="normal" if tools else "disabled")
+        self.btn_undo.configure(state="normal" if ready and (job.history or job.reset_snap) else "disabled")
+        self.btn_peek.configure(state="normal" if ready and job.history else "disabled")
+        settled = ready and job.done.is_set()
+        self.btn_full.configure(state="normal" if settled and (job.edits or job.history or job.overrides or job.preset is not None) else "disabled")
+
+    def _set_nav(self):
+        n = len(self.jobs)
+        pool = self._pool()
+        has_prev = bool(n) and any(k < self.idx for k in pool)
+        has_next = bool(n) and any(k > self.idx for k in pool)
+        for b, on in ((self.btn_back, has_prev), (self.btn_first, has_prev), (self.btn_next, has_next), (self.btn_last, has_next)):
+            b.configure(state="normal" if on else "disabled")
+        nflag = len(self.flagged_pending())
+        self.btn_review.configure(text="Flagged only (%d)" % nflag, state="normal" if nflag or self.review_only else "disabled")
+
+    def _redraw_both(self):
+        self.pane_o.redraw()
+        self.pane_c.redraw()
+
+    def fit(self):
+        self.view.update(fit=True, cx=0.5, cy=0.5)
+        self._redraw_both()
+
+    # -- loading a batch (a folder, or any number of selected image files)
+    def choose_folder(self):
+        """Open one folder or several (each is cleaned as its own comic)."""
+        FoldersDialog(self, self._begin, cc.load_config().get("last_folder") or None, self.output_root or None)
+
+    def choose_files(self):
+        fs = filedialog.askopenfilenames(
+            initialdir=cc.load_config().get("last_folder") or None,
+            title="Select comic page images (hold Ctrl or Shift to choose several)",
+            filetypes=[("Images", "*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff"), ("All files", "*.*")])
+        if fs:
+            self._begin([Path(f) for f in fs])
+
+    def _begin(self, inputs):
+        if self.jobs and self.idx < len(self.jobs) and ask_choice(
+                self, APP_TITLE, "Replace the batch in progress?\n\nThe pages now loaded are replaced by the new ones. "
+                                 "Pages already saved stay saved.",
+                [("Replace batch", "yes"), ("Keep current batch", "no")], default=1, cancel="no") != "yes":
+            return
+        while True:
+            try:
+                pairs, out, desc = cc.plan_inputs(inputs, False, self.output_root or None)
+            except OSError as e:                                # a file or folder that is missing / cannot be read
+                messagebox.showerror(APP_TITLE, "Could not read the pages: %s" % e)
+                return
+            except ValueError as e:                             # the output location is not usable
+                messagebox.showerror(APP_TITLE, str(e))
+                d = filedialog.askdirectory(title="Choose where cleaned pages should be saved")
+                if not d:
+                    return
+                self.output_root = d
+                cc.save_config({"output_root": d})
+                continue
+            if not pairs:
+                messagebox.showinfo(APP_TITLE, "No images (jpg, png, webp, bmp, tif) were found.")
+                return
+            folders = sorted({rel.parts[0] for _, rel in pairs}, key=cc.natural_key)
+            where = "\n".join(str(out / f) for f in folders[:4]) + ("\n..." if len(folders) > 4 else "")
+            r = ask_choice(
+                self, APP_TITLE,
+                "%d page(s) ready to clean.\n\nEach page is cleaned one at a time and you check it before it is saved. "
+                "Saved pages go in:\n%s\n\nYour original files are never changed." % (len(pairs), where),
+                [("Start cleaning", "start"), ("Change save location...", "where"), ("Cancel", "cancel")], default=0, cancel="cancel")
+            if r == "cancel":
+                return
+            if r == "where":
+                d = filedialog.askdirectory(title="Choose where cleaned pages should be saved (a sub-folder "
+                                                  "named after each original folder is created there)")
+                if d:
+                    self.output_root = d
+                    cc.save_config({"output_root": d})
+                continue
+            break
+        self._where = [str(out / f) for f in folders]
+        self.cleaner.clear()
+        self.cleaner.set_batch([p for p, _ in pairs], [rel.parts[0] for _, rel in pairs])
+        self.out_dir = out
+        self.jobs = [Job(p, rel) for p, rel in pairs]
+        try:
+            first = Path(inputs[0])
+            self._folder_key = str(first.resolve()) if len(inputs) == 1 else "|".join(sorted(str(Path(i).resolve()) for i in inputs))
+            cc.save_config({"last_folder": str(first if first.is_dir() else first.parent)})
+        except Exception:
+            self._folder_key = ""
+        seen_folders = set()
+        for j in self.jobs:                    # the first page of each folder is its cover (several folders are several comics)
+            if j.rel.parts[0] not in seen_folders:
+                seen_folders.add(j.rel.parts[0])
+                j.cover = True
+        for j in self.jobs:                    # hand edits from an earlier session, on pages not saved yet
+            try:
+                saved = self._edits_db.get(str(j.path.resolve()))
+            except Exception:
+                saved = None
+            if isinstance(saved, list):                 # a damaged or hand-edited file must not bring a bad edit in
+                good = [e for e in saved if isinstance(e, dict) and isinstance(e.get("kind"), str)]
+                if good:
+                    j.edits = good
+        self.thumbs.add([j.path for j in self.jobs])
+        self._summary_shown = False
+        self._batch_ran = False
+        self._sheet_due = False
+        self.idx, self.saved, self.skipped = -1, 0, 0
+        self._set_batch(False)
+        self._done0, self._err0 = len(self.saver.done), len(self.saver.errors)
+        self._sample0 = self.sampler.count()               # this run's automatic test samples are counted from here
+        self._set_folder("%s   ->   %s" % (desc, out))
+        self.progress.configure(maximum=len(self.jobs), value=0)
+        self._prefetch(0)
+        self.next_page()
+        try:                                   # carry on where you left off last time in this folder
+            last = int(self._last_pages.get(self._folder_key, -1))
+            if 0 < last < len(self.jobs) and self.jobs[last].state == "pending" and self.idx != last:
+                self._goto(last)
+        except Exception:
+            pass
+        self._refresh_changes()
+
+    def start_over(self):
+        """Master reset: forget the loaded pages and everything done to them in this session and go back to the opening screen
+        (for a wrong folder). Saved pages stay saved, originals are never touched, Settings are kept."""
+        if not self.jobs:
+            self.status.configure(text="Nothing is loaded yet. Open a folder or add images to begin.")
+            return
+        n = len(self.jobs)
+        n_saved = sum(1 for j in self.jobs if j.state == "saved")
+        n_edit = sum(1 for j in self.jobs if j.edits)
+        wait = self.saver.pending()
+        msg = ("Start over?\n\nThis clears the %d loaded page(s) and everything done to them in this session: hand edits (%d page(s)), "
+               "strengths, tick boxes and colour choices. You will be back at the opening screen to choose a folder again.\n\n"
+               "Pages already saved (%d) stay saved, your original files are never changed, and your Settings are kept.%s"
+               % (n, n_edit, n_saved, ("\n\n%d page(s) still being saved will finish saving first." % wait) if wait else ""))
+        if ask_choice(self, APP_TITLE, msg, [("Start over", "yes"), ("Keep working", "no")], default=1, cancel="no") != "yes":
+            return
+        self._reset_everything()
+
+    def _reset_everything(self):
+        """The work of start_over (no question asked): back to the state of a freshly opened program, Settings and saved files untouched."""
+        self._set_batch(False)
+        self._tok += 1                                       # any wait-for-page loop that is running stops
+        for attr in ("_rerun_id", "_resave_after"):
+            h = getattr(self, attr, None)
+            if h is not None:
+                try:
+                    self.after_cancel(h)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+        for t in self.TOOL_HINTS:                            # every hand-fix tool off
+            setattr(self, t + "_mode", False)
+        try:
+            self._sync_tools()
+        except Exception:
+            pass
+        self.cleaner.clear()
+        self.cleaner.set_batch([], None)                     # (also forgets the matching of the pages to each other)
+        try:                                                 # hand edits and the 'carry on where you left off' spot of these pages are dropped
+            for j in self.jobs:
+                self._edits_db.pop(str(j.path.resolve()), None)
+            save_edits(self._edits_db)
+            if self._folder_key:
+                self._last_pages.pop(self._folder_key, None)
+                cc.save_config({"last_pages": self._last_pages})
+        except Exception:
+            pass
+        for j in self.jobs:
+            self._release(j)
+        self.jobs = []
+        self.idx, self.saved, self.skipped = -1, 0, 0
+        self._batch_failed, self._batch_flagged, self._where = [], [], []
+        self._folder_key = ""
+        self._finished = False
+        self._tools_lazy, self._pending_tool = False, None
+        self._summary_shown = False
+        self._batch_ran = False
+        self._sheet_due = False
+        self.review_only = False
+        self.preset_name = "normal"
+        self._shown_stages = -1
+        self._done0, self._err0 = len(self.saver.done), len(self.saver.errors)
+        self._sample0 = self.sampler.count()               # this run's automatic test samples are counted from here
+        try:
+            self.assistant.show_report("No page open", [], message="Open a folder or add images to begin.", status="")
+            self.assistant.show_steps([], [], (0, 0), enabled=False, note="Open a folder or add images to begin.")
+        except Exception:
+            pass
+        self.view.update(fit=True, zoom=1.0, cx=0.5, cy=0.5)
+        self.pane_o.empty_text = self.pane_c.empty_text = getattr(self, "_welcome", "")
+        for pane in (self.pane_o, self.pane_c):
+            pane.set_image(None)
+        self.pane_c.set_marks(None, None)
+        self.pane_c.title = "CLEANED"
+        self.lbl_busy.place_forget()
+        self._set_folder(FOLDER_WELCOME)
+        self.lbl_page.configure(text="")
+        self._set_info("")
+        self.progress.configure(maximum=1, value=0)
+        self._set_controls(False)
+        self.refresh_strip()
+        self.status.configure(text="Cleared. Open a folder or add images to start again.")
+
+    def open_settings(self):
+        SettingsDialog(self, self.opts, self.apply_options, self.output_root, self.auto_sample, self.set_auto_sample)
+
+    def _root_conflict(self, root):
+        return next((j for j in self.jobs if (root / j.rel).parent == j.path.resolve().parent), None)
+
+    def _default_opts(self):
+        """What a page without choices of its own is cleaned with: the base settings plus the 'all pages' strength."""
+        return job_options(self.opts, self.preset_name)
+
+    def _job_opts(self, j):
+        """Options for one page, or None when it simply follows the default (page strength falls back to the 'all pages'
+        strength; the page's switched-off steps and other overrides are applied on top)."""
+        if not (j.preset or j.overrides):
+            return None
+        return job_options(self.opts, j.preset or self.preset_name, j.overrides)
+
+    def apply_options(self, opts, root=None):
+        if opts != self.opts:                                 # Settings were really changed: they replace page choices
+            self.opts = opts
+            again = False
+            for j in self.jobs:
+                waiting_check = j.state == "saved" and j.review and not j.reviewed      # saved by a batch, still waiting for a look
+                if j.state == "pending" or waiting_check:
+                    j.preset, j.overrides, j.opts, j.recommended, j.steps = None, {}, None, [], None
+                    j.want_sig = job_sig(j)
+                    if waiting_check:                          # its saved copy would otherwise be out of date: clean and save it again
+                        j.resave, j.resave_asked, again = True, False, True
+            self.cleaner.set_options(self._default_opts())
+            if again:
+                self._start_resave()
+        if root is not None and root != self.output_root:
+            new = Path(root).resolve() if root else (
+                cc.default_output_root(self.jobs[0].path.resolve().parent) if self.jobs else None)
+            if new is not None and self.jobs and self._root_conflict(new):
+                messagebox.showerror(APP_TITLE, "That location would save into the same folder as the originals. "
+                                               "Choose a different output location.")
+            else:
+                self.output_root = root
+                cc.save_config({"output_root": root})
+                if new is not None and self.jobs:          # pages saved from now on go to the new place
+                    self.out_dir = new
+                    self._where = sorted({str(new / j.rel.parts[0]) for j in self.jobs})
+                    self._set_folder("%s" % new)
+                self.status.configure(text="Output location: %s" % (root or "default (a 'Cleaned' folder next to the originals)"))
+        if self.idx >= 0:
+            self.show(self.idx)
+
+    # -- paging
+    def _lookahead(self):
+        """How many pages after the one on screen are cleaned ahead of time: enough to keep every cleaning thread busy (more during Accept all)."""
+        try:
+            return max(2, int(self.cleaner.n_workers) + (2 if self.auto_accept else 1))
+        except Exception:
+            return 2
+
+    def _saved_on_demand(self, job):
+        """A page that is saved, unchanged since, and no longer in memory: it is shown from its saved copy and is cleaned again only
+        when a fix tool is asked for (v0.36.31; before that it was cleaned again every time it was opened, and the next few pages
+        ahead of it too, which made paging through finished pages slow)."""
+        return self._settled(job) and job.clean is None
+
+    def _settled(self, job):
+        """A page that is saved and has not been changed since (no hand edit, no strength / switched-off step of its own changed, nothing
+        waiting to be saved again, no error): its saved copy, or the pictures still in memory from when it was saved, ARE its result. A later
+        change of Settings or of the strength for all pages reaches it only when you ask (Match colour, Enrich, Save changes...): it used to
+        count as 'out of date' and was cleaned all over again every time it was opened (v0.36.43)."""
+        return job.state == "saved" and not job.resave and not job.error and not self._changed_since_save(job)
+
+    def _saved_in_memory(self, job):
+        """A settled page whose pictures are still in memory (a fix tool was opened on it, or it is one of the last few looked at): it is shown
+        as it is, even if the settings generation has moved on since it was cleaned. Its own settings must still match (a page option that was just
+        changed and changed back could otherwise show a half-finished run)."""
+        return self._settled(job) and job.clean is not None and job.orig is not None and job.done_sig == job.want_sig
+
+    def _prefetch(self, start, count=2):
+        for k in range(start, min(start + count, len(self.jobs))):
+            j = self.jobs[k]
+            if self._saved_on_demand(j) or self._saved_in_memory(j):
+                continue
+            if j.generation != self.cleaner.generation or j.clean is None or j.done_sig != j.want_sig:
+                self.cleaner.request(j, -1 if k == self.idx else k)       # the page on screen always goes first, whatever else is waiting
+
+    def next_page(self):
+        if self.saver.pending() >= 3 + 2 * self.saver.n_workers:          # do not let unsaved pages pile up in memory
+            self.status.configure(text="Saving pages...")
+            self.after(150, self.next_page)
+            return
+        if self.review_only:
+            self._review_next()
+            return
+        pending = [k for k, j in enumerate(self.jobs) if j.state == "pending" and not j.held]
+        if not pending:
+            red = self.flagged_pending()
+            if red and self._summary_shown and not self.auto_accept:
+                self.idx = next((k for k in red if k > self.idx), red[0])      # next page outlined in red
+                self.show(self.idx)
+                self.status.configure(text="%d page(s) still need attention (outlined in red)." % len(red))
+                return
+            self.finish()
+            return
+        self.idx = next((k for k in pending if k > self.idx), pending[0])     # next undecided page
+        self.show(self.idx)
+
+    def _book_check(self):
+        """Flags the page that differs from the rest of its folder (size, paper colour, a lone digital page). Only a hint: the page is not changed."""
+        books = {}
+        for j in self.jobs:
+            books.setdefault(j.rel.parts[0] if len(j.rel.parts) > 1 else "", []).append(j)
+        for js in books.values():
+            reps = [dict(j.report or {}, error=None) if (j.report and not getattr(j, "error", None)) else {} for j in js]
+            for i, why in cc.book_outliers(reps).items():
+                j = js[i]
+                if "book check:" in (j.review or ""):
+                    continue
+                j.review = (j.review + "; " if j.review else "") + "book check: " + why
+                j.reviewed = False
+
+    def flagged_pending(self):
+        """Pages the cleaner flagged for a check that the person has not dealt with yet."""
+        return [k for k, j in enumerate(self.jobs) if j.review and not j.reviewed]
+
+    def _pool(self):
+        """Page numbers that Back / Next / First / Last move between (all pages, or only the flagged ones)."""
+        if self.review_only:
+            return sorted(set(self.flagged_pending()) | ({self.idx} if 0 <= self.idx < len(self.jobs) else set()))
+        return list(range(len(self.jobs)))
+
+    def _goto(self, k):
+        self._set_batch(False)
+        self.idx = k
+        self.show(k)
+
+    def go(self, delta):
+        """Back / forward through the pages to preview them. Nothing is saved or skipped by moving."""
+        if not self.jobs or not (0 <= self.idx < len(self.jobs)):
+            return
+        pool = self._pool()
+        cand = [k for k in pool if (k > self.idx if delta > 0 else k < self.idx)]
+        if cand:
+            self._goto(min(cand) if delta > 0 else max(cand))
+
+    def go_first(self):
+        pool = self._pool()
+        if self.jobs and pool and pool[0] != self.idx:
+            self._goto(pool[0])
+
+    def go_last(self):
+        pool = self._pool()
+        if self.jobs and pool and pool[-1] != self.idx:
+            self._goto(pool[-1])
+
+    def toggle_review(self):
+        if self.review_var.get():
+            self.enter_review()
+        else:
+            self.exit_review()
+
+    def enter_review(self):
+        """Show only the pages flagged for a check; the cleaner's reason and the step to try are highlighted."""
+        flagged = self.flagged_pending()
+        if not flagged:
+            self.review_only = False
+            self.review_var.set(False)
+            self.status.configure(text="No flagged pages left to review.")
+            self._set_nav()
+            return
+        self.review_only = True
+        self.review_var.set(True)
+        self._set_batch(False)
+        self.idx = next((k for k in flagged if k >= self.idx), flagged[0])
+        self.status.configure(text="Reviewing %d flagged page(s). Pages with no issues are hidden. Save, or fix and save, each one." % len(flagged))
+        self.show(self.idx)
+
+    def exit_review(self, message=None):
+        self.review_only = False
+        self.review_var.set(False)
+        self._set_nav()
+        self.status.configure(text=message or "Showing all pages again.")
+
+    def _review_next(self):
+        """In review mode, after saving / skipping a flagged page: the next flagged page, or the end of the review."""
+        job = self.jobs[self.idx] if 0 <= self.idx < len(self.jobs) else None
+        if job is not None:
+            job.reviewed = True
+        left = self.flagged_pending()
+        if not left:
+            self.pane_o.set_image(None)
+            self.pane_c.set_image(None)
+            self.lbl_busy.place_forget()
+            self._set_controls(False)
+            self.lbl_page.configure(text="All flagged pages reviewed")
+            self.exit_review("All flagged pages have been reviewed.")
+            self._after_flags_cleared()
+            return
+        self.idx = next((k for k in left if k > self.idx), left[0])
+        self.show(self.idx)
+
+    # -- Page assistant panel: strength slide, live changes (top), recommended settings (bottom)
+    def _refresh_changes(self, job=None, i=None):
+        self.refresh_strip()
+        w = self.assistant
+        if job is None:
+            if not (0 <= self.idx < len(self.jobs)):
+                return
+            job, i = self.jobs[self.idx], self.idx
+        title = "Page %d of %d:  %s" % (i + 1, len(self.jobs), job.rel.name)
+        w.highlight = review_help(job.review)[1] if (job.done.is_set() and job.review) else set()
+        if job.error:
+            w.show_report(title, [], "Could not process: %s" % job.error, status="Could not clean this page")
+            w.show_steps([], [], (0, 0), enabled=False, note="No settings to adjust.")
+        elif not job.done.is_set():
+            w.show_live(title, self.cleaner.note or "Cleaning this page...", list(job.stages))
+            w.show_steps(*self._steps_view(job)[:3], enabled=False, target=self._steps_view(job)[3])
+            self._shown_stages = len(job.stages)
+        else:
+            rows = describe_changes(job.report, self.opts)
+            _ci = (getattr(job, "canvas_ref", None) or {}).get("info")
+            if _ci:
+                rows.append(canvas_row(_ci))
+            n = sum(1 for r in rows if r[0] is True and r[1] != "Safety check")
+            w.show_report(title, rows, status="Finished - %d change(s) applied" % n, edits=[edit_label(e) for e in job.edits])
+            rows_, group_, counts_, target_ = self._steps_view(job)
+            w.show_steps(rows_, group_, counts_, enabled=True, target=target_)
+
+    def _note_recommended(self, job):
+        """Remember every step the cleaner has recommended for this page, so a step stays listed when it is ticked off."""
+        for key in applied_steps(job.report):
+            if key not in job.recommended:
+                job.recommended.append(key)
+
+    def reprocess_current(self):
+        """Clean the page on screen again with its own strength / switched-off steps."""
+        self._rerun_id = None
+        if not (0 <= self.idx < len(self.jobs)):
+            return
+        job, i = self.jobs[self.idx], self.idx
+        self._tools_lazy = False
+        job.opts = self._job_opts(job)
+        job.want_sig = job_sig(job)
+        self._set_controls(False)
+        self.lbl_busy.configure(text="Cleaning again...")
+        self.lbl_busy.place(relx=0.5, rely=0.5, anchor="center")
+        self.cleaner.request(job, -1)
+        self._refresh_changes(job, i)
+        self._wait(job, i)
+
+    # -- the step list (v0.36.46): rows with a tick box and a value replace the old Gentle - Strong slide. Hand-edit rows (boxes) are rebuilt by
+    # replaying the page's edits (fast); engine rows write job.overrides and the page is cleaned again (debounced, with a status line).
+    STEP_RERUN_MS = 800
+
+    def _sess(self, job):
+        """The page's step list (made when first needed). job.edits stays the one store of boxes; job.overrides is derived from the list."""
+        if job.steps is None:
+            job.steps = rs.RestorationSession(lambda j=job: j.edits, asdict(cc.Options()))
+        return job.steps
+
+    @staticmethod
+    def _edits_key(job):
+        try:
+            return json.dumps(job.edits, default=str, sort_keys=True)
+        except Exception:
+            return repr(len(job.edits))
+
+    def _step_job(self, quiet=False):
+        """The page on screen when its list may be changed (it has finished cleaning); otherwise None, with the reason in the status line."""
+        job = self._cur()
+        if job is None or not job.done.is_set() or job.error is not None:
+            if not quiet:
+                self.status.configure(text="Wait until the page has finished cleaning, then change its steps.")
+            return None
+        return job
+
+    def _ensure_ids(self, job):
+        """Every hand edit gets an id (so its box can be selected in the list); the pending-edits file is written again when that gave new ones."""
+        had = [e.get("id") for e in job.edits]
+        self._sess(job).ensure_ids()
+        if [e.get("id") for e in job.edits] != had:
+            self._persist_edits(job)
+
+    def _steps_view(self, job):
+        sess = self._sess(job)
+        self._ensure_ids(job)
+        applied = applied_steps(job.report) if job.clean is not None else {}
+        details = {}
+        for tid in rs.MAIN_IDS:
+            bits = [applied[k] for k in rs.SLOT[tid].switches if k in applied]
+            if bits:
+                details[tid] = "; ".join(bits)
+        if job.clean is not None:
+            sess.page_size = (job.clean.shape[1], job.clean.shape[0])
+        rows = sess.view(self.opts, job.recommended, details)
+        for r in rows:
+            for b in r["boxes"]:
+                i = next((k for k, e in enumerate(job.edits) if e.get("id") == b["edit_id"]), None)
+                b["index"] = i
+                b["label"] = edit_label(job.edits[i]) if i is not None else str(b["kind"])
+        return rows, sess.group_view(self.opts, job.recommended, applied), sess.counts(self.opts, job.recommended), sess.target_info()
+
+    def _replayed(self, job, message):
+        """Rebuild the page from its automatic cleaning and its hand edits (switched-off ones skipped), then show it."""
+        shape = job.clean.shape if job.clean is not None else None
+        Cleaner._replay(job)
+        self._persist_edits(job)
+        job.last_fix, job.peek = None, False
+        self.pane_c.title = "CLEANED"
+        self.pane_c.set_image(Image.fromarray(job.clean))
+        self.pane_c.set_marks(None, None)
+        self._set_info(self._describe(job.report))
+        self._refresh_changes(job, self.idx)
+        self._set_fix_buttons()
+        if shape is not None and job.clean.shape != shape:          # a trim changed the page's size: show the whole page again
+            try:
+                self.fit()
+            except Exception:
+                pass
+        self.status.configure(text=message)
+
+    def _after_steps(self, job, before_edits, before_overrides, message=None):
+        """A row was switched or tuned: if the cleaner's settings changed, clean the page again (after a short wait, so several clicks are one pass);
+        if only boxes changed, rebuild the page from its edits now."""
+        sess = self._sess(job)
+        self._ensure_ids(job)
+        job.overrides = sess.overrides(self.opts)
+        engine = job.overrides != before_overrides
+        boxes = self._edits_key(job) != before_edits
+        if engine or (boxes and job.base is None):
+            self._persist_edits(job)
+            self.status.configure(text="Cleaning again with your choice...")
+            if self._rerun_id is not None:
+                self.after_cancel(self._rerun_id)
+            self._rerun_id = self.after(self.STEP_RERUN_MS, self.reprocess_current)
+            self._refresh_changes(job, self.idx)
+            return
+        if boxes:
+            self._replayed(job, message or "Page rebuilt without the switched-off boxes.")
+            return
+        self._refresh_changes(job, self.idx)
+        if message:
+            self.status.configure(text=message)
+
+    def step_toggled(self, step_id):
+        job = self._step_job()
+        if job is None:
+            return
+        sess = self._sess(job)
+        b_e, b_o = self._edits_key(job), dict(job.overrides)
+        new = sess.toggle_step(step_id, self.opts)
+        st = sess.step_by_id(step_id)
+        if new is None or st is None:
+            return
+        self._after_steps(job, b_e, b_o, "%s %s." % (st.label, "is on" if new else "is off (nothing was deleted: tick it again to bring it back)"))
+
+    def step_selected(self, step_id):
+        job = self._step_job(quiet=True)
+        if job is None:
+            return
+        self._sess(job).select_step(step_id)
+        self._refresh_changes(job, self.idx)
+
+    def step_tuned(self, d, step_id):
+        job = self._step_job()
+        if job is None:
+            return
+        sess = self._sess(job)
+        b_e, b_o = self._edits_key(job), dict(job.overrides)
+        sess.select_step(step_id) if sess.step_by_id(step_id) is not None and sess.selected_step_id != step_id else None
+        res = sess.tune_step(d, step_id, self.opts)
+        self._after_steps(job, b_e, b_o, res.message)
+
+    def step_default(self, step_id):
+        job = self._step_job()
+        if job is None:
+            return
+        sess = self._sess(job)
+        b_e, b_o = self._edits_key(job), dict(job.overrides)
+        changed = sess.reset_intensity(step_id)
+        self._after_steps(job, b_e, b_o, "Back to the default." if changed else "Already at the default.")
+
+    def switch_toggled(self, key, on):
+        """A tick box of the 'Other automatic steps' group."""
+        job = self._step_job()
+        if job is None:
+            return
+        sess = self._sess(job)
+        b_e, b_o = self._edits_key(job), dict(job.overrides)
+        sess.set_switch(key, on)
+        self._after_steps(job, b_e, b_o, "%s %s." % (rs.AUTO_LABEL.get(key) or rs.OPT_LABEL.get(key, key), "is on" if on else "is off for this page"))
+
+    def box_action(self, what, edit_id):
+        job = self._step_job()
+        if job is None:
+            return
+        sess = self._sess(job)
+        if what == "select":
+            sess.select_edit(edit_id)
+            self._refresh_changes(job, self.idx)
+            return
+        b_e, b_o = self._edits_key(job), dict(job.overrides)
+        on = sess.toggle_edit(edit_id, self.opts)
+        self._after_steps(job, b_e, b_o, "Box %s." % ("switched on" if on else "switched off (kept: tick it again to bring it back)"))
+
+    def reset_steps(self):
+        job = self._step_job()
+        if job is None:
+            return
+        sess = self._sess(job)
+        b_e, b_o = self._edits_key(job), dict(job.overrides)
+        changed = sess.reset_all()
+        self._after_steps(job, b_e, b_o, "Every step is back to the recommended setting." if changed else "Nothing to reset: every step is as recommended.")
+
+    def _select_tool_row(self, key):
+        """A toolbar tool was switched on: its row is created if absent, switched back on if it was off, and selected."""
+        job = self._cur()
+        if job is None or not job.done.is_set():
+            return
+        sess = self._sess(job)
+        b_e, b_o = self._edits_key(job), dict(job.overrides)
+        sess.select_or_add_tool(key, self.opts)
+        self._after_steps(job, b_e, b_o, None)
+
+    def _bind_tuning(self, key, widget):
+        """Wheel up / Shift+click = one step stronger, wheel down / Ctrl+click = one step weaker, on the tool's row (the tool itself is not switched)."""
+        def wheel(e, d=None):
+            self.tune_tool(key, d if d is not None else (1 if getattr(e, "delta", 0) > 0 else -1))
+            return "break"
+
+        def click(e, d):
+            self.tune_tool(key, d)
+            return "break"
+        widget.bind("<MouseWheel>", wheel, add="+")
+        widget.bind("<Button-4>", lambda e: wheel(e, 1), add="+")
+        widget.bind("<Button-5>", lambda e: wheel(e, -1), add="+")
+        widget.bind("<Shift-Button-1>", lambda e: click(e, 1), add="+")
+        widget.bind("<Control-Button-1>", lambda e: click(e, -1), add="+")
+
+    def tune_tool(self, key, d):
+        """Wheel over a toolbar icon, or Shift / Ctrl + click on it: one tuning step of its row (the tool itself is not switched)."""
+        job = self._step_job()
+        if job is None:
+            return
+        if key not in rs.TOOL_ROW:
+            self.status.configure(text="This tool has no step in the list yet, so there is nothing to tune.")
+            return
+        sess = self._sess(job)
+        b_e, b_o = self._edits_key(job), dict(job.overrides)
+        st = sess.select_or_add_tool(key, self.opts)
+        res = sess.tune_step(d, st.id, self.opts, prefer_box=True)
+        self._after_steps(job, b_e, b_o, res.message)
+
+    def show(self, i):
+        self._finished = False
+        self._tools_lazy = False                        # (set again below when the page is shown from its saved copy)
+        self._pending_tool = None
+        job = self.jobs[i]
+        if self._folder_key:
+            self._last_pages[self._folder_key] = i
+        self._set_controls(False)
+        self.pane_c.set_marks(job.spot_box, job.spot_ref)
+        self.pane_c.title = "CLEANED"
+        self.pane_c.split = None                          # split compare belongs to one page: S starts it again on this one (v0.36.36)
+        tag = {"saved": "   [already saved]", "skipped": "   [skipped]"}.get(job.state, "")
+        if job.held:
+            tag = "   [held back - not saved until you review it]"
+        self.lbl_page.configure(text="Page %d of %d:  %s%s" % (i + 1, len(self.jobs), job.rel, tag))
+        self.after(30, self._fit_info)
+        self._set_info("")
+        self.progress.configure(value=sum(j.state != "pending" for j in self.jobs))
+        self.lbl_busy.configure(text=self.cleaner.note or "Cleaning...")
+        self.lbl_busy.place(relx=0.5, rely=0.5, anchor="center")
+        self.pane_o.empty_text = self.pane_c.empty_text = "Getting this page ready..."     # (not the welcome text: a folder is open)
+        self.pane_o.set_image(None)
+        self.pane_c.set_image(None)
+        self._blank = True                              # _wait puts the original on screen as soon as it is loaded
+        self._saved_shown = False
+        self._sw_tok += 1                               # (a wait for a page's own save belongs to one showing of it)
+        wait_save = False
+        quick = None
+        if job.orig is None and not self.auto_accept:   # a page that was let go of (saved / skipped): both pictures are on screen at once,
+            quick = self._quick_original(job)           # read here, so nothing waits for the cleaning thread (it may be busy with other pages)
+            if quick is not None:
+                self.pane_o.set_image(quick)
+        if job.state == "saved" and job.clean is None and not self._changed_since_save(job):
+            saved = self._saved_copy(job)               # a page that was saved: its saved copy is the first thing you see (every saved page,
+            if saved is not None:                       # not only flagged ones), the fix tools follow when the page has been cleaned again behind it
+                self._saved_shown = True
+                self.pane_c.title = "SAVED COPY"
+                self.pane_c.set_image(saved)
+                self._tools_lazy = True                            # v0.36.31: the tools are got ready only when one is clicked
+                self.lbl_busy.configure(text="Getting the fix tools ready... (the saved copy is shown)")
+                self.btn_accept.configure(state="normal")          # 'Next page' / 'Looks fine - next' needs no tools
+            elif self.saver.busy_for(self._dst(job)) and not getattr(job, "_save_wait_over", False):
+                wait_save = True                                   # its own copy is being written right now: wait for it, do not clean the page again
+        if quick is not None:
+            self._blank = False                         # the original is already up (_wait must not paint over it)
+            if not self._saved_shown:
+                self.pane_c.title = "CLEANING..."       # the same scan, clearly not the result yet
+                self.pane_c.set_image(quick)
+        self.fit()
+        if wait_save:
+            self.pane_c.title = "SAVING..."
+            self.lbl_busy.configure(text="Finishing the save of this page...")
+            self.lbl_busy.place(relx=0.5, rely=0.5, anchor="center")
+            self.status.configure(text="This page's cleaned copy is still being written; it is shown as soon as it is on disk.")
+            self._remember_page(i)
+            self.after(150, lambda: self._saved_wait(job, i, self._sw_tok, 0))
+            return
+        if self._tools_lazy:                            # a finished page, looked at: nothing is cleaned again until a fix tool is clicked
+            self.lbl_busy.place_forget()
+            self.status.configure(text="Saved copy shown. The fix tools get ready when you click one (a few seconds).")
+            self._set_fix_buttons()                     # the tool buttons can be clicked: that is what gets the tools ready
+            if job.review and not job.reviewed:         # a flagged page saved by a batch: 'Replace with original...' needs no tools either
+                self.btn_orig.configure(state="normal")
+            self._refresh_changes(job, i)
+            self._remember_page(i)
+            return
+        try:
+            self.cleaner.front(job)                    # earlier pages' interactive requests fall back; this page goes first
+        except Exception:
+            log_error("Cleaner.front: " + traceback.format_exc())
+        self._prefetch(i, self._lookahead() + 1)
+        self._refresh_changes(job, i)
+        self._remember_page(i)
+        self._wait(job, i)
+
+    def _saved_wait(self, job, i, tok, tries):
+        """The page on screen is saved and its own copy was still being written when it was opened: look again until the write is over, then
+        show it from its saved copy (a minute at most; after that the page is got ready the ordinary way)."""
+        if i != self.idx or tok != self._sw_tok:
+            return                                      # another page was opened meanwhile
+        if self.saver.busy_for(self._dst(job)) and tries < 400:
+            self.after(150, lambda: self._saved_wait(job, i, tok, tries + 1))
+            return
+        if tries >= 400:
+            job._save_wait_over = True
+        self.show(i)
+
+    def _when_tools_ready(self, fn):
+        """For a button that needs the cleaned page (Test sample, Trim / rotate, Match colour): while only the saved copy is on screen the page is
+        got ready first and `fn` runs by itself when it is. Returns True when `fn` was put off that way (the caller then returns)."""
+        if getattr(self, "_tools_lazy", False) and self._cur() is None:
+            self._prepare_tools(then=fn)
+            return True
+        return False
+
+    def _prepare_tools(self, then=None):
+        """The page on screen is its saved copy and a fix tool was clicked: only now is the page cleaned again (it brings back the
+        pictures the tools work on). `then` is the tool to switch on when it is ready."""
+        if not (0 <= self.idx < len(self.jobs)):
+            return
+        job, i = self.jobs[self.idx], self.idx
+        self._tools_lazy = False
+        self._pending_tool = then
+        self._set_controls(False)
+        self.btn_accept.configure(state="normal")                      # 'Next page' still needs no tools
+        self._saved_shown = True
+        self.lbl_busy.configure(text="Getting the fix tools ready... (the saved copy is shown)")
+        self.lbl_busy.place(relx=0.5, rely=0.5, anchor="center")
+        try:
+            self.cleaner.front(job)
+        except Exception:
+            log_error("Cleaner.front: " + traceback.format_exc())
+        self.cleaner.request(job, -1)
+        self._refresh_changes(job, i)
+        self._wait(job, i)
+
+    def _busy_progress(self, job):
+        """While a page is waited for, say what the cleaner is doing (about once a second): the step and seconds when it is on this page,
+        or how many pages it has to finish first. A page that takes very long is written to error.log with its step."""
+        now = time.time()
+        if now - self._busy_t < 1.0:
+            return
+        self._busy_t = now
+        c = self.cleaner
+        base = "Getting the fix tools ready... (the saved copy is shown)" if getattr(self, "_saved_shown", False) else "Cleaning..."
+        if c.is_active(job):
+            secs = int(now - c.active_since(job))
+            step = ""
+            for st, detail in reversed(job.stages):
+                if detail == "...":
+                    step = st
+                    break
+            text = "%s\n%s%ds" % (base, (step + " - ") if step else "", secs)
+            if secs > 150 and not job._slow_logged:
+                job._slow_logged = True
+                log_error("Slow page %s: still cleaning after %d s at step '%s'" % (job.path, secs, step))
+        else:
+            n = c.ahead(job)
+            text = "%s\nwaiting for %d other page(s) to finish cleaning first" % (base, n) if n else base
+        try:
+            self.lbl_busy.configure(text=text, wraplength=max(240, self.pane_c.winfo_width() - 90))
+        except Exception:
+            pass
+
+    def _quick_original(self, job):
+        """The page's original scan as a picture for the screen, read right now (a second or less for a normal page), or None."""
+        try:
+            if job.path.stat().st_size > 60 * 2 ** 20:           # a very large scan would hold the window up: its picture comes with the cleaning
+                return None
+            rgb, _meta = cc.load_rgb(job.path)
+            return Image.fromarray(cc.to_u8(rgb))
+        except Exception:
+            return None
+
+    RECENT_PAGES = 5               # pages that are saved / skipped keep their pictures in memory while they are among the last few looked at
+
+    def _remember_page(self, i):
+        """Pages you have moved on from give their pictures back when they are saved (or skipped) and unchanged: opening one again shows its
+        saved copy at once and cleans it again behind that. Without this, paging through a long book would keep every page in memory."""
+        order = self.__dict__.setdefault("_recent", [])
+        if i in order:
+            order.remove(i)
+        order.append(i)
+        while len(order) > self.RECENT_PAGES:
+            k = order.pop(0)
+            if not (0 <= k < len(self.jobs)) or k == self.idx:
+                continue
+            j = self.jobs[k]
+            if j.state in ("saved", "skipped") and not self._changed_since_save(j):
+                if self.cleaner.is_active(j):
+                    order.insert(0, k)                          # still being cleaned: let go of it at the next page instead
+                    break
+                self.cleaner.cancel(j)
+                self._release(j)
+
+    def _saved_copy(self, job):
+        """The cleaned file a batch saved for this page, as a picture (or None when it is not there yet / cannot be read)."""
+        try:
+            dst = self._dst(job)
+            if self.saver.busy_for(dst) or not dst.exists():           # (only a write of THIS file matters; v0.36.43)
+                return None
+            with Image.open(dst) as im:
+                im.load()
+                return im.convert("RGB")
+        except Exception:
+            return None
+
+    def _wait(self, job, i, tok=None):
+        if tok is None:
+            self._tok += 1
+            tok = self._tok
+        if i != self.idx or tok != self._tok:
+            return
+        stale = (job.generation != self.cleaner.generation and not self._saved_in_memory(job)) or job.done_sig != job.want_sig
+        if not job.done.is_set() or stale:
+            if job.done.is_set() and stale:
+                self.cleaner.request(job, -1)
+            self.cleaner.revive()                           # (only does anything if the worker thread had died)
+            try:
+                self.cleaner.front(job)                     # idempotent: if the page was ever left out of the queue, it is put first again
+            except Exception:
+                pass
+            self._busy_progress(job)
+            if len(job.stages) != self._shown_stages:       # live: show each step as it happens
+                self._refresh_changes(job, i)
+            if getattr(self, "_blank", False) and job.orig is not None:
+                self._blank = False                         # something to look at while the page is cleaned
+                shown = Image.fromarray(job.orig)
+                self.pane_o.set_image(shown)
+                if not getattr(self, "_saved_shown", False):
+                    self.pane_c.title = "CLEANING..."       # the same scan, clearly not the result yet
+                    self.pane_c.set_image(shown)
+            self.after(80, lambda: self._wait(job, i, tok))
+            return
+        if not job.error and (job.orig is None or job.clean is None):
+            self.cleaner.request(job, -1)                   # a released page whose result is gone: clean it again, never show nothing
+            self.after(80, lambda: self._wait(job, i, tok))
+            return
+        self._blank = False
+        self.pane_c.title = "CLEANED"
+        self.lbl_busy.place_forget()
+        if job.error:
+            self._set_info("Could not process: %s" % job.error)
+            self._refresh_changes(job, i)
+            self.pane_o.set_image(Image.fromarray(job.orig) if job.orig is not None else None)
+            self.pane_c.set_image(None)
+            self.btn_skip.configure(state="normal")
+            self.btn_orig.configure(state="normal" if job.orig is not None else "disabled")
+            if self.auto_accept:
+                self.after(10, lambda: self._batch_error(job))
+            return
+        self._note_recommended(job)
+        self.pane_o.set_image(Image.fromarray(job.orig))
+        self.pane_c.set_image(Image.fromarray(job.clean))
+        self.pane_c.set_marks(job.spot_box, job.spot_ref)
+        self._set_info(self._describe(job.report))
+        if "could not be matched to each other" in (job.report.get("notes") or ""):
+            self.status.configure(text="The sample analysis that matches pages to each other failed, so this page was cleaned "
+                                       "on its own. Details are in error.log next to the settings.")
+        if job.replay_msg:
+            self.status.configure(text=job.replay_msg)
+        else:
+            _ce = cc.cover_edge_text(job.report.get("cover_edges"))
+            if _ce and "could not be matched to each other" not in (job.report.get("notes") or ""):
+                self.status.configure(text="Cover edges: " + _ce + ".")        # brief, only when an edge was trimmed or held back
+        if job.review:
+            extra = ""
+            if self.review_only:
+                fl = self.flagged_pending()
+                extra = " - flagged page %d of %d" % (fl.index(i) + 1 if i in fl else 1, max(len(fl), 1))
+            self.lbl_page.configure(text=self.lbl_page.cget("text") + "   [CHECK THIS PAGE%s]" % extra)
+        self._set_controls(True)
+        self._refresh_changes(job, i)
+        self._prefetch(i + 1, self._lookahead())
+        want, self._pending_tool = getattr(self, "_pending_tool", None), None
+        if callable(want):                                          # the button (Test sample, Trim / rotate, Match colour) whose click got the page ready
+            want()
+        elif want:                                                  # the tool whose click got the tools ready
+            self._toggle_tool(want)
+        if self.auto_accept:
+            self.after(10, lambda: self._batch_step(job))
+
+    @staticmethod
+    def _describe(r):
+        bits = []
+        if r.get("angle"):
+            bits.append("straightened %+.2f deg" % r["angle"])
+        if r.get("paper_before") and r.get("paper_after") and r["paper_before"] != r["paper_after"]:
+            bits.append("paper %s -> %s" % (r["paper_before"], r["paper_after"]))
+        if r.get("lighting"):
+            bits.append("lighting: %s" % r["lighting"])
+        if r.get("denoise_h"):
+            bits.append("noise reduced")
+        if r.get("deblur_sigma"):
+            bits.append("sharpened (blur ~%.1f px)" % (r.get("blur_sigma") or 0))
+        if r.get("notes"):
+            bits.append(r["notes"])
+        text = "  |  ".join(bits) if bits else "no changes needed"
+        if r.get("review"):
+            text = "CHECK: %s   ||   %s" % (r["review"], text)
+        if r.get("fidelity_edge") is not None:
+            text += "   ||   line/lettering match to original: %d%%" % round(100 * r["fidelity_edge"])
+        return text
+
+    # -- review tools: next flagged page, mark + fix a stain, undo, peek
+    def _cur(self):
+        if 0 <= self.idx < len(self.jobs) and self.jobs[self.idx].clean is not None:
+            return self.jobs[self.idx]
+        return None
+
+    TOOL_HINTS = {"black": (BLACK_HINT, "Set true black"), "fix": (FIX_HINT, "Fix stain on art"), "text": (TEXT_HINT, "Clean text box"), "keep": (KEEP_HINT, "Revert"),
+                  "colour": (COLOUR_HINT, "Strengthen colour"), "recover": (RECOVER_HINT, "Recover faded colour"), "keepcol": (KEEPCOL_HINT, "Keep colour"), "specks": (SPECKS_HINT, "Remove specks"),
+                  "repair": (REPAIR_HINT, "Repair tear / crease"), "redraw": (REDRAW_HINT, "Redraw lettering"),
+                  "tape": (TAPE_HINT, "Remove tape smudge"), "dots": (DOTS_HINT, "Fill white dots")}
+
+    def _toggle_tool(self, name):
+        """Switch one hand-fix tool on / off (only one can be on at a time)."""
+        attr = name + "_mode"
+        if getattr(self, "_tools_lazy", False) and self._cur() is None and not getattr(self, attr):
+            self._prepare_tools(name)                               # the saved copy is on screen: get the tools ready, then switch this one on
+            return
+        if self._cur() is None and not getattr(self, attr):
+            return
+        new = not getattr(self, attr)
+        for t in self.TOOL_HINTS:
+            setattr(self, t + "_mode", False)
+        setattr(self, attr, new)
+        self._sync_tools()
+        hint, label = self.TOOL_HINTS[name]
+        self.status.configure(text=hint if new else "%s is off. Dragging pans the view again." % label)
+        if new:
+            self._select_tool_row(name)                         # the tool's row in the Changes list is created / switched on / selected
+
+    def toggle_fix_mode(self):
+        self._toggle_tool("fix")
+
+    def toggle_keep_mode(self):
+        self._toggle_tool("keep")
+
+    def toggle_text_mode(self):
+        self._toggle_tool("text")
+
+    def toggle_colour_mode(self):
+        self._toggle_tool("colour")
+
+    def toggle_recover_mode(self):
+        self._toggle_tool("recover")
+
+    def toggle_keepcol_mode(self):
+        self._toggle_tool("keepcol")
+
+    def toggle_specks_mode(self):
+        self._toggle_tool("specks")
+
+    def toggle_repair_mode(self):
+        self._toggle_tool("repair")
+
+    def toggle_redraw_mode(self):
+        self._toggle_tool("redraw")
+
+    def toggle_tape_mode(self):
+        self._toggle_tool("tape")
+
+    def toggle_dots_mode(self):
+        self._toggle_tool("dots")
+
+    def toggle_black_mode(self):
+        self._toggle_tool("black")
+
+    def ask_lettering(self):
+        """Small window: the person types the caption's words. Returns the text, or None if cancelled."""
+        win = tk.Toplevel(self)
+        win.title("Redraw lettering")
+        win.transient(self)
+        ttk.Label(win, text="Type the words in the box as they should read, one line per line of the caption.\n"
+                            "(Lines that are already fine are kept exactly as scanned.)", justify="left").pack(padx=12, pady=(12, 6), anchor="w")
+        txt = tk.Text(win, width=44, height=12, wrap="none", font=("Consolas", 11))
+        txt.pack(padx=12, pady=4)
+        txt.focus_set()
+        res = {"v": None}
+
+        def ok():
+            res["v"] = txt.get("1.0", "end").strip("\n")
+            win.destroy()
+        row = ttk.Frame(win)
+        row.pack(pady=(4, 12))
+        ttk.Button(row, text="Redraw", command=ok).pack(side="left", padx=6)
+        ttk.Button(row, text="Cancel", command=win.destroy).pack(side="left", padx=6)
+        win.grab_set()
+        self.wait_window(win)
+        return res["v"]
+
+    @safe_tool("Redraw lettering")
+    def redraw_marked(self, box):
+        job = self._cur()
+        if job is None or job.clean is None:
+            return
+        words = self.ask_lettering()
+        if not words or not words.strip():
+            self.status.configure(text="Redraw lettering: nothing typed, nothing changed.")
+            return
+        info = {}
+        out, done = cc.redraw_lettering(job.clean.astype(np.float32) / 255.0, box, words, info)
+        if not done:
+            self.status.configure(text=info.get("message") or "Nothing needed redrawing.")
+            return
+        lines_ = words.strip().splitlines()
+        rt = " | ".join(lines_[i - 1] for i in done if i - 1 < len(lines_))
+        rt = (job.report.get("redraw_text", "") + (" / " if job.report.get("redraw_text") else "") + rt)
+        note = ""
+        if info.get("missing"):
+            note = " (no example of %s on the page, those lines were left alone)" % ", ".join(info["missing"])
+        self._commit_edit(out, "redraws", "Redrew line(s) %s from your typed words%s. Z undoes, V compares, Enter saves."
+                          % (", ".join(str(i) for i in done), note), {"kind": "redraw", "box": tuple(box), "text": words},
+                          amount=len(done), extra={"redraw_text": rt})
+
+    def _other_tool(self):
+        return self.keep_mode or self.text_mode or self.colour_mode or self.recover_mode or self.keepcol_mode or self.specks_mode or self.repair_mode or self.redraw_mode or self.tape_mode or self.dots_mode or self.black_mode
+
+    def _commit_edit(self, new, key, message, edit, amount=1, extra=None):
+        """Put a hand edit on the CLEANED page (undoable with Z) and note it in the report."""
+        job = self._cur()
+        new8 = cc.to_u8(new)                                # any error happens here, before the page is touched
+        job.history.append((job.clean, dict(job.report)))
+        job.edits.append(edit)
+        self._persist_edits(job)
+        job.clean = new8
+        job.report = dict(job.report, **{key: int(job.report.get(key, 0)) + amount}, **(extra or {}))
+        job.last_fix, job.peek = None, False
+        self.pane_c.title = "CLEANED"
+        self.pane_c.set_image(Image.fromarray(job.clean))
+        self.pane_c.set_marks(None, None)
+        self._set_info(self._describe(job.report))
+        self._refresh_changes(job, self.idx)
+        self._set_fix_buttons()
+        self.status.configure(text=message)
+
+    @safe_tool("Clean text box")
+    def text_marked(self, box):
+        job = self._cur()
+        if job is None or job.clean is None:
+            return
+        linfo = {}
+        out, n = cc.clean_text_box(job.clean.astype(np.float32) / 255.0, box, info_out=linfo)
+        if not n:
+            self.status.configure(text="Nothing to clean there: drag a larger box round the caption (it must be a light box).")
+            return
+        bits = [w for k, w in (("sharpen", "sharpened"), ("thin", "thinned"), ("darken", "darkened")) if linfo.get(k, 0) > 0.05]
+        self._commit_edit(out, "text_boxes", "Text box cleaned%s - the wording was not changed. Z undoes, V compares, Enter saves."
+                          % ((" and letters " + " and ".join(bits)) if bits else ""), {"kind": "text", "box": tuple(box)},
+                          extra={"text_fixed": ", ".join(bits)})
+
+    def _tool_unavailable(self, job, tool):
+        """Why a tool that needs the aligned original (Revert, Strengthen colour) cannot be used on the page on screen."""
+        if job is None or job.clean is None:
+            return "%s: wait until the page has finished cleaning (a page you open again is cleaned again first)." % tool
+        return "%s is not available for this page: its original could not be lined up with the cleaned page." % tool
+
+    def _strength(self):
+        try:
+            return round(min(max(float(self.var_recover_strength.get()), STRENGTH_MIN), STRENGTH_MAX), 2)
+        except Exception:
+            return RECOVER_DEFAULT
+
+    @safe_tool("Strengthen colour")
+    def colour_marked(self, box):
+        """Make the printed colour inside the box clearly stronger: what cleaning took off is put back first, then the colour is lifted by
+        the Strength slider (colour only, never clipped). The original is used when it lines up, but is not required."""
+        job = self._cur()
+        if job is None or job.clean is None:
+            self.status.configure(text=self._tool_unavailable(job, "Strengthen colour"))
+            return
+        strength = self._strength()
+        cur = job.clean.astype(np.float32) / 255.0
+        ref = job.ref.astype(np.float32) / 255.0 if job.ref is not None and job.ref.shape == job.clean.shape else None
+        out, frac = cc.strengthen_colour(ref, cur, box, strength)
+        if frac <= 0:
+            self.status.configure(text="Nothing to strengthen in that box: it holds only paper, white, black ink or lettering. "
+                                       "Drag a box round the pale colour.")
+            return
+        before, after = _box_chroma(cur, box), _box_chroma(out, box)
+        if after - before < 1.0:
+            msg = ("Colour here is already at its strongest: more would clip the colour or push it past the richest ink "
+                   "(colour strength %.0f -> %.0f). Z to undo." % (before, after))
+        else:
+            msg = "Colour strengthened (colour strength %.0f -> %.0f, colour only). Z undoes, V compares, Enter saves." % (before, after)
+        self._commit_edit(out, "colour_boxes", msg, {"kind": "colour", "box": tuple(box), "strength": strength})
+
+    @safe_tool("Remove tape smudge")
+    def tape_marked(self, box):
+        job = self._cur()
+        if job is None or job.clean is None:
+            self.status.configure(text=self._tool_unavailable(job, "Remove tape smudge"))
+            return
+        self.status.configure(text="Removing the tape smudge and rebuilding the area (a few seconds)...")
+        self.update_idletasks()
+        info = {}
+        out, share = cc.remove_tape_smudge(job.clean.astype(np.float32) / 255.0, box, None, info)
+        if share <= 0:
+            self.status.configure(text=info.get("message") or "No tape smudge found in that box.")
+            return
+        extra = " Part of it could not be matched and was smoothed in." if info.get("smoothed_px") else ""
+        self._commit_edit(out, "tape_smudges", "Tape smudge removed and the area rebuilt from the artwork around it.%s Z undoes, V compares, Enter saves." % extra,
+                          {"kind": "tape", "box": tuple(box)})
+
+    @safe_tool("Fill white dots")
+    def dots_marked(self, box):
+        job = self._cur()
+        if job is None or job.clean is None:
+            self.status.configure(text=self._tool_unavailable(job, "Fill white dots"))
+            return
+        info = {}
+        out, n = cc.fill_white_dots(job.clean.astype(np.float32) / 255.0, box, None, info)
+        if not n:
+            sk = info.get("skipped") or {}
+            why = ", ".join("%d %s" % (v, k) for k, v in sk.items() if v)
+            self.status.configure(text="No stray white dots to fill in that box%s." % ((" (left alone: " + why + ")") if why else ""))
+            return
+        sk = info.get("skipped") or {}
+        kept = sum(sk.values())
+        self._commit_edit(out, "dots_filled", "%d white dot(s) filled%s. Z undoes, V compares, Enter saves."
+                          % (n, ("; %d other white spot(s) kept (highlights, lettering, halftone, margins)" % kept) if kept else ""),
+                          {"kind": "whitedots", "box": tuple(box)}, amount=n)
+
+    @safe_tool("Recover faded colour")
+    def recover_marked(self, box):
+        """Raise washed-out printed colour inside the box toward how rich the same hue is elsewhere on the page. Needs the
+        aligned original (to tell printed colour from paper); says why when it cannot run, and never touches the page then."""
+        job = self._cur()
+        if job is None or job.clean is None or job.ref is None or job.ref.shape != job.clean.shape:
+            self.status.configure(text=self._tool_unavailable(job, "Recover faded colour"))
+            return
+        if min(job.clean.shape[:2]) < 96:
+            self.status.configure(text="Recover faded colour: this page is too small to judge its colours.")
+            return
+        strength = self._strength()
+        cur = job.clean.astype(np.float32) / 255.0
+        out, share = cc.recover_faded_colour(job.ref.astype(np.float32) / 255.0, cur, box, strength)
+        if share <= 0:
+            self.status.configure(text="No faded colour found in that box: its colours are already as rich as the same colours "
+                                       "elsewhere on the page, or it holds only paper, black ink or lettering. Try a box round the "
+                                       "washed-out panel, or raise the Strength slider.")
+            return
+        before, after = _box_chroma(cur, box), _box_chroma(out, box)
+        if after - before < 1.5:
+            msg = ("Recovered only a slight lift here (colour strength %.0f -> %.0f): the colours in that box are already close to "
+                   "the richest of the same colour on this page. Raise the Strength slider, or Z to undo." % (before, after))
+        else:
+            msg = ("Faded colour recovered in %.0f%% of that box (colour strength %.0f -> %.0f; colour only). Z undoes, V compares, "
+                   "Enter saves." % (100 * share, before, after))
+        self._commit_edit(out, "recovered_boxes", msg, {"kind": "recover", "box": tuple(box), "strength": strength})
+
+    @safe_tool("Keep colour")
+    def keepcol_marked(self, box):
+        """Inside the box, put back the page as it was before Deep black ink (the page's black point stays), so a
+        dark jacket that was taken for black ink keeps its own colour. Needs that picture, which exists only when those steps
+        changed the page; says why when it cannot run, and never touches the page then."""
+        job = self._cur()
+        kc = getattr(job, "keepcol", None) if job is not None else None
+        if job is None or job.clean is None:
+            self.status.configure(text="Keep colour: wait until the page has finished cleaning (a page you open again is cleaned again first).")
+            return
+        if kc is None or kc.shape != job.clean.shape:
+            self.status.configure(text="Keep colour: nothing to undo on this page - Deep black ink did not change it "
+                                       "(or it is switched off in the Changes list).")
+            return
+        cur = job.clean.astype(np.float32) / 255.0
+        out, n = cc.keep_region(kc.astype(np.float32) / 255.0, cur, box)
+        diff = float(np.abs(out - cur).max()) if n else 0.0
+        if not n or diff <= 0.004:
+            self.status.configure(text="Nothing changed in that box: Deep black ink did not touch it. Drag a box round the "
+                                       "dark area that turned black.")
+            return
+        self._commit_edit(out, "kept_colours", "Colour kept inside that box (Deep black ink is undone there). Z undoes, V compares, Enter saves.",
+                          {"kind": "keepcol", "box": tuple(box)})
+
+    @safe_tool("Remove specks")
+    def specks_marked(self, box):
+        job = self._cur()
+        if job is None or job.clean is None:
+            return
+        out, n = cc.remove_specks(job.clean.astype(np.float32) / 255.0, box)
+        if not n:
+            self.status.configure(text="No specks found in that box (dots near lettering, lines or halftone are left alone).")
+            return
+        self._commit_edit(out, "specks_removed", "%d speck(s) removed. Z undoes, V compares, Enter saves." % n,
+                          {"kind": "specks", "box": tuple(box)}, amount=n)
+
+    @safe_tool("Repair")
+    def repair_stroke(self, pts):
+        job = self._cur()
+        if job is None or job.clean is None or not self.repair_mode:
+            return
+        out, n = cc.repair_strokes(job.clean.astype(np.float32) / 255.0, [pts], self.pane_c.brush_w)
+        if not n:
+            self.status.configure(text="Nothing repaired: the stroke was empty or covers too much of the page to fill in without inventing art.")
+            return
+        self._commit_edit(out, "repairs", "Repaired along the stroke. Z undoes, V compares, Enter saves.",
+                          {"kind": "repair", "pts": [tuple(p) for p in pts], "width": self.pane_c.brush_w})
+
+    def _sync_tools(self):
+        self.var_fix.set(self.fix_mode)
+        self.var_keep.set(self.keep_mode)
+        self.var_text.set(self.text_mode)
+        self.var_colour.set(self.colour_mode)
+        self.var_recover.set(self.recover_mode)
+        self.var_keepcol.set(self.keepcol_mode)
+        self.var_specks.set(self.specks_mode)
+        self.var_repair.set(self.repair_mode)
+        self.var_redraw.set(self.redraw_mode)
+        self.var_tape.set(self.tape_mode)
+        self.var_dots.set(self.dots_mode)
+        self.var_black.set(self.black_mode)
+        anyon = self.fix_mode or self._other_tool()
+        for name, (hint, label) in self.TOOL_HINTS.items():
+            if getattr(self, name + "_mode"):
+                self.pane_c.set_banner("%s: %s" % (label, TOOL_BANNER[name]))
+                break
+        else:
+            self.pane_c.set_banner("")
+        if self.repair_mode:
+            if not self.brush_box.winfo_manager():
+                self.brush_box.pack(side="left", padx=(12, 0), before=self.lbl_tool_hint)
+        else:
+            self.brush_box.pack_forget()
+        if self.recover_mode or self.colour_mode:
+            if not self.recover_box.winfo_manager():
+                self.recover_box.pack(side="left", padx=(12, 0), before=self.lbl_tool_hint)
+        else:
+            self.recover_box.pack_forget()
+        self.pane_c.set_fix_mode(anyon, brush=self.repair_mode)
+        for b, on, t_on, t_off in ((self.btn_fix, self.fix_mode, FIX_ON_TEXT, FIX_OFF_TEXT),
+                                   (self.btn_keep, self.keep_mode, KEEP_ON_TEXT, KEEP_OFF_TEXT),
+                                   (self.btn_text, self.text_mode, TEXT_ON_TEXT, TEXT_OFF_TEXT),
+                                   (self.btn_colour, self.colour_mode, COLOUR_ON_TEXT, COLOUR_OFF_TEXT),
+                                   (self.btn_recover, self.recover_mode, RECOVER_ON_TEXT, RECOVER_OFF_TEXT),
+                                   (self.btn_keepcol, self.keepcol_mode, KEEPCOL_ON_TEXT, KEEPCOL_OFF_TEXT),
+                                   (self.btn_specks, self.specks_mode, SPECKS_ON_TEXT, SPECKS_OFF_TEXT),
+                                   (self.btn_repair, self.repair_mode, REPAIR_ON_TEXT, REPAIR_OFF_TEXT),
+                                   (self.btn_redraw, self.redraw_mode, REDRAW_ON_TEXT, REDRAW_OFF_TEXT),
+                                   (self.btn_tape, self.tape_mode, TAPE_ON_TEXT, TAPE_OFF_TEXT),
+                                   (self.btn_dots, self.dots_mode, DOTS_ON_TEXT, DOTS_OFF_TEXT),
+                                   (self.btn_black, self.black_mode, BLACK_ON_TEXT, BLACK_OFF_TEXT)):
+            if not str(b.cget("image")):                   # text fallback only (no icon)
+                b.configure(text=t_on if on else t_off)
+
+    @safe_tool("Revert")
+    def keep_marked(self, box):
+        """Revert inside the box. Where a hand fix was made, go back to the automatic cleaning; where there is none,
+        show the ORIGINAL scan again (soft edge)."""
+        job = self._cur()
+        if job is None or job.ref is None or job.clean is None or job.ref.shape != job.clean.shape:
+            self.status.configure(text=self._tool_unavailable(job, "Revert"))
+            return
+        cur = job.clean.astype(np.float32) / 255.0
+        target, what, key = job.ref.astype(np.float32) / 255.0, "the original scan", "keeps"
+        base = getattr(job, "base", None)
+        if base is not None and base.shape == job.clean.shape:
+            H, W = cur.shape[:2]
+            x0, y0, x1, y1 = int(box[0] * W), int(box[1] * H), int(box[2] * W), int(box[3] * H)
+            reg = (slice(max(y0, 0), max(y1, 1)), slice(max(x0, 0), max(x1, 1)))
+            if cur[reg].size and float(np.abs(cur[reg] - base[reg].astype(np.float32) / 255.0).mean()) > 0.003:
+                target, what, key = base.astype(np.float32) / 255.0, "the automatic cleaning (hand fix undone)", "reverts"
+        out, n = cc.keep_region(target, cur, box)
+        if not n:
+            self.status.configure(text="That box was too small. Drag a larger box.")
+            return
+        out8 = cc.to_u8(out)
+        job.history.append((job.clean, dict(job.report)))
+        job.edits.append({"kind": "keep", "box": tuple(box)})
+        self._persist_edits(job)
+        job.clean = out8
+        job.report = dict(job.report, **{key: int(job.report.get(key, 0)) + 1})
+        job.last_fix, job.peek = None, False
+        self.pane_c.title = "CLEANED"
+        self.pane_c.set_image(Image.fromarray(job.clean))
+        self.pane_c.set_marks(None, None)
+        self._set_info(self._describe(job.report))
+        self._refresh_changes(job, self.idx)
+        self._set_fix_buttons()
+        self.status.configure(text="Reverted to %s inside that box. Z undoes, V compares, Enter saves." % what)
+
+    def _set_box(self, x0, y0, x1, y1):
+        """A box was dragged round a stain: fix it at once, finding the clean colour automatically."""
+        job = self._cur()
+        if job is None:
+            return
+        if self.keep_mode:
+            self.keep_marked((x0, y0, x1, y1))
+            return
+        if self.text_mode:
+            self.text_marked((x0, y0, x1, y1))
+            return
+        if self.colour_mode:
+            self.colour_marked((x0, y0, x1, y1))
+            return
+        if self.recover_mode:
+            self.recover_marked((x0, y0, x1, y1))
+            return
+        if self.keepcol_mode:
+            self.keepcol_marked((x0, y0, x1, y1))
+            return
+        if self.specks_mode:
+            self.specks_marked((x0, y0, x1, y1))
+            return
+        if self.redraw_mode:
+            self.redraw_marked((x0, y0, x1, y1))
+            return
+        if self.tape_mode:
+            self.tape_marked((x0, y0, x1, y1))
+            return
+        if self.dots_mode:
+            self.dots_marked((x0, y0, x1, y1))
+            return
+        if self.black_mode:
+            self.black_marked(box=(x0, y0, x1, y1))
+            return
+        job.spot_box, job.spot_ref, job.last_fix = (x0, y0, x1, y1), None, None
+        self.pane_c.set_marks(job.spot_box, None)
+        self.fix_marked()
+
+    def _set_ref(self, x, y):
+        """A click on a spot with the correct colour: redo the fix of the last box with that colour."""
+        job = self._cur()
+        if job is not None and self.black_mode:
+            self.black_marked(pt=(x, y))
+            return
+        if job is None or self._other_tool():
+            return
+        if job.spot_box is None and job.last_fix is not None:        # redo the automatic fix with the chosen colour
+            box = job.last_fix
+            self.undo_fix()
+            job.spot_box = box
+        if job.spot_box is None:
+            self.status.configure(text="First drag a box round the stain, then click a spot with the correct colour if needed.")
+            return
+        job.spot_ref = (x, y)
+        self.pane_c.set_marks(job.spot_box, job.spot_ref)
+        self.fix_marked()
+
+    def fix_marked(self):
+        """Fix the stain in the marked box (clean colour: the one clicked, else found automatically)."""
+        job = self._cur()
+        if job is None or not job.spot_box:
+            return
+        auto = job.spot_ref is None
+        self.status.configure(text="Fixing the stain...")
+        self.update_idletasks()
+        try:
+            out, st = cc.fix_spot(job.clean.astype(np.float32) / 255.0, job.spot_box, job.spot_ref)
+        except Exception as e:
+            traceback.print_exc()
+            messagebox.showerror(APP_TITLE, "Could not fix that spot: %s" % e)
+            return
+        if not st.get("fixed_area"):
+            self.status.configure(text=(
+                "Could not find a clean spot of the same colour next to that box. Click a spot with the correct colour, "
+                "or drag a different box." if auto else
+                "Nothing in the box looked like a stained version of that colour. Click a spot of the same ink, "
+                "or drag a box closer round the stain."))
+            self._set_fix_buttons()
+            return
+        job.history.append((job.clean, dict(job.report)))
+        job.edits.append({"kind": "fix", "box": tuple(job.spot_box), "ref": (tuple(job.spot_ref) if job.spot_ref else None)})
+        self._persist_edits(job)
+        job.clean = cc.to_u8(out)
+        job.report = dict(job.report, fixes=int(job.report.get("fixes", 0)) + 1)
+        job.last_fix = job.spot_box if auto else None
+        job.spot_box = job.spot_ref = None
+        job.peek = False
+        self.pane_c.title = "CLEANED"
+        self.pane_c.set_image(Image.fromarray(job.clean))
+        self.pane_c.set_marks(None, None)
+        self._set_info(self._describe(job.report))
+        self._refresh_changes(job, self.idx)
+        self._set_fix_buttons()
+        self.status.configure(text=(
+            "Stain fixed with a clean colour found next to it. Wrong colour? Click a spot that has the correct one. "
+            "Z undoes, V compares, Enter saves." if auto else "Stain fixed with the colour you clicked. Z undoes, V compares, Enter saves."))
+
+    def _show_state(self, job, text):
+        """Show the page's current picture and notes after a reset / undo."""
+        job.last_fix, job.peek = None, False
+        self.pane_c.title = "CLEANED"
+        self.pane_c.set_image(Image.fromarray(job.clean))
+        self.pane_c.set_marks(None, None)
+        self._set_info(self._describe(job.report))
+        self._refresh_changes(job, self.idx)
+        self._set_fix_buttons()
+        self.status.configure(text=text)
+
+    def full_reset(self):
+        """Put the page back to how it was first cleaned: every hand fix, step tick-box choice and page strength is taken off and any tool
+        in use is switched off. Nothing is lost for good: Undo (Z) brings it all back (a settings change needs the page cleaned once more).
+        Hand edits and save tracking stay consistent: the edits file is updated, and a saved page shows 'Save changes'."""
+        job = self._cur()
+        if job is None or job.base is None:
+            return
+        if not job.done.is_set():
+            self.status.configure(text="Reset page: wait until the page has finished cleaning, then try again.")
+            return
+        settings = bool(job.overrides) or job.preset is not None
+        if not (job.edits or job.history or settings or self._rerun_id is not None):
+            self.status.configure(text="Nothing to reset: this page is already as first cleaned.")
+            return
+        if self._rerun_id is not None:                              # a tick-box change still waiting to be cleaned: it goes too
+            self.after_cancel(self._rerun_id)
+            self._rerun_id = None
+            settings = True
+        for t in self.TOOL_HINTS:                                   # a half-made box or a tool still on is dropped
+            setattr(self, t + "_mode", False)
+        job.spot_box = job.spot_ref = None
+        self._sync_tools()
+        job.reset_snap = {"edits": json.loads(json.dumps(job.edits, default=list)), "overrides": dict(job.overrides), "preset": job.preset,
+                          "clean": job.clean, "report": dict(job.report), "history": list(job.history), "generation": job.generation,
+                          "aligned": tuple(getattr(job, n) for n in ALIGNED), "pre_geom": job.pre_geom,
+                          "steps": job.steps.to_dict() if job.steps is not None else None}
+        job.edits, job.history = [], []
+        job.overrides, job.preset, job.steps = {}, None, None
+        job.replay_msg = ""
+        self._persist_edits(job)
+        if settings:
+            self.status.configure(text="Reset page: cleaning this page again with its default settings...")
+            self.reprocess_current()
+            return
+        if job.pre_geom is not None:                                # a hand trim / rotate is taken off with everything else
+            restore_geometry(job, (job.pre_geom, None))
+            try:
+                self.fit()
+            except Exception:
+                pass
+        job.clean, job.report = job.base, dict(job.base_report or job.report)
+        self._show_state(job, "Reset page: the page is back as first cleaned. Undo (Z) brings your fixes back.")
+
+    def _undo_full_reset(self, job):
+        snap, job.reset_snap = job.reset_snap, None
+        same = (job.overrides == snap["overrides"] and job.preset == snap["preset"] and job.generation == snap["generation"]
+                and job.done.is_set())
+        job.edits = json.loads(json.dumps(snap["edits"]))
+        for e in job.edits:                                         # JSON turns tuples into lists: put the boxes back as tuples
+            for k in ("box", "ref"):
+                if isinstance(e.get(k), list):
+                    e[k] = tuple(e[k])
+            if isinstance(e.get("pts"), list):
+                e["pts"] = [tuple(p) for p in e["pts"]]
+        job.overrides, job.preset = dict(snap["overrides"]), snap["preset"]
+        job.steps = (rs.RestorationSession.from_dict(snap["steps"], lambda j=job: j.edits, asdict(cc.Options())) if snap.get("steps") else None)
+        self._persist_edits(job)
+        if same:
+            job.clean, job.report, job.history = snap["clean"], snap["report"], list(snap["history"])
+            if snap.get("aligned") is not None:
+                restore_geometry(job, (snap["aligned"], snap.get("pre_geom")))
+                try:
+                    self.fit()
+                except Exception:
+                    pass
+            self._show_state(job, "Full reset undone.")
+            return
+        self.status.configure(text="Undoing the full reset: cleaning this page again with its earlier settings and fixes...")
+        self.reprocess_current()
+
+    @safe_tool("Set true black")
+    def black_marked(self, pt=None, box=None):
+        """Click-to-set true black: the clicked spot (or dragged box) becomes the page's black; see cc.set_black_point for the guardrails."""
+        job = self._cur()
+        if job is None or job.clean is None:
+            self.status.configure(text=self._tool_unavailable(job, "Set true black"))
+            return
+        out, info = cc.set_black_point(job.clean.astype(np.float32) / 255.0, pt=pt, box=box)
+        if not info.get("applied"):
+            why = info.get("reason") or "nothing to change"
+            self.status.configure(text="Set true black: %s. Click a solid dark area (inside a thick black line or a dark shape)." % why)
+            return
+        edit = {"kind": "setblack"}
+        if box is not None:
+            edit["box"] = tuple(box)
+        else:
+            edit["pt"] = (round(float(pt[0]), 5), round(float(pt[1]), 5))
+        b = info["black"]
+        if info.get("mode") == "tinted":
+            msg = ("Dark tinted ink turned black (the spot was %d/%d/%d; %.1f%% of the page changed: the connected area of that colour only). "
+                   "Z undoes, V compares, Enter saves." % (tuple(round(255 * v) for v in b) + (100 * info.get("share", 0.0),)))
+        else:
+            msg = ("True black set (the spot was %d/%d/%d, now 0/0/0; paper and light colours unchanged). "
+                   "Z undoes, V compares, Enter saves." % tuple(round(255 * v) for v in b))
+        self._commit_edit(out, "black_clicks", msg, edit)
+
+    def rotate_mode(self):
+        """How a hand rotation treats the corners: the same setting as the automatic straightening."""
+        job = self._cur()
+        m = getattr(job.opts if job is not None and job.opts is not None else self.opts, "rotate_edges", "pad")
+        return m if m in ("pad", "same", "crop") else "pad"
+
+    def open_trim_rotate(self):
+        if self._when_tools_ready(self.open_trim_rotate):
+            return
+        job = self._cur()
+        if job is None or job.clean is None or not job.done.is_set():
+            self.status.configure(text="Trim / rotate: wait until the page has finished cleaning.")
+            return
+        for t in self.TOOL_HINTS:                                   # a tool left on would take the clicks meant for the window
+            setattr(self, t + "_mode", False)
+        self._sync_tools()
+        self._select_tool_row("trim")
+        TrimRotateDialog(self, job, self.apply_geometry)
+
+    @safe_tool("Trim / rotate")
+    def apply_geometry(self, edits):
+        """Put the dialog's trim / rotate edits on the page (each one undoable with Z). Returns True when something was done."""
+        job = self._cur()
+        if job is None or job.clean is None:
+            return False
+        done, texts = 0, []
+        for e in edits:
+            before = (job.clean, dict(job.report))
+            g = geometry_job(job, e)
+            if g is None:
+                self.status.configure(text="Trim / rotate: that cannot be done (a strip can take at most 40% across, and the page must stay at least 64 px).")
+                break
+            new8, delta, snap = g
+            job.history.append(before + (snap,))
+            job.edits.append(e)
+            if e.get("kind") == "trim":
+                try:
+                    size_ = (before[0].shape[1], before[0].shape[0])
+                    self._sess(job).set_crop_rect(rs.rect_from_frac(e["frac"], size_), size_)
+                except Exception:
+                    pass
+            job.clean = new8
+            job.report = dict(job.report, geometry=int(job.report.get("geometry", 0)) + 1,
+                              geometry_text=(job.report.get("geometry_text", "") + "; " if job.report.get("geometry_text") else "") + delta["geometry_text"])
+            texts.append(delta["geometry_text"])
+            done += 1
+        if not done:
+            return False
+        self._persist_edits(job)
+        job.last_fix, job.peek = None, False
+        self.pane_c.title = "CLEANED"
+        self.pane_c.set_image(Image.fromarray(job.clean))
+        self.pane_c.set_marks(None, None)
+        self._set_info(self._describe(job.report))
+        self._refresh_changes(job, self.idx)
+        self._set_fix_buttons()
+        try:
+            self.fit()
+        except Exception:
+            pass
+        self.status.configure(text="Page %s. Z undoes, Enter saves." % "; ".join(texts))
+        return True
+
+    def undo_fix(self):
+        job = self._cur()
+        if job is None:
+            return
+        if not job.history:
+            if job.reset_snap and job.done.is_set():
+                self._undo_full_reset(job)
+            return
+        entry = job.history.pop()
+        job.clean, job.report = entry[0], entry[1]
+        if len(entry) > 2:                                          # the undone edit was a trim / rotate: the aligned pictures go back too
+            restore_geometry(job, entry[2])
+            try:
+                self.fit()
+            except Exception:
+                pass
+        for k in range(len(job.edits) - 1, -1, -1):                 # the last edit that is applied (switched-off boxes have no history entry)
+            if edit_applied(job.edits[k]):
+                job.edits.pop(k)
+                break
+        self._persist_edits(job)
+        job.last_fix, job.peek = None, False
+        self.pane_c.title = "CLEANED"
+        self.pane_c.set_image(Image.fromarray(job.clean))
+        self._set_info(self._describe(job.report))
+        self._refresh_changes(job, self.idx)
+        self._set_fix_buttons()
+        self.status.configure(text="Last fix undone.")
+
+    def _fit_info(self, info=None):
+        """The summary under the images wraps, but never to more than two lines (the Changes list has the full detail)."""
+        try:
+            w = (info.winfo_width() if info is not None else self.winfo_width()) - self.lbl_page.winfo_reqwidth() - 430
+            self._info_wrap = max(240, w)
+            self.lbl_info.configure(wraplength=self._info_wrap)
+            self._set_info(self._info_full)
+        except Exception:
+            pass
+
+    def _set_info(self, text=""):
+        self._info_full = text or ""
+        wrap = getattr(self, "_info_wrap", 600)
+        limit = max(40, int(wrap / 6.6) * 2 - 6)                 # about two lines of text
+        shown = self._info_full if len(self._info_full) <= limit else self._info_full[:limit].rstrip() + " ..."
+        self.lbl_info.configure(text=shown)
+
+    def _on_drop(self, event):
+        try:
+            paths = [Path(p) for p in self.tk.splitlist(event.data)]
+        except Exception:
+            return
+        if paths:
+            self._begin(paths)
+
+    def _persist_edits(self, job):
+        """Keep a page's hand edits in a small file, so closing the app (or a crash) does not lose them."""
+        try:
+            key = str(job.path.resolve())
+            if job.edits and (job.state == "pending" or self._changed_since_save(job)):    # a saved page with edits not saved yet counts too
+                self._edits_db[key] = [json.loads(json.dumps(e)) for e in job.edits]
+            else:
+                self._edits_db.pop(key, None)
+            save_edits(self._edits_db)
+        except Exception:
+            pass
+
+    def _strip_hover(self, k):
+        if k is None or not (0 <= k < len(self.jobs)):
+            self.status.configure(text="")
+            return
+        j = self.jobs[k]
+        why = ("  NEEDS ATTENTION: %s" % j.review) if (j.review and not j.reviewed) else ""
+        self.status.configure(text="Page %d: %s  [%s]%s" % (k + 1, j.rel.name, j.state, why))
+
+    def _goto_page(self, k):
+        if 0 <= k < len(self.jobs) and k != self.idx and not self.auto_accept:
+            self._goto(k)
+
+    def refresh_strip(self):
+        """Redraw the thumbnail strip (page states change often); thumbnails arrive from a background thread."""
+        if self._strip_after is not None:
+            return
+        def go():
+            self._strip_after = None
+            for j in self.jobs:
+                if j.thumb is None and self.thumbs.done.get(j.path) is not None:
+                    j.thumb = self.thumbs.done[j.path]
+            self.strip.redraw(self.jobs, -1 if self._finished else self.idx, self.thumbs.done)
+            if any(j.path not in self.thumbs.done for j in self.jobs):          # more thumbnails still coming
+                self._strip_after = self.after(700, lambda: (setattr(self, "_strip_after", None), self.refresh_strip()))
+        self._strip_after = self.after(60, go)
+
+    def open_contact_sheet(self, ask_done=False):
+        """Every saved page, before and after. The sheet always asks 'Are you done with these images?' at its bottom (Yes clears the
+        deck, No keeps everything open); with `ask_done` (the sheet that opens by itself after a batch) closing it with the X asks too."""
+        pages = [(k, j) for k, j in enumerate(self.jobs) if j.state == "saved" and j.thumb_clean is not None]
+        if not pages:
+            self.status.configure(text="No saved pages to show yet.")
+            return
+        for k, j in pages:
+            if j.thumb is None:
+                j.thumb = self.thumbs.done.get(j.path)
+        ContactSheet(self, pages, self._sheet_pick, on_done=self._sheet_answer, ask_on_close=ask_done)
+
+    def _sheet_pick(self, k):
+        """A page was clicked on the before / after sheet: open it, and say how to get the sheet back (it closes when a page is picked)."""
+        if 0 <= k < len(self.jobs):
+            self._goto(k)
+            self.after(120, lambda: self.status.configure(text="Page %d opened. To see the before / after sheet of all pages again, click '%s' next to Back / Next or press A."
+                                                          % (k + 1, SHEET_BUTTON_TEXT.split("  (")[0])))
+
+    def _sheet_answer(self, done):
+        """'Are you done with these images?' was answered. No: nothing changes, the pages stay open for more edits. Yes: the deck is
+        cleared for the next images (saved pages stay saved, originals are never touched, Settings are kept) - after asking once more if
+        a page still has changes that were never saved, because clearing would lose them."""
+        if not done:
+            self.status.configure(text="Keep editing: click a page in the strip, or click 'Show all pages' (A) and click one there. "
+                                       "When you are finished, 'Show all pages' asks again.")
+            return
+        loose = [k + 1 for k, j in enumerate(self.jobs) if j.state == "pending" or self._changed_since_save(j)]
+        if loose:
+            shown = ", ".join(str(n) for n in loose[:12]) + (" ..." if len(loose) > 12 else "")
+            if ask_choice(self, APP_TITLE, "%d page(s) have changes that are not saved or were not cleaned and saved yet (page %s).\n\n"
+                                           "Clearing now loses those changes. Pages already saved stay saved." % (len(loose), shown),
+                          [("Clear anyway", "yes"), ("Keep editing", "no")], default=1, cancel="no") != "yes":
+                self.status.configure(text="Keep editing: click a page in the strip to open it.")
+                return
+        self._clear_deck_when_saved()
+
+    def _clear_deck_when_saved(self):
+        """Clear the deck once every save has finished (a page still being written is never lost)."""
+        if self.saver.pending():
+            self.status.configure(text="Finishing saves, then the images are cleared...")
+            self.after(300, self._clear_deck_when_saved)
+            return
+        self._reset_everything()
+        self.status.configure(text="Done. The images are cleared and your cleaned pages are saved. Open a folder or add images for the next batch.")
+
+    def open_test_sample(self):
+        if self._when_tools_ready(self.open_test_sample):
+            return
+        if self._cur() is None:
+            self.status.configure(text="Test sample: wait until the page has finished cleaning, then try again.")
+            return
+        TestSampleDialog(self, self.save_test_sample)
+
+    def _sample_parts(self, job):
+        """(Changes list as text lines, settings dict) of a page, for a test sample (the button and the automatic one)."""
+        opts = job.opts or self.opts
+        try:
+            changes = ["[%s] %s: %s" % ("x" if on else " ", step, detail) for on, step, detail in describe_changes(job.report, opts)]
+            changes += ["hand edit: " + edit_label(e) for e in job.edits]
+            if job.review:
+                changes.append("flagged for review: %s" % job.review)
+            settings = {"options": asdict(opts), "global_options": asdict(self.opts), "preset": job.preset or getattr(self, "preset_name", None),
+                        "page_overrides": dict(job.overrides), "hand_edits": [dict(e) for e in job.edits], "cover": bool(job.cover),
+                        "page_state": job.state}
+            if job.steps is not None:                               # the Changes list as the person left it (on / off, tuned values, the boxes' own settings)
+                settings["pipeline"] = job.steps.to_dict()
+                settings["pipeline_active"] = [{"id": st.id, "tool": st.tool_id, "label": st.label, "params": dict(st.params)}
+                                               for st in job.steps.active_pipeline(self.opts)]
+        except Exception:
+            traceback.print_exc()
+            changes, settings = [], {}
+        return changes, settings
+
+    def _auto_sample_job(self, job, opts=None, prof=None):
+        """Called by a cleaning thread when a page comes out flagged for review. With 'Auto-save a test sample for flagged pages' on, the
+        page is handed to the background sampler (a snapshot: the zip is written there, so nothing waits for it). Off, or a page that is
+        not flagged: nothing happens. Never raises (the caller also guards it)."""
+        if not getattr(self, "auto_sample", False) or not job.review or job.clean is None:
+            return None
+        try:
+            changes, settings = self._sample_parts(job)
+            roots = cc.sample_roots(self.out_dir, job.path, extra=[cc.config_path().parent / "test_samples"])
+            self.sampler.submit(Path(job.path).name, roots, job.path, job.clean, dict(job.report or {}), settings, changes, job.trace,
+                                prof if prof is not None else job.profile_used, job.review)
+            return True
+        except Exception:
+            log_error("Auto test sample (queue): " + traceback.format_exc())
+            return False
+
+    def set_canvas_era(self, choice):
+        """Settings: the standardized 300 DPI canvas (off / auto / golden / silver / bronze / modern), remembered. It is applied as pages are SAVED, so no page is cleaned again and a
+        page saved earlier keeps the size it was saved at."""
+        choice = cc.canvas_choice(choice)
+        if choice != self.canvas_era:
+            self.canvas_era = choice
+            cc.save_config({"canvas_era": choice})
+            self.status.configure(text="300 DPI canvas: %s (applies to pages saved from now on)" % CANVAS_LABELS.get(choice, choice))
+
+    def set_auto_sample(self, on):
+        """Settings: turn the automatic test sample of flagged pages on or off (remembered; the pages already cleaned are not revisited)."""
+        on = bool(on)
+        if on != self.auto_sample:
+            self.auto_sample = on
+            cc.save_config({"auto_sample": on})
+            self.status.configure(text="Auto-save of a test sample for flagged pages is %s." % ("ON: flagged pages cleaned from now on are saved in a _test_samples folder next to your cleaned pages" if on else "off"))
+
+    def _sample_summary(self):
+        """(heading, lines) for the end-of-run summary about the automatic test samples of this run, or None when there is nothing to say."""
+        if not getattr(self, "sampler", None):
+            return None
+        return cc.auto_sample_summary(self.sampler.results_since(self._sample0), self.sampler.pending())
+
+    def save_test_sample(self, note="", include_original=True, tags=None, good=False):
+        """Bundle the page on screen (original, cleaned result as shown with any hand edits, report, settings, Changes list, note)
+        into one zip beside the output folder, with the debug log of the cleaning (what every step did to the page), the batch profile
+        and the problem tags. Returns the zip's Path, or None (with the reason in the status line)."""
+        job = self._cur()
+        if job is None or job.clean is None:
+            self.status.configure(text="Test sample: wait until the page has finished cleaning, then try again.")
+            return None
+        changes, settings = self._sample_parts(job)
+        roots = cc.sample_roots(self.out_dir, job.path, extra=[cc.config_path().parent / "test_samples"])
+        last = None
+        for root in roots:
+            try:
+                z = cc.build_test_sample(root, job.path, job.clean, job.report, settings, changes, note, include_original,
+                                         trace=job.trace, profile=job.profile_used, tags=tags,
+                                         verdict="good" if good else None)
+                self.status.configure(text="Test sample saved: %s  (in %s). Send me that zip." % (z.name, z.parent))
+                return z
+            except Exception as e:
+                last = e
+        self.status.configure(text="Could not save the test sample: %s: %s" % (type(last).__name__, last))
+        return None
+
+    def open_colour_enrich(self):
+        pages = [(k, j) for k, j in enumerate(self.jobs) if j.clean is not None]
+        if not pages:
+            self.status.configure(text="Open a page first; the colour can be compared on a cleaned page.")
+            return
+        if self.idx >= 0:                                   # start with the page on screen
+            pages.sort(key=lambda kj: kj[0] != self.idx)
+        ColourEnrichDialog(self, pages, self.opts.vibrance, self.apply_colour_enrich)
+
+    def _refresh_kind_button(self, job, enabled=True):
+        """The 'Page type' menu shows this page's own choice, or what the cleaner took it for when the choice is Automatic."""
+        try:
+            own = cc.normalise_page_kind((job.overrides or {}).get("page_kind")) if job is not None else "auto"
+            self._kind_var.set(own)
+            seen = ((job.report or {}).get("page_kind") if job is not None and job.report else None)
+            if own != "auto":
+                txt = "Page type: " + KIND_SHORT.get(own, own) + " (set)"
+            elif seen:
+                txt = "Page type: Automatic (" + KIND_SHORT.get(seen, seen) + ")"
+            else:
+                txt = "Page type: Automatic"
+            self.btn_kind.configure(text=txt, state="normal" if enabled and job is not None else "disabled")
+        except Exception:
+            pass
+
+    def set_page_kind(self, kind, page=None):
+        """One click: tell the program what kind of page this is (this page only, kept in its Changes list); Automatic takes the choice back.
+        The page is cleaned again with it, and saved again if it was already saved."""
+        page = self.idx if page is None else page
+        if not (0 <= page < len(self.jobs)):
+            return
+        j = self.jobs[page]
+        kind = cc.normalise_page_kind(kind)
+        self._set_override(j, "page_kind", None if kind == "auto" else kind)
+        j.opts = self._job_opts(j)
+        j.want_sig = job_sig(j)
+        j.resave = j.resave_asked = j.state == "saved"
+        self.cleaner.request(j, 0)
+        self.status.configure(text="Page %d: %s%s." % (page + 1, cc.PAGE_KINDS[kind], "; it is saved again" if j.resave else ""))
+        if j.resave:
+            self._start_resave()
+        if page == self.idx:
+            self.show(self.idx)
+
+    def _set_override(self, j, key, value=None):
+        """Write (or, with None, take off) one page-only option that a dialog chose. The page's step list keeps it too, so a later click
+        on a row (which writes the page's overrides from the list) does not lose it."""
+        if value is None:
+            j.overrides.pop(key, None)
+        else:
+            j.overrides[key] = value
+        if j.steps is not None or value is not None:
+            self._sess(j).set_external(key, value)
+
+    def apply_colour_enrich(self, level, scope="all", page=None):
+        """Use this enrichment level for every page ("all": loaded pages are cleaned again, pages already saved are saved
+        again) or for the page under review only ("page": a choice for that page alone, kept in its Changes list)."""
+        if scope == "page":
+            page = self.idx if page is None else page       # the dialog passes the page it was opened on
+            if not (0 <= page < len(self.jobs)):
+                return
+            j = self.jobs[page]
+            if abs(level - self.opts.vibrance) < 1e-6:
+                self._set_override(j, "vibrance", None)    # same as every page: no page-only choice needed
+            else:
+                self._set_override(j, "vibrance", level)
+            j.opts = self._job_opts(j)
+            j.want_sig = job_sig(j)
+            j.resave = j.resave_asked = j.state == "saved"
+            self.cleaner.request(j, 0)
+            self.status.configure(text="Colour enrichment %s for page %d only%s." % (
+                "set to %.1f" % level if level > 0 else "off", page + 1, "; it is saved again" if j.resave else ""))
+            if j.resave:
+                self._start_resave()
+            if page == self.idx:
+                self.show(self.idx)
+            return
+        for j in self.jobs:                                 # "all pages" replaces page-only choices too
+            self._set_override(j, "vibrance", None)
+        if abs(level - self.opts.vibrance) < 1e-6 and not any(j.opts is not None and j.opts.vibrance != level for j in self.jobs):
+            return
+        self.opts = replace(self.opts, vibrance=level)
+        self.cleaner.set_options(self._default_opts())
+        cc.save_config({"vibrance": level})
+        n_saved = 0
+        for j in self.jobs:
+            j.opts = self._job_opts(j)
+            j.want_sig = job_sig(j)
+            if j.state == "saved":
+                j.resave, j.resave_asked = True, False      # _resave_poll asks for these a couple at a time
+                n_saved += 1
+        self.status.configure(text="Colour enrichment %s for all pages%s." % (
+            "on (%.1f)" % level if level > 0 else "off", "; %d saved page(s) are being saved again" % n_saved if n_saved else ""))
+        if n_saved:
+            self._start_resave()
+        if 0 <= self.idx < len(self.jobs):
+            self.show(self.idx)
+
+    def open_colour_match(self):
+        if self._when_tools_ready(self.open_colour_match):
+            return
+        pages = [(k, j) for k, j in enumerate(self.jobs) if j.clean is not None and j.ref is not None]
+        if not pages:
+            self.status.configure(text="Clean a few pages first; colour is compared on cleaned pages.")
+            return
+        ColourMatchDialog(self, pages, self.apply_colour_match,
+                          unloaded=sum(1 for j in self.jobs if j.clean is None and j.state in ("saved", "skipped")))
+
+    def apply_colour_match(self, ks):
+        """Clean the chosen pages again from their originals with the wider colour reach (hand edits are put back), and
+        save them again if they were already saved."""
+        if not ks:
+            return
+        for k in ks:
+            j = self.jobs[k]
+            self._set_override(j, "colour_reach", COLOUR_REACH)
+            j.opts = self._job_opts(j)
+            j.want_sig = job_sig(j)
+            j.resave, j.resave_asked = j.state == "saved", False
+            if not j.resave:
+                self.cleaner.request(j, 5)                  # loaded pages are cleaned again now; saved ones a couple at a time
+        self.status.configure(text="Matching colour on %d page(s): cleaning them again%s..." % (
+            len(ks), "; saved pages are saved again" if any(self.jobs[k].resave for k in ks) else ""))
+        self._start_resave()
+        if 0 <= self.idx < len(self.jobs) and self.idx in ks:
+            self.show(self.idx)
+
+    def _start_resave(self):
+        """Watch the pages marked `resave` and save each again as soon as it has been cleaned with the new settings
+        (one watcher only, however many times it is asked for)."""
+        if getattr(self, "_resave_after", None) is None:
+            self._resave_after = self.after(1500, self._resave_poll)
+
+    def _resave_poll(self):
+        """Pages already saved that must be cleaned and saved again (Match / Enrich colour). They are asked for a couple at a
+        time and released once saved, so a long folder never fills memory; a page that cannot be cleaned again keeps its
+        earlier saved copy; a page whose settings changed again meanwhile is asked for again."""
+        self._resave_after = None
+        gen = self.cleaner.generation
+        waiting = [j for j in self.jobs if j.resave]
+        flying = sum(1 for j in waiting if j.resave_asked)
+        for j in waiting:
+            if not j.resave_asked:
+                fresh = (j.done.is_set() and j.done_sig == j.want_sig and j.generation == gen
+                         and j.clean is not None and j.orig is not None)    # e.g. the page on screen: already cleaned again
+                if not fresh:
+                    if flying >= 2:
+                        continue
+                    flying += 1
+                    self.cleaner.request(j, 5)
+                j.resave_asked = True
+                if not fresh:
+                    continue
+            if not j.done.is_set():
+                continue                                       # still being cleaned
+            if not (j.done_sig == j.want_sig and j.generation == gen):
+                self.cleaner.request(j, 5)                     # settings changed again: its result is out of date
+                continue
+            if j.error:
+                j.resave = j.resave_asked = False
+                self.status.configure(text="Could not save %s again: %s" % (j.rel.name, j.error))
+            elif j.clean is None or j.orig is None:
+                self.cleaner.request(j, 5)                     # released in the meantime: clean it once more
+            elif self.saver.pending() < 4:
+                j.resave = j.resave_asked = False
+                self._submit(j, j.clean, "Saved again:")
+                if not (0 <= self.idx < len(self.jobs) and self.jobs[self.idx] is j):
+                    self._release(j)                           # do not keep every page in memory
+        if any(j.resave for j in self.jobs):
+            self._resave_after = self.after(1500, self._resave_poll)
+        elif waiting:
+            self.status.configure(text="Saved pages updated.")
+            self.refresh_strip()
+
+    def toggle_split(self):
+        """Split compare: the original on the left of a draggable divider, the cleaned page on the right.
+        v0.36.36: it also works on a page that was saved and is shown from its saved copy (after a batch every page is): the original is read
+        from the scan when it is the same size as the saved copy, and otherwise (the page was cropped or straightened) the page is
+        got ready first (a few seconds) and the split opens by itself."""
+        job = self._cur()
+        if self.pane_c.split is not None:
+            self.pane_c.split = None
+            self.pane_c.redraw()
+            self.status.configure(text="Split compare off.")
+            return
+        if job is None and getattr(self, "_tools_lazy", False) and getattr(self, "_saved_shown", False) and 0 <= self.idx < len(self.jobs):
+            shown = getattr(self.pane_c, "img", None)
+            quick = self._quick_original(self.jobs[self.idx]) if shown is not None else None
+            if quick is not None and quick.size == shown.size:
+                self.pane_c.other_getter = lambda q=quick: q
+                self.pane_c.split = 0.5
+                self.pane_c.redraw()
+                self.status.configure(text="Split compare: original on the left, saved copy on the right. Drag the yellow handle. S turns it off.")
+                return
+            self.status.configure(text="Getting the original ready for split compare (a few seconds)...")
+            self._when_tools_ready(self.toggle_split)
+            return
+        if job is None or job.ref is None or job.clean is None or job.ref.shape != job.clean.shape:
+            self.status.configure(text="Split compare is not available for this page.")
+            return
+        self.pane_c.other_getter = self._ref_image
+        self.pane_c.split = 0.5
+        self.pane_c.redraw()
+        self.status.configure(text="Split compare: original on the left, cleaned on the right. Drag the yellow handle. S turns it off.")
+
+    def _ref_image(self):
+        job = self._cur()
+        if job is None or job.ref is None:
+            return None
+        if getattr(job, "_ref_img", None) is None or job._ref_img.size != (job.ref.shape[1], job.ref.shape[0]):
+            job._ref_img = Image.fromarray(job.ref)
+        return job._ref_img
+
+    def remove_edit(self, i):
+        """Take one hand edit off the page (any one, not only the latest): the page is rebuilt without it."""
+        job = self._cur()
+        if job is None or not (0 <= i < len(job.edits)) or job.base is None:
+            return
+        gone = edit_label(job.edits[i])
+        job.edits.pop(i)
+        self._replayed(job, "")
+        dropped = " Another edit no longer applied without it and was dropped." if "dropped" in (job.replay_msg or "") else ""
+        job.replay_msg = ""
+        self.status.configure(text="Taken off: %s.%s" % (gone, dropped))
+
+    def peek_before(self):
+        job = self._cur()
+        if job is None or not job.history:
+            return
+        job.peek = not job.peek
+        self.pane_c.title = "BEFORE FIX" if job.peek else "CLEANED"
+        self.pane_c.set_image(Image.fromarray(job.history[-1][0] if job.peek else job.clean))
+
+    # -- decisions
+    def _dst(self, job):
+        return cc._out_path(job.rel, self.out_dir, self.fmt.get())
+
+    def _canvas_for(self, job):
+        """What the saver needs to put the page on the era canvas (None = off): the choice, the folder's scans (for the era vote of 'Auto'), the cleaning report and whether it is a cover."""
+        if getattr(self, "canvas_era", "off") == "off":
+            return None
+        key = job.rel.parts[0] if len(job.rel.parts) > 1 else ""
+        paths = [j.path for j in self.jobs if (j.rel.parts[0] if len(j.rel.parts) > 1 else "") == key]
+        return {"choice": self.canvas_era, "key": key, "paths": paths, "report": dict(job.report or {}), "cover": bool(job.cover)}
+
+    def _submit(self, job, arr, what, canvas_ok=True):
+        dst = self._dst(job)
+        try:
+            job.thumb_clean = make_thumb(Image.fromarray(arr), 160)
+        except Exception:
+            pass
+        job.held = False
+        job.canvas_ref = self._canvas_for(job) if canvas_ok else None
+        self.saver.submit(dst, arr, job.meta, cc.quality_for(self.fmt.get()), str(job.rel), job.canvas_ref)
+        if job.state != "saved":
+            self.saved += 1
+            if job.state == "skipped":
+                self.skipped -= 1
+        job.state = "saved"
+        job.saved_sig = self._edit_sig(job)
+        self._persist_edits(job)
+        self.status.configure(text="%s %s" % (what, dst.name))
+
+    def accept(self):
+        if self.btn_accept.cget("state") == "disabled" or not (0 <= self.idx < len(self.jobs)):
+            return
+        job = self.jobs[self.idx]
+        if job.state == "saved" and not self._changed_since_save(job) and not self.auto_accept \
+                and self._rerun_id is None and (job.done_sig == job.want_sig or job.clean is None):
+            job.reviewed = job.reviewed or bool(job.review)            # you looked at it: no longer needs attention
+            if self.review_only:
+                self._review_next()                                    # next flagged page (any position), or the end of the review
+            elif any(k > self.idx for k in self._pool()):
+                self.go(1)
+            else:
+                self.status.configure(text="This is the last page, and it is already saved.")
+                self.refresh_strip()
+            self._after_flags_cleared()
+            return
+        if self._rerun_id is not None:                                 # a tick box / strength change is still waiting its second:
+            self.after_cancel(self._rerun_id)                          # clean with it first, never save the picture from before it
+            self.reprocess_current()
+            self.status.configure(text="Cleaning this page with your change first. Press Save again when it is ready.")
+            return
+        if job.clean is None:
+            return
+        # (a saved page that is shown as it was saved is not cleaned again when Settings change elsewhere, so its generation may be older than the
+        #  cleaner's: what it was saved from is still the base of the hand edits being saved; v0.36.43)
+        gen_ok = job.generation == self.cleaner.generation or job.state == "saved"
+        if not (job.done.is_set() and job.done_sig == job.want_sig and gen_ok):
+            self.status.configure(text="This page is being cleaned again with your change. Press Save again when it is ready.")
+            return
+        self._save_cleaned(job)
+
+    def _save_cleaned(self, job):
+        """Save the cleaned page on screen, let go of it and move on (the one tail shared by Save and a running batch)."""
+        if job.review and not self.auto_accept:             # a flagged page saved here was looked at: no longer red
+            job.reviewed = True
+        self._submit(job, job.clean, "Saving")
+        self._release(job)
+        self.refresh_strip()                                # the outline of this page changes now, not when the next page opens
+        self.next_page()
+
+    def copy_original(self):
+        if not (0 <= self.idx < len(self.jobs)):
+            return
+        job = self.jobs[self.idx]
+        if job.orig is None and getattr(self, "_tools_lazy", False):        # a saved page shown from its saved copy: read the scan now
+            quick = self._quick_original(job)
+            if quick is not None:
+                job.orig = np.asarray(quick)
+        if job.orig is None:
+            self.status.configure(text="The original scan could not be read, so there is no copy to save. Use Skip to move on.")
+            return
+        if job.state == "saved" and ask_choice(
+                self, APP_TITLE, "Replace the saved copy with the original?\n\nThe cleaned copy already saved for this page is "
+                                 "overwritten by the untouched original scan.",
+                [("Replace with original", "yes"), ("Keep cleaned copy", "no")], default=1, cancel="no") != "yes":
+            return
+        if job.review and not self.auto_accept:             # a flagged page saved here was looked at: no longer red
+            job.reviewed = True
+        self._submit(job, job.orig, "Saving unmodified copy:", canvas_ok=False)       # 'as is' means as scanned: no canvas
+        self._release(job)
+        self.refresh_strip()
+        self.next_page()
+
+    def skip(self):
+        if self.btn_skip.cget("state") == "disabled" or not (0 <= self.idx < len(self.jobs)):
+            return
+        job = self.jobs[self.idx]
+        if job.state == "saved":
+            self.status.configure(text="This page is already saved. Use Next page to move on.")
+            return
+        if job.review and not self.auto_accept:             # a flagged page saved here was looked at: no longer red
+            job.reviewed = True
+        job.held = False
+        if job.state == "pending":
+            self.skipped += 1
+            job.state = "skipped"
+            self._persist_edits(job)
+        self._release(job)
+        self.refresh_strip()
+        self.next_page()
+
+    def accept_all(self):
+        """Start a batch: every remaining page is cleaned with ITS OWN settings (the strength and ticked changes set
+        for that page in the assistant; pages not looked at yet use the automatic recommendation and the
+        all-pages strength) and saved without a preview. Pages the cleaner flagged as needing a check are saved too,
+        stay outlined in red until you have looked at them, and are listed in the summary at the end. Click again ("Stop batch") to stop."""
+        if self.auto_accept:
+            self._set_batch(False, "Batch stopped. Pages already saved stay saved.")
+            return
+        self._batch_ran = True
+        if not self.jobs or ask_choice(
+                self, APP_TITLE, "Clean and save every remaining page without previewing them?\n\n"
+                                 "Each page uses its own settings: pages you have adjusted keep their strength and ticked changes. "
+                                 "Pages the cleaner flags for a check are saved too, but stay outlined in red until you review them; "
+                                 "a change you make to one is saved over its copy.",
+                [("Clean all remaining pages", "yes"), ("Cancel", "no")], default=1, cancel="no") != "yes":
+            return
+        if self._rerun_id is not None:                         # a tick box change is waiting: apply it to this page first
+            self.after_cancel(self._rerun_id)
+            self.reprocess_current()
+        if self.review_only:                                   # a batch walks every page, not only the flagged ones
+            self.exit_review()
+        self._batch_flagged, self._batch_failed = [], []
+        self._set_batch(True)
+        job = self.jobs[self.idx] if 0 <= self.idx < len(self.jobs) else None
+        if job is None:
+            self.next_page()
+        elif job.done.is_set() and job.generation == self.cleaner.generation and job.done_sig == job.want_sig:
+            if job.error:                                      # its wait loop has ended, so nothing else would move the batch on
+                self._batch_error(job)
+            elif job.clean is not None and job.orig is not None:
+                self._batch_step(job)
+            else:
+                self._wait(job, self.idx)                      # released: cleaned again, then the batch carries on
+        # otherwise the page is still being cleaned: its wait loop moves the batch on when it is done
+
+    def _batch_step(self, job):
+        """One page of a running batch: note it if it was flagged, save it, move on. It never depends on a button being
+        enabled, and every path ends in next_page(), so the batch cannot stop in the middle."""
+        if not self.auto_accept or not (0 <= self.idx < len(self.jobs)) or self.jobs[self.idx] is not job:
+            return
+        left = sum(1 for j in self.jobs if j.state == "pending" and not j.held)
+        self.status.configure(text="Batch running: %d page(s) left to clean and save." % left)
+        if job.state == "skipped" or (job.state == "saved" and not self._changed_since_save(job)):
+            self._release(job)                     # a page you skipped, or already saved and unchanged, is passed over
+            self.next_page()
+            return
+        if job.clean is None:                      # nothing to save (should not happen): do not stall on it
+            self._batch_error(job)
+            return
+        if job.review and not job.reviewed:        # flagged: the cleaned page is saved now (so a file exists and opening it for
+            self._batch_flagged.append("%s - %s" % (job.rel.name, job.review))   # review can show it at once), but it stays red
+        self._save_cleaned(job)                    # (auto_accept is on, so this does NOT mark it reviewed)
+
+    def _batch_error(self, job):
+        """A page of a running batch could not be cleaned: skip it, remember why for the summary, carry on."""
+        if not self.auto_accept or not (0 <= self.idx < len(self.jobs)) or self.jobs[self.idx] is not job:
+            return
+        if job.state == "pending":
+            job.state = "skipped"
+            self.skipped += 1
+            self._persist_edits(job)
+        job.held = False
+        self._batch_failed.append("%s - %s" % (job.rel.name, job.error or "no result"))
+        self._release(job)
+        self.refresh_strip()
+        self.next_page()
+
+    def _set_batch(self, on, message=None):
+        self.auto_accept = on
+        self.btn_all.configure(text=STOP_BATCH_TEXT if on else ACCEPT_ALL_TEXT)
+        if on:
+            self.btn_all.configure(state="normal")
+        elif message:
+            self.status.configure(text=message)
+
+    def _release(self, job):
+        """Let go of a page's pictures once it is saved / skipped / held. Opening it again cleans it again (show() asks
+        for that because `clean` is None), which brings back orig, clean, ref and base for the hand-fix tools."""
+        job.orig = job.clean = job.base = job.ref = job._ref_img = job.plain = job.keepcol = job.pre_geom = None
+        job._f = None
+        job.trace = job.profile_used = None                 # (the debug log is small, but a long folder would add up)
+        job.stages = []                                     # the old step list would look like a cleaning in progress when it is opened again
+        job.history, job.spot_box, job.spot_ref, job.peek, job.last_fix = [], None, None, False, None
+        job.reset_snap = None
+
+    def finish(self):
+        self.progress.configure(value=len(self.jobs))
+        self.pane_o.empty_text = self.pane_c.empty_text = getattr(self, "_welcome", "")
+        self.pane_o.set_image(None)
+        self.pane_c.set_image(None)
+        self.lbl_busy.place_forget()
+        self._set_batch(False)
+        self._set_controls(False)
+        self.lbl_page.configure(text="Finishing saves...")
+        self._finished = True
+        self.refresh_strip()                                # no page is current any more: clear the yellow / red outline of the last one
+        self._finish_when_saved()
+
+    def _finish_when_saved(self):
+        if self.saver.pending():
+            self.after(200, self._finish_when_saved)
+            return
+        self._summary_shown = True
+        self._sheet_due = True                              # the run is over: the before / after sheet opens once nothing is flagged (v0.36.36)
+        ok, errs = len(self.saver.done) - self._done0, self.saver.errors[self._err0:]
+        self.lbl_page.configure(text="Finished")
+        self._set_info("Saved %d, skipped %d%s" % (ok, self.skipped, ", %d failed" % len(errs) if errs else ""))
+        head = "Saved %d page(s), skipped %d.\n\nSaved in:\n%s" % (ok, self.skipped, "\n".join(self._where[:6]) or self.out_dir)
+        if self.jobs and getattr(self.jobs[0], "cover", False):                 # the run log's one line about the cover (page 1)
+            _ce = cc.cover_edge_text((self.jobs[0].report or {}).get("cover_edges"))
+            if _ce:
+                head += "\n\nCover (page 1) edges: " + _ce + "."
+        sections = []                                       # (heading, [lines]); every line is shown in full, nothing is cut off
+        try:
+            _ss = self._sample_summary()
+            if _ss:
+                sections.append(_ss)
+        except Exception:
+            pass
+        if errs:
+            sections.append(("%d page(s) could not be saved:" % len(errs), ["%s: %s" % e for e in errs]))
+        failed = getattr(self, "_batch_failed", [])
+        if failed:
+            sections.append(("%d page(s) could not be cleaned and were skipped (the originals are untouched):" % len(failed), list(failed)))
+            self._batch_failed = []
+        try:                                                # v0.36.52: the pages of each folder are compared with each other; an odd one out is flagged for a look
+            self._book_check()
+        except Exception:
+            pass
+        flagged = self.flagged_pending()
+        if flagged:
+            sections.append((
+                "%d page(s) were flagged for a check and are outlined in red. A page marked [saved] already has its cleaned copy on disk; "
+                "it stays red until you look at it, and anything you change on it is saved over that copy:" % len(flagged),
+                ["Page %d: %s - %s  [%s]" % (k + 1, self.jobs[k].rel.name, self.jobs[k].review,
+                                            "saved" if self.jobs[k].state == "saved" else "NOT saved") for k in flagged]))
+        self._batch_flagged = []
+        if flagged and len(self.jobs) == 1:                 # a single page: it was open all along, there is nothing to 'open'
+            self._summary_dialog(head, sections, None, warn=bool(errs))
+            self.after(200, self._maybe_sheet)
+            return
+        if flagged:
+            question = ("%d page(s) need attention. They are outlined in red along the bottom (hover one to see why). "
+                        "Open the first one now?" % len(flagged))
+            if self._summary_dialog(head, sections, question):
+                self.lbl_page.configure(text="")
+                self._goto(flagged[0])
+                self.refresh_strip()
+            else:
+                self.after(200, self._maybe_sheet)          # gated: it waits while red pages are left
+            return
+        if sections:
+            self._summary_dialog(head, sections, None, warn=bool(errs))
+        else:
+            messagebox.showinfo(APP_NAME, head)
+        self.after(200, self._maybe_sheet)
+
+    def _summary_dialog(self, head, sections, question=None, warn=False):
+        """Show the end-of-batch summary. With a question: Yes / No (True / False); otherwise OK. The list scrolls, the buttons
+        never do. If the window cannot be built, the same text goes into a plain message box."""
+        try:
+            d = BatchSummaryDialog(self, head, sections, question, warn)
+            self.wait_window(d)
+            return bool(d.result)
+        except Exception:
+            log_error("summary dialog: " + traceback.format_exc())
+            msg = head + "".join("\n\n%s\n%s" % (h, "\n".join("  " + x for x in items)) for h, items in sections)
+            if question:
+                return bool(messagebox.askyesno(APP_NAME, msg + "\n\n" + question))
+            (messagebox.showwarning if warn else messagebox.showinfo)(APP_NAME, msg)
+            return False
+
+    def _maybe_sheet(self):
+        """After a run: show every saved page, before and after, so a page that went wrong is easy to spot. Not while flagged
+        pages still wait for a check (it opens when the last one has been dealt with); the 'Show all pages (A)' button works any time.
+        v0.36.36: it opens after ANY finished run (a batch, or a run paged through by hand), comes to the front, and if it cannot open
+        the status line says so (it used to fail without a word)."""
+        if (self._batch_ran or getattr(self, "_sheet_due", False)) and not self.auto_accept and not self.flagged_pending():
+            self._batch_ran = self._sheet_due = False
+            try:
+                self.open_contact_sheet(ask_done=True)
+            except Exception:
+                log_error("contact sheet: " + traceback.format_exc())
+                self.status.configure(text="The before / after sheet could not be opened. Click '%s' to try again." % SHEET_BUTTON_TEXT.split("  (")[0])
+
+    def _after_flags_cleared(self):
+        """The last flagged page of a batch was just dealt with: now the contact sheet may open (see _maybe_sheet)."""
+        if (self._batch_ran or getattr(self, "_sheet_due", False)) and self._summary_shown and not self.auto_accept and not self.flagged_pending():
+            self.after(300, self._maybe_sheet)
+
+    def toggle_fullscreen(self):
+        """F11: true full screen (no title bar or task bar) and back."""
+        try:
+            self.attributes("-fullscreen", not bool(self.attributes("-fullscreen")))
+        except Exception:
+            pass
+
+    @staticmethod
+    def _hotkey(fn, press=False, slide=False):
+        """A window-wide shortcut that stands aside when the focused control uses the key itself: a text box or drop-down list always, a
+        button for Space (Space presses it), a slider for the arrow / Home / End keys (they move it). Before 0.36.25 Space on a focused
+        button also saved the page, and an arrow key on the slider also changed the page."""
+        def handler(e):
+            w = getattr(e, "widget", None)
+            if isinstance(w, _TEXT_OWNERS) or (press and isinstance(w, _PRESS_OWNERS)) or (slide and isinstance(w, _SLIDE_OWNERS)):
+                return None
+            fn()
+        return handler
+
+    def _escape(self):
+        """Esc: leave the hand-fix tool that is on. Only with no tool on does it skip the page (before 0.36.25 it skipped the page even
+        while a tool was on, so pressing Esc to leave the tool also lost your place)."""
+        for name in self.TOOL_HINTS:
+            if getattr(self, name + "_mode", False):
+                self._toggle_tool(name)
+                return
+        self.skip()
+
+    def _set_folder(self, text):
+        self._folder_full = text
+        self._fit_folder()
+
+    def _fit_folder(self):
+        """Fit the folder line to the room it has: a long path is shortened in the middle, never allowed to push the buttons away."""
+        text = self._folder_full
+        try:
+            room = int(self.lbl_folder.winfo_width())
+            limit = max(12, int(room / 7.0)) if room > 40 else len(text)
+        except Exception:
+            limit = len(text)
+        if len(text) > limit:
+            keep = max(limit - 3, 8)
+            head = keep * 2 // 5
+            text = text[:head] + "..." + text[len(text) - (keep - head):]
+        if text != self.lbl_folder.cget("text"):
+            self.lbl_folder.configure(text=text)
+
+    def _quit(self):
+        unsaved = [k + 1 for k, j in enumerate(self.jobs) if self._changed_since_save(j)]
+        if unsaved and ask_choice(
+                self, APP_TITLE, "Quit with unsaved changes?\n\n%d saved page(s) have changes that are not saved yet (page %s%s). "
+                                 "The saved copies on disk stay as they are; hand edits are kept for next time, "
+                                 "strength and tick-box changes are not." % (
+                                     len(unsaved), ", ".join(str(n) for n in unsaved[:8]), ", ..." if len(unsaved) > 8 else ""),
+                [("Quit anyway", "yes"), ("Keep working", "no")], default=1, cancel="no") != "yes":
+            return
+        if self.saver.pending() and ask_choice(
+                self, APP_TITLE, "Quit while pages are still saving?\n\n%d page(s) are still being saved." % self.saver.pending(),
+                [("Quit anyway", "yes"), ("Keep working", "no")], default=1, cancel="no") != "yes":
+            return
+        try:
+            was_max = self.state() == "zoomed"
+            if was_max:
+                self.state("normal")            # remember the restored size, not the maximised one
+                self.update_idletasks()
+            cc.save_config({"geometry": self.geometry(), "last_pages": self._last_pages,
+                            "changes_open": self.assistant.window_open(),
+                            "changes_geometry": self.assistant.win.geometry()})
+        except Exception:
+            pass
+        self.cleaner.stop()
+        self.destroy()
+
+
+def main():
+    multiprocessing.freeze_support()
+    cv2.setNumThreads(max(1, (multiprocessing.cpu_count() or 2) - 1))
+    try:                                   # crisp text on high-DPI Windows displays
+        import ctypes
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        pass
+    App().mainloop()
+
+
+if __name__ == "__main__":
+    main()

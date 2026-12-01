@@ -1,0 +1,44 @@
+name: Build Windows exe
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - run: python -m pip install -r requirements.txt
+      # Safety checks before the exe is built. They REPORT but do not stop the build yet (continue-on-error): after one run
+      # that is green on Windows, delete the two "continue-on-error" lines and a version that breaks them is no longer built.
+      - name: Unit tests
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -e
+          python edge_tools_tests.py
+          python tools_tests.py
+          python cover_tests.py
+          python fuzz_tools.py
+      - name: Golden pages (the sample pages still clean as accepted)
+        continue-on-error: true
+        run: python golden_tests.py --other-computer --report golden_report
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: golden-report
+          path: golden_report
+          if-no-files-found: ignore
+      - run: echo "APPVER=$(python make_version_file.py)" >> $env:GITHUB_ENV
+      - run: >
+          pyinstaller --noconfirm --clean --onefile --windowed --collect-all tkinterdnd2 --name ComicPageCleaner-v$env:APPVER --version-file version_info.txt
+          --exclude-module matplotlib --exclude-module scipy --exclude-module skimage
+          comic_cleaner_gui.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ComicPageCleaner-win64
+          path: dist/ComicPageCleaner-v${{ env.APPVER }}.exe

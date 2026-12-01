@@ -1,0 +1,321 @@
+#!/usr/bin/env python3
+"""Golden-page check: does this version still clean the user's real sample pages the way they were accepted?
+
+The folder golden/ holds a set of the pages you sent in sample zips (golden/inputs/<id>/original.jpg + settings.json
+[+ profile.json]) and, for each, a compact FINGERPRINT of the result that was accepted as good (golden/expected/<id>.json,
+plus a small picture, <id>.jpg, for people). The check cleans every page again with the code in this folder and compares:
+
+  colour   the page is cut into 64 px tiles; each tile's average colour (CIE Lab) must stay within a few units of the
+           accepted one, and the page's overall colour cast must not move   (catches: yellow panel turned blue, faces
+           gone blotchy or washed out, ink tinted)
+  local    the same colour comparison again on 16 px tiles, so a small blotch (a patchy face) is seen even though it
+           barely moves a 64 px tile
+  detail   each tile's fine-detail energy (Laplacian of the lightness) must not collapse or explode  (catches: smeared
+           lettering, blurred line art, noise made into texture)
+  size     the cleaned page must keep its size to within a few pixels  (catches: a page trimmed or padded by mistake)
+  ceiling  an inside page may never come out LARGER than version 0.36.39 made it (manifest key "max_size": [width, height]);
+           centring only trims empty paper, it never pads or shifts   (catches: a page grown just to centre the art, v0.36.41)
+
+It is a tripwire, not a judge: a legitimate improvement also changes pages. When a change is deliberate, look at the
+report pictures (--report DIR), and if they are better, accept them:  python golden_tests.py --accept [ids]
+
+  python golden_tests.py                       check every page (exit code 1 if any page changed too much)
+  python golden_tests.py --report DIR          also write DIR/<id>_compare.jpg for each page that failed (all with --all-reports)
+  python golden_tests.py --only ID [ID ...]    check some pages only
+  python golden_tests.py --accept [ID ...]     take the current results as the new accepted ones (all pages when none named)
+  python golden_tests.py --module-dir PATH     test another copy of comic_cleaner.py (e.g. an older version, to see what it would flag)
+  python golden_tests.py --other-computer     wider LOCAL limits for a computer other than the one the accepted results were made on
+  python golden_tests.py --jobs N              pages cleaned at the same time (default: up to 4)
+"""
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import json
+import os
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+GOLD = HERE / "golden"
+TILE = 64
+FINE = 16
+
+# ---- how much change is too much (tuned on repeat runs and on the older versions that really had these bugs)
+SIZE_TOL = 3            # px, each side
+MEAN_DE = 0.8           # average tile colour change over the whole page (CIE Lab units)
+TILE_DE = 4.0           # a tile "moved" when its colour changes by more than this ...
+FRAC_MOVED = 0.03       # ... and this share of the page's tiles may move
+WORST_DE = 9.0          # no single tile may move more than this
+CAST = 1.5              # overall a/b (colour cast) shift of the page
+E_MIN = 2.0             # tiles with less detail than this (flat paper, flat colour) are not judged for sharpness
+SHARP_LOSS = 0.55       # detail energy below this fraction of the accepted ...
+SHARP_GAIN = 1.8        # ... or above this multiple counts as lost / gained
+FRAC_LOST = 0.02        # share of the detailed tiles that may lose detail
+FRAC_GAINED = 0.03      # ... or gain it
+FINE_WORST = 12.0       # 16 px tiles: no single small spot may change colour by more than this ...
+FINE_FRAC = 0.0015      # ... and no more than this share of the tiles may change by more than 6
+
+# The limits above are for the computer the accepted results were made on (and any computer that gives bit-identical numbers: the
+# same program version gives the same page there, so any change is real). Another computer - another processor, another OpenCV
+# build - rounds the last decimal of some sums differently, and a few decisions that sit right on a threshold then tip the other
+# way: a strip of damaged page edge is rebuilt a few pixels wider, a small patch of faded colour is strengthened or not, the page
+# is straightened by 0.02 degrees more or less (half a pixel at the far corner). It is visually the same page, but the
+# tile numbers move. --other-computer allows for that: local limits (one tile, one small spot, a few detail tiles) and the
+# half-pixel page shift (average / share of tiles that moved) are widened; the overall colour cast and the page size stay tight, and
+# a changed colour across a large part of the page (a yellow panel gone blue, a washed-out page) is still far beyond the limits.
+OTHER_COMPUTER = dict(MEAN_DE=1.5, FRAC_MOVED=0.08, WORST_DE=20.0, FINE_WORST=45.0, FINE_FRAC=0.08, FRAC_LOST=0.08, FRAC_GAINED=0.08)
+LEVEL = "same"
+
+
+def lim(name):
+    return OTHER_COMPUTER.get(name, globals()[name]) if LEVEL == "other" else globals()[name]
+
+
+def load_module(module_dir):
+    if module_dir:
+        sys.path.insert(0, str(Path(module_dir).resolve()))
+    else:
+        sys.path.insert(0, str(HERE))
+    import comic_cleaner as cc
+    return cc
+
+
+def manifest():
+    with open(GOLD / "manifest.json", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def sample_dir(man, sid):
+    return GOLD / "inputs" / man["samples"][sid].get("input", sid)
+
+
+def fingerprint(out):
+    """Compact description of a cleaned page (float RGB 0..1): size, tile colours, tile detail."""
+    h, w = out.shape[:2]
+    lab = cv2.cvtColor(np.ascontiguousarray(out, np.float32), cv2.COLOR_RGB2Lab)
+    gh, gw = max(1, round(h / TILE)), max(1, round(w / TILE))
+    lab_g = cv2.resize(lab, (gw, gh), interpolation=cv2.INTER_AREA)
+    lap = cv2.Laplacian(np.ascontiguousarray(lab[..., 0]), cv2.CV_32F, ksize=3)
+    en = cv2.resize(lap * lap, (gw, gh), interpolation=cv2.INTER_AREA)
+    fh, fw = max(1, round(h / FINE)), max(1, round(w / FINE))
+    fine = cv2.resize(lab, (fw, fh), interpolation=cv2.INTER_AREA)
+    return {"size": np.array([w, h], np.int32), "lab": np.round(lab_g, 2).astype(np.float32), "energy": np.round(en, 3).astype(np.float32),
+            "fine": np.round(fine * 20).astype(np.int16)}                  # fine: Lab x 20, whole numbers (small files)
+
+
+def compare(exp, fp, max_size=None):
+    """Return (metrics dict, list of problems). `exp` / `fp` are fingerprints; `max_size` = (width, height) ceiling or None."""
+    ew, eh = [int(v) for v in exp["size"]]
+    w, h = [int(v) for v in fp["size"]]
+    problems = []
+    if abs(w - ew) > lim("SIZE_TOL") or abs(h - eh) > lim("SIZE_TOL"):
+        problems.append("size %dx%d, accepted %dx%d" % (w, h, ew, eh))
+    if max_size is not None and (w > int(max_size[0]) + lim("SIZE_TOL") or h > int(max_size[1]) + lim("SIZE_TOL")):
+        problems.append("page is larger than 0.36.39 made it: %dx%d, ceiling %dx%d (an inside page is only trimmed, never grown)" % (
+            w, h, int(max_size[0]), int(max_size[1])))
+    el, nl = np.asarray(exp["lab"], np.float32), np.asarray(fp["lab"], np.float32)
+    ee, ne = np.asarray(exp["energy"], np.float32), np.asarray(fp["energy"], np.float32)
+    ef, nf = np.asarray(exp["fine"], np.float32) / 20.0, np.asarray(fp["fine"], np.float32) / 20.0
+    if el.shape != nl.shape:                                   # a different size: compare on the accepted grid anyway
+        nl = cv2.resize(nl, (el.shape[1], el.shape[0]), interpolation=cv2.INTER_LINEAR)
+        ne = cv2.resize(ne, (ee.shape[1], ee.shape[0]), interpolation=cv2.INTER_LINEAR)
+    if ef.shape != nf.shape:
+        nf = cv2.resize(nf, (ef.shape[1], ef.shape[0]), interpolation=cv2.INTER_LINEAR)
+    fde = np.sqrt(((ef - nf) ** 2).sum(axis=-1))
+    fine_worst, fine_frac = float(fde.max()), float((fde > 6.0).mean())
+    de = np.sqrt(((el - nl) ** 2).sum(axis=-1))
+    mean_de, worst, moved = float(de.mean()), float(de.max()), float((de > lim("TILE_DE")).mean())
+    cast = float(np.hypot(*(nl[..., 1:].reshape(-1, 2).mean(0) - el[..., 1:].reshape(-1, 2).mean(0))))
+    mask = ee > lim("E_MIN")
+    ratio = (ne + 1e-3) / (ee + 1e-3)
+    n = max(int(mask.sum()), 1)
+    lost = float(((ratio < lim("SHARP_LOSS")) & mask).sum() / n)
+    gained = float(((ratio > lim("SHARP_GAIN")) & mask).sum() / n)
+    m = {"mean_de": mean_de, "worst_de": worst, "moved": moved, "cast": cast, "lost": lost, "gained": gained,
+         "fine_worst": fine_worst, "fine_frac": fine_frac, "de": de, "fde": fde, "ratio": ratio, "mask": mask}
+    if mean_de > lim("MEAN_DE"):
+        problems.append("average colour moved %.2f (limit %.1f)" % (mean_de, lim("MEAN_DE")))
+    if moved > lim("FRAC_MOVED"):
+        problems.append("%.0f%% of the page changed colour by more than %.0f (limit %.0f%%)" % (moved * 100, lim("TILE_DE"), lim("FRAC_MOVED") * 100))
+    if worst > lim("WORST_DE"):
+        problems.append("one area changed colour by %.1f (limit %.0f)" % (worst, lim("WORST_DE")))
+    if fine_worst > lim("FINE_WORST"):
+        problems.append("a small spot changed colour by %.1f (limit %.0f)" % (fine_worst, lim("FINE_WORST")))
+    if fine_frac > lim("FINE_FRAC"):
+        problems.append("%.2f%% of the small tiles changed colour by more than 6 (limit %.2f%%)" % (fine_frac * 100, lim("FINE_FRAC") * 100))
+    if cast > lim("CAST"):
+        problems.append("overall colour cast moved %.2f (limit %.1f)" % (cast, lim("CAST")))
+    if lost > lim("FRAC_LOST"):
+        problems.append("%.0f%% of the detailed areas lost detail (smeared / blurred; limit %.0f%%)" % (lost * 100, lim("FRAC_LOST") * 100))
+    if gained > lim("FRAC_GAINED"):
+        problems.append("%.0f%% of the detailed areas gained detail (sharpened / noisier; limit %.0f%%)" % (gained * 100, lim("FRAC_GAINED") * 100))
+    return m, problems
+
+
+def run_one(cc, man, sid):
+    """Clean one sample exactly as the program would (its saved options, cover flag and batch profile). -> (fingerprint, seconds, preview)"""
+    d = sample_dir(man, sid)
+    with open(d / "settings.json", encoding="utf-8") as f:
+        st = json.load(f)
+    names = {f.name for f in dataclasses.fields(cc.Options)}
+    opts = cc.Options(**{k: v for k, v in st["options"].items() if k in names})
+    cover = man["samples"][sid].get("cover", st.get("cover", False))
+    if "cover" in names:
+        opts = dataclasses.replace(opts, cover=bool(cover))
+    profile = None
+    if (d / "profile.json").exists():
+        with open(d / "profile.json", encoding="utf-8") as f:
+            profile = json.load(f)
+    rgb, _meta = cc.load_rgb(d / "original.jpg")
+    t0 = time.perf_counter()
+    out, _rep = cc.clean_array(rgb, opts, profile=profile)
+    secs = time.perf_counter() - t0
+    out = np.clip(np.asarray(out, np.float32), 0, 1)
+    return fingerprint(out), secs, rgb, out
+
+
+def thumb(img01, width=360):
+    h, w = img01.shape[:2]
+    s = width / float(w)
+    im = cv2.resize((np.clip(img01, 0, 1) * 255 + 0.5).astype(np.uint8), (width, max(1, round(h * s))), interpolation=cv2.INTER_AREA)
+    return im
+
+
+def label(img, text):
+    img = img.copy()
+    cv2.rectangle(img, (0, 0), (img.shape[1], 22), (0, 0, 0), -1)
+    cv2.putText(img, text, (6, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+    return img
+
+
+def write_report(path, sid, rgb, out, exp_thumb, m, problems, width=380):
+    """original | accepted | now | colour change (red = moved) | detail change (blue = lost, yellow = gained)"""
+    h, w = out.shape[:2]
+    th = max(1, round(h * width / float(w)))
+    def fit(a):
+        return cv2.resize(a, (width, th), interpolation=cv2.INTER_AREA)
+    orig = label(fit(thumb(rgb, width * 2)), "original")
+    new = label(fit(thumb(out, width * 2)), "now")
+    if exp_thumb is not None:
+        acc = label(fit(exp_thumb), "accepted")
+    else:
+        acc = label(np.zeros_like(new), "(no accepted picture)")
+    de = cv2.resize(np.clip(m["fde"] / 12.0, 0, 1).astype(np.float32), (width, th), interpolation=cv2.INTER_NEAREST)
+    heat = cv2.applyColorMap((de * 255).astype(np.uint8), cv2.COLORMAP_HOT)[..., ::-1]
+    lr = np.log2(np.clip(m["ratio"], 1 / 8.0, 8.0))
+    lr[~m["mask"]] = 0
+    lr = cv2.resize(lr.astype(np.float32), (width, th), interpolation=cv2.INTER_NEAREST)
+    detail = np.full((th, width, 3), 40, np.uint8)
+    detail[lr < -0.86] = (60, 90, 255)                  # blue (lost detail), shown in RGB order below
+    detail[lr > 0.85] = (255, 220, 0)                   # yellow (gained)
+    detail[(lr >= -0.86) & (lr <= 0.85) & (lr != 0)] = (70, 70, 70)
+    panels = [orig, acc, new, label(heat.copy(), "colour change"), label(detail, "detail: blue lost / yellow gained")]
+    sheet = np.concatenate(panels, axis=1)
+    cv2.imwrite(str(path), sheet[..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, 88])
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Golden-page check (see the top of this file).")
+    ap.add_argument("--only", nargs="+", metavar="ID")
+    ap.add_argument("--accept", nargs="*", metavar="ID", help="accept the current results (all pages when none named)")
+    ap.add_argument("--report", metavar="DIR", help="write comparison pictures here for the pages that failed")
+    ap.add_argument("--all-reports", action="store_true", help="with --report: for every page, not only the failures")
+    ap.add_argument("--module-dir", metavar="PATH")
+    ap.add_argument("--other-computer", action="store_true",
+                    help="allow for the small differences another computer makes (use it anywhere but where the accepted results were made)")
+    ap.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1))
+    a = ap.parse_args(argv)
+
+    if not (GOLD / "manifest.json").exists() or not (GOLD / "inputs").is_dir():
+        print("golden check SKIPPED: the golden/ folder (sample pages) was not found next to this file.")
+        return 0
+    global LEVEL
+    LEVEL = "other" if a.other_computer else "same"
+    cc = load_module(a.module_dir)
+    man = manifest()
+    ids = list(man["samples"])
+    want = a.only if a.only else (a.accept if a.accept else ids)
+    for s in want:
+        if s not in man["samples"]:
+            print("unknown page id: %s (known: %s)" % (s, ", ".join(ids)))
+            return 2
+    ids = [s for s in ids if s in want]
+    ids = [s for s in ids if (sample_dir(man, s) / "original.jpg").exists()]
+    exp_dir = GOLD / "expected"
+    accepting = a.accept is not None
+    if not accepting:
+        missing = [s for s in ids if not (exp_dir / (s + ".npz")).exists()]
+        if missing:
+            print("no accepted result yet for: %s (run: python golden_tests.py --accept)" % ", ".join(missing))
+            return 2
+    ver = getattr(cc, "__version__", "?")
+    print("Golden check - comic_cleaner %s, %d page(s), tiles %d px%s%s" % (
+        ver, len(ids), TILE, " [ACCEPTING]" if accepting else "", " [limits for another computer]" if LEVEL == "other" else ""))
+    t0 = time.perf_counter()
+    results = {}
+    with ThreadPoolExecutor(max_workers=max(1, a.jobs)) as ex:
+        futs = {s: ex.submit(run_one, cc, man, s) for s in ids}
+        for s in ids:
+            try:
+                results[s] = futs[s].result()
+            except Exception as e:                              # a crash on a page is a failure, never a skip
+                results[s] = e
+    failed = []
+    if accepting:
+        exp_dir.mkdir(exist_ok=True)
+        for s in ids:
+            r = results[s]
+            if isinstance(r, Exception):
+                print("  %-20s ERROR %s: %s" % (s, type(r).__name__, r))
+                failed.append(s)
+                continue
+            fp, secs, rgb, out = r
+            np.savez_compressed(exp_dir / (s + ".npz"), version=np.array(ver), seconds=np.array(round(secs, 1)), **fp)
+            cv2.imwrite(str(exp_dir / (s + ".jpg")), thumb(out)[..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, 85])
+            print("  %-20s accepted  %dx%d  %.0fs" % (s, int(fp["size"][0]), int(fp["size"][1]), secs))
+        man["accepted_version"] = ver
+        with open(GOLD / "manifest.json", "w", encoding="utf-8") as f:
+            json.dump(man, f, indent=1)
+        print("accepted with comic_cleaner %s" % ver)
+        return 1 if failed else 0
+
+    rep_dir = Path(a.report) if a.report else None
+    if rep_dir:
+        rep_dir.mkdir(parents=True, exist_ok=True)
+    print("  %-20s %7s %7s %7s %6s %6s %7s %6s  %s" % ("page", "meanDE", "worstDE", "moved", "lost", "gained", "spotDE", "secs", "result"))
+    for s in ids:
+        r = results[s]
+        if isinstance(r, Exception):
+            print("  %-20s ERROR %s: %s" % (s, type(r).__name__, r))
+            failed.append(s)
+            continue
+        fp, secs, rgb, out = r
+        with np.load(exp_dir / (s + ".npz")) as z:
+            exp = {k: z[k] for k in ("size", "lab", "energy", "fine")}
+        m, problems = compare(exp, fp, man["samples"][s].get("max_size"))
+        print("  %-20s %7.2f %7.1f %6.1f%% %5.1f%% %5.1f%% %7.1f %5.0f  %s" % (
+            s, m["mean_de"], m["worst_de"], m["moved"] * 100, m["lost"] * 100, m["gained"] * 100, m["fine_worst"], secs,
+            "ok" if not problems else "FAIL"))
+        if problems:
+            failed.append(s)
+            for p in problems:
+                print("        - " + p)
+            print("        why this page is here: " + man["samples"][s].get("why", ""))
+        if rep_dir and (problems or a.all_reports):
+            tp = exp_dir / (s + ".jpg")
+            et = cv2.imread(str(tp))[..., ::-1] if tp.exists() else None
+            write_report(rep_dir / (s + "_compare.jpg"), s, rgb, out, et, m, problems)
+    print("%d of %d page(s) changed too much, %.0fs" % (len(failed), len(ids), time.perf_counter() - t0))
+    if failed:
+        print("If the change is deliberate and the pictures look better, accept it:  python golden_tests.py --accept %s" % " ".join(failed))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
