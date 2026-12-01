@@ -6446,6 +6446,222 @@ class App(_TkBase):
         self.destroy()
 
 
+class WindowCheck:
+    """v0.36.54: `ComicPageCleaner.exe --window-check [folder]` (or `python comic_cleaner_gui.py --window-check`) runs the real window on a real
+    screen with eight made-up pages, presses the buttons the stand-in tests only imitate, takes a screenshot at each step and writes report.txt
+    (PASS / FAIL / SKIP per step). The made-up pages and the cleaned copies stay in the folder; nothing of yours is touched.
+    A step that cannot run says FAIL with the reason, and the check always goes on to the next one."""
+
+    def __init__(self, out_dir=None):
+        import tempfile
+        self.root = Path(out_dir) if out_dir else Path.home() / "ComicPageCleaner_window_check"
+        self.root = self.root / time.strftime("check_%Y%m%d_%H%M%S")
+        self.shots = self.root / "screenshots"
+        self.shots.mkdir(parents=True, exist_ok=True)
+        self.rows, self.app, self._n, self._seen = [], None, 0, set()
+
+    @staticmethod
+    def make_pages(folder, n=8, odd=5):
+        """Eight made-up pages of newsprint (paper tone, noise, lettering blocks); page `odd` is on white paper so the book check has one to find."""
+        folder = Path(folder)
+        folder.mkdir(parents=True, exist_ok=True)
+        rng = np.random.default_rng(7)
+        paths = []
+        for k in range(n):
+            base = np.array([250, 250, 250] if k == odd else [226, 205, 160], np.float32)
+            im = np.clip(base + rng.normal(0, 4, (1000, 700, 3)), 0, 255)
+            for r in range(5):
+                y, x = 80 + r * 170, 70 + (r % 2) * 40
+                im[y:y + 110, x:x + 520] = (70, 90, 150) if r % 2 else (170, 60, 50)
+                im[y + 30:y + 40, x + 40:x + 480] = (20, 20, 20)
+            pth = folder / ("page_%02d.png" % (k + 1))
+            Image.fromarray(im.astype(np.uint8)).save(pth)
+            paths.append(pth)
+        return paths
+
+    def record(self, name, ok, detail="", shot=True):
+        self.rows.append((name, ok, str(detail)))
+        if shot:
+            self.shot(name)
+
+    def shot(self, name, widget=None):
+        """A screenshot of the window (or of one dialog), saved as screenshots/NN_name.png. Not being able to take one is not a failure."""
+        try:
+            from PIL import ImageGrab
+            w = widget or self.app
+            w.update_idletasks()
+            x, y, wd, ht = w.winfo_rootx(), w.winfo_rooty(), w.winfo_width(), w.winfo_height()
+            self._n += 1
+            fn = self.shots / ("%02d_%s.png" % (self._n, re.sub(r"[^A-Za-z0-9]+", "_", name)[:40]))
+            ImageGrab.grab(bbox=(x, y, x + wd, y + ht)).save(fn)
+        except Exception:
+            pass
+
+    def pump(self, until, timeout=180.0):
+        t0 = time.time()
+        while not until():
+            if time.time() - t0 > timeout:
+                raise TimeoutError("waited %d s" % timeout)
+            self.app.update()
+            self.watch()
+            time.sleep(0.03)
+
+    def poll(self):
+        """Looks for new dialogs every 0.2 s, also while a question is waiting for its answer inside _begin()."""
+        try:
+            self.watch()
+            self.app.after(200, self.poll)
+        except Exception:
+            pass
+
+    def watch(self):
+        """Dialogs that pop up by themselves (the end summary) are photographed and closed; the Start cleaning / Save all again questions are answered."""
+        for d in list(self.app.winfo_children()):
+            if id(d) in self._seen or not isinstance(d, (BatchSummaryDialog, ChoiceDialog)):
+                continue
+            self._seen.add(id(d))
+            self.app.after(300, lambda d=d: self._answer(d))
+
+    def _answer(self, d):
+        try:
+            self.shot("dialog_" + str(d.title())[:20], d)
+            if isinstance(d, ChoiceDialog):
+                want = getattr(self, "_press", None)
+                for b in d.buttons:
+                    if want and str(b.cget("text")) == want:
+                        self.dialog_buttons = [str(x.cget("text")) for x in d.buttons]
+                        b.invoke()
+                        return
+            d.destroy()
+        except Exception:
+            try:
+                d.destroy()
+            except Exception:
+                pass
+
+    def step(self, name, fn):
+        try:
+            res = fn()
+            ok, detail = (res if isinstance(res, tuple) else (True, res or ""))
+            self.record(name, bool(ok), detail)
+        except Exception as e:
+            self.record(name, False, "%s: %s" % (type(e).__name__, e))
+
+    def run(self):
+        folder = self.root / "pages" / "Book"
+        paths = self.make_pages(folder)
+        self.out = self.root / "cleaned"
+        st = {}
+
+        def opening():
+            self.app = App()
+            self.app.output_root = str(self.out)
+            self.poll()
+            self.app.update()
+            time.sleep(0.5)
+            self.app.update()
+            return True, "window %dx%d" % (self.app.winfo_width(), self.app.winfo_height())
+        self.step("opening window", opening)
+        if self.app is None:
+            return self.finish()
+        app = self.app
+
+        def load():
+            self._press = "Start cleaning"
+            self.dialog_buttons = []
+            app._begin([str(folder)])
+            want = ["Start cleaning", "Review page by page", "Change save location...", "Cancel"]
+            return self.dialog_buttons == want, "buttons: %s" % self.dialog_buttons
+        self.step("load question", lambda: load())
+
+        def everything():
+            self.pump(lambda: app.jobs and all(j.state != "pending" for j in app.jobs) and not app.saver.pending())
+            done = sorted(p.name for p in self.out.rglob("*") if p.is_file() and p.suffix.lower() in (".webp", ".png", ".jpg"))
+            return len(app.jobs) == 8 and all(j.state == "saved" for j in app.jobs) and len(done) == 8, "%d jobs, states %s, %d files" % (len(app.jobs), sorted({j.state for j in app.jobs}), len(done))
+        self.step("Start cleaning saves every page", everything)
+
+        def toolbar():
+            bad = []
+            right = app.winfo_rootx() + app.winfo_width()
+            for nm in ("btn_back", "btn_next", "btn_accept", "btn_skip", "btn_all", "btn_sheet", "btn_kind", "btn_review"):
+                w = getattr(app, nm, None)
+                if w is None:
+                    continue
+                try:
+                    if w.winfo_manager() and (not w.winfo_ismapped() or w.winfo_rootx() + w.winfo_width() > right + 2):
+                        bad.append(nm)
+                except Exception:
+                    pass
+            return not bad, ("cut off or hidden: %s" % bad) if bad else "all buttons inside the window"
+        self.step("toolbar fits the window", toolbar)
+
+        def status():
+            app._goto(1)
+            self.pump(lambda: True, 1)
+            t = app.lbl_page.cget("text")
+            sts = [app.save_status(j) for j in app.jobs]
+            return all(x.startswith("saved") for x in sts) and "saved" in t, "label: %s" % t
+        self.step("save status", status)
+
+        def book():
+            flagged = [k for k, j in enumerate(app.jobs) if j.review and "book check" in j.review]
+            if flagged:
+                app._goto(flagged[0])
+                self.pump(lambda: True, 1)
+            return flagged == [5], "pages flagged by the book check: %s (expected [5], the white page)" % [k + 1 for k in flagged]
+        self.step("book check flag", book)
+
+        def kind():
+            n = app._kind_menu.index("end") + 1
+            app.set_page_kind("paper")
+            self.pump(lambda: True, 1)
+            t1 = app.btn_kind.cget("text")
+            app.set_page_kind("auto")
+            self.pump(lambda: True, 1)
+            return n == len(cc.PAGE_KINDS) and t1 != app.btn_kind.cget("text"), "%d choices; button said '%s' then '%s'" % (n, t1, app.btn_kind.cget("text"))
+        self.step("Page type menu", kind)
+
+        def sheet():
+            app.open_contact_sheet()
+            sheets = [d for d in app.winfo_children() if isinstance(d, ContactSheet)]
+            if not sheets:
+                return False, "the sheet did not open"
+            st["sheet"] = sheets[0]
+            self.pump(lambda: True, 1)
+            self.shot("sheet", sheets[0])
+            return hasattr(sheets[0], "btn_resave"), "the sheet shows 'Save all again...'" if hasattr(sheets[0], "btn_resave") else "no Save all again button"
+        self.step("before / after sheet", sheet)
+
+        def again():
+            sh = st.get("sheet")
+            if sh is None:
+                return False, "no sheet"
+            f0 = sorted(p for p in self.out.rglob("*") if p.is_file() and p.suffix.lower() in (".webp", ".png", ".jpg"))[0]
+            m0 = f0.stat().st_mtime_ns
+            time.sleep(1.1)
+            self._press = "Save all again"
+            sh.btn_resave.invoke()
+            self.pump(lambda: not any(j.resave for j in app.jobs) and not app.saver.pending(), 240)
+            return f0.stat().st_mtime_ns > m0, "file written again" if f0.stat().st_mtime_ns > m0 else "the file was not written again"
+        self.step("Save all again", again)
+        return self.finish()
+
+    def finish(self):
+        lines = ["Comic Page Cleaner %s - window check, %s" % (cc.__version__, time.strftime("%Y-%m-%d %H:%M:%S")), ""]
+        for name, ok, detail in self.rows:
+            lines.append("%s  %s%s" % ("PASS" if ok else "FAIL", name, ("  - " + detail) if detail else ""))
+        bad = sum(1 for r in self.rows if not r[1])
+        lines += ["", "%d of %d steps passed. Screenshots: %s" % (len(self.rows) - bad, len(self.rows), self.shots)]
+        (self.root / "report.txt").write_text("\n".join(lines), encoding="utf-8")
+        try:
+            if self.app is not None:
+                self.app.destroy()
+        except Exception:
+            pass
+        print("\n".join(lines))
+        return bad
+
+
 def main():
     multiprocessing.freeze_support()
     cv2.setNumThreads(max(1, (multiprocessing.cpu_count() or 2) - 1))
@@ -6454,6 +6670,9 @@ def main():
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except Exception:
         pass
+    if "--window-check" in sys.argv:                       # v0.36.54: the real-window check (see WindowCheck)
+        i = sys.argv.index("--window-check")
+        sys.exit(1 if WindowCheck(sys.argv[i + 1] if len(sys.argv) > i + 1 else None).run() else 0)
     App().mainloop()
 
 

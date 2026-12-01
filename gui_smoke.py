@@ -609,6 +609,30 @@ app2._begin([str(_fold)])
 assert not app2.auto_accept, "Review page by page must not start a batch"
 g.ask_choice = _old_ask
 print("start cleaning cleans every page ok")
+# v0.36.54: the real-window check. Its page maker, its step recorder and its report run here; the window steps need a real screen.
+import tempfile as _tf
+_wc_dir = Path(_tf.mkdtemp())
+_wc = g.WindowCheck(_wc_dir)
+_pgs = g.WindowCheck.make_pages(_wc.root / "pages" / "Book")
+assert len(_pgs) == 8 and all(p_.exists() for p_ in _pgs), _pgs
+_reps = []
+import comic_cleaner as _ccw
+for p_ in _pgs:
+    _rgb, _ = _ccw.load_rgb(str(p_))
+    _o, _r = _ccw.clean_array(_rgb, _ccw.Options(cover=(p_ == _pgs[0])))
+    _r["file"] = p_.name
+    _reps.append(_r)
+_bo = _ccw.book_outliers(_reps)
+assert list(_bo) == [5], ("the window check's made-up book must have exactly one odd page (the white one)", _bo, [r.get("paper_before") for r in _reps])
+_wc.step("good", lambda: (True, "fine"))
+_wc.step("bad", lambda: (False, "broken"))
+_wc.step("crash", lambda: 1 / 0)
+assert [r[1] for r in _wc.rows] == [True, False, False] and "ZeroDivisionError" in _wc.rows[2][2], _wc.rows
+assert _wc.finish() == 2
+_rep = (_wc.root / "report.txt").read_text(encoding="utf-8")
+assert "PASS  good" in _rep and "FAIL  bad  - broken" in _rep and "1 of 3 steps passed" in _rep, _rep
+print("window check helpers ok")
+
 app2.destroy() if hasattr(app2, "destroy") else None
 
 # dialogs carry the scope choice
