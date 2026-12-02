@@ -4976,6 +4976,46 @@ def v58_speed2():
     check("the page cleaned with the memo is exactly the page cleaned without it (%d real pages)" % len(names), same, None)
 
 
+def v61_designed_ground():
+    """v0.36.61, Starfish 36 and 37 ('a modern age image, set to look like parchment, washed out in the cleaning'): in a modern white book (batch profile paper at least 0.93 white) a page with a strong
+    parchment ground is the page's design: it is only converted. Real pages from regress_pages; a mutant with the limit at 0 must bleach it again."""
+    import json, dataclasses
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.61 PARCHMENT")[1].split("0.36.60 NAVY")[0]
+        check("changelog: 0.36.61 names both pages, the rule, how to override it and the limits", all(t in sec for t in ("Starfish 36", "white", "Page type", "LIMITS", "NOT CHANGED")), None)
+    base = here / "regress_pages"
+    have = [n for n in ("starfish_036", "starfish_037", "starfish_040", "starfish_044") if (base / n / "original.jpg").exists()]
+    if len(have) < 4:
+        check("real pages: regress_pages/starfish_* not all found - skipped", True, str(base)); return
+    mut = mutant(("DESIGNED_GROUND_MAX = 0.80", "DESIGNED_GROUND_MAX = 0.0"))
+    res = {}
+    for n in have:
+        d = base / n
+        st = json.load(open(d / "settings.json", encoding="utf-8")); fields = {f.name for f in dataclasses.fields(cc.Options)}
+        prof = json.load(open(d / "profile.json", encoding="utf-8"))
+        rgb, _ = cc.load_rgb(d / "original.jpg")
+        rgb = np.ascontiguousarray(rgb[::2, ::2])
+        o = cc.Options(**{k: v for k, v in st["options"].items() if k in fields})
+        res[n] = (rgb, prof, o)
+    for n in ("starfish_036", "starfish_037"):
+        rgb, prof, o = res[n]
+        out, rep = cc.clean_array(rgb, o, profile=prof)
+        check("%s: recognised as a designed ground and only converted (kind %s), the pixels are untouched" % (n, rep.get("page_kinds")), cc.designed_ground_page(rgb, prof) and rep.get("page_kinds") == ["digital"] and np.array_equal(np.asarray(out), rgb), rep.get("notes"))
+        om, rm = mut.clean_array(rgb, mut.Options(**{k: v for k, v in dataclasses.asdict(o).items()}), profile=prof)
+        check("%s (mutant): with the rule off the page is cleaned and bleached as before (paper %s -> %s)" % (n, rm.get("paper_before"), rm.get("paper_after")), rm.get("page_kinds") != ["digital"] and float(np.abs(np.asarray(om, np.float32)[:min(om.shape[0], rgb.shape[0])] - rgb[:min(om.shape[0], rgb.shape[0])]).mean()) > 0.02, rm.get("page_kinds"))
+    for n in ("starfish_040", "starfish_044"):
+        rgb, prof, o = res[n]
+        check("%s: a page on white paper is not a designed ground" % n, not cc.designed_ground_page(rgb, prof), None)
+    rgb, prof, _ = res["starfish_036"]
+    check("no batch profile: nothing is judged (a single page, or the batch step off)", not cc.designed_ground_page(rgb, None) and not cc.designed_ground_page(rgb, {"ref": None}), None)
+    check("a vintage batch (tinted reference paper) never makes a page 'designed'", not cc.designed_ground_page(rgb, dict(prof, ref=[0.90, 0.81, 0.61])), None)
+    o = res["starfish_036"][2]
+    check("a cover is not judged (the cover rules are their own)", cc.clean_array(rgb, dataclasses.replace(o, cover=True), profile=prof)[1].get("page_kinds") != ["digital"], None)
+    check("set by hand to 'paper', the page is cleaned as before (the person has the last word)", cc.clean_array(rgb, dataclasses.replace(o, page_kind="paper"), profile=prof)[1].get("page_kinds") != ["digital"], None)
+
+
 def v60_clean_paper_navy():
     """v0.36.60, Starfish 40 and 44 (two modern digital pages on pure white paper): 'Deep black ink' turned the dark navy water and night sky to black ('it washed out the middle images') and
     a burgundy hand to grey. That step is for the blue cast a paper correction leaves in dark ink; where the paper step changed nothing (paper before == after) there is no cast, so a dark colour
@@ -5407,7 +5447,7 @@ def v51_repeatable():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

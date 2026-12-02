@@ -4,6 +4,21 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.61 PARCHMENT: A PAGE DESIGNED ON A PARCHMENT GROUND, IN A MODERN WHITE BOOK, IS ONLY CONVERTED (Starfish 36 and 37).
+        1. WHAT WAS SEEN. Starfish 37 (0.36.60 changelog) and now Starfish 36: "still getting over processed. It is a modern age image. The original is set to look like parchment but it is
+        getting washed out in the cleaning." The page has a strong, mottled parchment ground behind the whole picture and cream balloons; the cleaner read it as old stained paper and bleached it
+        to cream, with the picture's colours turned a hard gold (and, on 36, pale blue faces).
+        2. THE RULE. In a batch whose reference paper is white coated stock (at least 0.93 in every channel: a modern book), a page whose own paper measures below 0.80 in some channel is
+        a page DESIGNED that way: an old stained page does not turn up in a modern white book. It is treated like a digital page: only converted, pixel for pixel. The Page type menu still has the
+        last word: set to "Scanned paper page" the page is cleaned as before.
+        3. WRONG TRIES. In 0.36.60 the paper step alone was told to leave such a page: another paper step bleached it anyway, so the decision is now taken at the top, before any step runs.
+        Setting "Printed background" by hand kept the colour but enrichment turned the parchment loud gold.
+        4. TESTS. regress_pages/starfish_036 is new. The test checks pages 36 and 37 come out identical to the input and are marked as a designed ground; pages 40 and 44 (white paper) are not; a vintage
+        batch, no profile, a cover and a hand-set page type are not; a mutant (limit 0) must clean and bleach the page again.
+        5. LIMITS. It needs a batch profile (two or more pages cleaned together with matching switched on): one page alone is not judged. A real yellowed scan in a modern white batch (a back issue
+        scanned into a digital collection) would also be left unchanged: set its Page type to "Scanned paper page". A designed ground paler than 0.80 in every channel is not recognised.
+        6. NOT CHANGED. Every other page; golden set result below.
+
 0.36.60 NAVY: DARK BLUE ART ON CLEAN WHITE PAPER IS NO LONGER TURNED BLACK (Starfish 40 and 44), AND A NOTE ON THE PARCHMENT PAGE (Starfish 37).
         1. WHAT WAS SEEN. Three test samples from "Starfish (2018)": page 40 ("bit too dark... it washed out the middle images": the dark blue water became black) and page 44 ("hand turned
         black whereas the original had a burgundy hue": the night sky and the hand lost their colour). Both are modern digital pages on pure white paper (#FFFFFF before and after).
@@ -13,7 +28,7 @@ in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Prop
         3. THE CHANGE. When the paper was measured and left as it was (paper before = paper after), only a really neutral dark (chroma 4 or less, none above 9) counts as black ink. Where the paper
         was corrected, the old rule is unchanged. Result on the real pages: the share deepened falls from 60% to 3% (page 40) and from 58% to 34% (page 44, which is mostly a grey cloak that
         really is neutral); the navy keeps its colour. Looked at before / after side by side at one third size.
-        4. THE PARCHMENT PAGE (37) IS NOT FIXED BY THE PROGRAM: the page is a designed parchment (a coloured, mottled ground behind the whole page and cream balloons), and the program reads it as
+        4. THE PARCHMENT PAGE (37) WAS NOT FIXED IN THIS VERSION (0.36.61 fixes it): the page is a designed parchment (a coloured, mottled ground behind the whole page and cream balloons), and the program reads it as
         a stained old page and bleaches it to cream. Two ways to make the program leave it alone were tried: "Printed background" keeps the colour but colour enrichment then turns the parchment loud
         gold; "Digital page" (Page type menu, or the Page type button) leaves the page exactly as it is and is the right choice for such a page. Telling a designed parchment from a real yellowed scan
         by itself was tried (a page whose paper differs from a white batch is left alone) and did not hold: another paper step bleached it anyway, so that try was taken out again.

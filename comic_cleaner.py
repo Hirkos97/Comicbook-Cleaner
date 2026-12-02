@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.36.60"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.36.61"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -3325,6 +3325,28 @@ def digital_original(rgb: np.ndarray) -> float:
         return share if (share >= DIGITAL_WHITE_MIN and len(inner) >= 2) else 0.0
     except Exception:
         return 0.0
+
+
+DESIGNED_GROUND_MAX = 0.80    # v0.36.61: a page whose paper is this tinted in some channel (and white coated stock in the rest of the batch) is a designed ground (parchment), not a stained page
+
+
+def designed_ground_page(rgb: np.ndarray, profile) -> bool:
+    """v0.36.61 (Starfish 36 and 37, 'a modern age image, set to look like parchment, washed out in the cleaning'): the rest of the batch is white coated stock (the batch profile's clean-paper
+    reference is at least PAPER_MODERN_MIN in every channel) and this one page has a strongly coloured, mottled ground behind the whole page. A stained old page does not turn up in a modern white book, so
+    this is the page's design and the page is only converted. Needs a batch profile; never raises."""
+    try:
+        if not profile or profile.get("ref") is None or rgb is None or rgb.ndim != 3:
+            return False
+        if float(np.min(np.array(profile["ref"], np.float32))) < PAPER_MODERN_MIN:
+            return False
+        small, net, wm = paper_network(rgb)
+        sel = net if float(net.mean()) >= 0.02 else (net | wm)
+        if float(sel.mean()) < 0.02:
+            return False
+        c = np.median(small[sel], axis=0)
+        return bool(float(np.min(c)) < DESIGNED_GROUND_MAX)
+    except Exception:
+        return False
 
 
 MODERN_VIBRANCE_SCALE = 0.25  # v0.36.50: on a modern release page the colour-enrichment level is this share of what it is on an old scan (and the Golden Age ink palette is not applied)
@@ -7403,12 +7425,16 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
     _p("Analysing the page")
     if not analyze_only and not _profile_only and _pk in ("auto", "digital", "modern") and (_pk == "digital" or (opts.vibrance <= 1.0 and opts.palette <= 1.0 and opts.light_strength <= 1.0)):
         _dg = digital_original(rgb) or (0.0001 if _pk == "digital" else 0.0)      # a modern digital page: converted, nothing else (v0.36.36); set by hand it needs no proof
+        _designed = False
+        if not _dg and _pk == "auto" and not opts.cover and opts.consistency and designed_ground_page(rgb, profile):
+            _dg, _designed = 0.0001, True                                         # v0.36.61: a parchment-ground page in a white modern book
         if _dg:
             rep["digital_original"] = round(_dg, 4)
             rep["page_kind"], rep["page_kinds"] = "digital", ["digital"]
             rep["clean_page"] = True
             rep["review"] = None
-            rep["notes"] = "modern digital page (pure white balloons and lettering inside the picture): nothing needed cleaning, so it is only converted"
+            rep["notes"] = ("this page's ground is a strong colour (parchment) while the rest of the book is on white: it is the page's design, so it is only converted (set the Page type by hand to change that)" if _designed else
+                            "modern digital page (pure white balloons and lettering inside the picture): nothing needed cleaning, so it is only converted")
             if ref_out is not None:
                 ref_out["ref"] = ref_out["plain"] = ref_out["keepcol"] = rgb
             if trace is not None:
