@@ -4976,6 +4976,51 @@ def v58_speed2():
     check("the page cleaned with the memo is exactly the page cleaned without it (%d real pages)" % len(names), same, None)
 
 
+def v60_clean_paper_navy():
+    """v0.36.60, Starfish 40 and 44 (two modern digital pages on pure white paper): 'Deep black ink' turned the dark navy water and night sky to black ('it washed out the middle images') and
+    a burgundy hand to grey. That step is for the blue cast a paper correction leaves in dark ink; where the paper step changed nothing (paper before == after) there is no cast, so a dark colour
+    of real chroma is the art's own. Real pages (regress_pages/starfish_040, _044) at half size."""
+    import json, dataclasses
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.60 NAVY")[1].split("0.36.59 ACCOUNTING")[0]
+        check("changelog: 0.36.60 names both pages, the cause, the parchment page left alone and the limits", all(t in sec for t in ("Starfish", "paper before", "parchment", "Digital page", "LIMITS", "NOT CHANGED")), None)
+    base = here / "regress_pages"
+    names = [n for n in ("starfish_040", "starfish_044") if (base / n / "original.jpg").exists()]
+    if not names:
+        check("real pages: regress_pages/starfish_* not found - skipped", True, str(base)); return
+    mut = mutant(("paper_clean=bool(rep.get(\"paper_before\")) and rep.get(\"paper_after\") == rep.get(\"paper_before\")", "paper_clean=False"))
+
+    def dark_chroma(x):
+        lab = cv2.cvtColor(np.ascontiguousarray(x, np.float32), cv2.COLOR_RGB2LAB)
+        m = lab[..., 0] < 35
+        return float(np.hypot(lab[..., 1], lab[..., 2])[m].mean()) if m.any() else 0.0
+    for n in names:
+        d = base / n
+        st = json.load(open(d / "settings.json", encoding="utf-8"))
+        fields = {f.name for f in dataclasses.fields(cc.Options)}
+        o = cc.Options(**{k: v for k, v in st["options"].items() if k in fields})
+        prof = json.load(open(d / "profile.json", encoding="utf-8"))
+        rgb, _ = cc.load_rgb(d / "original.jpg")
+        rgb = np.ascontiguousarray(rgb[::2, ::2])
+        out, rep = cc.clean_array(rgb, o, profile=prof)
+        out = np.asarray(out, np.float32)
+        om, rm = mut.clean_array(rgb, mut.Options(**{k: v for k, v in st["options"].items() if k in fields}), profile=prof)
+        om = np.asarray(om, np.float32)
+        c0, c1, c2 = dark_chroma(rgb), dark_chroma(out), dark_chroma(om)
+        check("%s: the paper was already clean (%s -> %s), so the dark colour is kept: dark chroma %.1f -> %.1f (was %.1f without the fix)" % (n, rep.get("paper_before"), rep.get("paper_after"), c0, c1, c2),
+              rep.get("paper_before") == rep.get("paper_after") and c1 >= 0.6 * c0, (c0, c1))
+        check("%s (mutant): without the rule the dark colour is bleached out as before (chroma %.1f vs %.1f)" % (n, c2, c1), c2 < 0.5 * c1 and (rm.get("deep_black") or 0) > 1.4 * (rep.get("deep_black") or 0), (c1, c2, rep.get("deep_black"), rm.get("deep_black")))
+    # a page whose paper WAS tinted keeps the old behaviour: the blue cast in its darks still goes
+    rng = np.random.default_rng(5)
+    im = np.clip(np.array([226, 205, 160], np.float32) / 255 + rng.normal(0, 0.012, (500, 360, 3)), 0, 1)
+    im[100:400, 60:300] = (0.05, 0.07, 0.13)                     # a big dark area with a navy cast (what a paper correction leaves in black ink)
+    o2, r2 = cc.clean_array(im.astype(np.float32), cc.Options())
+    check("a stained page (paper %s -> %s) still gets its dark navy cast removed: chroma %.1f -> %.1f" % (r2.get("paper_before"), r2.get("paper_after"), dark_chroma(im), dark_chroma(np.asarray(o2, np.float32))),
+          r2.get("paper_before") != r2.get("paper_after") and dark_chroma(np.asarray(o2, np.float32)) < 0.7 * dark_chroma(im), (r2.get("paper_before"), r2.get("paper_after")))
+
+
 def v59_accounting_and_compare():
     """v0.36.59: (1) --check-output: every original page must have a cleaned page of the same name in any picture format (missing ones are listed; extras are information); the CLI also
     ends a run with 'all N original page(s) are accounted for'. (2) --compare-runs: the .cleaning.json records of two runs, matched by place and name, with every difference in a plain sentence."""
@@ -5362,7 +5407,7 @@ def v51_repeatable():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

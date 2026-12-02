@@ -4,6 +4,25 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.60 NAVY: DARK BLUE ART ON CLEAN WHITE PAPER IS NO LONGER TURNED BLACK (Starfish 40 and 44), AND A NOTE ON THE PARCHMENT PAGE (Starfish 37).
+        1. WHAT WAS SEEN. Three test samples from "Starfish (2018)": page 40 ("bit too dark... it washed out the middle images": the dark blue water became black) and page 44 ("hand turned
+        black whereas the original had a burgundy hue": the night sky and the hand lost their colour). Both are modern digital pages on pure white paper (#FFFFFF before and after).
+        2. CAUSE. "Deep black ink" takes a dark pixel with little colour for black ink and removes its tint, because after a paper correction the darks of an old scan carry a blue cast.
+        Here the paper step changed nothing (paper before = paper after), so no cast existed, yet dark navy of Lab chroma 10 to 30 still counted as "nearly neutral": 60% of page 40 and 58% of page 44
+        were deepened.
+        3. THE CHANGE. When the paper was measured and left as it was (paper before = paper after), only a really neutral dark (chroma 4 or less, none above 9) counts as black ink. Where the paper
+        was corrected, the old rule is unchanged. Result on the real pages: the share deepened falls from 60% to 3% (page 40) and from 58% to 34% (page 44, which is mostly a grey cloak that
+        really is neutral); the navy keeps its colour. Looked at before / after side by side at one third size.
+        4. THE PARCHMENT PAGE (37) IS NOT FIXED BY THE PROGRAM: the page is a designed parchment (a coloured, mottled ground behind the whole page and cream balloons), and the program reads it as
+        a stained old page and bleaches it to cream. Two ways to make the program leave it alone were tried: "Printed background" keeps the colour but colour enrichment then turns the parchment loud
+        gold; "Digital page" (Page type menu, or the Page type button) leaves the page exactly as it is and is the right choice for such a page. Telling a designed parchment from a real yellowed scan
+        by itself was tried (a page whose paper differs from a white batch is left alone) and did not hold: another paper step bleached it anyway, so that try was taken out again.
+        5. TESTS. regress_pages/starfish_037, _040 and _044 were made with --make-regress. The new test cleans 040 and 044 at half size and requires the dark chroma to stay at 60% or more of the
+        original's; a mutant (the new rule switched off) must bleach it as before; and a stained-paper page must still lose its navy cast.
+        5b. LIMITS. Only two real pages show the fault; the chroma limits 4 / 9 were set so that both look right and the golden set does not move. A page on clean white paper whose blacks are
+        slightly tinted (a scan that lifted its blacks to a faint navy, chroma 5 to 9) is now deepened less than before.
+        6. NOT CHANGED. Every other page: the golden set stays at 0 of 32 beyond the limits (see below).
+
 0.36.59 ACCOUNTING: ARE ALL THE PAGES THERE? AND: WHAT DID A CHANGE DO TO A WHOLE BOOK?
         1. ALL PAGES ACCOUNTED FOR. Every cleaning run now ends by checking that each original page has its cleaned page ("all 24 original page(s) are accounted for in the
         output", or "CHECK: 2 of 24 original page(s) have no cleaned page: ..."), and the viewer's end summary says "All N saved page(s) are in the output folder" (or lists

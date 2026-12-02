@@ -1,0 +1,31 @@
+kept from the test sample b97c25ef-sample_Starfish_2018_-040_20261202-100429.zip on 2026-12-02 by comic_cleaner 0.36.59
+--- note.txt ---
+Bit too dark... it washed out the middle images
+--- changes.txt ---
+[ ] Straighten: not needed
+[ ] Page edge: no black scan edge found
+[ ] Paper colour: not needed
+[x] Match to batch: paper colour and black point matched to the other pages
+[ ] Lighting: not needed
+[ ] Noise reduction: not needed (noise 0.0)
+[x] Sharpen / deblur: sharpened (estimated blur 1.1 px), halos limited
+[x] Newsstand colour: printed colour moved toward the Golden Age comic inks (10% of the page; halftone, paper, black ink and linework unchanged)
+[x] Black from lettering: tones set from the page's own black (lettering; black point 16/5/0): printed colour deepened by the amount this scan lifted its blacks; paper white, shapes and lettering unchanged
+[x] Deep black ink: large black areas made a deep neutral black (60.2% of the page; thin lines and lettering keep their weight)
+[x] Colour enrichment: printed colour given more strength in its own hue (15% of the page; paper, black ink and lettering unchanged)
+[x] Colour highlights: pale highlights inside printed colour (a light cheek, a gleam) kept near the colour around them, as light as they were in the original and no lighter (0.2% of the page; their texture is kept)
+[x] Colour strength: faded printed colour strengthened back toward the original (2.1% of the page; lightness and linework unchanged)
+[x] Lettering: blurred letters sharpened, bled letters thinned (only inside the lettering; words unchanged)
+[ ] Note: paper already clean
+[ ] Note: sharpening reduced to keep lettering from getting heavier (10%)
+[ ] Note: faded printed colour strengthened (2.1% of the page)
+[ ] Note: lettering: blurred letters sharpened, bled letters thinned
+[ ] Note: printed colour moved toward the Golden Age comic inks (10% of the page)
+[ ] Note: tones set from the page's own black (lettering
+[ ] Note: black point 16/5/0)
+[ ] Note: black ink made a deep neutral black (60.2% of the page)
+[ ] Note: colour enriched (level 1.0, 15% of the page)
+[ ] Note: pale highlights inside printed colour kept close to the colour around them (0.2% of the page)
+[x] Safety check: lines and lettering match the original 100%
+original_file: Starfish (2018)-040.jpg
+original_pixels: 2063x3150
