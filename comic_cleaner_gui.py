@@ -19,6 +19,7 @@ import multiprocessing
 import os
 import sys
 import queue
+import shutil
 import time
 import re
 import threading
@@ -3226,8 +3227,8 @@ class AssistantPanel(ttk.Frame):
     per change, a tick box (on / off - nothing is deleted), the name and a value badge with - / + (10 % steps, or 10 px for Crop / Trim).
     Clicking a row selects it; the buttons under the list tune the selected row. Below the rows, a collapsed group 'Other automatic steps'
     keeps every one of the 20 automatic on / off steps (and the 4 optional extras); noise, sharpen and lighting also have a value."""
-    WIDTH = 350
-    POP_WIDTH = 440
+    WIDTH = 400                                                      # the middle column (v0.36.62: it holds the change rows, which were in the pop-up)
+    POP_WIDTH = 440                                                  # the pop-up (the report)
 
     def __init__(self, master, on_toggle, on_reset, on_select, on_tune, on_default, on_switch, on_box):
         super().__init__(master, width=self.WIDTH)
@@ -3238,20 +3239,29 @@ class AssistantPanel(ttk.Frame):
         wrap = self.WIDTH - 30
         self._keep = []
 
-        # ---- the report (what is being changed, live, then the finished list) fills the column
+        # ---- v0.36.62: the change rows (tick box, name, value badge, - / +) fill the middle column; the report (what is being changed live, then the finished list, status, progress)
+        #      is in the pop-up window behind the button.
         top = ttk.Frame(self)
-        self.btn_changes = ttk.Button(top, text="Changes (0/0)...", command=self.toggle_window)   # opens the pop-up list
+        self.btn_changes = ttk.Button(top, text="Report...", command=self.toggle_window)   # opens the pop-up report
         self.btn_changes.pack(side="bottom", fill="x", padx=10, pady=(4, 8))
         top.pack(fill="both", expand=True)
-        self.head = ttk.Label(top, text="", font=FONT_B, padding=(10, 8, 10, 0), wraplength=wrap)
+        self.win = tk.Toplevel(self.winfo_toplevel())
+        self.win.title("Report for this page")
+        self.win.geometry("%dx%d" % (self.POP_WIDTH, 560))
+        self.win.minsize(320, 240)
+        self.win.configure(bg=BG)
+        self.win.withdraw()
+        self.win.protocol("WM_DELETE_WINDOW", self.win.withdraw)
+        self.win.bind("<Escape>", lambda e: self.win.withdraw())
+        self.head = ttk.Label(self.win, text="", font=FONT_B, padding=(10, 8, 10, 0), wraplength=self.POP_WIDTH - 30)
         self.head.pack(fill="x")
-        row = ttk.Frame(top, padding=(10, 2, 10, 4))
+        row = ttk.Frame(self.win, padding=(10, 2, 10, 4))
         row.pack(fill="x")
         self.bar = ttk.Progressbar(row, mode="indeterminate", length=70)       # shown only while a page is being cleaned
         self._bar_row = row
-        self.status = ttk.Label(row, text="", foreground=MUTED, wraplength=wrap - 90)
+        self.status = ttk.Label(row, text="", foreground=MUTED, wraplength=self.POP_WIDTH - 120)
         self.status.pack(side="left", padx=8)
-        tf = ttk.Frame(top)
+        tf = ttk.Frame(self.win)
         tf.pack(fill="both", expand=True)
         sb = ttk.Scrollbar(tf, orient="vertical")
         sb.pack(side="right", fill="y")
@@ -3264,24 +3274,16 @@ class AssistantPanel(ttk.Frame):
         self.txt.tag_configure("name", font=FONT_B, foreground=FG)
         self.txt.configure(state="disabled")
 
-        # ---- the step list lives in its own movable pop-up window that stays open beside the pages
-        self.win = tk.Toplevel(self.winfo_toplevel())
-        self.win.title("Changes made to this page")
-        self.win.geometry("%dx%d" % (self.POP_WIDTH, 560))
-        self.win.minsize(320, 240)
-        self.win.configure(bg=BG)
-        self.win.withdraw()
-        self.win.protocol("WM_DELETE_WINDOW", self.win.withdraw)
-        self.win.bind("<Escape>", lambda e: self.win.withdraw())
-        self.win_title = ttk.Label(self.win, text="Changes made to this page", font=FONT_B, padding=(10, 8, 10, 0))
+        # ---- the change rows, in the middle column
+        self.win_title = ttk.Label(top, text="Changes made to this page", font=FONT_B, padding=(10, 8, 10, 0), wraplength=self.WIDTH - 20)
         self.win_title.pack(fill="x")
         self.hint = _StatusHint(self)                                # hover explanations go to the main window's status line
-        self.foot = ttk.Frame(self.win, padding=(10, 4, 10, 8))
+        self.foot = ttk.Frame(top, padding=(10, 4, 10, 8))
         self.foot.pack(fill="x", side="bottom")
         tune = ttk.Frame(self.foot)
         tune.pack(fill="x", pady=(0, 6))
         self.lbl_tune = ttk.Label(tune, text="Click a step, then use - / + (or the mouse wheel over its value).", foreground=MUTED,
-                                  wraplength=self.POP_WIDTH - 190, justify="left")
+                                  wraplength=self.WIDTH - 190, justify="left")
         self.btn_dflt = ttk.Button(tune, text="Default", width=8, command=self._default)
         self.btn_plus = ttk.Button(tune, text="+", width=3, command=lambda: self._tune(1))
         self.btn_minus = ttk.Button(tune, text="−", width=3, command=lambda: self._tune(-1))
@@ -3291,13 +3293,13 @@ class AssistantPanel(ttk.Frame):
         self.lbl_tune.pack(side="left", fill="x", expand=True)
         self.btn_reset = ttk.Button(self.foot, text="Reset to recommended", command=self.on_reset)
         self.btn_reset.pack(side="left")
-        self.scroll = ScrollFrame(self.win)                          # step rows: scroll bar when they do not all fit
+        self.scroll = ScrollFrame(top)                               # step rows: scroll bar when they do not all fit
         self.scroll.pack(fill="both", expand=True, padx=(10, 0))
         self.box = self.scroll.inner
         self.row_ids, self.enabled, self.group_open = [], True, False
         self.selected = None                                         # id of the selected row
         self.highlight = set()                                      # step keys to outline as 'check this'
-        hover_text(self.btn_changes, lambda s: self.hint.configure(text=s), "Open the list of changes made to this page: switch them on or off and tune them there (key L).")
+        hover_text(self.btn_changes, lambda s: self.hint.configure(text=s), "Open the report of what was done to this page, step by step, with the cleaner's reasons and the flags (key L). The changes you can switch on or off are in the middle column.")
         for b_, t_ in ((self.btn_minus, "Less: 10 % weaker (Crop / Trim: 10 px less margin)"), (self.btn_plus, "More: 10 % stronger (greyed at the strongest setting)"),
                        (self.btn_dflt, "Back to the default value of the selected step")):
             hover_text(b_, lambda s, t=t_: self.hint.configure(text=t if s else ""), "on")
@@ -3395,14 +3397,14 @@ class AssistantPanel(ttk.Frame):
         if not rows and not group:
             ttk.Label(self.box, foreground=MUTED, text=note or "Nothing to adjust on this page.").pack(anchor="w", pady=4)
         elif not rows:
-            ttk.Label(self.box, foreground=MUTED, text=note or "No changes listed yet. Pressing a tool in the toolbar adds its row.", wraplength=self.POP_WIDTH - 60).pack(anchor="w", pady=4)
+            ttk.Label(self.box, foreground=MUTED, text=note or "No changes listed yet. Pressing a tool in the toolbar adds its row.", wraplength=self.WIDTH - 60).pack(anchor="w", pady=4)
         for n, r in enumerate(rows, 1):
             self._step_row(r, n)
         if group:
             self._group(group)
         self.btn_reset.configure(state="normal" if enabled else "disabled")
         flagged = sum(1 for r in rows if self._row_flag(r)) + sum(1 for g in group or () if g.get("key") in self.highlight and g.get("available"))
-        self.btn_changes.configure(text="Changes (%d/%d)%s..." % (counts[0], counts[1], "  -  %d to check" % flagged if flagged else ""))
+        self.btn_changes.configure(text="Report%s..." % ("  -  %d to check" % flagged if flagged else ""))
         self._tune_state(target)
 
     def _tune_state(self, target):
@@ -3476,7 +3478,7 @@ class AssistantPanel(ttk.Frame):
             sel_w.append(val)
         txt = tk.Frame(fr, bg=bg)
         txt.pack(side="left", fill="x", expand=True, pady=3)
-        wrap_ = self.POP_WIDTH - 210 - (60 if flag else 0)
+        wrap_ = self.WIDTH - 210 - (60 if flag else 0)
         t1 = tk.Label(txt, text=r["label"], bg=bg, fg=FG if on else MUTED, font=FONT_B, anchor="w", justify="left", wraplength=wrap_)
         t1.pack(fill="x")
         kids += [txt, t1]
@@ -3515,7 +3517,7 @@ class AssistantPanel(ttk.Frame):
         val = tk.Label(fr, text=badge, bg=bg, fg=FG if b["on"] else MUTED, font=("Segoe UI", 9, "bold"), width=6, anchor="e")
         val.pack(side="right")
         lab = tk.Label(fr, text=b.get("label", b.get("kind", "")), bg=bg, fg=FG if b["on"] else MUTED, font=("Segoe UI", 9), anchor="w", justify="left",
-                       wraplength=self.POP_WIDTH - 220)
+                       wraplength=self.WIDTH - 220)
         lab.pack(side="left", fill="x", expand=True, pady=2)
         if self.enabled:
             tick.bind("<Button-1>", lambda e, i=b["edit_id"]: self.on_box("toggle", i))
@@ -3527,7 +3529,7 @@ class AssistantPanel(ttk.Frame):
         """The collapsed 'Other automatic steps' group: all 20 automatic steps and the 4 optional extras, each still switchable."""
         n_on = sum(1 for g in group if g["on"] and g["available"])
         n_all = sum(1 for g in group if g["available"])
-        head = ttk.Label(self.box, foreground=FG, cursor="hand2", wraplength=self.POP_WIDTH - 60, font=FONT_B)
+        head = ttk.Label(self.box, foreground=FG, cursor="hand2", wraplength=self.WIDTH - 60, font=FONT_B)
         head.pack(anchor="w", pady=(10, 2))
 
         def title():
@@ -3568,7 +3570,7 @@ class AssistantPanel(ttk.Frame):
             kids += self._tuner(fr, bg, t["id"], "%d%%" % t["pct"], t["can_up"], t["can_down"], FG if on else MUTED, size=9)
         txt = tk.Frame(fr, bg=bg)
         txt.pack(side="left", fill="x", expand=True, pady=2)
-        wrap_ = self.POP_WIDTH - (200 if t else 110)
+        wrap_ = self.WIDTH - (200 if t else 110)
         name = g["label"] if avail else g["label"].split(" (")[0]
         t1 = tk.Label(txt, text=name, bg=bg, fg=FG if (on and avail) else MUTED, font=("Segoe UI", 9, "bold"), anchor="w", justify="left", wraplength=wrap_)
         t1.pack(fill="x")
@@ -3959,7 +3961,9 @@ class App(_TkBase):
     def save_status(self, job):
         """v0.36.53: what happened to this page's file, in words: not saved yet, skipped, saving, saved at HH:MM:SS, SAVE FAILED, or changed since saved."""
         if job.state == "skipped":
-            return "skipped (no file written)"
+            if getattr(job, "orig_copied", None):
+                return "skipped: original %s" % job.orig_copied
+            return "skipped (no file written)" + ((", the copy of the original FAILED: %s" % job.copy_error) if getattr(job, "copy_error", None) else "")
         if job.state != "saved":
             return "not saved yet"
         dst = self._dst(job)
@@ -6203,6 +6207,35 @@ class App(_TkBase):
         self.refresh_strip()
         self.next_page()
 
+    def _write_original(self, job):
+        """v0.36.62: 'Skip - keep original': the original page goes into the cleaned folder as it is, without any cleaning. The same file type as the output setting: a plain copy of the
+        file's bytes (nothing re-encoded); another type: the picture is converted to it. Returns the file written, or None (the reason is in job.copy_error). Never raises."""
+        try:
+            dst = self._dst(job)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            same = lambda a, b: a.lower() == b.lower() or {a.lower(), b.lower()} <= {".jpg", ".jpeg"}
+            if same(job.path.suffix, dst.suffix):
+                tmp = dst.with_name(dst.name + ".tmp")
+                shutil.copyfile(job.path, tmp)
+                os.replace(tmp, dst)
+                how = "copied as it is"
+            else:
+                rgb, meta = cc.load_rgb(job.path)
+                self.saver.submit(dst, cc.to_u8(rgb), meta, cc.quality_for(self.fmt.get()), str(job.rel), None)
+                how = "converted to %s" % dst.suffix.lstrip(".").upper()
+            if getattr(self, "record_pages", False):
+                try:
+                    cc.write_record(dst, cc.record_data(job.path, job.report, getattr(job, "opts", None) or self.opts, edits=None, overrides=job.overrides,
+                                                        note="skipped: the original was %s, nothing cleaned" % how))
+                except Exception:
+                    pass
+            job.orig_copied, job.copy_error = how, None
+            return dst
+        except Exception as e:
+            job.orig_copied, job.copy_error = None, "%s: %s" % (type(e).__name__, e)
+            log_error("skip: copying the original: " + traceback.format_exc())
+            return None
+
     def skip(self):
         if self.btn_skip.cget("state") == "disabled" or not (0 <= self.idx < len(self.jobs)):
             return
@@ -6217,6 +6250,9 @@ class App(_TkBase):
             self.skipped += 1
             job.state = "skipped"
             self._persist_edits(job)
+        dst = self._write_original(job)                     # v0.36.62: skipped = the original goes into the cleaned folder, as it is
+        self.status.configure(text=("Skipped: the original was %s into %s" % (job.orig_copied, dst.parent)) if dst else
+                              "Skipped, but the original could NOT be copied (%s). It is not in the cleaned folder." % getattr(job, "copy_error", "unknown reason"))
         self._release(job)
         self.refresh_strip()
         self.next_page()
@@ -6283,7 +6319,8 @@ class App(_TkBase):
             self.skipped += 1
             self._persist_edits(job)
         job.held = False
-        self._batch_failed.append("%s - %s" % (job.rel.name, job.error or "no result"))
+        _w = self._write_original(job)                      # v0.36.62: a page that could not be cleaned still reaches the cleaned folder, as the original
+        self._batch_failed.append("%s - %s%s" % (job.rel.name, job.error or "no result", (" (the original was %s)" % job.orig_copied) if _w else " (the original could NOT be copied either)"))
         self._release(job)
         self.refresh_strip()
         self.next_page()
@@ -6351,7 +6388,7 @@ class App(_TkBase):
         except Exception:
             pass
         try:                                                # v0.36.59: every page that was cleaned and saved must really be in the output folder
-            _saved = [j for j in self.jobs if getattr(j, "state", None) == "saved"]
+            _saved = [j for j in self.jobs if getattr(j, "state", None) == "saved" or (getattr(j, "state", None) == "skipped" and getattr(j, "orig_copied", None))]
             _gone = [j for j in _saved if not self._dst(j).exists()]
             if _gone:
                 sections.append(("%d saved page(s) are NOT in the output folder:" % len(_gone), [str(j.rel) for j in _gone[:20]]))

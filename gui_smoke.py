@@ -639,6 +639,43 @@ assert _wc.finish() == 2
 _rep = (_wc.root / "report.txt").read_text(encoding="utf-8")
 assert "PASS  good" in _rep and "FAIL  bad  - broken" in _rep and "1 of 3 steps passed" in _rep, _rep
 print("window check helpers ok")
+# v0.36.62: Skip - keep original puts the original into the cleaned folder as it is (a byte copy when the type is the same, converted when it is not)
+_ksk = app2.jobs[2]
+_orig_state, _orig_fmt = _ksk.state, app2.fmt.get()
+for _fmtv, _want_how in (("png", "converted to PNG"), ("same", "copied as it is")):
+    app2.fmt.set(_fmtv)
+    _dstk = app2._dst(_ksk)
+    if _dstk.exists():
+        _dstk.unlink()
+    _ksk.state, _ksk.orig_copied = "pending", None
+    app2.skipped = 0
+    app2.idx = 2
+    app2.btn_skip.configure(state="normal")
+    app2.skip()
+    pump(app2, lambda: not app2.saver.pending())
+    assert _ksk.state == "skipped" and _ksk.orig_copied == _want_how, (_fmtv, _ksk.state, _ksk.orig_copied, getattr(_ksk, "copy_error", None))
+    assert _dstk.exists() and _dstk.stat().st_size > 0, ("skipped page has no file in the cleaned folder", _dstk)
+    assert app2.save_status(_ksk) == "skipped: original %s" % _want_how, app2.save_status(_ksk)
+    if _fmtv == "same":
+        assert _dstk.suffix.lower() == _ksk.path.suffix.lower() and _dstk.read_bytes() == _ksk.path.read_bytes(), "same type: the file must be a plain copy of the original"
+    else:
+        from PIL import Image as _PI
+        assert _PI.open(_dstk).size == _PI.open(_ksk.path).size, "converted copy must keep the original's size"
+app2.fmt.set(_orig_fmt); _ksk.state = _orig_state
+# a skip whose copy fails says so and writes nothing
+_ksk.state, _ksk.orig_copied = "pending", None
+_real_load = g.cc.load_rgb
+_oldpath = _ksk.path
+app2.fmt.set("webp"); app2.idx = 2
+_ksk.path = Path("/nonexistent/none.png")
+_bd = app2._dst(_ksk)
+if _bd.exists(): _bd.unlink()
+app2.btn_skip.configure(state="normal"); app2.skip()
+assert _ksk.state == "skipped" and not _ksk.orig_copied and getattr(_ksk, "copy_error", None) and not _bd.exists(), (_ksk.state, getattr(_ksk, "copy_error", None))
+assert "FAILED" in app2.save_status(_ksk), app2.save_status(_ksk)
+_ksk.path, _ksk.state, _ksk.copy_error = _oldpath, _orig_state, None
+app2.fmt.set(_orig_fmt)
+print("skip keeps the original ok")
 
 app2.destroy() if hasattr(app2, "destroy") else None
 

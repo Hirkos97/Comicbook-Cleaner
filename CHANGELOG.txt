@@ -4,6 +4,20 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.62 SKIP KEEPS THE ORIGINAL; THE CHANGE ROWS MOVE INTO THE MIDDLE COLUMN.
+        1. SKIP - KEEP ORIGINAL (Esc) now does what it says: the original page goes into the cleaned folder as it is, with no cleaning. If the output type is the original's own type it is a plain
+        copy of the file's bytes (nothing re-encoded); otherwise the picture is converted to the chosen type (WebP, PNG, JPG...). Before, a skipped page wrote nothing, so it was missing from the cleaned
+        folder (and showed up as missing in the new page count of 0.36.59). The page keeps the state "skipped" (the "Saved N, skipped M" counts are unchanged); its status line says "skipped: original
+        copied as it is" or "converted to WEBP"; the end summary counts it as in the output folder. A page that could not be cleaned in a batch gets its original copied the same way and the summary says so.
+        If the copy itself fails (the file cannot be read or the folder is not writable) the status says "the original could NOT be copied" and the page says so too. With the record switched on the record notes "skipped: the
+        original was copied as it is".
+        2. THE MIDDLE COLUMN. The list of changes (a tick box, name and value badge for each, the - / + / Default buttons, Reset to recommended) now fills the middle column, between the ORIGINAL and CLEANED views. The report that used there (the page title, the
+        live progress while it cleans, status, and the finished list with the cleaner's reasons and flags) is in the pop-up window, behind the button at the bottom of the column, which now reads "Report..." (with "- n to check" when pages are flagged);
+        the key L still opens it. The middle column is 400 px wide (350 before) so the rows fit.
+        3. LIMITS. Not looked at on a real screen: the layout was checked by the stand-in window tests (no tkinter here), so run --window-check and look at the middle column on your PC. A skipped page overwrites a file of the same name already in the cleaned folder (the page was skipped on purpose).
+        The original's file name and type are kept as they are only when the output type is "same as the original".
+        4. NOT CHANGED. Every picture the cleaner makes and the command line (it has no skip); golden result below.
+
 0.36.61 PARCHMENT: A PAGE DESIGNED ON A PARCHMENT GROUND, IN A MODERN WHITE BOOK, IS ONLY CONVERTED (Starfish 36 and 37).
         1. WHAT WAS SEEN. Starfish 37 (0.36.60 changelog) and now Starfish 36: "still getting over processed. It is a modern age image. The original is set to look like parchment but it is
         getting washed out in the cleaning." The page has a strong, mottled parchment ground behind the whole picture and cream balloons; the cleaner read it as old stained paper and bleached it

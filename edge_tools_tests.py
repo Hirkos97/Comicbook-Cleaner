@@ -4402,7 +4402,7 @@ def v46_window():
     gone = [t for t in ("strength_var", "apply_strength_all", "set_page_strength", "reset_page_strength", "set_strength_all", "_sync_strength", "Use this strength for all pages") if t in gui]
     check("window (v0.36.46): the Gentle / Normal / Strong slide, its buttons and its handlers are gone%s" % (" (still there: %s)" % gone if gone else ""), not gone, gone)
     check("window (v0.36.46): the window's step tables ARE the model's (one list: the window and the model cannot drift apart)", "REC_STEPS = rs.AUTO_STEPS" in gui and "OPTIONAL_STEPS = rs.OPTIONAL_STEPS" in gui and "import restoration_session as rs" in gui)
-    check("window (v0.36.46): the footer button reads Changes (active/total)... and the rows have tick box, name and value badge", 'text="Changes (%d/%d)%s..."' in gui and "def step_toggled" in gui and "def step_tuned" in gui and "def box_action" in gui)
+    check("window (v0.36.46): (v0.36.62: the rows are in the middle column and the footer button reads Report... and opens the report) the rows have tick box, name and value badge", 'text="Report%s..."' in gui and 'self.scroll = ScrollFrame(top)' in gui and "def step_toggled" in gui and "def step_tuned" in gui and "def box_action" in gui)
     check("window (v0.36.46): toolbar icons select / add / switch on their row, and the wheel, Shift+click and Ctrl+click tune it", "def _select_tool_row" in gui and "def _bind_tuning" in gui and '"<Shift-Button-1>"' in gui and '"<Control-Button-1>"' in gui)
     check("window (v0.36.46): a hand edit switched off is kept and skipped on replay (it has no history entry), Undo takes the last one that is applied", "def edit_applied" in gui and 'e.get("enabled", True) is False' in gui and "if edit_applied(job.edits[k])" in gui)
     # the golden argument: at its default the one new engine option changes nothing, byte for byte
@@ -4976,6 +4976,22 @@ def v58_speed2():
     check("the page cleaned with the memo is exactly the page cleaned without it (%d real pages)" % len(names), same, None)
 
 
+def v62_skip_and_columns():
+    """v0.36.62: Skip keeps the original (the behaviour itself is in gui_smoke.py: a real window with real pages); the middle column now holds the change rows and the report is behind a button."""
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.62 SKIP")[1].split("0.36.61 PARCHMENT")[0]
+        check("changelog: 0.36.62 names the copy, the types, the failure case, the new middle column and the limits", all(t in sec for t in ("plain", "converted", "could NOT be copied", "Report...", "LIMITS", "NOT CHANGED")), None)
+    gui = (here / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("skip: copies the original (byte copy for the same type, convert otherwise) and a failed batch page too", "def _write_original" in gui and "shutil.copyfile(job.path, tmp)" in gui and "converted to %s" in gui and gui.count("self._write_original(job)") >= 2, None)
+    check("skip: the behaviour test exists in gui_smoke.py (it checks the file in the cleaned folder, byte-equal for the same type)", "skip keeps the original ok" in (here / "gui_smoke.py").read_text(encoding="utf-8"), None)
+    i = gui.index("class AssistantPanel")
+    pan = gui[i:i + 9000]
+    check("middle column: the step rows (ScrollFrame) and the Reset / - / + footer live in the column; the report text and progress live in the pop-up", "self.scroll = ScrollFrame(top)" in pan and "self.foot = ttk.Frame(top" in pan and "self.head = ttk.Label(self.win" in pan and "self.txt = tk.Text(tf" in pan and "tf = ttk.Frame(self.win)" in pan, None)
+    check("middle column: the button reads Report... and opens the pop-up", 'text="Report..."' in pan and "command=self.toggle_window" in pan, None)
+
+
 def v61_designed_ground():
     """v0.36.61, Starfish 36 and 37 ('a modern age image, set to look like parchment, washed out in the cleaning'): in a modern white book (batch profile paper at least 0.93 white) a page with a strong
     parchment ground is the page's design: it is only converted. Real pages from regress_pages; a mutant with the limit at 0 must bleach it again."""
@@ -5454,7 +5470,7 @@ def v51_repeatable():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
