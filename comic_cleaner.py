@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.36.55"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.36.57"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -48,7 +48,7 @@ import threading
 import time
 import zipfile
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 
 import cv2
@@ -120,6 +120,7 @@ class Options:
     stain_spot: float = 0.0       # v0.36.44 (off by default): a small grey-brown blotch inside a flesh area is blended away (0 = off, 1 = on); see fix_stain_spots
     cool_fringe: float = 0.0      # v0.36.44 (off by default): the blue cast left on line fringes, halftone greys and paper is eased back (0 = off, 1 = on); see soften_cool_fringe
     centre_art: bool = True       # older inside pages: move the art to the middle of the page (equal empty paper left / right and top / bottom), same page size
+    record: bool = False          # v0.36.56: write a small <page>.cleaning.json next to each cleaned page (what was done, why it was flagged); off unless asked for (--record / Settings)
     page_kind: str = "auto"       # v0.36.49: what kind of page this is. "auto" = the program decides (as in every earlier version); or set by hand: "paper" (an ordinary scanned page on paper), "full_bleed", "printed_ground", "digital", "modern"; see PAGE_KINDS
     blend_colour: float = 1.0     # v0.36.40: older inside pages: even out the colour inside each outlined area (ageing blotches, a face paler on one side); 0 = off, 1 = full
     color_strength: float = 1.0  # 0 = keep paper tint, 1 = fully neutral
@@ -8650,6 +8651,11 @@ def _work(job):
                     save_meta = canvas_meta(meta)
                     rep["canvas_era"] = _ci["era"]
             rep["saved_as"] = save_image(save_u8, dst, save_meta, opts.quality)
+            if getattr(opts, "record", False):          # v0.36.56: a failure to write the record is a warning in the report, never a failed page
+                try:
+                    rep["record"] = write_record(dst, record_data(src, rep, opts))
+                except Exception as e:
+                    rep["record_error"] = "%s: %s" % (type(e).__name__, e)
             if cmp_dst is not None:
                 make_compare(to_u8(rgb), out_u8, cmp_dst)
             if auto and rep.get("review"):              # flagged: keep a test sample of it (after the page itself is saved; a failure here is a warning, never an error)
@@ -8876,6 +8882,141 @@ def sample_roots(out_dir, src_path, extra=()):
             seen.add(str(r))
             out.append(r)
     return out
+
+
+RECORD_SUFFIX = ".cleaning.json"
+RECORD_DROP = ("auto_sample", "canvas")          # report entries that are about files or other runs, not about this page
+
+
+def record_path(dst) -> Path:
+    """Where a cleaned page's record goes: beside the page, <name>.cleaning.json (page_01.webp -> page_01.cleaning.json)."""
+    dst = Path(dst)
+    return dst.with_name(dst.stem + RECORD_SUFFIX)
+
+
+def record_data(src, rep, opts, edits=None, overrides=None, note=None) -> dict:
+    """v0.36.56: everything worth knowing about how one page was cleaned, as plain JSON data: the program version, when, the source file's NAME (never a folder),
+    the settings used, the page kind, the list of changes in words, the flag reason (if any), the cleaner's numbers, and - from the viewer - the hand edits
+    and the per-page choices. Never raises."""
+    try:
+        rep = dict(rep or {})
+        kinds = rep.get("page_kinds") or ([rep["page_kind"]] if rep.get("page_kind") else None)
+        data = {
+            "program": "ComicPageCleaner", "version": __version__, "written": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "source": Path(str(src)).name, "page_kinds": kinds, "flag": rep.get("review"),
+            "changes": plain_changes(rep), "options": asdict(opts) if opts is not None else None,
+            "report": {k: v for k, v in rep.items() if k not in RECORD_DROP},
+        }
+        if edits:
+            data["hand_edits"] = edits
+        if overrides:
+            data["page_choices"] = overrides
+        if note:
+            data["note"] = note
+        return _json_safe(data)
+    except Exception as e:
+        return {"program": "ComicPageCleaner", "version": __version__, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+def write_record(dst, data) -> str:
+    """Write the record of a cleaned page beside it. Returns the file's name, or raises (callers treat a failure as a warning, never as a failed page)."""
+    path = record_path(dst)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+    return path.name
+
+
+def make_regress_page(src, name, dest_root=None, cover=None, force=False) -> dict:
+    """v0.36.57: turn a page into a ready test page: <dest_root>/<name>/ with the original scan, settings.json (the Options and 'cover', in the form the tests read) and, when a
+    test sample brought one, profile.json (the batch match) and origin.txt (why the page was kept). `src` is a test-sample .zip (the Test sample... button or the automatic sample of a flagged
+    page) or a single image file. The default place is regress_pages next to this program. Returns {"folder", "files", "options", "cover", "from"}; raises ValueError for a name that is not
+    plain letters / digits / _ / -, a folder that is already there (unless force) or a source that is not a page."""
+    import shutil
+    import zipfile
+    src = Path(src)
+    name = str(name)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,60}", name):
+        raise ValueError("the name must be 1 to 60 letters, digits, _ or - (got %r)" % name)
+    root = Path(dest_root) if dest_root else Path(__file__).resolve().parent / "regress_pages"
+    dest = root / name
+    if dest.exists() and not force:
+        raise ValueError("%s already exists: choose another name, or use --force to replace it" % dest)
+    if not src.is_file():
+        raise ValueError("not a file: %s" % src)
+    names = {f.name for f in fields(Options)}
+    files, settings, profile_txt, origin = {}, None, None, None
+    if src.suffix.lower() == ".zip":
+        with zipfile.ZipFile(src) as z:
+            members = {Path(m).name: m for m in z.namelist() if not m.endswith("/")}
+            orig = [m for m in members if m.startswith("original.")]
+            if not orig:
+                raise ValueError("%s has no original scan inside (a sample made with the original left out cannot become a test page)" % src.name)
+            files[orig[0]] = z.read(members[orig[0]])
+            if "settings.json" in members:
+                settings = json.loads(z.read(members["settings.json"]).decode("utf-8"))
+            if "profile.json" in members:
+                profile_txt = z.read(members["profile.json"]).decode("utf-8")
+            bits = ["kept from the test sample %s on %s by comic_cleaner %s" % (src.name, time.strftime("%Y-%m-%d"), __version__)]
+            for fn in ("note.txt", "changes.txt"):
+                if fn in members:
+                    bits.append("--- %s ---\n%s" % (fn, z.read(members[fn]).decode("utf-8", "replace").strip()))
+            if "info.json" in members:
+                try:
+                    inf = json.loads(z.read(members["info.json"]).decode("utf-8"))
+                    for k in ("flag_reason", "verdict", "original_file", "original_pixels"):
+                        if inf.get(k):
+                            bits.append("%s: %s" % (k, inf[k]))
+                except Exception:
+                    pass
+            origin = "\n".join(bits) + "\n"
+    else:
+        if src.suffix.lower() not in (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"):
+            raise ValueError("%s is not a page image or a test sample .zip" % src.name)
+        files["original" + src.suffix.lower()] = src.read_bytes()
+        origin = "made from the image %s on %s by comic_cleaner %s\n" % (src.name, time.strftime("%Y-%m-%d"), __version__)
+    opt_in = dict((settings or {}).get("options") or {})
+    opt_dict = {k: v for k, v in asdict(Options()).items()}
+    opt_dict.update({k: v for k, v in opt_in.items() if k in names})
+    cov = bool(cover) if cover is not None else bool((settings or {}).get("cover", opt_dict.get("cover", False)))
+    opt_dict["cover"] = cov
+    # the original must open as a page, or the test page would fail later for a reason that has nothing to do with it
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        probe = Path(td) / next(iter(files))
+        probe.write_bytes(next(iter(files.values())))
+        rgb, _ = load_rgb(probe)
+        h, w = rgb.shape[:2]
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    for fn, data in files.items():
+        (dest / fn).write_bytes(data)
+    (dest / "settings.json").write_text(json.dumps({"options": _json_safe(opt_dict), "cover": cov}, indent=2), encoding="utf-8")
+    if profile_txt:
+        (dest / "profile.json").write_text(profile_txt, encoding="utf-8")
+    (dest / "origin.txt").write_text(origin, encoding="utf-8")
+    return {"folder": str(dest), "files": sorted(p.name for p in dest.iterdir()), "cover": cov, "pixels": "%dx%d" % (w, h),
+            "from": src.name, "unknown_options_dropped": sorted(k for k in opt_in if k not in names)}
+
+
+def update_record_flag(dst, flag) -> bool:
+    """The book check (0.36.52) flags a page after it was saved: put the new flag reason into its record too. False when there is no record to update; never raises."""
+    try:
+        path = record_path(dst)
+        if not path.exists():
+            return False
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["flag"] = flag
+        data["changes"] = [c for c in (data.get("changes") or []) if not str(c).startswith("flagged for review:")]
+        data["changes"].insert(0, "flagged for review: %s" % flag)
+        (data.get("report") or {})["review"] = flag
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+        return True
+    except Exception:
+        return False
 
 
 def plain_changes(report):
@@ -9297,6 +9438,8 @@ def build_parser():
                         "trimmed again on inside pages and a border stays only where the tilt needs one (default), "
                         "crop = trim the empty corners, same = keep the page size")
     t.add_argument("--no-edge-paper", action="store_true", help="do not clean stain on the blank paper along the page edges")
+    t.add_argument("--record", action="store_true",
+                   help="v0.36.56: write a small <page>.cleaning.json next to each cleaned page: the version, the settings, what was done, why a page was flagged")
     t.add_argument("--page-kind", dest="page_kind", choices=sorted(PAGE_KINDS), default=None,
                    help="v0.36.49: tell the program what kind of page this is instead of letting it decide (auto = it decides, the default): "
                         "paper = an ordinary scanned page, full_bleed = art to the edge with no paper margin, printed_ground = a printed wall / floor / tint, "
@@ -9343,6 +9486,12 @@ def build_parser():
                         "paper (one era for the whole folder when its pages agree). Landscape pages (spreads) are left as they are. Default: the choice saved in the Settings window (off if never set)")
     o.add_argument("--cbz", action="store_true", help="also pack the result into <output>.cbz")
     o.add_argument("--overwrite", action="store_true", help="replace existing output files")
+    p.add_argument("--make-regress", dest="make_regress", metavar="NAME", default=None,
+                   help="v0.36.57: do not clean anything: turn the ONE test sample (.zip) or page image given as input into the test page regress_pages/NAME "
+                        "(the original, settings.json, profile.json and origin.txt), ready for the tests. Use --regress-dir for another place, --as-cover if it is a cover, --force to replace")
+    p.add_argument("--regress-dir", dest="regress_dir", type=Path, default=None, help="where --make-regress puts the page (default: regress_pages next to this program)")
+    p.add_argument("--force", action="store_true", help="--make-regress: replace a test page of that name that already exists")
+    p.add_argument("--as-cover", dest="cover_page", action="store_true", help="--make-regress: the page is a cover (a sample zip already says so)")
     p.add_argument("--version", action="version", version="Comic Page Cleaner %s" % __version__)
     return p
 
@@ -9377,6 +9526,8 @@ def make_options(a) -> Options:
         opts = replace(opts, consistency=False)
     if getattr(a, "page_kind", None):
         opts = replace(opts, page_kind=normalise_page_kind(a.page_kind))
+    if getattr(a, "record", False):
+        opts = replace(opts, record=True)
     if getattr(a, "no_centre", False):
         opts = replace(opts, centre_art=False)
     if getattr(a, "no_smudges", False):
@@ -9430,6 +9581,20 @@ def main(argv=None) -> int:
             return 0
     if not a.input:
         parser.error("give at least one image file or folder")
+    if a.make_regress:                             # v0.36.57: a test page from a sample; nothing is cleaned
+        if len(a.input) != 1:
+            parser.error("--make-regress takes exactly one test sample (.zip) or page image")
+        try:
+            res = make_regress_page(a.input[0], a.make_regress, a.regress_dir, cover=True if a.cover_page else None, force=a.force)
+        except (ValueError, OSError, zipfile.BadZipFile, json.JSONDecodeError) as e:
+            print("error: %s" % e, file=sys.stderr)
+            return 2
+        print("test page made: %s  (%s, %s)" % (res["folder"], res["pixels"], "a cover" if res["cover"] else "an inside page"))
+        print("  files: %s" % ", ".join(res["files"]))
+        if res["unknown_options_dropped"]:
+            print("  settings not known to this version were left out: %s" % ", ".join(res["unknown_options_dropped"]))
+        print("  next: write a test that reads it (see v45_real_pages in edge_tools_tests.py), and keep the original scan out of public git (it is ignored by .gitignore).")
+        return 0
     opts = make_options(a)
     auto_on = bool(a.auto_sample) if getattr(a, "auto_sample", None) is not None else bool(load_config().get("auto_sample"))
     auto_on = auto_on and not a.analyze                  # an analysis cleans nothing: there is no cleaned page to bundle
@@ -9531,6 +9696,8 @@ def main(argv=None) -> int:
         for r in results:
             if r.get("review") and "book check:" in r["review"]:
                 print("  <CHECK: %s - %s>" % (Path(r["file"]).name, r["review"].split("book check:")[-1].strip()), flush=True)
+                if r.get("record"):                    # v0.36.56: the record was written before the book was compared: bring its flag up to date
+                    update_record_flag(_out_path(Path(r["file"]), out_dir, opts.fmt), r["review"])
     errors = [r for r in results if r.get("error")]
     sample_status = [(r.get("auto_sample") or {}).get("status") for r in results if isinstance(r.get("auto_sample"), dict)]
 

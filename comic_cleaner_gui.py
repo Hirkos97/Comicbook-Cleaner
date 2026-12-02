@@ -2601,13 +2601,13 @@ class Saver(threading.Thread):
                 self._eras[key] = have
         return have
 
-    def submit(self, dst, arr, meta, quality, label, canvas=None):
+    def submit(self, dst, arr, meta, quality, label, canvas=None, record=None):
         with self._lock:
             self._seq += 1
             seq = self._seq
             self._latest[str(dst)] = seq
             self._busy[str(dst)] = self._busy.get(str(dst), 0) + 1
-        self.q.put((dst, arr, meta, quality, label, seq, canvas))
+        self.q.put((dst, arr, meta, quality, label, seq, canvas, record))
 
     def _note(self, dst, kind, text):
         """Remember the result of the newest write of a file (v0.36.53). Never raises: a status note must not stop the saver."""
@@ -2634,7 +2634,7 @@ class Saver(threading.Thread):
 
     def run(self):
         while True:
-            dst, arr, meta, quality, label, seq, canvas = self.q.get()
+            dst, arr, meta, quality, label, seq, canvas, record = self.q.get()
             try:
                 with self._lock:
                     flock = self._file_locks.setdefault(str(dst), threading.Lock())
@@ -2656,6 +2656,15 @@ class Saver(threading.Thread):
                     _msg = cc.save_image(arr, dst, meta or {}, quality) + extra
                     self.done.append((label, _msg))
                     self._note(dst, "ok", _msg)
+                    if record is not None:                          # v0.36.56: the page's record, beside it; a failure here is a warning, never a failed page
+                        try:
+                            cc.write_record(dst, record)
+                        except Exception as _e:
+                            self.done.append((label, "record file not written: %s: %s" % (type(_e).__name__, _e)))
+                            try:
+                                log_error("record file not written for %s: %s: %s" % (label, type(_e).__name__, _e))
+                            except Exception:
+                                pass
             except Exception as e:
                 self.errors.append((label, "%s: %s" % (type(e).__name__, e)))
                 self._note(dst, "error", "%s: %s" % (type(e).__name__, e))
@@ -2986,6 +2995,8 @@ class SettingsDialog(tk.Toplevel):
             canvas_era = getattr(master, "canvas_era", "off")           # v0.36.44: the window's own saved choice and setter (the call above is unchanged from 0.36.42)
         if canvas_cb is None:
             canvas_cb = getattr(master, "set_canvas_era", None)
+        self.record_cb = getattr(master, "set_record_pages", None)                       # v0.36.56: the window's own saved choice and setter, like the canvas above
+        self.record_var = tk.BooleanVar(value=bool(getattr(master, "record_pages", False)))
         self.title("Cleaning settings")
         self.configure(bg=BG)
         self.resizable(False, False)
@@ -3079,6 +3090,14 @@ class SettingsDialog(tk.Toplevel):
         r += 1
         ttk.Separator(f, orient="horizontal").grid(row=r, column=0, columnspan=3, sticky="ew", pady=6)
         r += 1
+        ttk.Checkbutton(f, text="Write a record file beside each saved page", variable=self.record_var).grid(
+            row=r, column=0, columnspan=3, sticky="w", **pad)
+        r += 1
+        ttk.Label(f, foreground=MUTED, justify="left", wraplength=430,
+                  text="A small <page>.cleaning.json next to each saved page: the program version, the settings, what was done to the page, why it was flagged and any hand "
+                       "edits. Only file names are written, never folders. A record that cannot be written shows as a warning; the page is saved anyway.").grid(
+            row=r, column=0, columnspan=3, sticky="w", padx=(34, 10), pady=(0, 3))
+        r += 1
         ttk.Checkbutton(f, text="Auto-save a test sample for flagged pages", variable=self.auto_sample_var).grid(
             row=r, column=0, columnspan=3, sticky="w", **pad)
         r += 1
@@ -3166,6 +3185,8 @@ class SettingsDialog(tk.Toplevel):
             self.sample_cb(self.auto_sample_var.get())
         if self.canvas_cb is not None:
             self.canvas_cb(CANVAS_VALUES.get(self.canvas_var.get(), "off"))
+        if self.record_cb is not None:
+            self.record_cb(self.record_var.get())
 
 
 class ScrollFrame(ttk.Frame):
@@ -3640,6 +3661,7 @@ class App(_TkBase):
         cfg = cc.load_config()
         self.output_root = cfg.get("output_root") or ""
         self.auto_sample = bool(cfg.get("auto_sample"))     # v0.36.42: save a test sample of every page flagged for review (Settings; off by default)
+        self.record_pages = bool(cfg.get("record"))             # v0.36.56: write a <page>.cleaning.json beside each saved page (Settings; off by default)
         self.canvas_era = cc.canvas_choice(cfg.get("canvas_era"))     # v0.36.44: standardized 300 DPI comic-age canvas at save time (Settings; off by default)
         self._where = []
         self._edits_db = load_edits()
@@ -4347,6 +4369,8 @@ class App(_TkBase):
                     continue
                 j.review = (j.review + "; " if j.review else "") + "book check: " + why
                 j.reviewed = False
+                if getattr(self, "record_pages", False) and j.state == "saved":      # v0.36.56: its record was written before the book was compared
+                    cc.update_record_flag(self._dst(j), j.review)
 
     def flagged_pending(self):
         """Pages the cleaner flagged for a check that the person has not dealt with yet."""
@@ -5801,6 +5825,14 @@ class App(_TkBase):
             cc.save_config({"canvas_era": choice})
             self.status.configure(text="300 DPI canvas: %s (applies to pages saved from now on)" % CANVAS_LABELS.get(choice, choice))
 
+    def set_record_pages(self, on):
+        """Settings: write (or stop writing) a <page>.cleaning.json beside each saved page (remembered; pages already saved are not revisited)."""
+        on = bool(on)
+        if on != getattr(self, "record_pages", False):
+            self.record_pages = on
+            cc.save_config({"record": on})
+            self.status.configure(text="A record file beside each saved page is %s." % ("ON: pages saved from now on get a .cleaning.json" if on else "OFF."))
+
     def set_auto_sample(self, on):
         """Settings: turn the automatic test sample of flagged pages on or off (remembered; the pages already cleaned are not revisited)."""
         on = bool(on)
@@ -6091,7 +6123,14 @@ class App(_TkBase):
             pass
         job.held = False
         job.canvas_ref = self._canvas_for(job) if canvas_ok else None
-        self.saver.submit(dst, arr, job.meta, cc.quality_for(self.fmt.get()), str(job.rel), job.canvas_ref)
+        rec = None
+        if getattr(self, "record_pages", False):                  # v0.36.56: the record of this page (settings, what was done, hand edits), written beside it by the saver
+            try:
+                rec = cc.record_data(job.path, job.report, getattr(job, "opts", None) or self.opts, edits=job.edits, overrides=job.overrides,
+                                     note=None if canvas_ok else "saved as the untouched original scan (Replace with original)")
+            except Exception:
+                rec = None
+        self.saver.submit(dst, arr, job.meta, cc.quality_for(self.fmt.get()), str(job.rel), job.canvas_ref, record=rec)
         if job.state != "saved":
             self.saved += 1
             if job.state == "skipped":

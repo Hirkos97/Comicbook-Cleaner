@@ -4953,6 +4953,157 @@ def v50_modern_colour():
     check("modern colour (mutant): without the palette rule the modern page is moved toward the Golden Age inks again (%.0f%%) - the check can fail" % (100 * (r_5x.get("palette") or 0)), (r_5x.get("palette") or 0) > 0.05, r_5x.get("palette"))
 
 
+def v57_make_regress():
+    """v0.36.57, idea 2: `comic_cleaner.py PAGE-or-SAMPLE.zip --make-regress NAME` turns a page into a ready test page (regress_pages/NAME: the original, settings.json in the form the tests read,
+    profile.json and origin.txt when a test sample brought them) without cleaning anything. Before this the step was done by hand."""
+    import tempfile, subprocess, json, dataclasses, zipfile
+    from PIL import Image
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.57 TEST PAGE")[1].split("0.36.56 RECORD")[0]
+        check("changelog: 0.36.57 names the command, what the folder holds, what is not changed and the limits", all(t in sec for t in ("--make-regress", "origin.txt", "profile.json", "NOT CHANGED", "LIMITS", "golden")), None)
+    names = {f.name for f in dataclasses.fields(cc.Options)}
+    rng = np.random.default_rng(2)
+    im = np.clip(np.array([238, 226, 196], np.float32) + rng.normal(0, 2, (220, 160, 3)), 0, 255).astype(np.uint8); im[60:160, 40:120] = (60, 60, 70)
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td); pic = td / "My Page.png"; Image.fromarray(im).save(pic)
+        root = td / "rp"
+        r = cc.make_regress_page(pic, "my_page", root)
+        d = root / "my_page"
+        st = json.loads((d / "settings.json").read_text(encoding="utf-8"))
+        check("image: the folder holds the original (a byte copy), settings.json and origin.txt", sorted(r["files"]) == ["origin.txt", "original.png", "settings.json"] and (d / "original.png").read_bytes() == pic.read_bytes(), r["files"])
+        check("image: settings.json has every option of this version and 'cover'", set(st["options"]) >= names - {"record"} or set(st["options"]) == names, sorted(names - set(st["options"])))
+        check("image: the settings build the Options the tests build (and clean the page)", cc.clean_array(cc.load_rgb(d / "original.png")[0], cc.Options(**{k: v for k, v in st["options"].items() if k in names}))[0].shape[2] == 3, None)
+        check("image: a cover can be asked for", json.loads((cc.make_regress_page(pic, "cov", root, cover=True) and (root / "cov" / "settings.json")).read_text(encoding="utf-8"))["cover"] is True, None)
+        for bad, why in (("bad name!", "a name with a space or !"), ("", "an empty name"), ("../x", "a name that climbs out of the folder")):
+            try:
+                cc.make_regress_page(pic, bad, root); ok = False
+            except ValueError:
+                ok = True
+            check("refused: %s" % why, ok, bad)
+        try:
+            cc.make_regress_page(pic, "my_page", root); ok = False
+        except ValueError as e:
+            ok = "already exists" in str(e)
+        check("refused: a name that is already there (nothing is overwritten)", ok and (d / "original.png").exists(), None)
+        check("--force replaces it", cc.make_regress_page(pic, "my_page", root, force=True)["folder"] == str(d), None)
+        txtf = td / "notes.txt"; txtf.write_text("not a page")
+        try:
+            cc.make_regress_page(txtf, "n1", root); ok = False
+        except ValueError:
+            ok = True
+        check("refused: a file that is not a page", ok and not (root / "n1").exists(), None)
+        broken = td / "broken.png"; broken.write_bytes(b"not an image at all")
+        try:
+            cc.make_regress_page(broken, "n2", root); ok = False
+        except Exception:
+            ok = True
+        check("refused: an image that does not open, and no half-made folder is left", ok and not (root / "n2").exists(), None)
+        # a test sample zip, as the Test sample... button / the automatic sample makes it
+        opts = cc.Options(deblur=0.0)
+        out, rep = cc.clean_array(cc.load_rgb(pic)[0], opts)
+        z = cc.build_test_sample(td / "samples", pic, cc.to_u8(out), dict(rep), {"options": dataclasses.asdict(opts), "cover": True}, ["flagged for review: test"], note="the lettering looked thin",
+                                 profile={"n": 3, "ref": [0.9, 0.85, 0.7], "bp": 0.02, "black": {"core": [0.1, 0.1, 0.12]}}, extra_info={"flag_reason": "paper uneven"})
+        r = cc.make_regress_page(z, "from_zip", root)
+        d2 = root / "from_zip"; st2 = json.loads((d2 / "settings.json").read_text(encoding="utf-8"))
+        og = (d2 / "origin.txt").read_text(encoding="utf-8")
+        check("zip: original, settings, profile and origin all arrive", sorted(r["files"]) == ["origin.txt", "original.png", "profile.json", "settings.json"], r["files"])
+        check("zip: the sample's settings and cover flag are kept (deblur 0, cover)", st2["cover"] is True and st2["options"]["deblur"] == 0.0 and st2["options"]["cover"] is True, st2["options"].get("deblur"))
+        check("zip: origin.txt says where it came from and why it was kept", z.name in og and "the lettering looked thin" in og and "paper uneven" in og, og[:120])
+        with zipfile.ZipFile(td / "noorig.zip", "w") as zz:
+            zz.writestr("settings.json", "{}")
+        try:
+            cc.make_regress_page(td / "noorig.zip", "n3", root); ok = False
+        except ValueError as e:
+            ok = "no original" in str(e)
+        check("refused: a sample zip with no original inside", ok and not (root / "n3").exists(), None)
+        # command line: makes the page, cleans nothing
+        proc = subprocess.run([sys.executable, str(Path(cc.__file__)), str(pic), "--make-regress", "cli_page", "--regress-dir", str(root)], capture_output=True, text=True, timeout=300)
+        check("CLI: makes the test page and says where (exit 0, no cleaned output folder created)", proc.returncode == 0 and (root / "cli_page" / "original.png").exists() and "test page made" in proc.stdout and not (td / "Cleaned").exists(), proc.stdout[-200:] + proc.stderr[-200:])
+        proc = subprocess.run([sys.executable, str(Path(cc.__file__)), str(pic), "--make-regress", "cli_page", "--regress-dir", str(root)], capture_output=True, text=True, timeout=300)
+        check("CLI: a name already there is an error message and exit 2, not a traceback", proc.returncode == 2 and "already exists" in proc.stderr and "Traceback" not in proc.stderr, proc.stderr[-200:])
+    # mutants: each guard matters
+    with tempfile.TemporaryDirectory() as td2:
+        td2 = Path(td2); pic2 = td2 / "p.png"; Image.fromarray(im).save(pic2)
+        m = mutant(("    if dest.exists() and not force:", "    if False:"))
+        m.make_regress_page(pic2, "a", td2 / "r"); (td2 / "r" / "a" / "marker").write_text("x"); m.make_regress_page(pic2, "a", td2 / "r")
+        check("mutant without the 'already exists' guard overwrites silently (test sees it)", not (td2 / "r" / "a" / "marker").exists(), None)
+        m = mutant(('    if not re.fullmatch(r"[A-Za-z0-9_-]{1,60}", name):', "    if False:"))
+        try:
+            m.make_regress_page(pic2, "x y", td2 / "r2"); got = True
+        except ValueError:
+            got = False
+        check("mutant without the name check accepts a bad name (test sees it)", got, None)
+
+
+def v56_record():
+    """v0.36.56, idea 1: a small <page>.cleaning.json beside each cleaned page (off unless asked for: --record, or the Settings tick box). It says which program version, when, which file (name only),
+    the settings, the page kind, what was done in words, why the page was flagged (also the book check, which comes later), and from the viewer the hand edits. A record that cannot be written is a
+    warning in the report; the page is still saved."""
+    import tempfile, subprocess, json, dataclasses
+    from PIL import Image
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.56 RECORD")[1].split("0.36.55 SPEED")[0]
+        check("changelog: 0.36.56 names what the record holds, what is not changed and the limits", all(t in sec for t in ("cleaning.json", "--record", "book check", "NOT CHANGED", "LIMITS", "golden")), None)
+    rep = {"file": "Comic/p03.png", "width": 1400, "height": 2048, "paper_before": "#C4A167", "page_kinds": ["paper"], "review": "the paper is still uneven", "notes": "x", "auto_sample": {"status": "saved"}}
+    opts = cc.Options(record=True)
+    d = cc.record_data("/home/me/Secret Folder/p03.png", rep, opts, edits=[{"kind": "spot", "box": [1, 2, 3, 4]}], overrides={"deblur": 0.0})
+    j = json.loads(json.dumps(d))
+    check("record: names the program version and the file's NAME only (never a folder)", j["version"] == cc.__version__ and j["source"] == "p03.png" and "Secret" not in json.dumps(j), j.get("source"))
+    check("record: holds the flag, the changes in words, the settings and the page kind", j["flag"] == "the paper is still uneven" and any("flagged for review" in c for c in j["changes"]) and j["options"]["record"] is True and j["page_kinds"] == ["paper"], None)
+    check("record: holds hand edits and per-page choices, and leaves out file-level entries", j["hand_edits"][0]["kind"] == "spot" and j["page_choices"] == {"deblur": 0.0} and "auto_sample" not in j["report"], None)
+    check("record: bad input never raises (a record is never worth a failed page)", "error" in cc.record_data("x", {"a": object()}, object()), None)
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td); dst = td / "p03.webp"
+        check("record path: <name>.cleaning.json beside the page", cc.record_path(dst) == td / "p03.cleaning.json", cc.record_path(dst))
+        name = cc.write_record(dst, d)
+        check("record: written beside the page, no half-written file left behind", name == "p03.cleaning.json" and (td / name).exists() and not list(td.glob("*.tmp")), sorted(x.name for x in td.iterdir()))
+        check("update_record_flag: a later flag (the book check) is put into the record", cc.update_record_flag(dst, "its paper colour differs") and json.loads((td / name).read_text(encoding="utf-8"))["flag"] == "its paper colour differs"
+              and json.loads((td / name).read_text(encoding="utf-8"))["changes"][0].startswith("flagged for review: its paper"), None)
+        check("update_record_flag: no record, nothing to update (False, no crash)", cc.update_record_flag(td / "nope.webp", "x") is False, None)
+        # a record that cannot be written is a warning, the page is saved
+        src = td / "in" / "Book"; src.mkdir(parents=True)
+        rng = np.random.default_rng(1)
+        im = np.clip(np.array([238, 226, 196], np.float32) + rng.normal(0, 2, (220, 160, 3)), 0, 255).astype(np.uint8); im[60:160, 40:120] = (60, 60, 70)
+        Image.fromarray(im).save(src / "a.png")
+        out = td / "out" / "a.png"
+        (td / "out" / "a.cleaning.json").mkdir(parents=True)          # a folder where the record file should go
+        r = cc._work((src / "a.png", Path("Book/a.png"), out, None, cc.Options(record=True), False, None))
+        check("record: a record that cannot be written is a warning (record_error) and the page is still saved", not r.get("error") and "record_error" in r and out.exists(), {k: r.get(k) for k in ("error", "record_error")})
+        out2 = td / "out2" / "a.png"
+        r = cc._work((src / "a.png", Path("Book/a.png"), out2, None, cc.Options(record=True), False, None))
+        rj = json.loads((out2.parent / "a.cleaning.json").read_text(encoding="utf-8"))
+        check("record: a normal page gets its record (version, source name, the cleaner's numbers)", r.get("record") == "a.cleaning.json" and rj["source"] == "a.png" and rj["report"].get("width"), r.get("record"))
+        out3 = td / "out3" / "a.png"
+        r = cc._work((src / "a.png", Path("Book/a.png"), out3, None, cc.Options(), False, None))
+        check("record: off by default - no record file without the option", "record" not in r and not (out3.parent / "a.cleaning.json").exists(), None)
+        # CLI with a book of 8 pages (page 6 on white paper): records beside every page, the odd page's record carries the book check
+        a_dir = td / "A"; a_dir.mkdir()
+        for k in range(8):
+            base = (np.array([238, 226, 196]) if k != 5 else np.array([250, 250, 250])).astype(np.float32)
+            im = np.clip(base + rng.normal(0, 2, (220, 160, 3)), 0, 255).astype(np.uint8); im[60:160, 40:120] = (60, 60, 70)
+            Image.fromarray(im).save(a_dir / ("p%02d.png" % k))
+        r = subprocess.run([sys.executable, str(Path(cc.__file__)), str(a_dir), "-o", str(td / "cli"), "--no-deblur", "--record"], capture_output=True, text=True, timeout=600)
+        recs = sorted((td / "cli").rglob("*.cleaning.json"))
+        check("CLI --record: one record per page", r.returncode == 0 and len(recs) == 8, (r.returncode, len(recs), r.stderr[-300:]))
+        odd = [x for x in recs if x.name.startswith("p05")]
+        oj = json.loads(odd[0].read_text(encoding="utf-8")) if odd else {}
+        check("CLI --record: the odd page's record carries the book check flag (it was written before the book was compared)", "book check" in str(oj.get("flag")) and any("book check" in c for c in oj.get("changes", [])), oj.get("flag"))
+        r = subprocess.run([sys.executable, str(Path(cc.__file__)), str(a_dir), "-o", str(td / "cli2"), "--no-deblur"], capture_output=True, text=True, timeout=600)
+        check("CLI without --record: no record files", r.returncode == 0 and not list((td / "cli2").rglob("*.cleaning.json")), None)
+    # mutants: each part matters
+    m = mutant(("            \"changes\": plain_changes(rep), \"options\"", "            \"changes\": [], \"options\""))
+    check("mutant record without the changes is caught (test sees it)", not any("flagged for review" in c for c in m.record_data("x", rep, opts)["changes"]), None)
+    m = mutant(("            if getattr(opts, \"record\", False):          # v0.36.56", "            if False:          # v0.36.56"))
+    with tempfile.TemporaryDirectory() as td2:
+        td2 = Path(td2); sd = td2 / "in"; sd.mkdir(); Image.fromarray(im).save(sd / "a.png")
+        r = m._work((sd / "a.png", Path("a.png"), td2 / "o" / "a.png", None, m.Options(record=True), False, None))
+        check("mutant that never writes the record is caught (test sees it)", "record" not in r, None)
+
+
 def v55_speed():
     """v0.36.55, 'speed': remove_smudges worked out its wide fallback fill (blur sigma 74 px, about 3 s of a page) even when no mark needed it. It is now worked out only when some mark has no paper
     near it. The picture must be bit-identical either way (checked against a copy that always works it out, on real pages that took the margin path)."""
@@ -5096,7 +5247,7 @@ def v51_repeatable():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

@@ -577,6 +577,7 @@ def _ask_all(parent, title, message, choices, default=0, cancel=None):
     return "yes"
 g.ask_choice = _ask_all
 app2.output_root = str(S / "start_all_out")
+app2.record_pages = True                                         # v0.36.56: the Settings tick box
 app2._begin([str(_fold)])
 assert _asked_start == [["Start cleaning", "Review page by page", "Change save location...", "Cancel"]], _asked_start
 assert app2.auto_accept, "Start cleaning must start the batch"
@@ -584,6 +585,12 @@ pump(app2, lambda: all(j.state != "pending" for j in app2.jobs) and not app2.sav
 assert len(app2.jobs) == len(_srcs) and all(j.state == "saved" for j in app2.jobs), [j.state for j in app2.jobs]
 _outs = sorted(p.name for p in (S / "start_all_out").rglob("*") if p.is_file() and p.suffix.lower() in (".webp", ".png", ".jpg"))
 assert len(_outs) == len(_srcs), _outs
+_recs = sorted((S / "start_all_out").rglob("*.cleaning.json"))
+assert len(_recs) == len(_srcs), ("a record beside every saved page", [r_.name for r_ in _recs])
+import json as _jr
+_rj = _jr.loads(_recs[0].read_text(encoding="utf-8"))
+assert _rj["source"].endswith(".webp") and _rj["version"] == g.cc.__version__ and isinstance(_rj["changes"], list) and "deskew" in _rj["options"], _rj.get("source")
+print("record files beside saved pages ok")
 # v0.36.53: per-page save status and "Save all again"
 for _j in app2.jobs:
     _st = app2.save_status(_j)
