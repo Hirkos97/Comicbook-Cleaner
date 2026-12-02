@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.36.58"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.36.59"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -9415,6 +9415,153 @@ def plan_inputs(inputs, recursive=False, out_root=None):
     return pairs, root, desc
 
 
+def account_pages(inputs, out_dir, recursive=False) -> dict:
+    """v0.36.59: are all the pages accounted for? Compares the originals with the cleaned folder: every original needs a cleaned page of the same name (in any
+    picture format) in its place; a cleaned picture with no original is listed too (a page the viewer split in two shows up here, so extras are information,
+    not a failure). Returns {"expected", "found", "missing": [source paths], "extra": [output paths], "renamed": [(source, new name)], "ok": bool}. Never writes anything."""
+    pairs, root, _desc = plan_inputs(inputs, recursive, out_dir)
+    root = Path(out_dir).resolve()
+    stems = {}                                        # folder -> {lower stem: path}
+    labels = sorted({rel.parts[0] for _, rel in pairs}, key=natural_key)
+
+    def folder_map(d):
+        if d not in stems:
+            m = {}
+            if d.is_dir():
+                for q in sorted(d.iterdir(), key=natural_key):
+                    if q.is_file() and q.suffix.lower() in IMAGE_EXTS and not q.name.startswith("._"):
+                        m.setdefault(q.stem.lower(), q)
+            stems[d] = m
+        return stems[d]
+    missing, renamed, used = [], [], set()
+    for f, rel in pairs:
+        hit = folder_map((root / rel).parent).get(rel.stem.lower())
+        if hit is None:
+            missing.append(f)
+        else:
+            used.add(hit)
+        if rel.stem != f.stem:
+            renamed.append((f, rel.name))
+    extra = []
+    for label in labels:                              # pictures in this run's folders that no original explains
+        base = root / label
+        seen_dirs = {(root / rel).parent for _, rel in pairs if rel.parts[0] == label} | {base}
+        for d in sorted(seen_dirs, key=natural_key):
+            extra += [q for q in folder_map(d).values() if q not in used]
+    extra = sorted(set(extra), key=natural_key)
+    return {"expected": len(pairs), "found": len(pairs) - len(missing), "missing": missing, "extra": extra, "renamed": renamed,
+            "ok": not missing, "out_dir": root}
+
+
+def account_lines(res, limit=12) -> list:
+    """The plain-words report of account_pages()."""
+    L = []
+    if res["ok"]:
+        L.append("all %d original page(s) are accounted for in the cleaned folder" % res["expected"])
+    else:
+        L.append("%d of %d original page(s) have NO cleaned page:" % (len(res["missing"]), res["expected"]))
+        L += ["   missing: %s" % m.name for m in res["missing"][:limit]]
+        if len(res["missing"]) > limit:
+            L.append("   ... and %d more" % (len(res["missing"]) - limit))
+    if res["renamed"]:
+        L.append("%d page(s) were saved under another name because two originals had the same name (e.g. %s -> %s)" % (len(res["renamed"]), res["renamed"][0][0].name, res["renamed"][0][1]))
+    if res["extra"]:
+        L.append("%d cleaned picture(s) in the output have no original (a page split in two, or files from another run):" % len(res["extra"]))
+        L += ["   extra: %s" % e.name for e in res["extra"][:limit]]
+        if len(res["extra"]) > limit:
+            L.append("   ... and %d more" % (len(res["extra"]) - limit))
+    return L
+
+
+COMPARE_NUMBERS = ("width", "height", "angle", "paper_before", "paper_after", "noise_sigma", "lum_gain")
+
+
+def _load_records(folder) -> dict:
+    """{relative path without the record suffix, lower case: data} for every .cleaning.json under a folder."""
+    out, root = {}, Path(folder)
+    for q in sorted(root.rglob("*" + RECORD_SUFFIX), key=natural_key):
+        try:
+            data = json.loads(q.read_text(encoding="utf-8"))
+        except Exception:
+            data = {"error": "this record could not be read"}
+        rel = q.relative_to(root).as_posix()
+        out[rel[:-len(RECORD_SUFFIX)].lower()] = (rel[:-len(RECORD_SUFFIX)], data)
+    return out
+
+
+def compare_runs(old_dir, new_dir) -> dict:
+    """v0.36.59: two cleaning runs side by side, from the .cleaning.json record files beside the saved pages (switch the record on first). Pages are matched by their
+    place and name. Returns {"old": n, "new": n, "only_old": [...], "only_new": [...], "same": n, "changed": [{"page", "differences": [...]}]}; a difference is one plain sentence."""
+    a, b = _load_records(old_dir), _load_records(new_dir)
+    res = {"old": len(a), "new": len(b), "only_old": sorted((a[k][0] for k in a.keys() - b.keys()), key=str.lower),
+           "only_new": sorted((b[k][0] for k in b.keys() - a.keys()), key=str.lower), "same": 0, "changed": []}
+    for k in sorted(a.keys() & b.keys(), key=lambda x: natural_key(Path(x))):
+        (name, da), (_n, db) = a[k], b[k]
+        diffs = []
+        if da.get("version") != db.get("version"):
+            diffs.append("program version %s -> %s" % (da.get("version"), db.get("version")))
+        if da.get("flag") != db.get("flag"):
+            diffs.append("flag: %s -> %s" % (da.get("flag") or "none", db.get("flag") or "none"))
+        ca, cb = [str(x) for x in (da.get("changes") or [])], [str(x) for x in (db.get("changes") or [])]
+        ca_, cb_ = [x for x in ca if not x.startswith("flagged for review:")], [x for x in cb if not x.startswith("flagged for review:")]
+        for x in cb_:
+            if x not in ca_:
+                diffs.append("new change: %s" % x)
+        for x in ca_:
+            if x not in cb_:
+                diffs.append("change no longer made: %s" % x)
+        oa, ob = da.get("options") or {}, db.get("options") or {}
+        for key in sorted(set(oa) | set(ob)):
+            if oa.get(key) != ob.get(key):
+                diffs.append("setting %s: %s -> %s" % (key, oa.get(key), ob.get(key)))
+        ra, rb = da.get("report") or {}, db.get("report") or {}
+        for key in COMPARE_NUMBERS:
+            va, vb = ra.get(key), rb.get(key)
+            if va != vb and not (isinstance(va, (int, float)) and isinstance(vb, (int, float)) and abs(va - vb) <= 1e-6 * max(1.0, abs(va))):
+                diffs.append("%s: %s -> %s" % (key, va, vb))
+        if da.get("hand_edits") != db.get("hand_edits"):
+            diffs.append("hand edits differ (%d -> %d)" % (len(da.get("hand_edits") or []), len(db.get("hand_edits") or [])))
+        if diffs:
+            res["changed"].append({"page": name, "differences": diffs})
+        else:
+            res["same"] += 1
+    return res
+
+
+def compare_lines(res, limit=8) -> list:
+    L = ["records: %d in the first folder, %d in the second" % (res["old"], res["new"])]
+    if not res["old"] or not res["new"]:
+        L.append("a folder with no .cleaning.json files cannot be compared: switch 'Keep a record of every page' on (Settings, or --record) and clean again")
+        return L
+    L.append("%d page(s) identical, %d different, %d only in the first, %d only in the second" % (res["same"], len(res["changed"]), len(res["only_old"]), len(res["only_new"])))
+    for name in res["only_old"][:limit]:
+        L.append("  only in the first: %s" % name)
+    for name in res["only_new"][:limit]:
+        L.append("  only in the second: %s" % name)
+    for c in res["changed"][:limit * 3]:
+        L.append("  %s" % c["page"])
+        L += ["      %s" % d for d in c["differences"][:limit]]
+        if len(c["differences"]) > limit:
+            L.append("      ... and %d more" % (len(c["differences"]) - limit))
+    if len(res["changed"]) > limit * 3:
+        L.append("  ... and %d more different pages (see the CSV)" % (len(res["changed"]) - limit * 3))
+    return L
+
+
+def write_compare_csv(res, path) -> str:
+    with open(path, "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["page", "result", "difference"])
+        for n in res["only_old"]:
+            w.writerow([n, "only in the first", ""])
+        for n in res["only_new"]:
+            w.writerow([n, "only in the second", ""])
+        for c in res["changed"]:
+            for d in c["differences"]:
+                w.writerow([c["page"], "different", d])
+    return str(path)
+
+
 def build_parser():
     p = argparse.ArgumentParser(
         prog="comic_cleaner",
@@ -9503,6 +9650,11 @@ def build_parser():
     p.add_argument("--regress-dir", dest="regress_dir", type=Path, default=None, help="where --make-regress puts the page (default: regress_pages next to this program)")
     p.add_argument("--force", action="store_true", help="--make-regress: replace a test page of that name that already exists")
     p.add_argument("--as-cover", dest="cover_page", action="store_true", help="--make-regress: the page is a cover (a sample zip already says so)")
+    p.add_argument("--check-output", dest="check_output", type=Path, metavar="OUT_DIR", default=None,
+                   help="v0.36.59: clean nothing: check that every original page given as input has a cleaned page in OUT_DIR (the place the cleaned pages were saved). Exit code 1 when pages are missing")
+    p.add_argument("--compare-runs", dest="compare_runs", type=Path, nargs=2, metavar=("FIRST", "SECOND"), default=None,
+                   help="v0.36.59: clean nothing: compare the .cleaning.json records of two cleaned folders (a run before and after a change). Needs the record switched on in both runs")
+    p.add_argument("--compare-csv", dest="compare_csv", type=Path, default=None, help="--compare-runs: also write the differences to this .csv file")
     p.add_argument("--version", action="version", version="Comic Page Cleaner %s" % __version__)
     return p
 
@@ -9590,8 +9742,26 @@ def main(argv=None) -> int:
         print("output location %s" % ("set to: " + val if val else "reset to the default (a 'Cleaned' folder next to the originals)"))
         if not a.input:
             return 0
+    if a.compare_runs:                             # v0.36.59: two runs side by side; nothing is cleaned
+        for d in a.compare_runs:
+            if not Path(d).is_dir():
+                print("error: not a folder: %s" % d, file=sys.stderr)
+                return 2
+        res = compare_runs(*a.compare_runs)
+        print("\n".join(compare_lines(res)))
+        if a.compare_csv:
+            print("csv: %s" % write_compare_csv(res, a.compare_csv))
+        return 0 if res["old"] and res["new"] and not (res["changed"] or res["only_old"] or res["only_new"]) else (1 if res["old"] and res["new"] else 2)
     if not a.input:
         parser.error("give at least one image file or folder")
+    if a.check_output:                             # v0.36.59: are all the pages there? nothing is cleaned
+        try:
+            res = account_pages(a.input, a.check_output, a.recursive)
+        except (FileNotFoundError, ValueError) as e:
+            print("error: %s" % e, file=sys.stderr)
+            return 2
+        print("\n".join(account_lines(res)))
+        return 0 if res["ok"] else 1
     if a.make_regress:                             # v0.36.57: a test page from a sample; nothing is cleaned
         if len(a.input) != 1:
             parser.error("--make-regress takes exactly one test sample (.zip) or page image")
@@ -9749,6 +9919,15 @@ def main(argv=None) -> int:
         print("test samples of flagged pages: %d saved, %d already saved, %d NOT saved%s" % (
             sample_status.count("saved"), sample_status.count("duplicate"), bad,
             " (see the warnings above; the batch was not affected)" if bad else ""))
+    if not a.analyze and pairs:                    # v0.36.59: every original page needs its cleaned page
+        try:
+            gone = [f for f, rel in pairs if not _out_path(rel, out_dir, opts.fmt).exists()]
+            if gone:
+                print("CHECK: %d of %d original page(s) have no cleaned page: %s%s" % (len(gone), len(pairs), ", ".join(g.name for g in gone[:8]), " ..." if len(gone) > 8 else ""))
+            else:
+                print("all %d original page(s) are accounted for in the output" % len(pairs))
+        except Exception:
+            pass
     print("done: %d ok, %d failed, %.1fs" % (len(results) - len(errors), len(errors),
                                              time.perf_counter() - t0))
     return 1 if errors else 0

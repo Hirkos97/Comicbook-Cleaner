@@ -358,3 +358,5 @@ Version 0.36.21 note: a flat grey ground is no longer peeled as a scan shadow; "
 Version 0.36.20 note: a lemon-yellow printed panel is no longer mistaken for yellowed paper (it used to turn a blue-framed page blue); a blue frame is not made black; white shapes are not darkened by the highlight step.
 Version 0.36.19 note: light patches inside skin (a cheek, under an eye) are now pulled fully into the surrounding skin tint and keep only a faint gleam, so the face no longer looks blotchy.
 Version 0.36.18 note: pale hair that joins the page margin is no longer whitened; light patches inside skin (a bleached cheek) are kept near the colour around them ("Colour highlights" in the Changes list).
+
+Version 0.36.59 note: ARE ALL PAGES THERE. A run now ends with "all N original page(s) are accounted for in the output" (or names the pages with no cleaned page). To check a finished folder later: comic_cleaner.py ORIGINALS --check-output CLEANED_FOLDER. To see what a change did to a whole book: clean twice with the record on (Settings, or --record), then comic_cleaner.py --compare-runs FIRST_CLEANED SECOND_CLEANED --compare-csv differences.csv.

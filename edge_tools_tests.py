@@ -4976,6 +4976,98 @@ def v58_speed2():
     check("the page cleaned with the memo is exactly the page cleaned without it (%d real pages)" % len(names), same, None)
 
 
+def v59_accounting_and_compare():
+    """v0.36.59: (1) --check-output: every original page must have a cleaned page of the same name in any picture format (missing ones are listed; extras are information); the CLI also
+    ends a run with 'all N original page(s) are accounted for'. (2) --compare-runs: the .cleaning.json records of two runs, matched by place and name, with every difference in a plain sentence."""
+    import tempfile, subprocess, json
+    from PIL import Image
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.59 ACCOUNTING")[1].split("0.36.58 SPEED")[0]
+        check("changelog: 0.36.59 names both commands, what counts as accounted for, and the limits", all(t in sec for t in ("--check-output", "--compare-runs", "accounted for", "LIMITS", "NOT CHANGED")), None)
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td); src = td / "Book"; out = td / "Out"; (out / "Book").mkdir(parents=True); src.mkdir()
+        for n in ("p1.png", "p2.jpg", "p3.png", "p4.png"):
+            Image.new("RGB", (20, 20), (200, 200, 200)).save(src / n)
+        for n in ("p1.webp", "p2.png", "p4.jpg", "stray.png"):                      # p3 is missing, stray has no original, formats differ from the originals
+            Image.new("RGB", (20, 20), (250, 250, 250)).save(out / "Book" / n)
+        (out / "Book" / "p1.cleaning.json").write_text("{}")                          # a record file is not a picture
+        r = cc.account_pages([src], out)
+        check("accounting: 4 expected, 3 found, p3 missing, formats ignored", r["expected"] == 4 and r["found"] == 3 and [m.name for m in r["missing"]] == ["p3.png"] and not r["ok"], r["missing"])
+        check("accounting: the stray picture is listed as extra (not an error)", [e.name for e in r["extra"]] == ["stray.png"], r["extra"])
+        Image.new("RGB", (20, 20)).save(out / "Book" / "P3.WEBP")
+        r2 = cc.account_pages([src], out)
+        check("accounting: all there once p3 exists (upper-case name and extension count)", r2["ok"] and r2["found"] == 4, [m.name for m in r2["missing"]])
+        check("accounting: the words say 'all 4 ... accounted for'", cc.account_lines(r2)[0].startswith("all 4 original page(s) are accounted for"), cc.account_lines(r2))
+        check("accounting: the words name the missing page", any("p3.png" in x for x in cc.account_lines(r)), cc.account_lines(r))
+        (src / "p1.jpg").write_bytes((src / "p1.png").read_bytes())                   # same stem, other format: saved as p1_2
+        r3 = cc.account_pages([src], out)
+        check("accounting: two originals with one name need two outputs (the one sorted second becomes p1_2)", r3["expected"] == 5 and [m.name for m in r3["missing"]] == ["p1.png"] and len(r3["renamed"]) == 1, (r3["missing"], r3["renamed"]))
+        cp = lambda *args: subprocess.run([sys.executable, str(Path(cc.__file__)), *map(str, args)], capture_output=True, text=True, timeout=120)
+        c1 = cp(src, "--check-output", out)
+        check("CLI --check-output: exit 1 and the missing page named when a page is missing", c1.returncode == 1 and "p1.png" in c1.stdout, c1.stdout + c1.stderr)
+        (src / "p1.jpg").unlink()
+        c2 = cp(src, "--check-output", out)
+        check("CLI --check-output: exit 0 when all are there", c2.returncode == 0 and "accounted for" in c2.stdout, c2.stdout + c2.stderr)
+        c3 = cp(td / "nope", "--check-output", out)
+        check("CLI --check-output: a folder that is not there is an error, not a crash", c3.returncode == 2, c3.stdout + c3.stderr)
+        # the run ends with the accounting line
+        rng = np.random.default_rng(3)
+        (td / "Two").mkdir()
+        for n in ("a.png", "b.png"):
+            Image.fromarray(np.clip(np.array([235, 222, 190], np.float32) + rng.normal(0, 3, (120, 90, 3)), 0, 255).astype(np.uint8)).save(td / "Two" / n)
+        c4 = cp(td / "Two", "-o", td / "O2")
+        check("CLI run: the last lines say all pages are accounted for", c4.returncode == 0 and "all 2 original page(s) are accounted for in the output" in c4.stdout, c4.stdout[-400:] + c4.stderr[-300:])
+        # ---- compare runs
+        def rec(folder, name, **kw):
+            d = {"version": "0.36.58", "flag": None, "changes": ["paper colour #E1CD9F -> #FAFAFA"], "options": {"noise": 1.0, "color": True},
+                 "report": {"width": 700, "height": 1000, "angle": 0.0, "paper_before": "#E1CD9F", "paper_after": "#FAFAFA", "noise_sigma": 2.9}}
+            for k, v in kw.items():
+                if k == "report":
+                    d["report"].update(v)
+                else:
+                    d[k] = v
+            q = Path(folder) / (name + ".cleaning.json"); q.parent.mkdir(parents=True, exist_ok=True); q.write_text(json.dumps(d))
+        A, B = td / "A", td / "B"
+        for n in ("Book/p1", "Book/p2", "Book/p3", "Book/only_a"):
+            rec(A, n)
+        rec(B, "Book/p1"); rec(B, "Book/P2", version="0.36.59", flag="book check: x", changes=["paper colour #E1CD9F -> #FAFAFA", "noise reduced"], options={"noise": 2.0, "color": True},
+                           report={"noise_sigma": 3.5, "angle": 0.4})
+        rec(B, "Book/p3", report={"noise_sigma": 2.9000000001}); rec(B, "Book/only_b")
+        c = cc.compare_runs(A, B)
+        check("compare: 3 matched pages: 2 identical (a rounding difference is not a difference), 1 different", c["same"] == 2 and len(c["changed"]) == 1 and c["changed"][0]["page"].lower() == "book/p2", c)
+        d = " | ".join(c["changed"][0]["differences"]) if c["changed"] else ""
+        check("compare: the differences name version, flag, new change, setting and numbers", all(t in d for t in ("0.36.58 -> 0.36.59", "book check: x", "noise reduced", "setting noise: 1.0 -> 2.0", "angle: 0.0 -> 0.4", "noise_sigma: 2.9 -> 3.5")), d)
+        check("compare: pages only in one run are listed", c["only_old"] == ["Book/only_a"] and c["only_new"] == ["Book/only_b"], (c["only_old"], c["only_new"]))
+        e = cc.compare_runs(td / "A", td / "nothing")
+        check("compare: a folder without records says how to get them", any("Keep a record" in x for x in cc.compare_lines(e)), cc.compare_lines(e))
+        csvp = td / "d.csv"; cc.write_compare_csv(c, csvp)
+        check("compare: the CSV has one line per difference and per lone page", len(csvp.read_text(encoding="utf-8").strip().splitlines()) == 1 + 2 + len(c["changed"][0]["differences"]), None)
+        r1 = cp("--compare-runs", A, B, "--compare-csv", td / "c2.csv")
+        check("CLI --compare-runs: exit 1 when runs differ, prints the page and writes the CSV", r1.returncode == 1 and "Book/p2" in r1.stdout and (td / "c2.csv").exists(), r1.stdout + r1.stderr)
+        r2_ = cp("--compare-runs", A, A)
+        check("CLI --compare-runs: exit 0 for a folder against itself", r2_.returncode == 0 and "0 different" in r2_.stdout, r2_.stdout + r2_.stderr)
+        r3_ = cp("--compare-runs", A, td / "missing")
+        check("CLI --compare-runs: a folder that is not there is exit 2", r3_.returncode == 2, r3_.stdout + r3_.stderr)
+    # mutants: each guard must matter
+    m1 = mutant(('hit = folder_map((root / rel).parent).get(rel.stem.lower())', 'hit = folder_map((root / rel).parent).get(rel.stem)'))
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td); (td / "S").mkdir(); (td / "O" / "S").mkdir(parents=True)
+        Image.new("RGB", (9, 9)).save(td / "S" / "Pg.png"); Image.new("RGB", (9, 9)).save(td / "O" / "S" / "pg.webp")
+        check("mutant: matching by exact-case stem would miss a page whose case changed", cc.account_pages([td / "S"], td / "O")["ok"] and not m1.account_pages([td / "S"], td / "O")["ok"], None)
+    m2 = mutant(('if da.get("flag") != db.get("flag"):', 'if False:'))
+    m3 = mutant(('and abs(va - vb) <= 1e-6 * max(1.0, abs(va))', 'and False'))
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        for side, fl, ns in (("A", None, 2.9), ("B", "x", 2.9000000001)):
+            q = td / side / "p.cleaning.json"; q.parent.mkdir(); q.write_text(json.dumps({"version": "1", "flag": fl, "report": {"noise_sigma": ns}}))
+        check("mutant: ignoring the flag would hide a flag change", len(cc.compare_runs(td / "A", td / "B")["changed"]) == 1 and len(m2.compare_runs(td / "A", td / "B")["changed"]) == 0 and len(m3.compare_runs(td / "A", td / "B")["changed"]) == 1, None)
+        for side in ("A", "B"):
+            (td / side / "p.cleaning.json").write_text(json.dumps({"version": "1", "report": {"noise_sigma": 2.9 if side == "A" else 2.9000000001}}))
+        check("mutant: no rounding tolerance would report a rounding difference", len(cc.compare_runs(td / "A", td / "B")["changed"]) == 0 and len(m3.compare_runs(td / "A", td / "B")["changed"]) == 1, None)
+
+
 def v57_make_regress():
     """v0.36.57, idea 2: `comic_cleaner.py PAGE-or-SAMPLE.zip --make-regress NAME` turns a page into a ready test page (regress_pages/NAME: the original, settings.json in the form the tests read,
     profile.json and origin.txt when a test sample brought them) without cleaning anything. Before this the step was done by hand."""
@@ -5270,7 +5362,7 @@ def v51_repeatable():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

@@ -6350,6 +6350,15 @@ class App(_TkBase):
             self._book_check()
         except Exception:
             pass
+        try:                                                # v0.36.59: every page that was cleaned and saved must really be in the output folder
+            _saved = [j for j in self.jobs if getattr(j, "state", None) == "saved"]
+            _gone = [j for j in _saved if not self._dst(j).exists()]
+            if _gone:
+                sections.append(("%d saved page(s) are NOT in the output folder:" % len(_gone), [str(j.rel) for j in _gone[:20]]))
+            elif _saved:
+                head += "\n\nAll %d saved page(s) are in the output folder." % len(_saved)
+        except Exception:
+            pass
         flagged = self.flagged_pending()
         if flagged:
             sections.append((
@@ -6643,11 +6652,25 @@ class WindowCheck:
         self.step("save status", status)
 
         def book():
-            flagged = [k for k, j in enumerate(app.jobs) if j.review and "book check" in j.review]
+            def found():
+                return [k for k, j in enumerate(app.jobs) if j.review and "book check" in j.review]
+            try:                                           # v0.36.59: the end summary (which runs the book check) can arrive a moment after the last page is saved: wait for it
+                self.pump(lambda: bool(found()), 30)
+            except TimeoutError:
+                pass
+            flagged = found()
+            if not flagged:                                # say what the book check had to work with, so a FAIL can be understood
+                try:
+                    why = "; ".join("%d:%s %sx%s paper %s flag %r" % (k + 1, ",".join((j.report or {}).get("page_kinds") or ["?"]), (j.report or {}).get("width"),
+                                    (j.report or {}).get("height"), (j.report or {}).get("paper_before"), j.review) for k, j in enumerate(app.jobs))
+                except Exception as e:
+                    why = "could not read the reports (%s)" % e
+                self.rows_note = why
             if flagged:
                 app._goto(flagged[0])
                 self.pump(lambda: True, 1)
-            return flagged == [5], "pages flagged by the book check: %s (expected [5], the white page)" % [k + 1 for k in flagged]
+            return flagged == [5], "pages flagged by the book check: %s (expected [6], the white page)%s" % (
+                [k + 1 for k in flagged], ("" if flagged else " | " + getattr(self, "rows_note", "")))
         self.step("book check flag", book)
 
         def kind():

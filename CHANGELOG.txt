@@ -4,6 +4,27 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.59 ACCOUNTING: ARE ALL THE PAGES THERE? AND: WHAT DID A CHANGE DO TO A WHOLE BOOK?
+        1. ALL PAGES ACCOUNTED FOR. Every cleaning run now ends by checking that each original page has its cleaned page ("all 24 original page(s) are accounted for in the
+        output", or "CHECK: 2 of 24 original page(s) have no cleaned page: ..."), and the viewer's end summary says "All N saved page(s) are in the output folder" (or lists
+        the ones that are not). You can also check a finished folder at any time, clean nothing: comic_cleaner.py ORIGINALS --check-output CLEANED_FOLDER. It matches by place
+        and name, in any picture format (page_03.png is satisfied by page_03.webp, upper or lower case); lists missing pages; lists cleaned pictures that have no original
+        (a page split in two by the viewer shows up here: information, not an error); and says when two originals with one name were saved under another name (p1_2).
+        Exit code 0 when all are there, 1 when pages are missing, 2 when a folder is not there.
+        2. COMPARE TWO RUNS. comic_cleaner.py --compare-runs FIRST SECOND [--compare-csv differences.csv] compares the .cleaning.json records of two cleaned folders (needs the
+        record switched on in both: Settings, or --record). Pages are matched by place and name. For each different page it says in plain words what differs: program version,
+        flag, changes made or no longer made, settings, and the key numbers (size, angle, paper colour before / after, noise, lighting gain); a rounding difference of a
+        millionth is not a difference. Pages only in one run are listed. Exit 0 identical, 1 different, 2 nothing to compare.
+        3. WINDOW CHECK FIXED (found on a real Windows 11 screen, the first run ever: 8 of 9 steps passed). The step "book check flag" read the flag before the end summary
+        (which runs the book check) had arrived, so it saw none. The cleaner itself was right: the same eight pages cleaned here flag page 6. The step now waits up to 30 seconds for
+        the flag and, if it still fails, prints each page's kind, size, paper colour and flag in report.txt.
+        4. TESTS. A new group builds folders with a missing page, a stray picture, differing formats and case, two same-named originals, and records that differ in each
+        way listed; CLI exit codes; a real two-page run ends with the accounting line; each guard has a mutant (matching by exact case, ignoring the flag, no rounding tolerance).
+        5. LIMITS. The accounting checks that a picture of the right name is there, not that it is a good picture. A page you chose to skip in the viewer, or a page the cleaner could
+        not read, shows as missing: that is the point of the list. Compare-runs only sees what the record holds, so pages saved without the record are "only in" neither run: the
+        folder simply shows 0 records.
+        6. NOT CHANGED. Every picture the cleaner makes, the saving, and every golden page: 0 of 32 changed beyond the limits.
+
 0.36.58 SPEED (2): THE STRAIGHTENED ORIGINAL IS WORKED OUT ONCE PER PAGE INSTEAD OF TEN TIMES (a small gain; the profile shows no other safe saving left).
         1. WHAT WAS LOOKED AT. A fresh profile of one full-size page (Willie Williams 05, 2 cores): 20.6 seconds in all, of which Gaussian blurs 4.4 (352 calls, spread over a dozen steps), the denoiser 2.4, paper_network 2.2 (already cached on repeat), the colour palette 2.1, restore_colour 2.0, edge residue 1.6, tint blocks 1.5, smudges 1.4, enrich_colour 1.3, blend_colour 1.3, skew estimate 1.1 (a Hough transform), edge paper 1.0. No step is above 12%.
         2. THE CHANGE, EXACT. The helper _rot in clean_array: the program compares with the original in the geometry of the result (straightened, and with the cover's early cut) about ten times per page, once for each step that wants a reference, and straightened it again every time (a Lanczos warp of a full page, about 0.2 seconds). The first straightened copy is now kept (the last one only) and a copy of it is handed out, so a step that changes its reference cannot disturb another. A page that is not rotated and not cut is returned as before. The cleaned page is bit-identical: checked pixel for pixel against the 0.36.57 code on five real pages, and by test on three regress pages cleaned whole.
