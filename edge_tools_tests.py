@@ -4953,6 +4953,33 @@ def v50_modern_colour():
     check("modern colour (mutant): without the palette rule the modern page is moved toward the Golden Age inks again (%.0f%%) - the check can fail" % (100 * (r_5x.get("palette") or 0)), (r_5x.get("palette") or 0) > 0.05, r_5x.get("palette"))
 
 
+def v55_speed():
+    """v0.36.55, 'speed': remove_smudges worked out its wide fallback fill (blur sigma 74 px, about 3 s of a page) even when no mark needed it. It is now worked out only when some mark has no paper
+    near it. The picture must be bit-identical either way (checked against a copy that always works it out, on real pages that took the margin path)."""
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.55 SPEED")[1].split("0.36.54 WINDOW CHECK")[0]
+        check("changelog: 0.36.55 names the step, the measured time, the wrong try, what is not changed and the limits", all(t in sec for t in ("remove_smudges", "seconds", "A TRY THAT WAS WRONG", "doit_checklist_page", "LIMITS", "golden", "NOT CHANGED", "bit-identical")), None)
+    base = here / "regress_pages"
+    names = [n for n in ("deadpool_124", "bsg_se05", "bsg_woe3_15", "deadpool_end_050", "deadpool_end_052") if (base / n / "original.jpg").exists()]
+    if not names:
+        check("real pages: regress_pages not found next to this file - skipped", True, str(base)); return
+    mut = mutant(("if far_use.any():", "if True:"))
+    took, same = 0, True
+    for n in names:
+        rgb, _ = cc.load_rgb(str(base / n / "original.jpg"))
+        rgb = rgb[::2, ::2].copy()
+        img = rgb.astype(np.float32) / 255.0 if rgb.dtype == np.uint8 else rgb
+        for opts in ({}, {"balloons": False}):
+            o1, i1 = cc.remove_smudges(img, **opts)
+            o2, i2 = mut.remove_smudges(img, **opts)
+            same = same and np.array_equal(o1, o2)
+            took += 1 if i1.get("margin", 0) > 0 else 0
+    check("remove_smudges: the lazy fallback gives exactly the picture the always-computed one gave (%d page runs took the margin path)" % took, same, None)
+    check("remove_smudges: at least one real page took the margin path (otherwise this test proves nothing)", took > 0, took)
+
+
 def v52_book_check():
     """v0.36.52, idea 3: the pages of one book are compared with each other and the odd one out is flagged for a look (size, paper colour, a lone digital page).
     Limits come from a real book (ten Willie Williams pages cleaned with default options: widths 1364..1532, paper #BC9B6E..#DEBE8A with natural spread up to 11.5 Lab from
@@ -5068,9 +5095,13 @@ def v51_repeatable():
 
 
 if __name__ == "__main__":
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v40_pipeline, v40_limits):
+    _TIMES = []
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v40_pipeline, v40_limits):
+        _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
             import traceback; traceback.print_exc(); check(fn.__name__ + " ran without error", False, repr(e))
+        _TIMES.append((__import__("time").time() - _t0, fn.__name__))
+    print("\nslowest test groups (seconds): " + ", ".join("%s %.0f" % (n, t) for t, n in sorted(_TIMES, reverse=True)[:8]) + "; all together %.0f" % sum(t for t, _ in _TIMES))
     print("\n%s (%d failed)" % ("ALL PASS" if not FAILS else "FAILURES", len(FAILS)))
     sys.exit(1 if FAILS else 0)

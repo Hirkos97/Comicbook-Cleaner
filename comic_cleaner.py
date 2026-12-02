@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.36.54"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.36.55"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -1125,12 +1125,15 @@ def remove_smudges(img: np.ndarray, margins: bool = True, balloons: bool = True,
                 sg = max(6.0, 0.012 * max(f.shape[:2]))
                 den = cv2.GaussianBlur(wgt, (0, 0), sg)
                 num = np.stack([cv2.GaussianBlur(f[..., i] * wgt, (0, 0), sg) for i in range(3)], -1)
-                far = cv2.GaussianBlur(wgt, (0, 0), 3.0 * sg)
-                den2 = np.maximum(far, 1e-4)
-                num2 = np.stack([cv2.GaussianBlur(f[..., i] * wgt, (0, 0), 3.0 * sg) for i in range(3)], -1)
-                fill = np.where((den > 0.02)[..., None], num / np.maximum(den, 1e-4)[..., None], num2 / den2[..., None])
                 mw = cv2.GaussianBlur(dirt.astype(np.float32), (0, 0), 1.2)
                 mw = np.where(dirt, np.maximum(mw, 0.9), mw)[..., None]
+                fill = num / np.maximum(den, 1e-4)[..., None]
+                far_use = (den <= 0.02) & (mw[..., 0] > 0)                  # v0.36.55: the wide fallback fill (sigma 3x) is only worked out when some mark has no paper near it (it was always worked out: 3 s of a page)
+                if far_use.any():
+                    far = cv2.GaussianBlur(wgt, (0, 0), 3.0 * sg)
+                    den2 = np.maximum(far, 1e-4)
+                    num2 = np.stack([cv2.GaussianBlur(f[..., i] * wgt, (0, 0), 3.0 * sg) for i in range(3)], -1)
+                    fill = np.where((den > 0.02)[..., None], fill, num2 / den2[..., None])
                 out = np.clip(f * (1.0 - mw) + fill * mw, 0, 1).astype(img.dtype)
                 info["margin"] = share
                 info["specks"] = int(_ti.get("specks", 0))
