@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.36.57"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.36.58"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -7506,14 +7506,25 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
         out = rotate_image(out, angle, opts.rotate_edges)
     early = {"cut": (0, 0, 0, 0), "bind": {}}       # a cover's geometry cut, decided right after the paper step (see below)
 
+    _rot_memo = {}
+
     def _rot(img):
-        """The original in the geometry of the result: straightened, and with the same early cover cut."""
-        r_ = rotate_image(img, angle, opts.rotate_edges) if do_rotate else img
+        """The original in the geometry of the result: straightened, and with the same early cover cut.
+        v0.36.58: the original is asked for about ten times per page (each step that compares with it); the straightened copy is worked out once per cut and handed out as a copy
+        (a Lanczos warp of a full page is 0.2 s). A page that is not rotated and not cut is returned as it was, as before."""
         l_, t_, rr_, b_ = early["cut"]
+        if not (do_rotate or l_ or t_ or rr_ or b_):
+            return img
+        key = (id(img), img.shape, (l_, t_, rr_, b_), angle, do_rotate, opts.rotate_edges)
+        hit = _rot_memo.get("last")
+        if hit is not None and hit[0] == key and hit[1] is img:
+            return hit[2].copy()
+        r_ = rotate_image(img, angle, opts.rotate_edges) if do_rotate else img
         if l_ or t_ or rr_ or b_:
             h_, w_ = r_.shape[:2]
             r_ = np.ascontiguousarray(r_[t_:h_ - b_, l_:w_ - rr_])
-        return r_
+        _rot_memo["last"] = (key, img, r_)
+        return r_.copy()
 
     # --- paper colour / stains / illumination
     lum_gain = 1.0

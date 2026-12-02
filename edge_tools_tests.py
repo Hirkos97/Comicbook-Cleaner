@@ -4953,6 +4953,29 @@ def v50_modern_colour():
     check("modern colour (mutant): without the palette rule the modern page is moved toward the Golden Age inks again (%.0f%%) - the check can fail" % (100 * (r_5x.get("palette") or 0)), (r_5x.get("palette") or 0) > 0.05, r_5x.get("palette"))
 
 
+def v58_speed2():
+    """v0.36.58, 'more speed': the straightened copy of the original (_rot) was worked out about ten times per page, once for every step that compares with the original; it is now worked out once
+    per cut and handed out as a copy. The cleaned page must be bit-identical with and without it (checked against a copy of the program without it, on real pages cleaned whole)."""
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.58 SPEED")[1].split("0.36.57 TEST PAGE")[0]
+        check("changelog: 0.36.58 names the step, the measured time, what was looked at and left, and the limits", all(t in sec for t in ("_rot", "seconds", "LIMITS", "golden", "NOT CHANGED", "bit-identical", "LEFT ALONE")), None)
+    base = here / "regress_pages"
+    names = [n for n in ("deadpool_124", "bsg_se05", "bsg_woe3_15") if (base / n / "original.jpg").exists()]
+    if not names:
+        check("real pages: regress_pages not found next to this file - skipped", True, str(base)); return
+    mut = mutant(('        hit = _rot_memo.get("last")', "        hit = None"))
+    same = True
+    for n in names:
+        rgb, _ = cc.load_rgb(str(base / n / "original.jpg"))
+        rgb = rgb[::2, ::2].copy()
+        o1, r1 = cc.clean_array(rgb, cc.Options())
+        o2, r2 = mut.clean_array(rgb, mut.Options())
+        same = same and o1.shape == o2.shape and np.array_equal(o1, o2)
+    check("the page cleaned with the memo is exactly the page cleaned without it (%d real pages)" % len(names), same, None)
+
+
 def v57_make_regress():
     """v0.36.57, idea 2: `comic_cleaner.py PAGE-or-SAMPLE.zip --make-regress NAME` turns a page into a ready test page (regress_pages/NAME: the original, settings.json in the form the tests read,
     profile.json and origin.txt when a test sample brought them) without cleaning anything. Before this the step was done by hand."""
@@ -5247,7 +5270,7 @@ def v51_repeatable():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
