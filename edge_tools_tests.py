@@ -5009,6 +5009,13 @@ def v61_designed_ground():
         rgb, prof, o = res[n]
         check("%s: a page on white paper is not a designed ground" % n, not cc.designed_ground_page(rgb, prof), None)
     rgb, prof, _ = res["starfish_036"]
+    gi = here / "golden" / "inputs" / "doit_checklist" / "original.jpg"
+    if gi.exists():
+        gp = json.load(open(gi.parent / "profile.json", encoding="utf-8"))
+        gr, _m = cc.load_rgb(gi)
+        check("the grey Do-it checklist graphic (golden, white batch profile) is NOT a designed ground: its paper is grey, not warm", not cc.designed_ground_page(gr, gp), None)
+        mw = mutant(("DESIGNED_GROUND_WARM = 0.15", "DESIGNED_GROUND_WARM = -1.0"), ("DESIGNED_GROUND_SHARE = 0.40", "DESIGNED_GROUND_SHARE = 0.0"))
+        check("(mutant) without the warmth and coverage rules the checklist would have been taken for parchment", mw.designed_ground_page(gr, gp), None)
     check("no batch profile: nothing is judged (a single page, or the batch step off)", not cc.designed_ground_page(rgb, None) and not cc.designed_ground_page(rgb, {"ref": None}), None)
     check("a vintage batch (tinted reference paper) never makes a page 'designed'", not cc.designed_ground_page(rgb, dict(prof, ref=[0.90, 0.81, 0.61])), None)
     o = res["starfish_036"][2]

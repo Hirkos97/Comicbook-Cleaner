@@ -3327,6 +3327,8 @@ def digital_original(rgb: np.ndarray) -> float:
         return 0.0
 
 
+DESIGNED_GROUND_SHARE = 0.40  # the paper-like ground must cover at least this share of the page
+DESIGNED_GROUND_WARM = 0.15   # ... and its red channel is at least this much above its blue (parchment 0.29; a grey 0.01)
 DESIGNED_GROUND_MAX = 0.80    # v0.36.61: a page whose paper is this tinted in some channel (and white coated stock in the rest of the batch) is a designed ground (parchment), not a stained page
 
 
@@ -3341,10 +3343,10 @@ def designed_ground_page(rgb: np.ndarray, profile) -> bool:
             return False
         small, net, wm = paper_network(rgb)
         sel = net if float(net.mean()) >= 0.02 else (net | wm)
-        if float(sel.mean()) < 0.02:
+        if float(sel.mean()) < DESIGNED_GROUND_SHARE:                 # the ground fills most of the page (parchment 0.67 / 0.72; a printed floor in a panel 0.13)
             return False
         c = np.median(small[sel], axis=0)
-        return bool(float(np.min(c)) < DESIGNED_GROUND_MAX)
+        return bool(float(np.min(c)) < DESIGNED_GROUND_MAX and float(c[0] - c[2]) >= DESIGNED_GROUND_WARM)     # a strongly coloured AND warm ground: a grey graphic (the Do-it checklist, golden) is not parchment
     except Exception:
         return False
 
@@ -7426,8 +7428,8 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
     if not analyze_only and not _profile_only and _pk in ("auto", "digital", "modern") and (_pk == "digital" or (opts.vibrance <= 1.0 and opts.palette <= 1.0 and opts.light_strength <= 1.0)):
         _dg = digital_original(rgb) or (0.0001 if _pk == "digital" else 0.0)      # a modern digital page: converted, nothing else (v0.36.36); set by hand it needs no proof
         _designed = False
-        if not _dg and _pk == "auto" and not opts.cover and opts.consistency and designed_ground_page(rgb, profile):
-            _dg, _designed = 0.0001, True                                         # v0.36.61: a parchment-ground page in a white modern book
+        if not _dg and _pk == "auto" and not opts.cover and opts.consistency and not modern_release_page(rgb.shape[1], rgb.shape[0]) and designed_ground_page(rgb, profile):
+            _dg, _designed = 0.0001, True                                         # v0.36.61: a parchment-ground page in a white modern book (not a Modern-size release page: those have their own printed-ground rules, Deadpool 124)
         if _dg:
             rep["digital_original"] = round(_dg, 4)
             rep["page_kind"], rep["page_kinds"] = "digital", ["digital"]

@@ -8,7 +8,7 @@ in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Prop
         1. WHAT WAS SEEN. Starfish 37 (0.36.60 changelog) and now Starfish 36: "still getting over processed. It is a modern age image. The original is set to look like parchment but it is
         getting washed out in the cleaning." The page has a strong, mottled parchment ground behind the whole picture and cream balloons; the cleaner read it as old stained paper and bleached it
         to cream, with the picture's colours turned a hard gold (and, on 36, pale blue faces).
-        2. THE RULE. In a batch whose reference paper is white coated stock (at least 0.93 in every channel: a modern book), a page whose own paper measures below 0.80 in some channel is
+        2. THE RULE. In a batch whose reference paper is white coated stock (at least 0.93 in every channel: a modern book), a page whose own paper measures below 0.80 in some channel and is warm (red at least 0.15 above blue; parchment 0.29) is
         a page DESIGNED that way: an old stained page does not turn up in a modern white book. It is treated like a digital page: only converted, pixel for pixel. The Page type menu still has the
         last word: set to "Scanned paper page" the page is cleaned as before.
         3. WRONG TRIES. In 0.36.60 the paper step alone was told to leave such a page: another paper step bleached it anyway, so the decision is now taken at the top, before any step runs.
@@ -16,7 +16,10 @@ in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Prop
         4. TESTS. regress_pages/starfish_036 is new. The test checks pages 36 and 37 come out identical to the input and are marked as a designed ground; pages 40 and 44 (white paper) are not; a vintage
         batch, no profile, a cover and a hand-set page type are not; a mutant (limit 0) must clean and bleach the page again.
         5. LIMITS. It needs a batch profile (two or more pages cleaned together with matching switched on): one page alone is not judged. A real yellowed scan in a modern white batch (a back issue
-        scanned into a digital collection) would also be left unchanged: set its Page type to "Scanned paper page". A designed ground paler than 0.80 in every channel is not recognised.
+        scanned into a digital collection) would also be left unchanged: set its Page type to "Scanned paper page". A designed ground paler than 0.80 in every channel, or covering under 40% of the page, is not recognised.
+        3d. THE FINAL TEST. The ground must also cover at least 40% of the page (parchment 67% and 72%; the Deadpool 124 floor 13%): with that, half-size Deadpool 124 is no longer taken either. The Modern-size exclusion (3c) stays.
+        3c. A SECOND WRONG STEP. The edge tests caught that pages of exactly the Modern release size (1988 x 3056) were also taken: Deadpool 124 (a printed tan floor) was returned unchanged and lost its printed-ground and modern-colour handling (7 checks failed). Those pages keep their own rules: the designed-ground rule never applies to them. (Starfish pages are 2063 x 3150.)
+        3b. A WRONG FIRST VERSION. The first version had no warmth test; the golden set caught it on the grey Do-it checklist graphic (paper measured 0.63 grey), which was returned unchanged. The warmth test keeps it cleaned as before.
         6. NOT CHANGED. Every other page; golden set result below.
 
 0.36.60 NAVY: DARK BLUE ART ON CLEAN WHITE PAPER IS NO LONGER TURNED BLACK (Starfish 40 and 44), AND A NOTE ON THE PARCHMENT PAGE (Starfish 37).
