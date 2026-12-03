@@ -676,6 +676,54 @@ assert "FAILED" in app2.save_status(_ksk), app2.save_status(_ksk)
 _ksk.path, _ksk.state, _ksk.copy_error = _oldpath, _orig_state, None
 app2.fmt.set(_orig_fmt)
 print("skip keeps the original ok")
+# v0.36.62: going back to a SAVED page (shown from its saved copy) and unticking a step must get the page ready, apply it and offer "Save changes"
+_si = next(i for i, j in enumerate(app2.jobs) if app2._dst(j).exists() and j.state not in ("skipped",))
+_sj = app2.jobs[_si]
+_sj.state = "saved"; _sj.saved_sig = app2._edit_sig(_sj)
+for _a in ("clean", "orig", "base"): setattr(_sj, _a, None)               # a page let go of after saving, as for a person coming back to it
+_stp = None
+_oth = (_si + 1) % len(app2.jobs)                              # (it may already be the page on screen: a real change of page is wanted)
+app2.idx = _oth; app2.show(_oth)                               # (show does not set the page number: the caller does)
+app2.idx = _si; app2.show(_si)
+assert _sj.state == "saved", _sj.state
+_lazy = getattr(app2, "_tools_lazy", False) and app2._cur() is None
+print("saved page shown lazily:", _lazy, "| idx", app2.idx, _si, "| state", _sj.state, "| clean", _sj.clean is None, "| changed", app2._changed_since_save(_sj), "| copy", app2._saved_copy(_sj) is not None, "| lazyflag", getattr(app2, "_tools_lazy", None), "| cur", app2._cur() is None)
+if not _lazy:                                                  # (the stand-in's cleaner is still busy with other pages here, so show() did not get there:
+    app2._tools_lazy, app2._saved_shown = True, True           #  the state a real return to a saved page leaves is set by hand; the rest is the real code)
+    _lazy = app2._cur() is None
+    print("  (lazy state set by hand)", _lazy)
+if _lazy:                                                      # the page is on screen from its saved copy, as for a person going back to it
+    assert app2.btn_accept.cget("text").startswith(("Next page", "Looks fine")), app2.btn_accept.cget("text")
+    _rows = [r for r in app2._steps_view(_sj)[0] if r.get("active")]
+    _stp = _rows[0]["id"] if _rows else None
+    assert _stp, "no step row to untick"
+    _calls = []
+    _real_re = app2.reprocess_current
+    app2.reprocess_current = lambda: (_calls.append(1), _real_re())[1]
+    app2.step_toggled(_stp)                                    # used to do nothing: 'Wait until the page has finished cleaning'
+    pump(app2, lambda: app2._cur() is not None and _sj.done.is_set(), 120)        # the page is got ready first, then the change is made
+    pump(app2, lambda: app2._rerun_id is not None, 40)           # (the tools are got ready first; the change is made when they are)
+    assert app2._rerun_id is not None and not _calls, ("the change must wait for 'Clean now' / the pause, not clean at once", _calls)
+    _rows2 = [r for r in app2._steps_view(_sj)[0] if r.get("active") and r["id"] != _stp]
+    if _rows2:
+        app2.step_toggled(_rows2[0]["id"])                      # a second choice: still no cleaning, one button counts both
+    assert not _calls and app2.__dict__.get("_pending_n", 0) == (2 if _rows2 else 1), ("the waiting changes must be counted", app2.__dict__.get("_pending_n"))
+    assert ("%d change" % (2 if _rows2 else 1)) in app2.assistant.btn_apply.cget("text"), app2.assistant.btn_apply.cget("text")
+    assert "Not cleaned yet" in app2.status.cget("text"), app2.status.cget("text")
+    app2._apply_now()                                           # 'Clean now': goes at once, once, for both choices
+    assert len(_calls) == 1 and app2._rerun_id is None and app2.__dict__.get("_pending_n", 0) == 0, (len(_calls), app2._rerun_id)
+    app2.reprocess_current = _real_re
+    pump(app2, lambda: _sj.done.is_set() and _sj.done_sig == _sj.want_sig and app2._rerun_id is None, 120)
+    pump(app2, lambda: app2.btn_accept.cget("text").startswith("Save changes") and app2.btn_accept.cget("state") == "normal", 120)
+    assert app2.btn_accept.cget("text").startswith("Save changes"), ("no Save changes after unticking a step on a saved page", app2.btn_accept.cget("text"), app2.status.cget("text"))
+    _before = _sj.saved_sig
+    print("  before Save:", app2.btn_accept.cget("state"), app2._changed_since_save(_sj))
+    app2.accept()
+    pump(app2, lambda: not app2.saver.pending(), 60)
+    assert _sj.saved_sig != _before and _sj.state == "saved", ("Save changes did not save", app2.btn_accept.cget("state"), app2.status.cget("text"), _sj.done.is_set(), _sj.done_sig == _sj.want_sig, _sj.clean is None, app2._rerun_id, app2.idx, _si)
+    print("saved page: untick a step, then Save changes ok")
+else:
+    print("saved page: not shown lazily here (skipped)")
 
 app2.destroy() if hasattr(app2, "destroy") else None
 

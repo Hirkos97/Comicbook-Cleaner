@@ -4976,6 +4976,20 @@ def v58_speed2():
     check("the page cleaned with the memo is exactly the page cleaned without it (%d real pages)" % len(names), same, None)
 
 
+def v63_saved_steps_and_deferred_clean():
+    """v0.36.63: a change on a saved page gets the page ready first; ticking boxes does not clean after each click (the behaviour itself is in gui_smoke.py)."""
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.63 A SAVED")[1].split("0.36.62 SKIP")[0]
+        check("changelog: 0.36.63 names both changes, Clean now, the 3 seconds, the limits and what is unchanged", all(t in sec for t in ("Save changes", "Clean now", "3 seconds", "LIMITS", "NOT CHANGED")), None)
+    gui = (here / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("saved page: the step handlers wait for the tools first (_after_ready)", "def _after_ready" in gui and gui.count("@_after_ready") >= 6, None)
+    check("deferred clean: the pause is 3 s and a Clean now button counts the waiting changes", "STEP_RERUN_MS = 3000" in gui and "def _apply_now" in gui and "def set_pending" in gui and "Clean now  (%d change" in gui, None)
+    sm = (here / "gui_smoke.py").read_text(encoding="utf-8")
+    check("the behaviour tests exist in gui_smoke.py", "saved page: untick a step, then Save changes ok" in sm and "_apply_now()" in sm, None)
+
+
 def v62_skip_and_columns():
     """v0.36.62: Skip keeps the original (the behaviour itself is in gui_smoke.py: a real window with real pages); the middle column now holds the change rows and the report is behind a button."""
     here = Path(__file__).resolve().parent
@@ -5470,7 +5484,7 @@ def v51_repeatable():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

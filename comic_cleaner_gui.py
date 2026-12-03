@@ -3293,6 +3293,8 @@ class AssistantPanel(ttk.Frame):
         self.lbl_tune.pack(side="left", fill="x", expand=True)
         self.btn_reset = ttk.Button(self.foot, text="Reset to recommended", command=self.on_reset)
         self.btn_reset.pack(side="left")
+        self.on_apply = None                                         # set by the app: clean the page again now with the changes made so far
+        self.btn_apply = ttk.Button(self.foot, text="Clean now", command=lambda: self.on_apply() if self.on_apply else None)   # shown only while changes are waiting (v0.36.62)
         self.scroll = ScrollFrame(top)                               # step rows: scroll bar when they do not all fit
         self.scroll.pack(fill="both", expand=True, padx=(10, 0))
         self.box = self.scroll.inner
@@ -3303,6 +3305,18 @@ class AssistantPanel(ttk.Frame):
         for b_, t_ in ((self.btn_minus, "Less: 10 % weaker (Crop / Trim: 10 px less margin)"), (self.btn_plus, "More: 10 % stronger (greyed at the strongest setting)"),
                        (self.btn_dflt, "Back to the default value of the selected step")):
             hover_text(b_, lambda s, t=t_: self.hint.configure(text=t if s else ""), "on")
+
+    def set_pending(self, n):
+        """v0.36.62: n changes are made and waiting to be cleaned (0: none). Shows / hides the 'Clean now' button."""
+        try:
+            if n:
+                self.btn_apply.configure(text="Clean now  (%d change%s waiting)" % (n, "" if n == 1 else "s"))
+                if not self.btn_apply.winfo_manager():
+                    self.btn_apply.pack(side="right")
+            elif self.btn_apply.winfo_manager():
+                self.btn_apply.pack_forget()
+        except Exception:
+            pass
 
     # -- pop-up window
     def toggle_window(self):
@@ -3604,6 +3618,18 @@ class AssistantPanel(ttk.Frame):
 # --------------------------------------------------------------------------- #
 # Main application
 # --------------------------------------------------------------------------- #
+def _after_ready(method):
+    """v0.36.62: a saved page shown from its saved copy has no cleaned picture yet (it is got ready when a fix tool is clicked). A change to its steps (tick box, - / +, Default, Reset)
+    used to do nothing there except say 'wait until the page has finished cleaning', so there was no way to change and save such a page again. Now the page is got ready first and the change is
+    made by itself when it is (the page then offers 'Save changes')."""
+    def wrapper(self, *a, **k):
+        if self._when_tools_ready(lambda: wrapper(self, *a, **k)):
+            return None
+        return method(self, *a, **k)
+    wrapper.__name__, wrapper.__doc__ = method.__name__, method.__doc__
+    return wrapper
+
+
 class App(_TkBase):
     def __init__(self):
         super().__init__()
@@ -3797,6 +3823,7 @@ class App(_TkBase):
         self.pane_c.on_box, self.pane_c.on_ref = self._set_box, self._set_ref
         self.pane_c.on_stroke = self.repair_stroke
         self.assistant.on_remove_edit = self.remove_edit
+        self.assistant.on_apply = self._apply_now
         self.lbl_busy = tk.Label(self.pane_c, text="", bg="#1a1a1a", fg=FG, font=("Segoe UI", 14), wraplength=420, justify="center", padx=14, pady=8)
 
         info = ttk.Frame(self, padding=(8, 4))
@@ -4492,6 +4519,8 @@ class App(_TkBase):
     def reprocess_current(self):
         """Clean the page on screen again with its own strength / switched-off steps."""
         self._rerun_id = None
+        self._pending_n = 0
+        self.assistant.set_pending(0)
         if not (0 <= self.idx < len(self.jobs)):
             return
         job, i = self.jobs[self.idx], self.idx
@@ -4507,7 +4536,13 @@ class App(_TkBase):
 
     # -- the step list (v0.36.46): rows with a tick box and a value replace the old Gentle - Strong slide. Hand-edit rows (boxes) are rebuilt by
     # replaying the page's edits (fast); engine rows write job.overrides and the page is cleaned again (debounced, with a status line).
-    STEP_RERUN_MS = 800
+    STEP_RERUN_MS = 3000          # v0.36.62: (was 0.8 s) wait for the person to finish ticking boxes; 'Clean now' (or Save / Next page) goes at once
+
+    def _apply_now(self):
+        """'Clean now': clean the page with the changes made so far, without waiting out the pause."""
+        if self._rerun_id is not None:
+            self.after_cancel(self._rerun_id)
+            self.reprocess_current()
 
     def _sess(self, job):
         """The page's step list (made when first needed). job.edits stays the one store of boxes; job.overrides is derived from the list."""
@@ -4586,7 +4621,9 @@ class App(_TkBase):
         boxes = self._edits_key(job) != before_edits
         if engine or (boxes and job.base is None):
             self._persist_edits(job)
-            self.status.configure(text="Cleaning again with your choice...")
+            self._pending_n = int(self.__dict__.get("_pending_n", 0) or 0) + 1
+            self.status.configure(text="%s  Not cleaned yet: keep choosing, then press 'Clean now' (or it starts by itself %d seconds after your last change)." % (message or "Change noted.", self.STEP_RERUN_MS // 1000))
+            self.assistant.set_pending(self._pending_n)
             if self._rerun_id is not None:
                 self.after_cancel(self._rerun_id)
             self._rerun_id = self.after(self.STEP_RERUN_MS, self.reprocess_current)
@@ -4599,6 +4636,7 @@ class App(_TkBase):
         if message:
             self.status.configure(text=message)
 
+    @_after_ready
     def step_toggled(self, step_id):
         job = self._step_job()
         if job is None:
@@ -4618,6 +4656,7 @@ class App(_TkBase):
         self._sess(job).select_step(step_id)
         self._refresh_changes(job, self.idx)
 
+    @_after_ready
     def step_tuned(self, d, step_id):
         job = self._step_job()
         if job is None:
@@ -4628,6 +4667,7 @@ class App(_TkBase):
         res = sess.tune_step(d, step_id, self.opts)
         self._after_steps(job, b_e, b_o, res.message)
 
+    @_after_ready
     def step_default(self, step_id):
         job = self._step_job()
         if job is None:
@@ -4637,6 +4677,7 @@ class App(_TkBase):
         changed = sess.reset_intensity(step_id)
         self._after_steps(job, b_e, b_o, "Back to the default." if changed else "Already at the default.")
 
+    @_after_ready
     def switch_toggled(self, key, on):
         """A tick box of the 'Other automatic steps' group."""
         job = self._step_job()
@@ -4648,6 +4689,8 @@ class App(_TkBase):
         self._after_steps(job, b_e, b_o, "%s %s." % (rs.AUTO_LABEL.get(key) or rs.OPT_LABEL.get(key, key), "is on" if on else "is off for this page"))
 
     def box_action(self, what, edit_id):
+        if what != "select" and self._when_tools_ready(lambda: self.box_action(what, edit_id)):
+            return
         job = self._step_job()
         if job is None:
             return
@@ -4660,6 +4703,7 @@ class App(_TkBase):
         on = sess.toggle_edit(edit_id, self.opts)
         self._after_steps(job, b_e, b_o, "Box %s." % ("switched on" if on else "switched off (kept: tick it again to bring it back)"))
 
+    @_after_ready
     def reset_steps(self):
         job = self._step_job()
         if job is None:
@@ -4694,6 +4738,7 @@ class App(_TkBase):
         widget.bind("<Shift-Button-1>", lambda e: click(e, 1), add="+")
         widget.bind("<Control-Button-1>", lambda e: click(e, -1), add="+")
 
+    @_after_ready
     def tune_tool(self, key, d):
         """Wheel over a toolbar icon, or Shift / Ctrl + click on it: one tuning step of its row (the tool itself is not switched)."""
         job = self._step_job()
@@ -5496,6 +5541,8 @@ class App(_TkBase):
         if self._rerun_id is not None:                              # a tick-box change still waiting to be cleaned: it goes too
             self.after_cancel(self._rerun_id)
             self._rerun_id = None
+            self._pending_n = 0
+            self.assistant.set_pending(0)
             settings = True
         for t in self.TOOL_HINTS:                                   # a half-made box or a tool still on is dropped
             setattr(self, t + "_mode", False)
