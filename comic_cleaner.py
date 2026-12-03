@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.36.65"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.36.66"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -699,6 +699,7 @@ PRINT_MAX_H = 140         # ... is no taller than this (tightly set lines touch,
 PRINT_ASPECT = 3.0        # ... its ink is at least this many times wider than high (a vertical streak of dots, a patch of dirt, are not a line of print) ...
 PRINT_MIN_INK_W = 60      # ... and at least this wide (px at 2048 px)
 PRINT_MAX_FILL = 0.45     # ... and is no more than this inked (print is thin strokes; a dense blot is not print)
+PRINT_MIN_SMALL = 3       # v0.36.66 ... of which at least this many are small letters (bold letters run together are bigger; they count once a few small ones show the line)
 PRINT_PIECE_MAX = 60      # ... and none of its pieces is longer than this (a long streak is not a letter)
 
 
@@ -812,10 +813,16 @@ def _print_lines(de: np.ndarray, outside: np.ndarray):
     sel_ = ink > 0
     np.maximum.at(peak, lbl[sel_], de[sel_])
     piece = (np.maximum(bw, bh) <= PRINT_PIECE_MAX * sc) & (ar >= 3) & (peak[1:] >= PRINT_PEAK)
-    if int(piece.sum()) < PRINT_MIN_COMPS:
+    if int(piece.sum()) < PRINT_MIN_SMALL:
         return None
     keep = np.zeros(n, bool)
     keep[1:] = piece
+    # v0.36.66: bold letters set tight run into each other (a piece 1 to 2 letters wide); they count as ink of a line when they lie in a run that also has small letters
+    wide_ok = np.zeros(n, bool)
+    wide_ok[1:] = (bw > PRINT_PIECE_MAX * sc) & (bw <= 2.2 * PRINT_PIECE_MAX * sc) & (bh <= PRINT_PIECE_MAX * sc) & (bh >= 8 * sc) & (bh >= 0.2 * bw) & (ar >= 0.25 * bw * bh) & (peak[1:] >= PRINT_PEAK)
+    keep_small = keep.copy()
+    keep = keep | wide_ok
+    pm_small = keep_small[lbl].astype(np.uint8)
     pm = keep[lbl].astype(np.uint8)
     kx = max(5, int(round(51 * sc)) | 1)                                                  # (a justified line has wide gaps between its words)
     run = cv2.dilate(pm, cv2.getStructuringElement(cv2.MORPH_RECT, (kx, 1)))           # (sideways only: tightly set lines stay separate lines)
@@ -829,15 +836,41 @@ def _print_lines(de: np.ndarray, outside: np.ndarray):
         sel = rl == j
         if int(np.unique(lbl[sel & (pm > 0)]).size) < PRINT_MIN_COMPS:
             continue
+        if int(np.unique(lbl[sel & (pm_small > 0)]).size) < PRINT_MIN_SMALL:
+            continue
         yy, xx = np.nonzero(sel & (pm > 0))                  # the ink itself (not the sideways-grown run): a line of print is long and low, a patch or a streak of dots is not
         if (xx.max() - xx.min() + 1) < PRINT_ASPECT * (yy.max() - yy.min() + 1) or (xx.max() - xx.min() + 1) < PRINT_MIN_INK_W * sc:
             continue
-        if float(pm[sel].sum()) > PRINT_MAX_FILL * float(sel.sum()):
+        if float(pm_small[sel].sum()) > PRINT_MAX_FILL * float(sel.sum()):                     # (fill is judged on the small letters, as before; bold pieces are solid by nature)
             continue
         good[j] = True
     if not good.any():
         return None
     core = (good[rl] & (pm > 0)).astype(np.uint8)
+    # v0.36.66 (Willie Williams 11: 'U.S. FIGHTING AIR FORCE' came out as 'U.S. FIGH.. AIR ..ORCE'): bold letters set tight run into each other ('TING' is one piece 66 px wide on a 2000 px page), so they
+    # were bigger than a "letter-sized piece" and only the first letters of a line that WAS recognised were kept; the rest was painted out as dirt. Beside a recognised line, a solid piece up to twice
+    # the letter width that lies within the rows of the line's letters and no further than one word gap from them is a few letters of the same line: it is kept too. (A piece beside no line is judged as before.)
+    if wide_ok.any():
+        left_, top_, wid_, hei_ = st[:, cv2.CC_STAT_LEFT], st[:, cv2.CC_STAT_TOP], st[:, cv2.CC_STAT_WIDTH], st[:, cv2.CC_STAT_HEIGHT]
+        cand = (wide_ok | keep) & (np.arange(n) > 0)
+        for j in np.nonzero(good)[0]:
+            yy_, xx_ = np.nonzero((rl == j) & (pm > 0))
+            if not yy_.size:
+                continue
+            ya, yb, xa, xb = int(yy_.min()), int(yy_.max()), int(xx_.min()), int(xx_.max())
+            taken = np.zeros(n, bool)
+            for _round in range(30):                                       # word by word, along the line, while something new joins
+                near = cand & ~taken & (top_ >= ya - 2) & (top_ + hei_ <= yb + 3) & (left_ + wid_ >= xa - kx) & (left_ <= xb + kx)
+                near_idx = np.nonzero(near)[0]
+                if not near_idx.size:
+                    break
+                taken[near_idx] = True
+                xa = min(xa, int(left_[near_idx].min()))
+                xb = max(xb, int((left_ + wid_)[near_idx].max()))
+            for i_ in np.nonzero(taken & wide_ok)[0]:
+                core |= (lbl == i_).astype(np.uint8)
+            for i_ in np.nonzero(taken & keep)[0]:
+                core |= (lbl == i_).astype(np.uint8)
     return (cv2.dilate(core, np.ones((9, 9), np.uint8)) > 0) & (de > 10.0)                    # the strokes and their soft edge (paper beside them is left to the other rules)
 
 
@@ -2088,6 +2121,36 @@ def printed_ground_page(rgb: np.ndarray):
     return bool(Lm < PRINTED_GROUND_L_MAX and bm <= PRINTED_GROUND_B_MAX), {"L": round(Lm, 1), "b": round(bm, 1)}
 
 
+ART_GAIN_BAND = 0.15       # v0.36.66: inside the PICTURE the paper correction may differ from the page's typical correction by about this much (log gain, 15 %) and no more ...
+ART_GAIN_TRIGGER = 0.38    # ... but only on a page where it differs by more than this over the picture (the largest channel's excess, 95th percentile: Willie Williams 33 0.40; every other real page
+                           # in the tests 0.45 or less, and the one above 0.38 is a full-bleed page, which is left alone; most pages are below 0.25)
+
+
+def limit_art_gain(gain: np.ndarray, sel: np.ndarray, allow: bool = True):
+    """v0.36.66 (Willie Williams 33: 'an odd colour wash down the middle of the left panels'): the correction is measured on the blank paper and spread over the page. A margin that is far more
+    toned than the rest of the paper (a spine, a stained edge) makes a smooth lobe of extra correction that reaches into the first panels: their blues, greys and tans are pushed far
+    further than the same inks on the other side of the page, so the page looks washed in patches. On the paper the full correction stays; where there is no paper (inside the picture) it
+    may differ from the page's median by no more than ART_GAIN_BAND (soft limit), on a page where that difference is extreme (ART_GAIN_TRIGGER). Returns (gain, share of the picture area that
+    was limited, 0 when nothing was)."""
+    try:
+        if not allow or not sel.any():
+            return gain, 0.0
+        paper = cv2.GaussianBlur(sel.astype(np.float32), (0, 0), 1.0)
+        art = np.clip(1.0 - paper, 0.0, 1.0)[..., None]
+        lg = np.log(np.maximum(gain, 1.0))
+        med = np.median(lg[sel], axis=0)
+        ex = lg - med
+        in_art = art[..., 0] > 0.5
+        if not in_art.any() or float(np.percentile(ex.max(axis=-1)[in_art], 95)) <= ART_GAIN_TRIGGER:
+            return gain, 0.0
+        capped = med + ART_GAIN_BAND * np.tanh(ex / ART_GAIN_BAND)
+        share = float(((np.abs(ex).max(axis=-1) > ART_GAIN_BAND * 1.5) & in_art).sum()) / float(in_art.sum())
+        lg2 = lg * (1.0 - art) + capped * art
+        return np.exp(lg2).astype(np.float32), round(share, 3)
+    except Exception:
+        return gain, 0.0
+
+
 def correct_paper_field(rgb: np.ndarray, opts: Options, notes: list, profile=None):
     """Level out stains / toning and neutralise the paper tint using the local paper colour.
     Returns (rgb, stats) or None when this page has no usable blank paper."""
@@ -2143,6 +2206,15 @@ def correct_paper_field(rgb: np.ndarray, opts: Options, notes: list, profile=Non
         gain = np.exp(lg1).astype(np.float32)
         stats["printed_tint"] = round(float((pw > 0.5).mean()), 3)
         stats["tint_w"] = pw
+    try:
+        _reach = [float(net[:, :max(3, int(0.03 * net.shape[1]))].mean()), float(net[:, -max(3, int(0.03 * net.shape[1])):].mean()),
+                  float(net[:max(3, int(0.03 * net.shape[0]))].mean()), float(net[-max(3, int(0.03 * net.shape[0])):].mean())]
+        _margins = sorted(_reach)[-2] >= FULLBLEED_SECOND_MAX                  # a page with paper along at least two sides (not a full-bleed picture)
+    except Exception:
+        _margins = False
+    gain, art_cap = limit_art_gain(gain, sel, _margins)
+    if art_cap:
+        stats["art_gain_capped"] = art_cap
     H, W = rgb.shape[:2]
     out = np.clip(rgb * cv2.resize(gain, (W, H), interpolation=cv2.INTER_CUBIC), 0, 1)
     gs = cv2.resize(gain, (small.shape[1], small.shape[0]), interpolation=cv2.INTER_CUBIC)

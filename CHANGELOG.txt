@@ -4,6 +4,24 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.66 WILLIE WILLIAMS 33 AND 11: THE WASH DOWN THE LEFT PANELS, AND THE RUNNING HEAD THAT LOST ITS LETTERS.
+        1. WHAT WAS SEEN (two test samples, "These images have some issues"). Page 33: "an odd colour wash down the middle of the left panels, inconsistent" - the first panels came out cyan-blue and the man's clothes nearly white, the
+        right-hand panels natural. Page 11: "U.S. FIGHTING AIR FORCE" above the first panel came out as "U.S. FIGH.. AIR ..ORCE" (and the hand Redraw lettering tried on it did not help).
+        2. PAGE 33, THE CAUSE. The paper correction is measured on the blank paper and spread over the page. Here the left margin (the spine side) is much more toned than the rest, so the correction has a smooth lobe
+        reaching about 150 px into the left panels: every ink there was pushed far harder than the same ink on the right of the page (blue gain up to 3.2 against a typical 1.9). THE FIX: where there is no paper (inside the
+        picture) the correction may differ from the page's median by no more than 15 % (a soft limit), but ONLY on a page where it differs by more than 38 % over the picture (ART_GAIN_TRIGGER) and that has paper along at least two sides.
+        Of 32 golden pages and the real test pages only this one is over the trigger apart from a full-bleed page (BSG WoE3 p.15), which the margin rule leaves alone. The paper itself keeps the full correction.
+        3. PAGE 11, THE CAUSE. The smudge step paints out grey marks outside the art, and keeps lines of small print (0.36.43). The bold running head has letters set tight, so "FIGHTING" is made of pieces 30 to 60 px
+        wide, bigger than a letter-sized piece, and only three small pieces were left, fewer than the five a line needs: no line was recognised and the whole head was painted out as dirt. THE FIX: a solid piece up to twice
+        a letter's width, as tall as a letter and not a flat rule (height at least a fifth of its width) counts as ink of a line (a dotted streak is long, low and mostly holes), provided the line also has at least three small letters (PRINT_MIN_SMALL); the fill limit is still
+        judged on the small letters, as before. Wide pieces beside a recognised line, one word gap at a time, are kept too. The header now comes out whole.
+        4. NOT FIXED. The pink caption box on page 11 ("THIS CONTINUAL PAIN...") shows its first letters faint against the red border: the letters touch the border in the scan itself; I did not change that. Page 33's right-hand
+        bottom panel edges are rough on both versions, and the cleaning still saturates colours on these pages (the golden-age colour steps); only the wash was dealt with.
+        5. LIMITS. The trigger (0.38) sits close to page 33's own value (0.40): a page with a slightly weaker lobe is not limited. Checked on the two pages from your zips (half and full size here), not on a whole book.
+        6. TESTS. regress_pages/willie_11 and willie_33 are new (the originals stay out of public git). The test checks the limit on page 33 only, the unit behaviour, that the header keeps 90 % of its dark pixels with the smudge
+        step on (a mutant with the wide pieces off keeps 15 %), and that a mutant with the trigger off makes the limit act on no page.
+        7. NOT CHANGED. Every other page of the golden set; golden result below.
+
 0.36.65 NO QUICK AUTOMATIC CLEANING AFTER A CHANGE: THE BUTTON DOES IT.
         1. WHAT WAS SEEN. "When I change the settings, it quickly cleans the image... I would like it to either trigger by the button or wait longer." After a tick box, - / +, Default or a switch the page was cleaned
         by itself 3 seconds after the last click (0.36.62).

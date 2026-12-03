@@ -4976,6 +4976,59 @@ def v58_speed2():
     check("the page cleaned with the memo is exactly the page cleaned without it (%d real pages)" % len(names), same, None)
 
 
+def v66_willie():
+    """v0.36.66: Willie Williams 33 (a toned margin washing the first panels) and 11 (the running head losing letters in the smudge step). Real pages from regress_pages/."""
+    import json, dataclasses, glob
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.66 WILLIE")[1].split("0.36.65 NO QUICK")[0]
+        check("changelog: 0.36.66 names both pages, the causes, what was not fixed, the limits and what is unchanged", all(t in sec for t in ("Page 33", "FIGHTING", "NOT FIXED", "LIMITS", "NOT CHANGED", "38 %")), None)
+    # the rule on made-up data: a lobe of extra gain over the picture is limited, a flat or mild one is not, nothing is limited when the page has no margins
+    g = np.full((40, 40, 3), 1.9, np.float32); g[:, :12] = 3.2
+    sel = np.zeros((40, 40), bool); sel[:, 30:] = True
+    g2, share = cc.limit_art_gain(g, sel, True)
+    check("limit: a lobe of extra gain inside the picture is brought within 15 %% of the typical gain (was x%.2f, now x%.2f)" % (g[0, 0, 2] / 1.9, g2[0, 0, 2] / 1.9), share > 0 and g2[0, 0, 2] / 1.9 < 1.2 and g[0, 0, 2] / 1.9 > 1.6, None)
+    check("limit: the paper keeps its full correction", abs(float(g2[0, 35, 2]) - 1.9) < 0.02, None)
+    gm = np.full((40, 40, 3), 1.9, np.float32); gm[:, :12] = 2.1
+    check("limit: a mild difference is left alone", cc.limit_art_gain(gm, sel, True)[1] == 0.0 and np.allclose(cc.limit_art_gain(gm, sel, True)[0], gm), None)
+    check("limit: a page without paper margins (full bleed) is left alone", cc.limit_art_gain(g, sel, False)[1] == 0.0, None)
+    base = here / "regress_pages"
+    if not (base / "willie_11" / "original.jpg").exists() or not (base / "willie_33" / "original.jpg").exists():
+        check("real pages: regress_pages/willie_* not found - skipped", True, str(base)); return
+    fields = {f.name for f in dataclasses.fields(cc.Options)}
+
+    def load(n, step):
+        d = base / n
+        st = json.load(open(d / "settings.json", encoding="utf-8")); prof = json.load(open(d / "profile.json", encoding="utf-8"))
+        rgb, _ = cc.load_rgb(d / "original.jpg")
+        return np.ascontiguousarray(rgb[::step, ::step]), prof, cc.Options(**{k: v for k, v in st["options"].items() if k in fields})
+    mut = mutant(("ART_GAIN_TRIGGER = 0.38", "ART_GAIN_TRIGGER = 9.0"))
+    capped = {}
+    for n in sorted(p.name for p in base.iterdir() if (p / "original.jpg").exists()):
+        rgb, prof, o = load(n, 3)
+        r = cc.correct_paper_field(rgb.astype(np.float32), o, [], prof)
+        capped[n] = (r[1].get("art_gain_capped") if r else None)
+    check("page 33: the lobe of correction over its left panels is limited (share %s of the picture)" % capped.get("willie_33"), bool(capped.get("willie_33")), None)
+    others = {k: v for k, v in capped.items() if k != "willie_33" and v}
+    check("no other real test page is limited by the rule (%s)" % others, not others, None)
+    rgb, prof, o = load("willie_33", 3)
+    rm = mut.correct_paper_field(rgb.astype(np.float32), mut.Options(**dataclasses.asdict(o)), [], prof)
+    check("(mutant) with the trigger out of reach the rule limits nothing", not rm[1].get("art_gain_capped"), None)
+    # page 11: the running head keeps its letters with the smudge step on
+    rgb, prof, o = load("willie_11", 2)
+
+    def dark(out):
+        h, w = out.shape[:2]
+        band = out[int(h * 0.012):int(h * 0.036), int(w * 0.22):int(w * 0.5)]
+        return int((band.mean(axis=-1) < 0.45).sum())
+    on = dark(cc.clean_array(rgb, o, profile=prof)[0]); off = dark(cc.clean_array(rgb, dataclasses.replace(o, remove_smudges=False), profile=prof)[0])
+    check("page 11: the running head keeps its letters with the smudge step on (%d of %d dark pixels)" % (on, off), off > 100 and on >= 0.85 * off, None)
+    mf = mutant(("keep = keep | wide_ok", "keep = keep"))
+    onm = dark(mf.clean_array(rgb, mf.Options(**dataclasses.asdict(o)), profile=prof)[0])
+    check("(mutant) with the wide pieces off the head loses its letters (%d of %d dark pixels)" % (onm, off), onm < 0.5 * off, None)
+
+
 def v65_no_quick_clean():
     """v0.36.65: no quick automatic cleaning after a change; the button (or Save / Next page) does it."""
     here = Path(__file__).resolve().parent
@@ -5507,7 +5560,7 @@ def v51_repeatable():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
