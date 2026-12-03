@@ -4,6 +4,21 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.67 CRYPT OF DAWN 5 TO 7: A GREY WASH PRINTED TO THE EDGE IS LEFT AS IT IS.
+        1. WHAT WAS SEEN (five samples, Crypt of Dawn 1996 #001 pages 5 to 9). Pages 8 and 9 "came out right": they carry pure white balloons, so they are known as digital pages and only converted. Pages 5 to 7 are
+        the same book, grey pencil-wash art printed to the page edge on a black ground, with black lettering and no pure white anywhere; they were cleaned like an old scan and "really didn't need anything changed":
+        the grey art was lifted to a pale cream wash, the gutters came out blotchy, and on pages 5 and 6 the "damaged edge" step painted 59 px of the right side (the "BY JML" credit) over as paper.
+        2. THE CAUSE. The page's grey wash was read as stained paper (paper #A8A8A8 against the white #F9F9F9 the rest of the book has) and levelled, whitened and rebuilt like a scan on aged paper.
+        3. THE RULE (designed_ground_page, the 0.36.61 test for a parchment ground, extended): in a batch whose clean paper is white, a page whose ground covers at least 35 % of it, has no colour at all (every channel
+        alike, chroma under 0.02) and has a dark rim on all four sides (under 0.30; no paper margin anywhere) is that page's design, and is only converted, as the digital pages are. The note says so, and
+        setting the Page type by hand still overrides it.
+        4. LIMITS. It needs the batch profile (as the parchment rule does). A colourless page of a book on white stock, printed to the edge on black, is taken as designed; a greyscale scan of an old page with a pale paper
+        margin is not (the rim is pale). Checked on these five pages and the 31 golden / 13 regress pages: no other page is a colourless page with a dark rim on all four sides. The edge step itself is not changed (its cut
+        on pages 5 and 6 is the same on a page where it still runs).
+        5. NOT CHANGED. The cleaning of every page that is not caught by the rule; the golden set (0 of 32).
+        6. TESTS. regress_pages/crypt_05 to 07 are new (originals stay out of public git). The test checks the rule on made-up pages (a grey wash on black is designed; no profile, a colour cast or a pale margin is not), the
+        three real pages come out byte for byte as they went in, and a mutant with the rim rule out of reach cleans them again.
+
 0.36.66 WILLIE WILLIAMS 33 AND 11: THE WASH DOWN THE LEFT PANELS, AND THE RUNNING HEAD THAT LOST ITS LETTERS.
         1. WHAT WAS SEEN (two test samples, "These images have some issues"). Page 33: "an odd colour wash down the middle of the left panels, inconsistent" - the first panels came out cyan-blue and the man's clothes nearly white, the
         right-hand panels natural. Page 11: "U.S. FIGHTING AIR FORCE" above the first panel came out as "U.S. FIGH.. AIR ..ORCE" (and the hand Redraw lettering tried on it did not help).

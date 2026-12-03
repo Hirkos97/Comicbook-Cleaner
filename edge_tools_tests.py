@@ -4976,6 +4976,40 @@ def v58_speed2():
     check("the page cleaned with the memo is exactly the page cleaned without it (%d real pages)" % len(names), same, None)
 
 
+def v67_crypt():
+    """v0.36.67: Crypt of Dawn pages 5 to 7 ('washed out ... really didn't need anything changed'): a grey wash printed to the page edge on black, in a book on white stock, is only converted."""
+    import json, dataclasses
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.67 CRYPT")[1].split("0.36.66 WILLIE")[0]
+        check("changelog: 0.36.67 names the pages, the cause, the rule and its limits", all(t in sec for t in ("Crypt of Dawn", "CAUSE", "RULE", "LIMITS", "NOT CHANGED")), None)
+    prof = {"ref": [0.996, 0.996, 0.996]}
+    base = here / "regress_pages"
+    names = [n for n in ("crypt_05", "crypt_06", "crypt_07") if (base / n / "original.jpg").exists()]
+    if not names:
+        check("real pages: regress_pages/crypt_* not found - skipped", True, str(base)); return
+    pg = np.ascontiguousarray(cc.load_rgb(str(base / names[0] / "original.jpg"))[0])
+    check("grey wash on black, book on white stock: a designed ground (only converted)", cc.designed_ground_page(pg, prof), None)
+    check("the same page with no batch profile is judged as before (not designed)", not cc.designed_ground_page(pg, None), None)
+    tint = pg.copy(); tint[..., 0] = np.clip(tint[..., 0] + 0.06, 0, 1)
+    check("a page with a colour cast is not a grey wash", not cc.designed_ground_page(tint, prof), None)
+    pap = pg.copy(); r = int(0.03 * min(pg.shape[:2])); pap[:r] = 0.9; pap[-r:] = 0.9; pap[:, :r] = 0.9; pap[:, -r:] = 0.9
+    check("the same page with a pale paper margin is not a grey wash", not cc.designed_ground_page(pap, prof), None)
+    m = mutant(("DESIGNED_GREY_RIM = 0.30", "DESIGNED_GREY_RIM = 0.0"))
+    check("(mutant) with the rim rule out of reach the page is not called a grey wash", not m.designed_ground_page(pg, prof), None)
+    fields = {f.name for f in dataclasses.fields(cc.Options)}
+    for n in names:
+        d = base / n
+        st = json.loads((d / "settings.json").read_text()); pr = json.loads((d / "profile.json").read_text())
+        o = cc.Options(**{k: v for k, v in st["options"].items() if k in fields})
+        rgb, _ = cc.load_rgb(str(d / "original.jpg"))
+        out, rep = cc.clean_array(np.ascontiguousarray(rgb), o, profile=pr)
+        check("%s: left as it is (only converted), the art to the right edge kept" % n, rep.get("page_kind") == "digital" and bool(np.array_equal(np.asarray(rgb), np.asarray(out))), str(rep.get("page_kind")))
+        mo = m.clean_array(np.ascontiguousarray(rgb), m.Options(**dataclasses.asdict(o)), profile=pr)
+        check("(mutant) %s: with the rule out of reach the page is cleaned (the washed-out result)" % n, mo[1].get("page_kind") != "digital" and not np.array_equal(np.asarray(rgb), np.asarray(mo[0])), None)
+
+
 def v66_willie():
     """v0.36.66: Willie Williams 33 (a toned margin washing the first panels) and 11 (the running head losing letters in the smudge step). Real pages from regress_pages/."""
     import json, dataclasses, glob
@@ -5560,7 +5594,7 @@ def v51_repeatable():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

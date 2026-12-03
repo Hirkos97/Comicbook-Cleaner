@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.36.66"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.36.67"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -3401,6 +3401,9 @@ def digital_original(rgb: np.ndarray) -> float:
 
 DESIGNED_GROUND_SHARE = 0.40  # the paper-like ground must cover at least this share of the page
 DESIGNED_GROUND_WARM = 0.15   # ... and its red channel is at least this much above its blue (parchment 0.29; a grey 0.01)
+DESIGNED_GREY_SHARE = 0.35    # v0.36.67: a grey-wash page (printed to the edge on black, no colour at all): its ground covers at least this share of the page ...
+DESIGNED_GREY_NEUTRAL = 0.02  # ... in every channel alike (a colourless page: chroma no more than this) ...
+DESIGNED_GREY_RIM = 0.30      # ... and its rim is dark on all four sides (the page has no paper margin at all)
 DESIGNED_GROUND_MAX = 0.80    # v0.36.61: a page whose paper is this tinted in some channel (and white coated stock in the rest of the batch) is a designed ground (parchment), not a stained page
 
 
@@ -3415,10 +3418,20 @@ def designed_ground_page(rgb: np.ndarray, profile) -> bool:
             return False
         small, net, wm = paper_network(rgb)
         sel = net if float(net.mean()) >= 0.02 else (net | wm)
-        if float(sel.mean()) < DESIGNED_GROUND_SHARE:                 # the ground fills most of the page (parchment 0.67 / 0.72; a printed floor in a panel 0.13)
+        if float(sel.mean()) < min(DESIGNED_GREY_SHARE, DESIGNED_GROUND_SHARE):
             return False
         c = np.median(small[sel], axis=0)
-        return bool(float(np.min(c)) < DESIGNED_GROUND_MAX and float(c[0] - c[2]) >= DESIGNED_GROUND_WARM)     # a strongly coloured AND warm ground: a grey graphic (the Do-it checklist, golden) is not parchment
+        if float(sel.mean()) >= DESIGNED_GROUND_SHARE and float(np.min(c)) < DESIGNED_GROUND_MAX and float(c[0] - c[2]) >= DESIGNED_GROUND_WARM:     # a strongly coloured AND warm ground: a grey graphic (the Do-it checklist, golden) is not parchment
+            return True
+        # v0.36.67 (Crypt of Dawn 5 to 7, 'washed out ... really didn't need anything changed'): a grey wash is the whole picture, printed to the page edge on a black ground, in a book on white stock.
+        # Its 'paper' is not paper: no strong colour, every channel equal, a dark rim on all four sides. Only converted, like the pages of the same book that carry pure white balloons.
+        if float(np.max(c) - np.min(c)) < DESIGNED_GREY_NEUTRAL and float(np.max(c)) < DESIGNED_GROUND_MAX:
+            lum = small.mean(-1)
+            n_ = max(4, int(round(0.01 * min(lum.shape))))
+            rim = [float(np.median(a_)) for a_ in (lum[:n_], lum[-n_:], lum[:, :n_], lum[:, -n_:])]
+            if max(rim) < DESIGNED_GREY_RIM and float(np.percentile(small.max(-1) - small.min(-1), 95)) < DESIGNED_GREY_NEUTRAL:
+                return True
+        return False
     except Exception:
         return False
 
@@ -7507,7 +7520,7 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
             rep["page_kind"], rep["page_kinds"] = "digital", ["digital"]
             rep["clean_page"] = True
             rep["review"] = None
-            rep["notes"] = ("this page's ground is a strong colour (parchment) while the rest of the book is on white: it is the page's design, so it is only converted (set the Page type by hand to change that)" if _designed else
+            rep["notes"] = ("this page's ground is a designed one (a strong colour such as parchment, or a grey wash printed to the page edge on black) while the rest of the book is on white: it is the page's design, so it is only converted (set the Page type by hand to change that)" if _designed else
                             "modern digital page (pure white balloons and lettering inside the picture): nothing needed cleaning, so it is only converted")
             if ref_out is not None:
                 ref_out["ref"] = ref_out["plain"] = ref_out["keepcol"] = rgb
