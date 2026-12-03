@@ -716,6 +716,17 @@ if _lazy:                                                      # the page is on 
     pump(app2, lambda: _sj.done.is_set() and _sj.done_sig == _sj.want_sig and app2._rerun_id is None, 120)
     pump(app2, lambda: app2.btn_accept.cget("text").startswith("Save changes") and app2.btn_accept.cget("state") == "normal", 120)
     assert app2.btn_accept.cget("text").startswith("Save changes"), ("no Save changes after unticking a step on a saved page", app2.btn_accept.cget("text"), app2.status.cget("text"))
+    # v0.36.65: Undo takes the step changes back one at a time, newest first (the choices come back; the page is cleaned when 'Clean now' is pressed)
+    _n_u = len(_sj.step_undo)
+    assert _n_u >= 1 and app2.btn_undo.cget("state") == "normal", ("Undo must be offered after step changes", _n_u, app2.btn_undo.cget("state"))
+    _ov0 = dict(_sj.overrides)
+    app2.undo_fix()
+    assert len(_sj.step_undo) == _n_u - 1, ("one Undo takes back one change", _n_u, len(_sj.step_undo))
+    assert app2._rerun_id is not None, "the undone choice waits for Clean now"
+    app2._apply_now()
+    pump(app2, lambda: _sj.done.is_set() and _sj.done_sig == _sj.want_sig and app2._rerun_id is None, 120)
+    pump(app2, lambda: app2.btn_accept.cget("state") == "normal", 60)
+    print("undo takes back a step change ok")
     _before = _sj.saved_sig
     print("  before Save:", app2.btn_accept.cget("state"), app2._changed_since_save(_sj))
     app2.accept()

@@ -4,6 +4,17 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.65 NO QUICK AUTOMATIC CLEANING AFTER A CHANGE: THE BUTTON DOES IT.
+        1. WHAT WAS SEEN. "When I change the settings, it quickly cleans the image... I would like it to either trigger by the button or wait longer." After a tick box, - / +, Default or a switch the page was cleaned
+        by itself 3 seconds after the last click (0.36.62).
+        2. THE FIX. Nothing cleans by itself any more. The change is noted, the status line says "Not cleaned yet", and "Clean now (n changes waiting)" cleans once with all of them. Save and Next page still clean
+        first, so a page is never saved from the picture before a change. (Inside, the old timer is now one hour, only so a forgotten change does not wait for ever.)
+        3. UNDO. "Undo should revert by previously run step." Undo (the toolbar arrow, Z) now also takes back changes to the step list: each tick box, - / +, Default, switch or Reset to recommended is one step,
+        and Undo takes them back one at a time, newest first, mixed in the right order with the hand fixes (trim, spot fixes) made between them. The choices come back; the page is cleaned again when you press
+        "Clean now" (or Save / Next page). Up to 40 steps per page are remembered while the program is open. Not undone by it: hand-edit boxes ticked one by one in their own list.
+        4. LIMITS. If you would rather have a delay you can set (10 s, 30 s), say so. Only the step rows were looked at; if the quick cleaning you saw came from somewhere else (the Settings window, a tool button), tell me which.
+        5. NOT CHANGED. Every picture the cleaner makes and the command line; golden result below.
+
 0.36.64 THE MIDDLE COLUMN FITS ON A REAL SCREEN.
         1. WHAT WAS SEEN. With computer control on the real window (Windows, the 0.36.63 exe): the "Clean now (2 changes waiting)" button was cut off ("Clean now (2 chang"); the step names, descriptions and "max" badges were
         clipped on the right; the - / + / Default buttons covered the end of the hint line ("Click a step, then use (or the mouse wheel c"). The stand-in window tests cannot show any of this.

@@ -2152,6 +2152,7 @@ class Job:
         self.held = False             # a batch cleaned this flagged page but did not save it: it waits for your review
         self.reviewed = False         # the person has looked at this flagged page and saved / skipped it
         self.history = []             # earlier versions of `clean` (before each manual spot fix)
+        self.step_undo = []           # v0.36.65: the step list as it was before each change to it (tick box, - / +, Default, Reset), newest last, so Undo can take them back one by one
         self.reset_snap = None        # what Full reset took away (edits, step choices, strength, picture), so Undo can bring it back
         self._ref_img = None
         self.saved_sig = None                  # edits + settings at the moment the page was saved (to tell if it changed since)
@@ -3625,7 +3626,14 @@ def _after_ready(method):
     def wrapper(self, *a, **k):
         if self._when_tools_ready(lambda: wrapper(self, *a, **k)):
             return None
-        return method(self, *a, **k)
+        job = self._cur()
+        before = self._step_snapshot(job) if job is not None else None
+        out = method(self, *a, **k)
+        if before is not None and self._step_snapshot(job) != before:          # v0.36.65: Undo takes this change back (one change at a time, newest first)
+            job.step_undo.append({"snap": before, "hist": len(job.history)})
+            del job.step_undo[:-40]
+            self._set_fix_buttons()
+        return out
     wrapper.__name__, wrapper.__doc__ = method.__name__, method.__doc__
     return wrapper
 
@@ -4074,7 +4082,7 @@ class App(_TkBase):
         self.btn_dots.configure(state="normal" if tools or self.dots_mode else "disabled")
         self.btn_black.configure(state="normal" if tools or self.black_mode else "disabled")
         self.btn_trim.configure(state="normal" if tools else "disabled")
-        self.btn_undo.configure(state="normal" if ready and (job.history or job.reset_snap) else "disabled")
+        self.btn_undo.configure(state="normal" if ready and (job.history or job.reset_snap or job.step_undo) else "disabled")
         self.btn_peek.configure(state="normal" if ready and job.history else "disabled")
         settled = ready and job.done.is_set()
         self.btn_full.configure(state="normal" if settled and (job.edits or job.history or job.overrides or job.preset is not None) else "disabled")
@@ -4536,7 +4544,7 @@ class App(_TkBase):
 
     # -- the step list (v0.36.46): rows with a tick box and a value replace the old Gentle - Strong slide. Hand-edit rows (boxes) are rebuilt by
     # replaying the page's edits (fast); engine rows write job.overrides and the page is cleaned again (debounced, with a status line).
-    STEP_RERUN_MS = 3000          # v0.36.62: (was 0.8 s) wait for the person to finish ticking boxes; 'Clean now' (or Save / Next page) goes at once
+    STEP_RERUN_MS = 3600000       # v0.36.65: no quick automatic clean (0.8 s in 0.36.46, 3 s in 0.36.62: 'it quickly cleans'). The page is cleaned when 'Clean now' is pressed, or Save / Next page is; this hour is only a safety net
 
     def _apply_now(self):
         """'Clean now': clean the page with the changes made so far, without waiting out the pause."""
@@ -4556,6 +4564,34 @@ class App(_TkBase):
             return json.dumps(job.edits, default=str, sort_keys=True)
         except Exception:
             return repr(len(job.edits))
+
+    def _step_snapshot(self, job):
+        """The step list of a page as plain data (switches, row values, which hand-edit boxes are on): what Undo puts back."""
+        try:
+            sess = self._sess(job)
+            return {"switch": dict(sess.switch),
+                    "steps": {k: (bool(st.enabled), json.dumps(st.params, sort_keys=True, default=str)) for k, st in sess.steps.items()},
+                    "external": json.dumps(sess.external, sort_keys=True, default=str),
+                    "boxes": {str(e.get("id")): e.get("enabled", True) is not False for e in job.edits}}
+        except Exception:
+            return None
+
+    def _step_restore(self, job, snap):
+        sess = self._sess(job)
+        sess.switch = dict(snap["switch"])
+        for k, (en, params) in snap["steps"].items():
+            st = sess._step(k)
+            if st is not None:
+                st.enabled, st.params = en, json.loads(params)
+        for k in [k for k in sess.steps if k not in snap["steps"]]:
+            sess.steps[k].enabled = True
+        sess.external = json.loads(snap["external"])
+        for e in job.edits:
+            on = snap["boxes"].get(str(e.get("id")), True)
+            if on:
+                e.pop("enabled", None)
+            else:
+                e["enabled"] = False
 
     def _step_job(self, quiet=False):
         """The page on screen when its list may be changed (it has finished cleaning); otherwise None, with the reason in the status line."""
@@ -4622,7 +4658,7 @@ class App(_TkBase):
         if engine or (boxes and job.base is None):
             self._persist_edits(job)
             self._pending_n = int(self.__dict__.get("_pending_n", 0) or 0) + 1
-            self.status.configure(text="%s  Not cleaned yet: keep choosing, then press 'Clean now' (or it starts by itself %d seconds after your last change)." % (message or "Change noted.", self.STEP_RERUN_MS // 1000))
+            self.status.configure(text="%s  Not cleaned yet: keep choosing, then press 'Clean now' (Save and Next page clean first)." % (message or "Change noted."))
             self.assistant.set_pending(self._pending_n)
             if self._rerun_id is not None:
                 self.after_cancel(self._rerun_id)
@@ -5549,10 +5585,10 @@ class App(_TkBase):
         job.spot_box = job.spot_ref = None
         self._sync_tools()
         job.reset_snap = {"edits": json.loads(json.dumps(job.edits, default=list)), "overrides": dict(job.overrides), "preset": job.preset,
-                          "clean": job.clean, "report": dict(job.report), "history": list(job.history), "generation": job.generation,
+                          "clean": job.clean, "report": dict(job.report), "history": list(job.history), "step_undo": list(job.step_undo), "generation": job.generation,
                           "aligned": tuple(getattr(job, n) for n in ALIGNED), "pre_geom": job.pre_geom,
                           "steps": job.steps.to_dict() if job.steps is not None else None}
-        job.edits, job.history = [], []
+        job.edits, job.history, job.step_undo = [], [], []
         job.overrides, job.preset, job.steps = {}, None, None
         job.replay_msg = ""
         self._persist_edits(job)
@@ -5582,6 +5618,7 @@ class App(_TkBase):
                 e["pts"] = [tuple(p) for p in e["pts"]]
         job.overrides, job.preset = dict(snap["overrides"]), snap["preset"]
         job.steps = (rs.RestorationSession.from_dict(snap["steps"], lambda j=job: j.edits, asdict(cc.Options())) if snap.get("steps") else None)
+        job.step_undo = list(snap.get("step_undo", []))
         self._persist_edits(job)
         if same:
             job.clean, job.report, job.history = snap["clean"], snap["report"], list(snap["history"])
@@ -5688,6 +5725,14 @@ class App(_TkBase):
     def undo_fix(self):
         job = self._cur()
         if job is None:
+            return
+        job.step_undo = [u for u in job.step_undo if u["hist"] <= len(job.history)]
+        if job.step_undo and job.step_undo[-1]["hist"] == len(job.history) and job.done.is_set():
+            u = job.step_undo.pop()                                  # v0.36.65: the last thing done was a change to the step list: take that back first
+            b_e, b_o = self._edits_key(job), dict(job.overrides)
+            self._step_restore(job, u["snap"])
+            self._after_steps(job, b_e, b_o, "Last change to the steps undone.")
+            self._set_fix_buttons()
             return
         if not job.history:
             if job.reset_snap and job.done.is_set():
