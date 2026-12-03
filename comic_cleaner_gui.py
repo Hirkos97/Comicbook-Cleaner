@@ -3227,7 +3227,7 @@ class AssistantPanel(ttk.Frame):
     per change, a tick box (on / off - nothing is deleted), the name and a value badge with - / + (10 % steps, or 10 px for Crop / Trim).
     Clicking a row selects it; the buttons under the list tune the selected row. Below the rows, a collapsed group 'Other automatic steps'
     keeps every one of the 20 automatic on / off steps (and the 4 optional extras); noise, sharpen and lighting also have a value."""
-    WIDTH = 400                                                      # the middle column (v0.36.62: it holds the change rows, which were in the pop-up)
+    WIDTH = 480                                                      # the middle column (v0.36.62: it holds the change rows, which were in the pop-up; 400 -> 480 in v0.36.64: on a real screen the rows were cut off)
     POP_WIDTH = 440                                                  # the pop-up (the report)
 
     def __init__(self, master, on_toggle, on_reset, on_select, on_tune, on_default, on_switch, on_box):
@@ -3280,19 +3280,19 @@ class AssistantPanel(ttk.Frame):
         self.hint = _StatusHint(self)                                # hover explanations go to the main window's status line
         self.foot = ttk.Frame(top, padding=(10, 4, 10, 8))
         self.foot.pack(fill="x", side="bottom")
+        self.lbl_tune = ttk.Label(self.foot, text="Click a step, then use - / + (or the mouse wheel over its value).", foreground=MUTED,
+                                  wraplength=self.WIDTH - 40, justify="left")      # v0.36.64: its own line (the buttons covered its end on a real screen)
+        self.lbl_tune.pack(fill="x", pady=(0, 2))
         tune = ttk.Frame(self.foot)
         tune.pack(fill="x", pady=(0, 6))
-        self.lbl_tune = ttk.Label(tune, text="Click a step, then use - / + (or the mouse wheel over its value).", foreground=MUTED,
-                                  wraplength=self.WIDTH - 190, justify="left")
         self.btn_dflt = ttk.Button(tune, text="Default", width=8, command=self._default)
         self.btn_plus = ttk.Button(tune, text="+", width=3, command=lambda: self._tune(1))
         self.btn_minus = ttk.Button(tune, text="−", width=3, command=lambda: self._tune(-1))
         self.btn_dflt.pack(side="right")
         self.btn_plus.pack(side="right", padx=2)
         self.btn_minus.pack(side="right")
-        self.lbl_tune.pack(side="left", fill="x", expand=True)
         self.btn_reset = ttk.Button(self.foot, text="Reset to recommended", command=self.on_reset)
-        self.btn_reset.pack(side="left")
+        self.btn_reset.pack(fill="x")
         self.on_apply = None                                         # set by the app: clean the page again now with the changes made so far
         self.btn_apply = ttk.Button(self.foot, text="Clean now", command=lambda: self.on_apply() if self.on_apply else None)   # shown only while changes are waiting (v0.36.62)
         self.scroll = ScrollFrame(top)                               # step rows: scroll bar when they do not all fit
@@ -3312,7 +3312,7 @@ class AssistantPanel(ttk.Frame):
             if n:
                 self.btn_apply.configure(text="Clean now  (%d change%s waiting)" % (n, "" if n == 1 else "s"))
                 if not self.btn_apply.winfo_manager():
-                    self.btn_apply.pack(side="right")
+                    self.btn_apply.pack(fill="x", pady=(4, 0))          # its own full-width line: the text was cut off beside Reset (v0.36.64)
             elif self.btn_apply.winfo_manager():
                 self.btn_apply.pack_forget()
         except Exception:

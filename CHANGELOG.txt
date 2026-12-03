@@ -4,6 +4,15 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.64 THE MIDDLE COLUMN FITS ON A REAL SCREEN.
+        1. WHAT WAS SEEN. With computer control on the real window (Windows, the 0.36.63 exe): the "Clean now (2 changes waiting)" button was cut off ("Clean now (2 chang"); the step names, descriptions and "max" badges were
+        clipped on the right; the - / + / Default buttons covered the end of the hint line ("Click a step, then use (or the mouse wheel c"). The stand-in window tests cannot show any of this.
+        2. THE FIX. The middle column is 480 px wide (400 before); the hint line has its own line above the - / + / Default buttons; "Clean now" has its own full-width line under "Reset to recommended".
+        3. CHECKED ON THE REAL WINDOW (0.36.63): ticking two boxes on a page cleaned nothing and showed the button; the button cleaned once with both; a saved page shown from its saved copy took an unticked step, was
+        got ready and offered "Save changes (Enter)". The 3-second timer was not seen separately.
+        4. LIMITS. The new width was not looked at on a real screen yet; on a narrow screen the two pictures are 80 px narrower each.
+        5. NOT CHANGED. Every picture the cleaner makes and the command line; golden result below.
+
 0.36.63 A SAVED PAGE CAN BE CHANGED AGAIN; TICKING BOXES NO LONGER CLEANS AFTER EVERY CLICK.
         1. WHAT WAS SEEN. "There is no way to save the image if you go back and uncheck settings?" Going back to a page that was already saved shows its saved copy; there the tick boxes, - / + and Default
         did nothing but say "wait until the page has finished cleaning", so the page could not be changed and "Save changes" never appeared.
