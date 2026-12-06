@@ -1,0 +1,26 @@
+kept from the test sample 56e836a2-sample_Starfish_2018_-044_20261202-100733.zip on 2026-12-02 by comic_cleaner 0.36.59
+--- note.txt ---
+Hand turned black whereas the original had a burgundy hue
+--- changes.txt ---
+[ ] Straighten: not needed
+[ ] Page edge: no black scan edge found
+[ ] Paper colour: not needed
+[x] Match to batch: paper colour and black point matched to the other pages
+[ ] Lighting: not needed
+[ ] Noise reduction: not needed (noise 0.0)
+[ ] Sharpen / deblur: not needed
+[x] Newsstand colour: printed colour moved toward the Golden Age comic inks (11% of the page; halftone, paper, black ink and linework unchanged)
+[ ] Black from lettering: no lettering or balloon outline dark enough to read the page's black from
+[x] Deep black ink: large black areas made a deep neutral black (58.4% of the page; thin lines and lettering keep their weight); the blue cast the paper correction leaves in dark ink taken out on 0.3% of the page (blue, green and purple inks, and a brown horse, are not touched)
+[x] Colour enrichment: printed colour given more strength in its own hue (18% of the page; paper, black ink and lettering unchanged)
+[x] Colour strength: faded printed colour strengthened back toward the original (3.7% of the page; lightness and linework unchanged)
+[ ] Lettering: no lettering found
+[ ] Note: paper already clean
+[ ] Note: faded printed colour strengthened (3.7% of the page)
+[ ] Note: printed colour moved toward the Golden Age comic inks (11% of the page)
+[ ] Note: black ink made a deep neutral black (58.4% of the page)
+[ ] Note: blue cast taken out of black ink (0.3% of the page)
+[ ] Note: colour enriched (level 1.0, 18% of the page)
+[x] Safety check: lines and lettering match the original 100%
+original_file: Starfish (2018)-044.jpg
+original_pixels: 2063x3150

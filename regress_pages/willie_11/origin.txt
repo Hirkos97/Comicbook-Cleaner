@@ -1,0 +1,53 @@
+kept from the test sample 52454ab5-sample_11-Willie_Williams_20261203-121533.zip on 2026-12-03 by comic_cleaner 0.36.65
+--- note.txt ---
+Redraw lettering did not work weel for this.
+--- changes.txt ---
+[x] Check this page: the paper is still uneven (34% darker in places)
+[x] Suggested fix: Stain or shading is still on the paper: raise the cleaning strength (slide), or drag a box round it with Fix stain on art (X). If it is pale artwork, not stain, just save it.
+[x] True black set: 1 click(s): the darks moved so the clicked spot is pure black (paper, highlights and light colours unchanged)
+[x] Text box cleaned: 1 caption(s): smudges and ghost text behind the lettering lifted; letters sharpened, thinned; the wording is unchanged
+[x] Straighten: rotated -0.60 deg (nothing is stretched; empty corners get the page's edge colour)
+[x] Page edge: damaged edge rebuilt as paper (right 29 px)
+[x] Paper colour: #DBB67F  ->  #F9F9F6
+[x] Stain / toning: levelled across the page (darkest paper was 19% darker than the cleanest)
+[x] Stain on colour: brown tint removed from printed colour, matched to the same ink elsewhere (7% of the page)
+[x] Match to batch: paper colour and black point matched to the other pages
+[x] Lighting: uneven light evened out (up to +7%)
+[x] Noise reduction: applied (strength 4.4), edges protected
+[x] Sharpen / deblur: sharpened (estimated blur 0.8 px), halos limited
+[x] Edge stain on paper: brown/yellow/pink stain cleaned from the page margin and edges (2.5% of the page)
+[x] Newsstand colour: printed colour moved toward the Golden Age comic inks (62% of the page; halftone, paper, black ink and linework unchanged)
+[x] Black from lettering: tones set from the page's own black (balloon outlines and the batch; black point 62/62/62): printed colour deepened by the amount this scan lifted its blacks; paper white, shapes and lettering unchanged
+[x] Deep black ink: large black areas made a deep neutral black (8.6% of the page; thin lines and lettering keep their weight); the blue cast the paper correction leaves in dark ink taken out on 3.6% of the page (blue, green and purple inks, and a brown horse, are not touched)
+[x] Colour enrichment: printed colour given more strength in its own hue (45% of the page; paper, black ink and lettering unchanged)
+[x] Colour highlights: pale highlights inside printed colour (a light cheek, a gleam) kept near the colour around them, as light as they were in the original and no lighter (0.3% of the page; their texture is kept)
+[x] Colour strength: faded printed colour strengthened back toward the original (29.4% of the page; lightness and linework unchanged)
+[x] Lettering: faint letters darkened 78% (only inside the lettering; words unchanged)
+[x] Smudges: grey smudges and dotted streaks outside the art (2.1% of the page) and smears in word balloons (0.0%) painted as paper / balloon white; black ink, lettering and printed colour untouched
+[x] Colour blend: colour evened inside 42 outlined area(s) (0.8% of the page moved, 3.2 Lab units on average); halftone, linework and black ink kept
+[x] Centre art: art centred by trimming 0 px left / right and 58 px top / bottom of empty paper (nothing added; the page is not larger)
+[ ] Note: stain on the page margin / edges cleaned (2.5% of the page)
+[ ] Note: sharpening reduced to keep lettering from getting heavier (39%)
+[ ] Note: faded printed colour strengthened (29.4% of the page)
+[ ] Note: lettering: faint letters darkened 78%
+[ ] Note: printed colour moved toward the Golden Age comic inks (62% of the page)
+[ ] Note: tones set from the page's own black (balloon outlines and the batch
+[ ] Note: black point 62/62/62)
+[ ] Note: black ink made a deep neutral black (8.6% of the page)
+[ ] Note: blue cast taken out of black ink (3.6% of the page)
+[ ] Note: colour enriched (level 1.0, 45% of the page)
+[ ] Note: pale highlights inside printed colour kept close to the colour around them (0.3% of the page)
+[ ] Note: damaged page edge rebuilt as paper (right 29 px)
+[ ] Note: empty border left by straightening trimmed (top 16 px, bottom 16 px)
+[ ] Note: paper toned to cream newsprint (#F2EBD9) as on a vintage page (34% of the page)
+[ ] Note: smudges painted out: smudges and 26 dirt speck(s) outside the art (2.1% of the page) (black ink, lettering and colour untouched)
+[ ] Note: colour blended inside 42 outlined area(s) (0.8% of the page moved, by 3.2 on average
+[ ] Note: linework, halftone and black ink kept)
+[ ] Note: art centred on the page (empty paper trimmed: bottom 58 px
+[ ] Note: nothing was added, the page is not larger than in 0.36.39)
+[x] Safety check: lines and lettering match the original 96%
+hand edit: True black set - bottom right
+hand edit: Text box cleaned - top centre
+flagged for review: the paper is still uneven (34% darker in places)
+original_file: 11-Willie Williams.jpg
+original_pixels: 1359x2048

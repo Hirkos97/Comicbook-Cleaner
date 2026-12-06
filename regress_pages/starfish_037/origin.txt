@@ -1,0 +1,37 @@
+kept from the test sample ec094d9b-sample_Starfish_2018_-037_20261202-100102.zip on 2026-12-02 by comic_cleaner 0.36.59
+--- note.txt ---
+The background is set to look like a parchment but is getting washed out in the process. Modern comics will not typically have a lot of staining to remove.
+--- changes.txt ---
+[ ] Straighten: not needed (no clear skew found)
+[x] Page edge: damaged edge rebuilt as paper (top 69 px)
+[x] Paper colour: #E1CA95  ->  #FBFBFB
+[x] Stain on colour: brown tint removed from printed colour, matched to the same ink elsewhere (3% of the page)
+[x] Match to batch: this page's paper differs from the rest, corrected on its own
+[x] Lighting: uneven light evened out (up to +3%)
+[ ] Noise reduction: not needed (noise 0.4)
+[ ] Sharpen / deblur: not needed
+[x] Edge stain on paper: brown/yellow/pink stain cleaned from the page margin and edges (20.3% of the page)
+[x] Newsstand colour: printed colour moved toward the Golden Age comic inks (10% of the page; halftone, paper, black ink and linework unchanged)
+[x] Deep black ink: large black areas made a deep neutral black (5.9% of the page; thin lines and lettering keep their weight); the blue cast the paper correction leaves in dark ink taken out on 0.7% of the page (blue, green and purple inks, and a brown horse, are not touched)
+[x] Colour enrichment: printed colour given more strength in its own hue (13% of the page; paper, black ink and lettering unchanged)
+[x] Colour highlights: pale highlights inside printed colour (a light cheek, a gleam) kept near the colour around them, as light as they were in the original and no lighter (0.4% of the page; their texture is kept)
+[x] Colour strength: faded printed colour strengthened back toward the original (0.7% of the page; lightness and linework unchanged)
+[ ] Lettering: already clear
+[x] Smudges: grey smudges and dotted streaks outside the art (0.1% of the page) and smears in word balloons (0.0%) painted as paper / balloon white; black ink, lettering and printed colour untouched
+[x] Centre art: art centred by trimming 0 px left / right and 74 px top / bottom of empty paper (nothing added; the page is not larger)
+[ ] Note: stain on the page margin / edges cleaned (20.3% of the page)
+[ ] Note: faded printed colour strengthened (0.7% of the page)
+[ ] Note: printed colour moved toward the Golden Age comic inks (10% of the page)
+[ ] Note: black ink made a deep neutral black (5.9% of the page)
+[ ] Note: blue cast taken out of black ink (0.7% of the page)
+[ ] Note: colour enriched (level 1.0, 13% of the page)
+[ ] Note: pale highlights inside printed colour kept close to the colour around them (0.4% of the page)
+[ ] Note: damaged page edge rebuilt as paper (top 69 px)
+[ ] Note: edge residue (olive halftone along the page edge) repainted as paper (0.1% of the page)
+[ ] Note: paper toned to cream newsprint (#F2EBD9) as on a vintage page (82% of the page)
+[ ] Note: smudges painted out: smudges and 0 dirt speck(s) outside the art (0.1% of the page) (black ink, lettering and colour untouched)
+[ ] Note: art centred on the page (empty paper trimmed: bottom 74 px
+[ ] Note: nothing was added, the page is not larger than in 0.36.39)
+[x] Safety check: lines and lettering match the original 97%
+original_file: Starfish (2018)-037.jpg
+original_pixels: 2063x3150

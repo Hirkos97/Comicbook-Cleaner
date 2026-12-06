@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.pyc
+
+# Third-party comic scans used as test pages (copyright is not ours): kept OUT of git.
+# Restore them from ComicPageCleaner_test_pages_PRIVATE.zip (unzip into this folder).
+golden/inputs/
+golden/expected/
+regress_pages/*/original.*
+
+# Build and run output
+build/
+dist/
+*.spec
+version_info.txt
+golden_report/
+cleaned/
+Cleaned/
+_before-after/
+*.csv
+*.cbz
+*.exe

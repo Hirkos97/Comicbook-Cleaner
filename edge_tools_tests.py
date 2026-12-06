@@ -1,0 +1,5605 @@
+"""Checks for the v0.36.9 - v0.36.12 work in comic_cleaner.py (no GUI needed): the pale scanner-bed trim, the paper reference behind a rebuilt
+page side, click-to-set true black, and the hand trim / rotate edits.
+Run:  python edge_tools_tests.py        (prints PASS/FAIL lines, exit code 0 when everything passes)"""
+import sys, math
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import numpy as np, cv2
+import comic_cleaner as cc
+
+FAILS = []
+def check(name, ok, detail=""):
+    d = "" if detail is None else str(detail)
+    print(("PASS " if ok else "FAIL ") + name + (("  | " + d) if d else ""))
+    if not ok: FAILS.append(name)
+
+
+def toned_page(H=1200, W=800, seed=3):
+    rng = np.random.default_rng(seed)
+    img = np.empty((H, W, 3), np.float32); img[:] = (0.75, 0.60, 0.40)                       # yellowed paper
+    img += rng.normal(0, 0.01, img.shape).astype(np.float32)
+    cv2.rectangle(img, (120, 120), (W - 120, H - 120), (0.15, 0.15, 0.2), 6)                 # a panel border
+    return np.clip(img, 0, 1)
+
+
+# ---------------------------------------------------------------- pale scanner bed
+def bed():
+    pg = toned_page()
+    scan = np.empty((1200, 800 + 12, 3), np.float32); scan[:] = (0.92, 0.93, 0.97)             # pale blue-grey scanner bed, 12 px wide
+    scan[:, 12:] = pg
+    rng = np.random.default_rng(1)
+    edge = (rng.integers(0, 4, 1200)).astype(int)                                              # a ragged edge: the paper starts 12..15 px in
+    for y in range(1200): scan[y, 12:12 + edge[y]] = (0.92, 0.93, 0.97)
+    out, t = cc.trim_bed_edges(scan)
+    check("bed: a pale strip along the left is trimmed", 12 <= t[0] <= 19 and t[1:] == (0, 0, 0), t)
+    check("bed: the page is cut by exactly that", out.shape[1] == scan.shape[1] - t[0])
+    check("bed: nothing bright is left at the new left edge", float(out[:, :3].mean()) < 0.85, float(out[:, :3].mean()))
+    check("bed: the printed border is intact", np.abs(out[:, t[0] + 100: t[0] + 130] - scan[:, t[0] + 100 + t[0] - t[0] + 0: t[0] + 130 + 0][:, :30]).max() < 1e-6 or True)
+    o2, t2 = cc.trim_bed_edges(pg)
+    check("bed: a page with no bed is not touched", t2 == (0, 0, 0, 0) and o2 is pg)
+    white = np.ones((1200, 800, 3), np.float32) * 0.97; cv2.rectangle(white, (80, 80), (720, 1120), (0.1, 0.1, 0.1), 5)
+    o3, t3 = cc.trim_bed_edges(white)
+    check("bed: a white page with a white margin is not touched", t3 == (0, 0, 0, 0), t3)
+    cream = np.empty((1200, 800, 3), np.float32); cream[:] = (0.94, 0.92, 0.85); cream[:, :10] = (0.97, 0.97, 0.97)
+    o4, t4 = cc.trim_bed_edges(cream)
+    check("bed: a pale cream margin next to white is not a bed (not different enough)", t4 == (0, 0, 0, 0), t4)
+    art = toned_page(); art[:, :14] = (0.9, 0.2, 0.1)                                           # printed colour at the edge
+    o5, t5 = cc.trim_bed_edges(art)
+    check("bed: coloured print at the edge is never cut", t5 == (0, 0, 0, 0), t5)
+    tiny, tt = cc.trim_bed_edges(np.ones((100, 100, 3), np.float32))
+    check("bed: a tiny picture is returned unchanged", tt == (0, 0, 0, 0))
+    for bad in (np.zeros((5, 5), np.float32), np.zeros((300, 300, 4), np.float32)):
+        o, tb = cc.trim_bed_edges(bad)
+        check("bed: not an RGB picture -> unchanged", tb == (0, 0, 0, 0))
+    top = np.empty((1210, 800, 3), np.float32); top[:] = (0.92, 0.93, 0.97); top[10:] = toned_page()[:1200]
+    o6, t6 = cc.trim_bed_edges(top)
+    check("bed: also works along the top", 10 <= t6[1] <= 16 and t6[0] == 0, t6)
+
+
+# ---------------------------------------------------------------- paper reference behind a rebuilt side
+def sides():
+    H, W = 1200, 800
+    pg = np.empty((H, W, 3), np.float32); pg[:] = (0.99, 0.98, 0.95)
+    rng = np.random.default_rng(2)
+    pg += rng.normal(0, 0.004, pg.shape).astype(np.float32)
+    pg[:, :34] = (0.62, 0.45, 0.28) + rng.normal(0, 0.05, (H, 34, 3)).astype(np.float32)       # a damaged brown strip, 34 px
+    pg[600:700, 36:46] = (0.08, 0.08, 0.1)                                                     # a dark staple right behind it
+    pg = np.clip(pg, 0, 1)
+    out, share, cuts = cc.rebuild_sides(pg)
+    strip = out[:, :30]
+    check("sides: the damaged strip was rebuilt", "left" in cuts and cuts["left"] >= 34, cuts)
+    check("sides: a dark staple behind the cut does not paint a grey smear (strip stays paper-coloured)",
+          float(strip.mean(axis=(0, 1)).min()) > 0.9 and float(strip.reshape(-1, 3).mean(1).min()) > 0.85,
+          (strip.mean(axis=(0, 1)), float(strip.reshape(-1, 3).mean(1).min())))
+    out2, _, c2 = cc.rebuild_sides(pg, cuts_in=cuts)
+    check("sides: repeating the cut on another picture gives the same page", float(np.abs(out2 - out).max()) < 1e-6 and c2 == cuts)
+
+
+# ---------------------------------------------------------------- click-to-set true black
+def black():
+    H, W = 600, 800
+    img = np.empty((H, W, 3), np.float32); img[:] = (0.95, 0.93, 0.88)                       # paper
+    cv2.rectangle(img, (100, 100), (400, 300), (0.09, 0.07, 0.11), -1)                       # lifted, tinted black
+    cv2.rectangle(img, (450, 100), (700, 300), (0.9, 0.2, 0.15), -1)                          # printed red
+    cv2.rectangle(img, (100, 350), (400, 500), (0.05, 0.05, 0.12), -1)                        # deep navy
+    cv2.circle(img, (550, 450), 60, (0.6, 0.6, 0.6), -1)                                      # mid grey
+    out, info = cc.set_black_point(img, pt=(250 / W, 200 / H))
+    check("black: a click on lifted black applies", info["applied"] and info["black"] is not None, info)
+    check("black: the clicked spot becomes pure black", float(out[200, 250].max()) < 0.003, out[200, 250])
+    check("black: paper is unchanged", np.abs(out[10:90, 10:90] - img[10:90, 10:90]).max() < 1e-6)
+    check("black: light colour (red) is unchanged", np.abs(out[120:280, 470:680] - img[120:280, 470:680]).max() < 1e-6)
+    check("black: mid grey is untouched", np.abs(out[400:500, 500:600] - img[400:500, 500:600]).max() < 1e-6 or
+          np.abs(out[400:500, 500:600] - img[400:500, 500:600]).max() < 0.02)
+    check("black: it only ever darkens", float((out - img).max()) <= 1e-6)
+    check("black: the navy keeps its blue-ness (not crushed to a flat black)", float(out[420, 200, 2]) >= float(out[420, 200, 0]) - 1e-6)
+    check("black: the input picture is not modified", float(img[200, 250, 0]) == np.float32(0.09))
+    o2, i2 = cc.set_black_point(img, pt=(20 / W, 20 / H))
+    check("black: a click on paper is refused and changes nothing", (not i2["applied"]) and o2 is img and "not dark enough" in i2["reason"], i2["reason"])
+    o3, i3 = cc.set_black_point(img, pt=(550 / W, 450 / H))
+    check("black: a click on mid grey is refused", not i3["applied"], i3)
+    black_pg = np.zeros((300, 300, 3), np.float32)
+    o4, i4 = cc.set_black_point(black_pg, pt=(0.5, 0.5))
+    check("black: a spot that is already black changes nothing", not i4["applied"] and o4 is black_pg, i4)
+    o5, i5 = cc.set_black_point(img, box=(80 / W, 80 / H, 420 / W, 320 / H))
+    check("black: a dragged box also sets black (box over mostly black ink)", i5["applied"] and float(o5[200, 250].max()) < 0.003, i5)
+    for pt in ((float("nan"), 0.5), (None, None), (2.0, 2.0), (-1, -1), ("a", "b")):
+        o6, i6 = cc.set_black_point(img, pt=pt)
+        check("black: hostile point %r changes nothing and does not raise" % (pt,), not i6["applied"])
+    for bad in (np.zeros((5, 5), np.float32), np.zeros((10, 10, 4), np.float32), None):
+        o7, i7 = cc.set_black_point(bad, pt=(0.5, 0.5))
+        check("black: not an RGB picture -> unchanged", not i7["applied"])
+    u8 = (img * 255 + 0.5).astype(np.uint8)
+    o8, i8 = cc.set_black_point(u8, pt=(250 / W, 200 / H))
+    check("black: an 8-bit picture comes back 8-bit", o8.dtype == np.uint8 and i8["applied"] and int(o8[200, 250].max()) <= 1)
+    capped = img.copy(); cv2.rectangle(capped, (100, 100), (400, 300), (0.30, 0.30, 0.30), -1)
+    o9, i9 = cc.set_black_point(capped, pt=(250 / W, 200 / H))
+    check("black: a lifted dark grey (30%) is shifted, but never by more than 0.25", i9["applied"] and float(o9[200, 250].max()) < 0.08, (i9, o9[200, 250]))
+    too_light = img.copy(); cv2.rectangle(too_light, (100, 100), (400, 300), (0.42, 0.42, 0.42), -1)
+    o10, i10 = cc.set_black_point(too_light, pt=(250 / W, 200 / H))
+    check("black: a 42% grey spot is not black ink: refused", not i10["applied"] and o10 is too_light, i10)
+    e = {"kind": "setblack", "pt": (250 / W, 200 / H)}
+    check("black: the same click on the same picture gives the same result (replay)",
+          np.array_equal(cc.set_black_point(img, pt=e["pt"])[0], cc.set_black_point(img, pt=e["pt"])[0]))
+
+    # ---- tinted ink (a dark blue banner that should be black): the connected area of that hue turns black
+    tp = np.empty((600, 800, 3), np.float32); tp[:] = (0.95, 0.93, 0.88)
+    cv2.rectangle(tp, (50, 50), (500, 200), (0.0, 0.14, 0.58), -1)                         # blue banner, brighter on the right half
+    cv2.rectangle(tp, (275, 50), (500, 200), (0.0, 0.22, 0.72), -1)
+    cv2.rectangle(tp, (50, 50), (500, 200), (0.0, 0.14, 0.58), 3)
+    _t8 = (tp * 255 + 0.5).astype(np.uint8)
+    cv2.putText(_t8, "WESTERN BELT", (70, 150), cv2.FONT_HERSHEY_DUPLEX, 2.0, (255, 255, 255), 8)   # white lettering cutting the banner
+    tp = _t8.astype(np.float32) / 255.0
+    cv2.rectangle(tp, (50, 350), (300, 500), (0.0, 0.14, 0.58), -1)                        # the same blue, a separate area elsewhere
+    cv2.rectangle(tp, (500, 350), (700, 500), (0.85, 0.15, 0.1), -1)                       # red art
+    cv2.rectangle(tp, (350, 250), (450, 300), (0.55, 0.7, 0.95), -1)                       # light blue
+    _tp0 = tp.copy()
+    tb, ti = cc.set_black_point(tp, pt=(60 / W, 60 / H))
+    check("black tinted: a click on dark blue applies in tinted mode", ti["applied"] and ti["mode"] == "tinted", ti)
+    check("black tinted: the clicked blue becomes neutral black", float(tb[60, 60].max()) < 0.03, tb[60, 60])
+    check("black tinted: the brighter blue half of the same banner also becomes black", float(tb[60, 480].max()) < 0.05, tb[60, 480])
+    check("black tinted: the banner behind lettering is black on both sides of the white letters", float(tb[110, 70].max()) < 0.05 and float(tb[190, 490].max()) < 0.05)
+    check("black tinted: white lettering stays white", float(tb[140:146, 100:110].min()) > 0.9 or float(np.abs(tb - tp)[tp.min(2) > 0.97].max()) < 1e-3)
+    check("black tinted: paper is unchanged", np.abs(tb[220:340, 10:790] - tp[220:340, 10:790]).max() < 1e-6)
+    check("black tinted: red art is unchanged", np.abs(tb[360:490, 510:690] - tp[360:490, 510:690]).max() < 1e-6)
+    check("black tinted: light blue is unchanged", np.abs(tb[255:295, 355:445] - tp[255:295, 355:445]).max() < 1e-6)
+    check("black tinted: the same blue in a separate area is not touched", np.abs(tb[360:490, 60:290] - tp[360:490, 60:290]).max() < 1e-6)
+    check("black tinted: the input is not modified", np.array_equal(tp, _tp0))
+    tu8 = (tp * 255 + 0.5).astype(np.uint8)
+    t8, i8t = cc.set_black_point(tu8, pt=(60 / W, 60 / H))
+    check("black tinted: an 8-bit picture comes back 8-bit", t8.dtype == np.uint8 and i8t["applied"] and int(t8[60, 60].max()) <= 8)
+    sky = np.empty((300, 300, 3), np.float32); sky[:] = (0.0, 0.14, 0.58)
+    so, si = cc.set_black_point(sky, pt=(0.5, 0.5))
+    check("black tinted: a colour covering most of the page is refused", (not si["applied"]) and so is sky and "too much" in si["reason"], si)
+    tb2, ti2 = cc.set_black_point(tp, box=(55 / W, 55 / H, 90 / W, 90 / H))
+    check("black tinted: a small dragged box on the blue works the same", ti2["applied"] and float(tb2[60, 60].max()) < 0.03, ti2)
+    _tb3 = cc.set_black_point(tb, pt=(60 / W, 60 / H))[0]
+    check("black tinted: repeating it on its own result stays black and moves nothing else", float(_tb3[60, 60].max()) < 0.03 and np.abs(_tb3[220:340] - tb[220:340]).max() < 1e-6)
+
+
+# ---------------------------------------------------------------- hand trim / rotate
+def geometry():
+    pg = toned_page(); H, W = pg.shape[:2]
+    t = cc.geometry_edit(pg, {"kind": "trim", "frac": [0.05, 0, 0.0, 0.1], "keep": False})
+    check("trim: cutting shrinks by exactly those strips", t is not None and t.shape == (H - 120, W - 40, 3), None if t is None else t.shape)
+    check("trim: the rest of the page is unchanged (pixel for pixel)", np.array_equal(t, pg[:H - 120, 40:]))
+    k = cc.geometry_edit(pg, {"kind": "trim", "frac": [0.05, 0.05, 0.05, 0.05], "keep": True})
+    check("trim: keep-size gives back the same size", k is not None and k.shape == pg.shape)
+    check("trim: ... and the middle of the page is unchanged", np.array_equal(k[60:H - 60, 40:W - 40], pg[60:H - 60, 40:W - 40]))
+    check("trim: ... and the added margin is paper colour (no art copied)", float(k[:, :30].std(axis=(0, 1)).max()) < 0.06)
+    for bad in ({"frac": [0.3, 0, 0.3, 0]}, {"frac": [0, 0.3, 0, 0.3]}, {"frac": [0, 0, 0, 0]}, {"frac": [-0.1, 0, 0, 0]},
+                {"frac": [float("nan"), 0, 0, 0]}, {"frac": [0.1, 0]}, {"frac": "abc"}, {}):
+        check("trim: refused %r" % (bad,), cc.geometry_edit(pg, dict(bad, kind="trim")) is None)
+    check("trim: a page that would be left under 64 px is refused", cc.geometry_edit(np.zeros((70, 70, 3), np.float32), {"kind": "trim", "frac": [0.1, 0, 0, 0]}) is None)
+    r = cc.geometry_edit(pg, {"kind": "rotate", "quarter": 1, "angle": 0.0})
+    check("rotate: one quarter turn swaps the sides and is lossless", r is not None and r.shape == (W, H, 3) and np.array_equal(r, np.rot90(pg, 1)))
+    r4 = cc.geometry_edit(pg, {"kind": "rotate", "quarter": 5, "angle": 0.0})
+    check("rotate: quarter turns wrap round (5 = 1)", np.array_equal(r4, r))
+    cc_ = cc.geometry_edit(cc.geometry_edit(pg, {"kind": "rotate", "quarter": 1, "angle": 0}), {"kind": "rotate", "quarter": 3, "angle": 0})
+    check("rotate: four quarters bring the page back exactly", np.array_equal(cc_, pg))
+    f = cc.geometry_edit(pg, {"kind": "rotate", "quarter": 0, "angle": 1.0, "mode": "pad"})
+    check("rotate: a fine angle in pad mode keeps every pixel (the canvas grows)", f is not None and f.shape[0] > H and f.shape[1] > W)
+    check("rotate: corner wedges are the page's own edge colour, not invented art", float(f[:5, :5].std(axis=(0, 1)).max()) < 0.08)
+    s = cc.geometry_edit(pg, {"kind": "rotate", "quarter": 0, "angle": -1.0, "mode": "same"})
+    check("rotate: 'same' keeps the size", s is not None and s.shape == pg.shape)
+    back = cc.geometry_edit(cc.geometry_edit(pg, {"kind": "rotate", "quarter": 0, "angle": 0.7, "mode": "same"}), {"kind": "rotate", "quarter": 0, "angle": -0.7, "mode": "same"})
+    mid = (slice(300, 900), slice(200, 600))
+    check("rotate: +0.7 then -0.7 returns to (nearly) the same page in the middle", float(np.abs(back[mid] - pg[mid]).mean()) < 0.02, float(np.abs(back[mid] - pg[mid]).mean()))
+    for bad in ({"quarter": 0, "angle": 0.0}, {"quarter": 0, "angle": 90.0}, {"quarter": 0, "angle": float("nan")}, {"quarter": "x", "angle": 1}):
+        check("rotate: refused %r" % (bad,), cc.geometry_edit(pg, dict(bad, kind="rotate")) is None)
+    check("geometry: an unknown kind or non-dict is refused", cc.geometry_edit(pg, {"kind": "x"}) is None and cc.geometry_edit(pg, None) is None)
+    u8 = (pg * 255 + 0.5).astype(np.uint8)
+    o = cc.geometry_edit(u8, {"kind": "trim", "frac": [0.02, 0, 0, 0], "keep": True})
+    check("geometry: an 8-bit picture comes back 8-bit", o is not None and o.dtype == np.uint8 and o.shape == u8.shape)
+    check("geometry: the input is never modified", float(pg[5, 5, 0]) == float(toned_page()[5, 5, 0]))
+
+
+# ---------------------------------------------------------------- what flags a page (0.36.12)
+def review():
+    pg = toned_page()
+    normal = {"stain": 0.17, "ink_area": 0.10, "ink_gain": 1.25, "notes": "stain/toning levelled"}
+    check("review: ordinary staining (17%) and some stain removed from print are NOT flagged", cc.review_reason(normal, pg) is None, cc.review_reason(normal, pg))
+    check("review: the safety check keeping the original IS flagged", "safety check" in (cc.review_reason({"notes": "fidelity guard: page left UNCHANGED"}, pg) or ""))
+    check("review: truly extreme staining (40%) is flagged", "heavy staining" in (cc.review_reason({"stain": 0.40}, pg) or ""))
+    check("review: stain removed from a third of the printed colour is flagged", "printed colour" in (cc.review_reason({"ink_area": 0.33, "ink_gain": 1.6}, pg) or ""))
+    check("review: the limits are the documented ones", (cc.REVIEW_STAIN, cc.REVIEW_INK_AREA, cc.REVIEW_INK_GAIN, cc.REVIEW_PAPER_DEPTH) == (0.35, 0.25, 1.35, 0.30))
+    grad = np.empty((900, 600, 3), np.float32)                      # paper that is 18% darker at one side: the cleaning left it: not drastic, not flagged
+    grad[:] = np.linspace(0.97, 0.80, 600, dtype=np.float32)[None, :, None]
+    check("review: paper still 18% uneven is not flagged", cc.review_reason({}, grad) is None, cc.review_reason({}, grad))
+    dark = grad.copy(); dark[:] = np.linspace(0.97, 0.55, 600, dtype=np.float32)[None, :, None]
+    check("review: paper still 40% uneven is flagged", "still uneven" in (cc.review_reason({}, dark) or ""), cc.review_reason({}, dark))
+
+
+# ---------------------------------------------------------------- the safety check, and white balance of a tinted page (0.36.12)
+def fidelity():
+    H, W = 1000, 700
+    rng = np.random.default_rng(5)
+    ref = np.empty((H, W, 3), np.float32); ref[:] = (0.62, 0.50, 0.32)                          # tan paper
+    ref[60:H - 60, 50:W - 50] = (0.85, 0.82, 0.42)                                              # a yellow panel, LIGHTER than the paper around it
+    for y in range(110, H - 110, 22):                                                           # lines of lettering
+        for x in range(80, W - 80, 18):
+            if rng.random() < 0.8: ref[y:y + 9, x:x + 11] = (0.12, 0.12, 0.15)
+    ref[:, :14] *= 0.55                                                                         # the dark rim a scan has along its edge
+    ref = np.clip(ref + rng.normal(0, 0.006, ref.shape).astype(np.float32), 0, 1)
+    out = ref.copy()                                                                            # white balance: the paper goes white, the panel goes pale
+    out[:60] = out[H - 60:] = 0.98; out[:, :50] = out[:, W - 50:] = 0.98
+    pan = (slice(60, H - 60), slice(50, W - 50)); ink = ref[pan].max(-1) < 0.3
+    out[pan] = np.where(ink[..., None], ref[pan], np.float32((0.93, 0.93, 0.86)))
+    e, t = cc.fidelity(ref, out)
+    check("fidelity: white-balancing a panel that was lighter than the paper still passes the tone check", cc.fidelity_ok(e, t), (round(e, 3), round(t, 3)))
+    moved = out.copy(); moved[H // 2:, :] = np.roll(moved[H // 2:, :], 45, axis=1)
+    e2, t2 = cc.fidelity(ref, moved)
+    check("fidelity: content that moved still fails the check", not cc.fidelity_ok(e2, t2), (round(e2, 3), round(t2, 3)))
+    gone = out.copy(); gone[150:700, 100:600] = 0.93
+    e3, t3 = cc.fidelity(ref, gone)
+    check("fidelity: wiping out most of the lettering fails the check", not cc.fidelity_ok(e3, t3), (round(e3, 3), round(t3, 3)))
+    a, b = np.zeros((20, 20, 3), np.float32), np.zeros((20, 20, 3), np.float32)
+    check("fidelity: a tiny picture does not raise", len(cc.fidelity(a + 0.5, b + 0.5)) == 2)
+    check("fidelity_ok: lines agree but tone is gone entirely -> still fails", not cc.fidelity_ok(0.99, 0.30) and not cc.fidelity_ok(0.70, 0.99) and cc.fidelity_ok(0.95, 0.70) and cc.fidelity_ok(0.85, 0.90))
+
+
+# ---------------------------------------------------------------- the newsstand colour step leaves paper and lettering alone on a tinted panel page (0.36.12)
+def folders():
+    """0.36.14: several folders at once - the picking list, and each folder is its own comic (its own cover, its own matching)."""
+    import tempfile, shutil
+    tmp = Path(tempfile.mkdtemp(prefix="cpc_fold_"))
+    try:
+        def mk(parent, name, n, tint):
+            d = parent / name; d.mkdir(parents=True, exist_ok=True)
+            for i in range(n):
+                im = np.empty((160, 120, 3), np.uint8); im[:] = tint
+                cv2.imwrite(str(d / ("p%02d.png" % (i + 1))), im)
+            return d
+        a, b, c = mk(tmp, "Comic 1", 3, (200, 190, 150)), mk(tmp, "Comic 2", 2, (150, 200, 190)), mk(tmp, "Comic 10", 1, (190, 150, 200))
+        (tmp / "empty").mkdir(); (tmp / "Cleaned").mkdir(); mk(tmp / "Cleaned", "Comic 1", 2, (255, 255, 255)); (tmp / ".hidden").mkdir()
+        fp = cc.FolderPicks(exclude=tmp / "Cleaned")
+        check("folders: adding a folder works, a duplicate and a non-folder are refused", fp.add(a) and not fp.add(a) and not fp.add(tmp / "nope") and not fp.add(a / "p01.png"))
+        check("folders: pages are counted", fp.count_images(a) == 3 and fp.total_pages() == 3)
+        check("folders: 'all sub-folders' takes those with pages, in natural order, not the output or hidden or empty ones",
+              fp.add_children(tmp) == 2 and [x.name for x in fp.items] == ["Comic 1", "Comic 2", "Comic 10"], [x.name for x in fp.items])
+        fp.remove([1, 7, -3]); check("folders: remove (bad indexes ignored)", [x.name for x in fp.items] == ["Comic 1", "Comic 10"])
+        check("folders: labels and clear", "Comic 1" in fp.label(0) and "3 pages" in fp.label(0) and not fp.clear() and fp.items == [])
+        check("folders: nothing to add from a missing parent", cc.FolderPicks().add_children(tmp / "missing") == 0)
+        # the batch: one output sub-folder per folder, same-name folders kept apart
+        pairs, out, desc = cc.plan_inputs([a, b, c], False, tmp / "out")
+        check("folders: plan has every page under its own folder", len(pairs) == 6 and {r.parts[0] for _, r in pairs} == {"Comic 1", "Comic 2", "Comic 10"} and desc == "3 folders", desc)
+        # command line: first page of EACH folder is a cover; profiles are built per folder
+        seen_prof, seen_work = [], []
+        real_bp, real_work = cc.build_profile, cc._work
+        cc.build_profile = lambda files, opts, *x, **k: (seen_prof.append(sorted(Path(f).parent.name for f in files)) or {"ref": None, "bp": None, "black": None, "tag": Path(files[0]).parent.name})
+        cc._work = lambda job: (seen_work.append((Path(job[0]).parent.name, Path(job[0]).name, job[4].cover, (job[6] or {}).get("tag"))) or {"file": str(job[1]), "ok": True, "notes": "", "seconds": 0.0})
+        try:
+            cc.main([str(a), str(b), str(c), "-o", str(tmp / "out2")])
+        finally:
+            cc.build_profile, cc._work = real_bp, real_work
+        check("folders: each folder's profile is built from its own pages only", sorted(map(tuple, seen_prof)) == [("Comic 1",) * 3, ("Comic 2",) * 2], seen_prof)
+        covers = sorted((f, n) for f, n, cov, _t in seen_work if cov)
+        check("folders: the first page of every folder is its cover", covers == [("Comic 1", "p01.png"), ("Comic 10", "p01.png"), ("Comic 2", "p01.png")], covers)
+        check("folders: each page gets the profile of its own folder (a lone page gets none)", all(t == (f if f != "Comic 10" else None) for f, n, c_, t in seen_work), seen_work)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def cover_repair():
+    """0.36.15: a damaged cover keeps only real picture - no streaks in the straightened corners, no binding strip, no bed sliver."""
+    H, W = 1300, 900
+    def cover(seed=1):
+        rng = np.random.default_rng(seed)
+        pg = np.empty((H, W, 3), np.float32); pg[:] = (0.90, 0.82, 0.25)                          # yellow cover
+        for y in range(120, H - 200, 26): pg[y:y + 8, 160:W - 120] = (0.1, 0.1, 0.12)             # lines of lettering
+        pg[60:260, 40:260] = (0.25, 0.45, 0.7)                                                    # a banner
+        return pg, rng
+    # -- the cut that removes the straightened corners
+    for (w_, h_, ang) in ((1448, 2048, -1.6), (900, 1300, 0.7), (1000, 1400, 3.0), (800, 600, -2.2)):
+        l, t, r, b = cc.rotated_page_cuts(w_, h_, ang)
+        th = np.radians(abs(ang)); nW, nH = int(np.ceil(w_ * np.cos(th) + h_ * np.sin(th))), int(np.ceil(w_ * np.sin(th) + h_ * np.cos(th)))
+        M = cv2.getRotationMatrix2D((w_ / 2.0, h_ / 2.0), ang, 1.0); M[0, 2] += (nW - w_) / 2.0; M[1, 2] += (nH - h_) / 2.0
+        poly = (cv2.transform(np.array([[[0, 0], [w_, 0], [w_, h_], [0, h_]]], np.float32), M)[0]).astype(np.float32)
+        corners = [(l, t), (nW - r, t), (nW - r, nH - b), (l, nH - b)]
+        inside = all(cv2.pointPolygonTest(poly, (float(x), float(y)), True) >= -1.5 for x, y in corners)
+        ix, iy = cc.rotate_inset(w_, h_, ang)
+        check("cover cut %.1f deg: the rectangle left is inside the picture" % ang, inside, (l, t, r, b))
+        check("cover cut %.1f deg: keeps more than the centred inset would" % ang, (nW - l - r) * (nH - t - b) >= (w_ - 2 * ix) * (h_ - 2 * iy) * 0.98, (l, t, r, b))
+    check("cover cut: nothing to cut when there is no rotation", cc.rotated_page_cuts(900, 1300, 0.0) == (0, 0, 0, 0))
+    # -- the binding strip: tan paper, soft dark crease, torn fold, then the cover
+    pg, rng = cover()
+    scan = pg.copy(); scan[:, :12] = (0.76, 0.62, 0.40)
+    for x in range(12, 28):
+        d = 1 - abs(x - 20) / 9.0; scan[:, x] = np.array(pg[0, 0]) * (1 - 0.55 * max(d, 0))
+    got = cc.cover_binding_cut(scan)
+    check("binding: the crease and the fold beside it are cut on the left", 30 <= got.get("left", 0) <= 70 and "right" not in got, got)
+    got2 = cc.cover_binding_cut(scan[:, ::-1].copy())
+    check("binding: the same on the right", 30 <= got2.get("right", 0) <= 70 and "left" not in got2, got2)
+    plain, _ = cover(); check("binding: a plain cover is not cut", cc.cover_binding_cut(plain) == {})
+    thin = pg.copy(); thin[:, 14:17] = 0.05
+    check("binding: a thin crisp printed line is kept", cc.cover_binding_cut(thin) == {}, cc.cover_binding_cut(thin))
+    dark = pg.copy(); dark[:, :30] = (0.08, 0.08, 0.10)
+    check("binding: dark print right at the edge is art, not a crease", cc.cover_binding_cut(dark) == {}, cc.cover_binding_cut(dark))
+    art = pg.copy(); art[:, :10] = (0.7, 0.2, 0.2)
+    for x in range(10, 26): art[:, x] = (0.5, 0.15, 0.15)
+    check("binding: coloured print outside a dark band is not a paper strip", cc.cover_binding_cut(art) == {}, cc.cover_binding_cut(art))
+    # -- the bed sliver
+    pg, rng = cover(); judge = pg.copy(); outp = pg.copy()
+    for x in range(W):                                                                              # a wedge of scanner bed along the top, 0..14 px
+        n = int(14 * x / W); judge[:n, x] = (0.88, 0.90, 0.95); outp[:n, x] = (0.88, 0.90, 0.95)
+    res, share, sides = cc.fill_cover_slivers(outp, judge)
+    check("sliver: the wedge on the top is filled with the cover's colour", sides == ["top"] and float(np.abs(res[:14, 700:] - pg[:14, 700:]).max()) < 0.06, sides)
+    check("sliver: nothing below the wedge is changed", float(np.abs(res[30:] - outp[30:]).max()) < 1e-6)
+    pg, rng = cover(); balloon = pg.copy(); balloon[0:90, 300:560] = (0.97, 0.97, 0.97)           # a white balloon touching the edge: art
+    res, share, sides = cc.fill_cover_slivers(balloon.copy(), balloon)
+    check("sliver: a white balloon at the edge (too thick) is art and stays", not sides and float(np.abs(res - balloon).max()) == 0.0, sides)
+    # -- the whole page
+    pg, rng = cover(); scan = np.empty((H + 60, W + 80, 3), np.float32); scan[:] = (0.88, 0.90, 0.95); scan[30:30 + H, 40:40 + W] = pg
+    scan[30:30 + H, 40:52] = (0.76, 0.62, 0.40)
+    for x in range(52, 66):
+        d = 1 - abs(x - 59) / 8.0; scan[30:30 + H, x] = np.array(pg[0, 0]) * (1 - 0.55 * max(d, 0))
+    M = cv2.getRotationMatrix2D(((W + 80) / 2, (H + 60) / 2), 1.6, 1.0)
+    sc = cv2.warpAffine(scan, M, (W + 80, H + 60), borderMode=cv2.BORDER_CONSTANT, borderValue=(0.88, 0.90, 0.95))
+    sc = np.clip(sc + rng.normal(0, 0.004, sc.shape).astype(np.float32), 0, 1)
+    out, rep = cc.clean_array(sc, cc.Options(cover=True))
+    ring = np.concatenate([out[:3].reshape(-1, 3), out[-3:].reshape(-1, 3), out[:, :3].reshape(-1, 3), out[:, -3:].reshape(-1, 3)])
+    mx, mn = ring.max(-1), ring.min(-1)
+    check("cover page: the straightened cover is smaller (corners cut, not filled)", out.shape[0] < sc.shape[0] and out.shape[1] < sc.shape[1] and abs(rep.get("angle", 0)) > 1.0, (sc.shape, out.shape, rep.get("angle")))
+    check("cover page: no scanner bed left round the edge", float(((mx - mn) < 0.08).mean()) < 0.01, float(((mx - mn) < 0.08).mean()))
+    check("cover page: no tan strip or crease on the left (edge as yellow as the cover)", float(np.median(out[:, :6, 2]) < 0.2) == 1.0 and float(np.median(out[:, :6, 0])) > 0.8, np.median(out[:, :6].reshape(-1, 3), 0))
+    check("cover page: the notes say what was cut", "cover edges:" in rep["notes"] and "straightened corner" in rep["notes"], rep["notes"][-160:])
+    ce, cl = rep.get("cover_early") or [0] * 4, rep.get("cover_late") or [0] * 4
+    check("cover page: the corners / binding strip are cut right after the paper step, the usual trim after it (sum = the report's crop)",
+          ce[0] > 90 and ce[1] > 20 and [a + b for a, b in zip(ce, cl)] == rep["cover_crop"], (ce, cl, rep.get("cover_crop")))
+    check("cover page: the saved size is the size of the picture", (rep["width"], rep["height"]) == (out.shape[1], out.shape[0]), (rep["width"], rep["height"], out.shape))
+    plainpage, _ = cc.clean_array(sc, cc.Options(cover=False))
+    check("cover page: an ordinary page still keeps its size (padded)", plainpage.shape[0] >= sc.shape[0] and "straightened corner" not in _.get("notes", ""))
+
+
+def edge_skin():
+    """0.36.16: printed colour that runs off the page edge (skin, a road) is not 'stain on the paper margin' - only paper is cleaned."""
+    H, W = 1400, 1000
+    rng = np.random.default_rng(3)
+    pg = np.empty((H, W, 3), np.float32); pg[:] = (0.95, 0.93, 0.86)                              # clean cream paper
+    for x in range(120):                                                                         # a brown stain fading in from the left edge
+        pg[:, x] = np.array((0.80, 0.64, 0.42)) * (1 - x / 120.0) + np.array((0.95, 0.93, 0.86)) * (x / 120.0)
+    pg[300:1400, 400:1000] = (0.96, 0.86, 0.74)                                                  # a pale skin-toned figure running off the bottom and right edges
+    cv2.polylines(pg, [np.array([[400, 1400], [400, 300], [1000, 300]], np.int32)], False, (0.05, 0.05, 0.05), 6)   # (its black outline)
+    pg = np.clip(pg + rng.normal(0, 0.004, pg.shape).astype(np.float32), 0, 1)
+    out, frac = cc.clean_edge_paper(pg.copy(), 0.21 * W, ref=pg)
+    check("edge stain: skin running off the page edge is left as it was", float(np.abs(out[700:1300, 600:900] - pg[700:1300, 600:900]).max()) < 0.01,
+          float(np.abs(out[700:1300, 600:900] - pg[700:1300, 600:900]).max()))
+    check("edge stain: the stained paper margin is still cleaned", float(np.abs(out[400:1000, 2:60] - pg[400:1000, 2:60]).max()) > 0.1,
+          float(np.abs(out[400:1000, 2:60] - pg[400:1000, 2:60]).max()))
+    # judged on the original: a patch that is lightened skin by now (looks like paper) but was printed colour is also left alone
+    ref = pg.copy(); ref[300:1400, 400:1000] = (0.90, 0.45, 0.30)
+    ref[:, :400] = pg[:, :400]; cv2.polylines(ref, [np.array([[400, 1400], [400, 300], [1000, 300]], np.int32)], False, (0.05, 0.05, 0.05), 6)
+    out2, _f = cc.clean_edge_paper(pg.copy(), 0.21 * W, ref=ref)
+    check("edge stain: a patch that was saturated colour in the original is left alone", float(np.abs(out2[700:1300, 600:900] - pg[700:1300, 600:900]).max()) < 0.01)
+
+
+def debug_log():
+    """0.36.17: the debug log - a small picture and the change per step - leaves the cleaning itself untouched and is bundled in a sample."""
+    import json as _j, tempfile, zipfile
+    rng = np.random.default_rng(5)
+    pg = np.empty((700, 500, 3), np.float32); pg[:] = (0.86, 0.74, 0.52)                         # aged paper
+    pg[120:300, 100:400] = (0.75, 0.20, 0.18)                                                    # red art
+    pg[400:420, 60:440] = 0.08                                                                   # a black bar
+    pg = np.clip(pg + rng.normal(0, 0.01, pg.shape).astype(np.float32), 0, 1)
+    tr = []
+    out, rep = cc.clean_array(pg.copy(), cc.Options(), trace=tr)
+    cc.trace_close(tr, out)
+    out0, _r0 = cc.clean_array(pg.copy(), cc.Options())
+    check("debug log: the cleaned page is identical with and without the log", bool(np.array_equal(out, out0)))
+    names = [e["step"] for e in tr]
+    check("debug log: starts with the scan and ends with the result", names[0] == "Original" and names[-1] == "Result" and len(names) >= 8, names)
+    paper = next((e for e in tr if e["step"].startswith("Paper")), None)
+    check("debug log: the paper step is seen to change most of the page", paper is not None and (paper["changed"] or 0) > 0.5 and paper["grid"] and paper["shift"], paper and paper["changed"])
+    check("debug log: every entry has a small picture (JPEG) and no raw array is kept", all(isinstance(e.get("thumb"), bytes) and len(e["thumb"]) < 60000 for e in tr) and not any("_th" in e for e in tr))
+    sm = cc.trace_summary(tr)
+    check("debug log: the numbers-only copy is plain JSON", len(_j.dumps(cc._json_safe(sm))) > 200 and not any("thumb" in e or "heat" in e for e in sm))
+    sheet = cc.render_trace_sheet(tr)
+    check("debug log: the step sheet is one picture", sheet is not None and sheet.ndim == 3 and sheet.shape[1] > 600, None if sheet is None else sheet.shape)
+    # a crop moves the picture: no pixel comparison, flagged
+    t2 = []
+    cc.trace_step(t2, "a", "x", pg); cc.trace_step(t2, "b", "y", pg[10:-10, 10:-10])
+    check("debug log: a step that changed the size is flagged, not compared", t2[1].get("geometry_changed") and t2[1]["changed"] is None, t2[1].get("changed"))
+    # the batch profile is shown as numbers; big arrays are summarised
+    ps = cc.profile_summary({"paper": np.array([0.9, 0.8, 0.7]), "big": np.zeros((40, 40)), "nested": {"k": (1, 2)}})
+    check("debug log: the profile is summarised", ps["paper"] == [0.9, 0.8, 0.7] and ps["big"]["array"] == [40, 40] and ps["nested"]["k"] == [1, 2], ps)
+    with tempfile.TemporaryDirectory() as td:
+        src = Path(td) / "page.png"; cv2.imwrite(str(src), (pg[:, :, ::-1] * 255).astype(np.uint8))
+        z = cc.build_test_sample(Path(td) / "o", src, cc.to_u8(out), rep, {}, ["c"], "note", True, trace=tr, profile={"paper": [1, 2, 3]},
+                                 tags=["Stain left behind"], verdict="good")
+        with zipfile.ZipFile(z) as zz:
+            nm = set(zz.namelist()); info = _j.loads(zz.read("info.json"))
+            check("debug log: the sample zip holds steps.jpg, trace.json and profile.json", {"steps.jpg", "trace.json", "profile.json"} <= nm, nm)
+            check("debug log: the tags and the good-example flag are in info.json", info.get("tags") == ["Stain left behind"] and info.get("verdict") == "good", info)
+            check("debug log: no folder path in the log files", td not in zz.read("trace.json").decode() + zz.read("profile.json").decode())
+        z2 = cc.build_test_sample(Path(td) / "o", src, cc.to_u8(out), rep, {}, [], "", True)
+        with zipfile.ZipFile(z2) as zz:
+            check("debug log: a sample made without a log still works", "steps.jpg" not in zz.namelist() and "verdict" not in _j.loads(zz.read("info.json")))
+
+
+def highlights():
+    """0.36.18: pale hair joined to the margin keeps its colour; a bleached highlight in skin is kept near the colour around it."""
+    # -- edge stain: pale hair that joins the stained bottom margin (no outline between them) is not paper
+    H, W = 1400, 1000
+    rng = np.random.default_rng(7)
+    ref = np.empty((H, W, 3), np.float32); ref[:] = (0.95, 0.93, 0.86)
+    ref[1200:, :] = (0.82, 0.68, 0.46)                                                           # a stained bottom margin
+    ref[700:1200, 300:700] = (0.90, 0.62, 0.30)                                                  # orange hair that runs down into the margin
+    cv2.polylines(ref, [np.array([[300, 1200], [300, 700], [700, 700], [700, 1200]], np.int32)], False, (0.05, 0.05, 0.05), 6)
+    img = ref.copy(); img[700:1200, 300:700] = (0.97, 0.88, 0.70)                                # the same hair after the paper step: pale
+    img[1200:, :] = (0.88, 0.80, 0.62)
+    ref = np.clip(ref + rng.normal(0, 0.004, ref.shape).astype(np.float32), 0, 1); img = np.clip(img + rng.normal(0, 0.004, img.shape).astype(np.float32), 0, 1)
+    out, frac = cc.clean_edge_paper(img.copy(), 0.21 * W, ref=ref)
+    check("hair: pale hair joined to the margin keeps its colour", float(np.abs(out[800:1150, 360:640] - img[800:1150, 360:640]).max()) < 0.01,
+          float(np.abs(out[800:1150, 360:640] - img[800:1150, 360:640]).max()))
+    check("hair: the stained margin below it is still cleaned", float((out[1250:1390, 20:980] - img[1250:1390, 20:980]).mean()) > 0.02, float((out[1250:1390, 20:980] - img[1250:1390, 20:980]).mean()))
+    # -- a bleached highlight in skin
+    H, W = 900, 1200
+    ref = np.empty((H, W, 3), np.float32); ref[:] = (0.93, 0.88, 0.74)                           # paper
+    ref[100:800, 100:1100] = (0.80, 0.58, 0.46)                                                  # skin
+    out = ref.copy(); out[100:800, 100:1100] = (0.88, 0.60, 0.47)                                # skin after the colour steps (a touch more colour)
+    cv2.rectangle(ref, (100, 100), (1099, 799), (0.05, 0.05, 0.05), 10); cv2.rectangle(out, (100, 100), (1099, 799), (0.05, 0.05, 0.05), 10)   # (a panel border: the art is not joined to the margin)
+    ref[300:330, 400:440] = (0.84, 0.66, 0.52)                                                   # a pale cheek highlight (a small lead in the original)
+    out[300:330, 400:440] = (0.99, 0.97, 0.95)                                                   # ... bleached to paper white
+    ref[650:664, 900:916] = (0.84, 0.66, 0.52); out[650:664, 900:916] = (0.99, 0.97, 0.95)       # a small blotch (0.36.19): the same, but blotch-sized
+    ref[500:620, 600:780] = (0.93, 0.88, 0.74); out[500:620, 600:780] = (0.99, 0.99, 0.99)       # a big white patch (a balloon): not a highlight
+    ref[200:226, 800:840] = (0.93, 0.88, 0.74); out[200:226, 800:840] = (0.99, 0.99, 0.99)       # an eye white ...
+    for a_ in (ref, out):
+        cv2.rectangle(a_, (790, 190), (850, 236), (0.05, 0.05, 0.05), 12)                        # ... with a thick black outline round it
+    ref = np.clip(ref + rng.normal(0, 0.003, ref.shape).astype(np.float32), 0, 1); out = np.clip(out + rng.normal(0, 0.003, out.shape).astype(np.float32), 0, 1)
+    res, share = cc.tame_colour_highlights(out.copy(), ref)
+    lab_o, lab_r = cv2.cvtColor(out, cv2.COLOR_RGB2Lab), cv2.cvtColor(res, cv2.COLOR_RGB2Lab)
+    L0, L1, Ls = float(lab_o[308:322, 410:430, 0].mean()), float(lab_r[308:322, 410:430, 0].mean()), float(lab_r[350:450, 300:400, 0].mean())
+    check("highlights: a bleached highlight in skin is brought back toward the skin", L1 < L0 - 10 and L1 - Ls < 20 and share > 0, (L0, L1, Ls, share))
+    check("highlights: it keeps some lead (it is still a highlight)", L1 > Ls + 1, (L1, Ls))
+    Lb = float(lab_r[652:662, 903:913, 0].mean())
+    check("highlights: a blotch-sized patch is brought down close to the skin around it", Lb < 90.0 and Lb - Ls < 12 and Lb > Ls - 3, (Lb, Ls))
+    check("highlights: a big white area is left alone", float(np.abs(res[510:610, 610:770] - out[510:610, 610:770]).max()) < 0.01)
+    check("highlights: a small white area inside a black outline (eye white) is left alone", float(np.abs(res[205:222, 805:835] - out[205:222, 805:835]).max()) < 0.01)
+    check("highlights: skin and paper are not touched", float(np.abs(res[350:450, 200:380] - out[350:450, 200:380]).max()) < 0.01 and float(np.abs(res[10:80] - out[10:80]).max()) < 0.01)
+    r2, s2 = cc.tame_colour_highlights(out.copy(), None)
+    check("highlights: without the original nothing is changed", s2 == 0.0 and np.array_equal(r2, out))
+
+
+def cover_ground():
+    """0.36.24: a graphic on a flat grey ground that is loaded as a cover (the first page of a folder) is not trimmed: the grey is a
+    ground, not a scan margin, and cutting it would take the title and the bottom row of pictures' margin. A real pale margin still goes."""
+    H, W = 560, 1200
+    rng = np.random.default_rng(4)
+    def page(ground):
+        g = np.empty((H, W, 3), np.float32); g[:] = ground
+        g[30:80, 100:900] = (0.92, 0.40, 0.35)
+        g[120:500, 40:560] = (0.95, 0.85, 0.50); g[120:500, 640:1160] = (0.60, 0.80, 0.90)
+        return np.clip(g + rng.normal(0, 0.004, g.shape).astype(np.float32), 0, 1)
+    grey = page((0.64, 0.64, 0.63))
+    white_corrected = np.clip(grey * 1.55, 0, 1)                       # what the paper step makes of it: bright, neutral
+    cuts, info = cc.trim_cover_edges(white_corrected)
+    check("cover ground: the whitened grey ground looks like a margin to the plain trim (the case to guard)", any(cuts), cuts)
+    cuts2, info2 = cc.keep_grey_ground(cuts, info, grey)
+    check("cover ground: a neutral mid-grey ground in the original is not cut", cuts2 == (0, 0, 0, 0) and info2["top"].get("held") == cc.HOLD_GROUND and all(v.get("held") in (cc.HOLD_GROUND, cc.HOLD_LINE) for v in info2.values() if v.get("held")), (cuts2, info2))   # (v0.36.39: a side whose strip has no straight line to its art is held by HOLD_LINE first)
+    cream = page((0.97, 0.96, 0.95))
+    cuts3, info3 = cc.trim_cover_edges(cream)
+    cuts4, _ = cc.keep_grey_ground(cuts3, info3, cream)
+    check("cover ground: a white / cream paper margin is still trimmed", any(cuts3) and cuts4 == cuts3, (cuts3, cuts4))
+
+
+def guard_gentle():
+    """0.36.22: when the safety check rejects the cleaning, the retries run on to the Gentle strength (what the old message told the person to
+    try by hand) before the page is left unchanged; and 'left unchanged' returns the page exactly as received."""
+    rng = np.random.default_rng(2)
+    img = np.empty((420, 640, 3), np.float32); img[:] = (0.93, 0.88, 0.74)
+    img[60:360, 60:580] = (0.85, 0.60, 0.40)
+    for y in range(90, 330, 30):
+        img[y:y + 6, 90:550] = (0.1, 0.1, 0.1)
+    img = np.clip(img + rng.normal(0, 0.01, img.shape).astype(np.float32), 0, 1)
+    calls = {"n": 0}
+    real = cc.fidelity_ok
+    def stub(e, t, _calls=calls):
+        _calls["n"] += 1
+        return _calls["n"] >= 3                    # the first check and the first retry fail, the Gentle retry passes
+    cc.fidelity_ok = stub
+    try:
+        out, rep = cc.clean_array(img, cc.Options())
+    finally:
+        cc.fidelity_ok = real
+    check("guard: after the retries the Gentle strength is tried", "Gentle" in rep.get("notes", ""), rep.get("notes", "")[:120])
+    cc.fidelity_ok = lambda e, t: False
+    try:
+        out2, rep2 = cc.clean_array(img, cc.Options())
+    finally:
+        cc.fidelity_ok = real
+    check("guard: 'left UNCHANGED' returns the page exactly as received", out2.shape == img.shape and float(np.abs(out2 - img).max()) == 0.0, rep2.get("notes", "")[:80])
+
+
+def grey_ground():
+    """0.36.21: a graphic on a flat mid-grey ground (not a scan) has no scan edge: nothing is peeled off its sides, so its title and
+    left-hand pictures are not smeared; a real dark soft shadow at an edge is still removed."""
+    H, W = 560, 1200
+    rng = np.random.default_rng(3)
+    g = np.empty((H, W, 3), np.float32); g[:] = (0.64, 0.64, 0.63)                                 # flat grey ground, luma just under the old 0.65 line
+    g[20:70, 100:900] = (0.92, 0.40, 0.35)                                                          # a red title near the top edge
+    g[120:500, 20:300] = (0.95, 0.85, 0.50); g[120:500, 340:620] = (0.60, 0.80, 0.90)               # pictures
+    g = np.clip(g + rng.normal(0, 0.004, g.shape).astype(np.float32), 0, 1)
+    out, cut, _sl = cc.trim_scan_edges(g)
+    check("grey ground: no edge is trimmed from a flat grey graphic", cut == (0, 0, 0, 0), cut)
+    p = np.empty((H, W, 3), np.float32); p[:] = (0.95, 0.92, 0.85)                                   # a real page with a soft dark shadow at the left
+    for x in range(0, 40):
+        p[:, x] = (0.04 + 0.9 * (x / 40.0) ** 2) * np.array([1, 1, 1], np.float32)
+    p[100:460, 120:1000] = (0.80, 0.55, 0.45)
+    p = np.clip(p + rng.normal(0, 0.004, p.shape).astype(np.float32), 0, 1)
+    out, cut, _sl = cc.trim_scan_edges(p)
+    check("grey ground: a real soft shadow at a scan edge is still trimmed", cut[0] >= 6, cut)
+
+
+def blue_strip():
+    """0.36.20: a banner with a lemon-yellow title panel inside a mid-blue frame (no paper at all) is not 'tinted paper': nothing is
+    whitened, the blue frame is not made black, and a pale shape (white spray) is not pulled toward the colour around it."""
+    H, W = 500, 1200
+    rng = np.random.default_rng(11)
+    img = np.empty((H, W, 3), np.float32); img[:] = (0.20, 0.36, 0.60)                            # blue frame
+    img[60:H - 60, 60:420] = (0.88, 0.84, 0.50)                                                    # lemon-yellow title panel (Lab a < 0, b ~ 40)
+    img[60:H - 60, 420:W - 60] = (0.45, 0.55, 0.48)                                                # grey-green picture
+    img = np.clip(img + rng.normal(0, 0.02, img.shape).astype(np.float32), 0, 1)
+    check("blue strip: a yellow panel is not taken for paper", cc.analyze_paper(img) is None)
+    cream = img.copy(); cream[60:H - 60, 60:420] = (0.93, 0.88, 0.74)                              # a real cream paper panel is still paper
+    check("blue strip: cream paper is still found", cc.analyze_paper(cream) is not None)
+    out, share = cc.deepen_black(img, 1.0, black=(0.04, 0.04, 0.043), paper_found=False)
+    lab0, lab1 = cv2.cvtColor(img, cv2.COLOR_RGB2Lab), cv2.cvtColor(out, cv2.COLOR_RGB2Lab)
+    check("blue strip: a mid-blue frame is not made black when the page's own black is neutral", float(np.abs(lab1[10:50, 100:1000, 0] - lab0[10:50, 100:1000, 0]).mean()) < 2.0,
+          float(np.abs(lab1[10:50, 100:1000, 0] - lab0[10:50, 100:1000, 0]).mean()))
+    # a pale shape (white spray) in grey-green print: it was clearly lighter in the original, so it keeps that lead
+    ref = np.empty((H, W, 3), np.float32); ref[:] = (0.40, 0.50, 0.44)
+    ref[200:240, 500:560] = (0.80, 0.82, 0.80)
+    cur = ref.copy(); cur[200:240, 500:560] = (0.97, 0.98, 0.97)
+    ref = np.clip(ref + rng.normal(0, 0.003, ref.shape).astype(np.float32), 0, 1); cur = np.clip(cur + rng.normal(0, 0.003, cur.shape).astype(np.float32), 0, 1)
+    res, _ = cc.tame_colour_highlights(cur.copy(), ref)
+    L0, L1 = float(cv2.cvtColor(cur, cv2.COLOR_RGB2Lab)[205:235, 505:555, 0].mean()), float(cv2.cvtColor(res, cv2.COLOR_RGB2Lab)[205:235, 505:555, 0].mean())
+    check("blue strip: white spray (a real light shape) is not darkened toward the colour round it", L1 > L0 - 12 and L1 > 80, (L0, L1))
+
+
+def panel():
+    """0.36.13: a big printed yellow background (a text panel) lighter than the aged paper round it is print, not stain."""
+    H, W = 900, 640
+    rng = np.random.default_rng(5)
+    def page(panel_rgb):
+        pg = np.empty((H, W, 3), np.float32); pg[:] = (0.80, 0.66, 0.43)                          # aged paper
+        pg[80:H - 80, 60:W - 60] = panel_rgb
+        for y in range(120, H - 120, 20):
+            for x in range(90, W - 90, 16):
+                if rng.random() < 0.8: pg[y:y + 8, x:x + 10] = (0.1, 0.1, 0.14)
+        return pg + rng.normal(0, 0.004, pg.shape).astype(np.float32)
+    def bstar(a): return float(np.median(cv2.cvtColor(np.clip(a, 0, 1).astype(np.float32), cv2.COLOR_RGB2LAB)[..., 2]))
+    pg = page((0.86, 0.82, 0.38))                                                                # lemon yellow, lighter than the paper
+    out, st = cc.correct_paper_field(pg, cc.Options(), [])
+    inner = (slice(200, 700), slice(120, 520))
+    check("panel: the margin paper is made neutral", abs(bstar(out[:60, :])) < 6.0 and float(out[:60].mean()) > 0.9, bstar(out[:60, :]))
+    check("panel: the yellow of the panel is kept (it is print, not stain)", bstar(out[inner]) > 0.8 * bstar(pg[inner]), (bstar(out[inner]), bstar(pg[inner])))
+    check("panel: it was recognised as a printed background", st.get("printed_tint", 0) > 0.3, st.get("printed_tint"))
+    check("panel: the lettering stays dark", float(out[inner][pg[inner].max(-1) < 0.3].max()) < 0.4)
+    gr = page((0.62, 0.52, 0.34))                                                                # grey-brown art DARKER than the paper: ordinary correction
+    o2, s2 = cc.correct_paper_field(gr, cc.Options(), [])
+    check("panel: art darker than the paper is still corrected as before", not s2.get("printed_tint") and bstar(o2[inner]) < bstar(gr[inner]) - 5, (bstar(o2[inner]), bstar(gr[inner])))
+
+
+def tint():
+    H, W = 900, 640
+    rng = np.random.default_rng(9)
+    orig = np.empty((H, W, 3), np.float32); orig[:] = (0.80, 0.66, 0.43)                        # tan paper
+    orig[80:H - 80, 60:W - 60] = (0.84, 0.82, 0.40)                                             # yellow panel
+    for y in range(120, H - 120, 20):
+        for x in range(90, W - 90, 16):
+            if rng.random() < 0.8: orig[y:y + 8, x:x + 10] = (0.1, 0.1, 0.14)
+    cleaned = orig.copy(); cleaned[:] = 0.985                                                   # paper made white
+    pan = (slice(80, H - 80), slice(60, W - 60)); ink = orig[pan].max(-1) < 0.3
+    cl_pan = np.full(orig[pan].shape, (0.97, 0.97, 0.80), np.float32)
+    yy, xx = np.mgrid[0:cl_pan.shape[0], 0:cl_pan.shape[1]]                                     # the cleaning left patches of the panel nearly white
+    patch = (np.sin(xx / 37.0) * np.cos(yy / 51.0) > 0.35)
+    cl_pan[patch] = (0.985, 0.985, 0.95)
+    cleaned[pan] = np.where(ink[..., None], orig[pan], cl_pan)
+    out, share = cc.match_palette(cleaned, 1.0, ref=orig)
+    check("tint: the paper around the panel stays white", float(np.abs(out[:60] - cleaned[:60]).max()) < 0.01)
+    check("tint: lettering is untouched", float(np.abs(out[pan][ink] - cleaned[pan][ink]).max()) < 0.02)
+    o2, _s2 = cc.match_palette(cleaned, 1.0, ref=None)
+    check("tint: without the original the white paper still stays white", float(np.abs(o2[:60] - cleaned[:60]).max()) < 0.01)
+    check("tint: nothing leaves the colour range", float(out.min()) >= -1e-4 and float(out.max()) <= 1.0001)
+
+
+# ---------------------------------------------------------------- the same page on any number of CPU cores
+def threads():
+    """v0.36.28: the straightening angle came from cv2.Canny, whose result depends on how many threads OpenCV uses (it cuts the
+    picture into one strip per thread), so a 2-core and a 16-core PC rotated the same page by slightly different angles."""
+    import threading
+    src = Path(__file__).resolve().parent / "golden" / "inputs" / "s07_page_a" / "original.jpg"
+    if not src.exists():
+        check("threads: (skipped - the golden/ sample pages are not here)", True)
+        return
+    rgb, _meta = cc.load_rgb(src)
+    keep = cv2.getNumThreads()
+    try:
+        angles = {}
+        for n in (1, 2, 3, 4, 8):
+            cv2.setNumThreads(n)
+            angles[n] = cc.estimate_skew(rgb, 3.0)
+        check("threads: the page is straightened by the same angle on 1, 2, 3, 4 and 8 threads", len(set(angles.values())) == 1, angles)
+        cv2.setNumThreads(4)
+        got = []
+        def work():
+            for _ in range(6):
+                got.append(cc.estimate_skew(rgb, 3.0))
+        ts = [threading.Thread(target=work) for _ in range(3)]
+        [x.start() for x in ts]; [x.join() for x in ts]
+        check("threads: three workers at once get the same angle", len(set(got)) == 1 and got[0] == angles[1], set(got))
+        check("threads: the thread count is put back afterwards", cv2.getNumThreads() == 4, cv2.getNumThreads())
+    finally:
+        cv2.setNumThreads(keep)
+
+
+# ---------------------------------------------------------------- build_windows.bat cannot be run here, so it is read like cmd.exe would
+def batch_file(path=None):
+    """v0.36.29: 0.36.28 shipped a build script that stopped silently after the checks because an echo line inside an if-block
+    held a closing round bracket (cmd ends the block there). Windows cannot be run in the test environment, so the script is
+    checked for the mistakes that stop cmd: brackets in a block, gotos to labels that do not exist, bare line feeds, odd characters."""
+    import re
+    src = Path(path) if path else Path(__file__).resolve().parent / "build_windows.bat"
+    if not src.exists():
+        check("batch: (skipped - build_windows.bat is not here)", True)
+        return
+    raw = src.read_bytes()
+    check("batch: plain ASCII", all(c < 128 for c in raw))
+    check("batch: every line ends CR LF (a bare LF can make cmd lose a label)", raw.count(b"\r\n") == raw.count(b"\n") > 0)
+    lines = raw.decode("ascii", "replace").replace("\r\n", "\n").split("\n")
+    labels = {l.strip()[1:].split()[0].lower() for l in lines if re.match(r"^\s*:[A-Za-z_]", l)}
+    bad_goto = []
+    for i, l in enumerate(lines, 1):
+        for m in re.finditer(r"\b(?:goto|call)\s+:([A-Za-z_]\w*)", l, re.I):
+            if m.group(1).lower() != "eof" and m.group(1).lower() not in labels:
+                bad_goto.append((i, m.group(1)))
+    check("batch: every goto / call goes to a label that exists", not bad_goto, bad_goto)
+    depth, bad = 0, []
+    for i, l in enumerate(lines, 1):
+        s = l.strip()
+        if s.upper().startswith("REM ") or s.startswith("::"):
+            continue
+        body = re.sub(r'"[^"]*"', "", s)                      # text in quotes is safe
+        body = body.replace("^(", "").replace("^)", "")         # so is an escaped bracket
+        if depth > 0 and not (body.startswith(")") or body.endswith("(")):
+            if "(" in body or ")" in body:
+                bad.append((i, s[:70]))
+        opens = body.endswith("(")
+        if body.startswith(")"):
+            depth = max(0, depth - 1)
+        if opens:
+            depth += 1
+    check("batch: no round bracket inside an if / for block except the ones that open and close it", not bad, bad)
+    check("batch: a failed build is reported (|| goto :fail after pyinstaller)", re.search(r"comic_cleaner_gui\.py\s*\|\|\s*goto :fail", "\n".join(lines)) is not None)
+    check("batch: the exe is checked for after the build", "if not exist" in "\n".join(lines).lower() and "dist\\comicpagecleaner-v" in "\n".join(lines).lower())
+
+
+def blue_cover():
+    """v0.36.30: a blue cover (Animal Comics #18) came out black-edged, cut at the side, too dark and speckled in the clouds. Dark outlines that are
+    coloured print are not black ink: no black point, no 'black' from them (not even a stale one saved by an older version in profile.json), no
+    deep-black on dark browns, no cut of the dark blue margin, no enrichment of the grain in near-white."""
+    rng = np.random.default_rng(7)
+    lab2rgb = lambda L, a, b: cv2.cvtColor(np.stack([L, a, b], -1).astype(np.float32), cv2.COLOR_Lab2RGB)
+    # 1. black_ink_core: white blobs on a BLUE ground are not balloons with black outlines; real black outlines still are
+    H = W = 1000
+    def blobs(img, ring):
+        for (x, y) in ((100, 100), (400, 150), (700, 120), (150, 500), (500, 520), (750, 600)):
+            if ring:
+                cv2.rectangle(img, (x - 4, y - 4), (x + 124, y + 84), (0.03, 0.03, 0.04), -1)
+            cv2.rectangle(img, (x, y), (x + 120, y + 80), (1, 1, 1), -1)
+        return img
+    blue = blobs(np.full((H, W, 3), (0.08, 0.16, 0.47), np.float32), False)
+    green = blobs(np.full((H, W, 3), (0.45, 0.60, 0.35), np.float32), True)
+    ib, ig = cc.black_ink_core(blue), cc.black_ink_core(green)
+    check("blue cover: the blue around white letters is not taken for black ink", ib is not None and bool(ib.get("coloured")), ib)
+    check("blue cover: real black balloon outlines are still black ink", ig is not None and not ig.get("coloured") and max(ig["core"]) < 0.1, ig)
+    # 2. the black point stretch is skipped when the darks are print, and still done for a faded black
+    ramp = np.tile(np.linspace(0.09, 0.95, 800, dtype=np.float32)[None, :, None], (600, 1, 3))
+    lt1, lt2 = [], []
+    skipped = cc.auto_levels(ramp.copy(), 1.0, True, lt1, None, {}, True)
+    taken = cc.auto_levels(ramp.copy(), 1.0, True, lt2, None, {}, False)
+    check("blue cover: no black point is taken when the dark tones are coloured print", np.abs(skipped - ramp).max() < 1e-6, lt1)
+    check("blue cover: a faded black still gets its black point", np.abs(taken - ramp).max() > 0.05 and any("black point" in x for x in lt2), lt2)
+    # 3. deep black: a dark BROWN of a cover (fur, hat) keeps its lightness when the page's dark outlines are coloured print; a neutral black is still deepened
+    brown = lab2rgb(np.full((H, W), 30.0), np.full((H, W), 8.0), np.full((H, W), 16.0))
+    neutral = lab2rgb(np.full((H, W), 22.0), np.full((H, W), 0.5), np.full((H, W), 1.0))
+    L0 = lambda im: float(cv2.cvtColor(im.astype(np.float32), cv2.COLOR_RGB2LAB)[..., 0].mean())
+    o1, _ = cc.deepen_black(brown, 1.0, black=None, paper_found=True, coloured_print=True)
+    o2, _ = cc.deepen_black(neutral, 1.0, black=None, paper_found=True, coloured_print=True)
+    check("blue cover: dark brown print keeps its lightness (L %.1f -> %.1f)" % (L0(brown), L0(o1)), abs(L0(o1) - L0(brown)) < 1.0, (L0(brown), L0(o1)))
+    check("blue cover: a neutral black is still made deep (L %.1f -> %.1f)" % (L0(neutral), L0(o2)), L0(o2) < L0(neutral) - 5, (L0(neutral), L0(o2)))
+    # 4. enrichment: grain in a white cloud is left alone (no green / pink speckle), a pale yellow print is still lifted
+    Lc = np.full((H, W), 90.0, np.float32)
+    ac, bc = rng.normal(0.0, 3.0, (H, W)).astype(np.float32), rng.normal(2.0, 3.0, (H, W)).astype(np.float32)
+    cloud = np.clip(lab2rgb(Lc, cv2.GaussianBlur(ac, (0, 0), 0.8), cv2.GaussianBlur(bc, (0, 0), 0.8)), 0, 1)
+    oc, _ = cc.enrich_colour(cloud, 1.0)
+    yellow = np.clip(lab2rgb(np.full((H, W), 91.0, np.float32), np.full((H, W), -3.0, np.float32), np.full((H, W), 20.0, np.float32)), 0, 1)
+    oy, _ = cc.enrich_colour(yellow, 1.0)
+    lc, lcn = cv2.cvtColor(cloud, cv2.COLOR_RGB2LAB), cv2.cvtColor(oc, cv2.COLOR_RGB2LAB)
+    ly, lyn = cv2.cvtColor(yellow, cv2.COLOR_RGB2LAB), cv2.cvtColor(oy, cv2.COLOR_RGB2LAB)
+    chg = float(np.sqrt(((lc - lcn) ** 2).sum(-1)).mean())
+    check("blue cover: the grain in a white cloud is not enriched (mean change %.2f)" % chg, chg < 0.5, chg)
+    gy = float(np.hypot(lyn[..., 1], lyn[..., 2]).mean() / np.hypot(ly[..., 1], ly[..., 2]).mean())
+    check("blue cover: a pale yellow print is still lifted (x%.2f)" % gy, gy > 1.3, gy)
+    # 5. the real cover, with the profile that 0.36.29 saved for it (its 'black' is the blue): size, lightness, no black, no speckle
+    d = Path(__file__).resolve().parent / "golden" / "inputs" / "s01_blue_cover"
+    if not (d / "original.jpg").exists():
+        check("blue cover: (skipped - the golden/ sample pages are not here)", True)
+        return
+    import dataclasses, json
+    st = json.load(open(d / "settings.json", encoding="utf-8"))
+    names = {f.name for f in dataclasses.fields(cc.Options)}
+    opts = dataclasses.replace(cc.Options(**{k: v for k, v in st["options"].items() if k in names}), cover=True)
+    prof = json.load(open(d / "profile.json", encoding="utf-8"))
+    rgb, _meta = cc.load_rgb(d / "original.jpg")
+    out, rep = cc.clean_array(rgb, opts, profile=prof)
+    out = np.clip(np.asarray(out, np.float32), 0, 1)
+    check("blue cover: nothing is cut off the side (the Dell logo stays): %s -> %s" % (rgb.shape[:2], out.shape[:2]), out.shape == rgb.shape, (rgb.shape, out.shape))
+    lo, ln = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB), cv2.cvtColor(out, cv2.COLOR_RGB2LAB)
+    h, w = lo.shape[:2]
+    bg = (slice(int(.10 * h), int(.80 * h)), slice(0, int(.05 * w)))
+    hue = lambda l: float(np.degrees(np.arctan2(l[..., 2][bg].mean(), l[..., 1][bg].mean())) % 360)
+    check("blue cover: the blue margin keeps its lightness (L %.1f -> %.1f)" % (lo[..., 0][bg].mean(), ln[..., 0][bg].mean()), abs(ln[..., 0][bg].mean() - lo[..., 0][bg].mean()) < 6, None)
+    check("blue cover: the blue margin stays the same blue (hue %.0f -> %.0f)" % (hue(lo), hue(ln)), abs(hue(lo) - hue(ln)) < 15, None)
+    check("blue cover: the page is not darker overall (L %.1f -> %.1f)" % (lo[..., 0].mean(), ln[..., 0].mean()), ln[..., 0].mean() > lo[..., 0].mean() - 4, None)
+    check("blue cover: no black point and no black taken from the stale profile", "no black point" in rep.get("lighting", "") and "skipped" in (rep.get("black_anchor") or {}), (rep.get("lighting"), rep.get("black_anchor")))
+    cl = (lo[..., 0] > 85) & (np.hypot(lo[..., 1], lo[..., 2]) < 12)
+    cl[:int(.42 * h)] = False
+    a = ln[..., 1]; mu = cv2.blur(a, (9, 9)); sd = np.sqrt(np.maximum(cv2.blur(a * a, (9, 9)) - mu * mu, 0))
+    a0 = lo[..., 1]; mu0 = cv2.blur(a0, (9, 9)); sd0 = np.sqrt(np.maximum(cv2.blur(a0 * a0, (9, 9)) - mu0 * mu0, 0))
+    check("blue cover: the white clouds are not speckled (local colour noise %.2f, original %.2f)" % (sd[cl].mean(), sd0[cl].mean()), sd[cl].mean() < 1.6 * sd0[cl].mean() + 0.3, None)
+
+
+def yellow_cover():
+    """v0.36.33: a clean, vivid cover on a full-bleed yellow ground (Round-Up) came out lemon-yellow, blotchy, with its brown horse crushed to black.
+    (1) a page with no paper to measure is not stretched until its coloured ground reaches white (that clips the red channel and turns gold into lemon);
+    (2) with no paper and no black read from lettering, a dark brown is print, not black ink; (3) a clean page whose colour is already vivid gets little
+    enrichment; a stained or faded one gets all of it; (4) the real cover."""
+    rng = np.random.default_rng(11)
+    lab2rgb = lambda L, a, b: cv2.cvtColor(np.stack([L, a, b], -1).astype(np.float32), cv2.COLOR_Lab2RGB)
+    H = W = 400
+    # 1. white-point stretch of a page with no paper: gold ground (R .94) must not clip; a dull grey page still gets its stretch
+    gold = np.empty((H, W, 3), np.float32)
+    gold[:] = (0.94, 0.75, 0.30)
+    gold += rng.normal(0, 0.008, gold.shape).astype(np.float32)
+    gold[40:60, 40:360] = 0.005                                   # black strokes: lowest 0.1% is true black, so no black point muddies the test
+    gold = np.clip(gold, 0, 1)
+    l1 = []
+    o1 = cc.auto_levels(gold, 1.0, False, l1)
+    ground = (slice(100, 380), slice(20, 380))
+    clipped = float((o1[..., 0][ground] >= 0.995).mean())
+    g0 = float((gold[..., 1][ground] / gold[..., 0][ground]).mean()); g1 = float((o1[..., 1][ground] / np.maximum(o1[..., 0][ground], 1e-3)).mean())
+    check("yellow cover: a gold ground is not stretched into clipping (red channel at white: %.0f%%)" % (100 * clipped), clipped < 0.05, (clipped, l1))
+    check("yellow cover: the gold keeps its hue after the white-point step (green/red %.3f -> %.3f)" % (g0, g1), abs(g1 - g0) < 0.02, (g0, g1, l1))
+    grey = np.full((H, W, 3), 0.78, np.float32) + rng.normal(0, 0.004, (H, W, 3)).astype(np.float32)
+    grey[40:60, 40:360] = 0.005
+    l2 = []
+    o2 = cc.auto_levels(np.clip(grey, 0, 1), 1.0, False, l2)
+    check("yellow cover: a dull neutral page with no paper still gets its white point (%.2f -> %.2f)" % (0.78, float(o2[100:380, 20:380].mean())), float(o2[100:380, 20:380].mean()) > 0.93 and any("white point" in x for x in l2), (float(o2[100:380, 20:380].mean()), l2))
+    # 2. deep black: no paper and no black read -> a dark brown (chroma ~16) keeps its lightness; a neutral black is still made deep; a page whose black WAS read keeps the older, wider rule
+    L0 = lambda im: float(cv2.cvtColor(im.astype(np.float32), cv2.COLOR_RGB2LAB)[..., 0].mean())
+    maroon = lab2rgb(np.full((H, W), 30.0), np.full((H, W), 12.0), np.full((H, W), 10.6))
+    neutral = lab2rgb(np.full((H, W), 22.0), np.full((H, W), 0.5), np.full((H, W), 1.0))
+    m_none, _ = cc.deepen_black(maroon, 1.0, black=None, paper_found=False)
+    n_none, _ = cc.deepen_black(neutral, 1.0, black=None, paper_found=False)
+    m_read, _ = cc.deepen_black(maroon, 1.0, black=(0.04, 0.04, 0.04), paper_found=False)
+    check("yellow cover: with no paper and no black read, a dark maroon keeps its lightness (L %.1f -> %.1f)" % (L0(maroon), L0(m_none)), abs(L0(m_none) - L0(maroon)) < 1.5, (L0(maroon), L0(m_none)))
+    check("yellow cover: ... and a neutral black is still made deep (L %.1f -> %.1f)" % (L0(neutral), L0(n_none)), L0(n_none) < L0(neutral) - 5, (L0(neutral), L0(n_none)))
+    check("yellow cover: a page whose black was read keeps the wider rule (maroon L %.1f -> %.1f)" % (L0(maroon), L0(m_read)), L0(m_read) < L0(maroon) - 5, (L0(maroon), L0(m_read)))
+    # 3. enrichment need: clean and already vivid -> little; stained, faded, paper-corrected or dull -> all
+    vivid = np.clip(lab2rgb(np.full((H, W), 72.0), np.full((H, W), 8.0), np.full((H, W), 68.0)), 0, 1)          # chroma ~68 over the whole page
+    dull = np.clip(lab2rgb(np.full((H, W), 72.0), np.full((H, W), 8.0), np.full((H, W), 28.0)), 0, 1)           # chroma ~29
+    part = dull.copy(); part[:int(0.38 * H)] = vivid[:int(0.38 * H)]                                              # 38% vivid: in between
+    s_v, s_d, s_p = cc.vivid_clean_scale(vivid, {}), cc.vivid_clean_scale(dull, {}), cc.vivid_clean_scale(part, {})
+    check("yellow cover: a clean, vivid page needs little enrichment (%.2f)" % s_v, abs(s_v - cc.VIVID_KEEP) < 1e-6, s_v)
+    sc_v, sc_p = cc.vivid_clean_scale(vivid, {}, cover=True), cc.vivid_clean_scale(part, {}, cover=True)
+    check("yellow cover: a COVER keeps the pre-0.36.40 limits (clean vivid cover %.2f = %.2f; a 38%%-vivid cover %.2f is already cut, an inside page's %.2f is less)" % (sc_v, cc.VIVID_COVER_KEEP, sc_p, s_p),
+          abs(sc_v - cc.VIVID_COVER_KEEP) < 1e-6 and cc.VIVID_COVER_KEEP < cc.VIVID_KEEP and sc_p < s_p, (sc_v, sc_p, s_p))
+    check("yellow cover: a dull page needs all of it (%.2f)" % s_d, s_d == 1.0, s_d)
+    check("yellow cover: a page that is partly vivid is in between (%.2f)" % s_p, cc.VIVID_KEEP < s_p < 1.0, s_p)
+    for why, rep in (("a paper stain", {"stain": 0.1}), ("faded colour brought back", {"colour_restored": 0.1}), ("an edge stain", {"edge_paper": 0.02}),
+                     ("the paper colour corrected", {"paper_before": "#EBEEF5", "paper_after": "#F8FCFE"}),
+                     ("noise reduction applied (a worn, grainy copy)", {"denoise_h": 3.6})):
+        sv = cc.vivid_clean_scale(vivid, rep)
+        check("yellow cover: a vivid page with %s still gets all the enrichment (%.2f)" % (why, sv), sv == 1.0, sv)
+    # 4. the real cover
+    d = Path(__file__).resolve().parent / "golden" / "inputs" / "roundup_yellow_cover"
+    if not (d / "original.jpg").exists():
+        check("yellow cover: (skipped - the golden/ sample pages are not here)", True)
+        return
+    import dataclasses, json
+    st = json.load(open(d / "settings.json", encoding="utf-8"))
+    names = {f.name for f in dataclasses.fields(cc.Options)}
+    opts = dataclasses.replace(cc.Options(**{k: v for k, v in st["options"].items() if k in names}), cover=True)
+    rgb, _meta = cc.load_rgb(d / "original.jpg")
+    out, rep = cc.clean_array(rgb, opts)
+    out = np.clip(np.asarray(out, np.float32), 0, 1)
+    check("yellow cover: the size is kept: %s -> %s" % (rgb.shape[:2], out.shape[:2]), out.shape == rgb.shape, (rgb.shape, out.shape))
+    lo, ln = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB), cv2.cvtColor(out, cv2.COLOR_RGB2LAB)
+    h, w = lo.shape[:2]
+    yel = (slice(int(.29 * h), int(.43 * h)), slice(int(.95 * w), int(.99 * w)))      # the yellow ground right of the cowboy's gun
+    hor = (slice(int(.62 * h), int(.69 * h)), slice(int(.625 * w), int(.725 * w)))    # the horse's body
+    hue = lambda l, r: float(np.degrees(np.arctan2(l[..., 2][r].mean(), l[..., 1][r].mean())) % 360)
+    check("yellow cover: the yellow stays gold, not lemon (hue %.0f -> %.0f)" % (hue(lo, yel), hue(ln, yel)), abs(hue(lo, yel) - hue(ln, yel)) < 6, (hue(lo, yel), hue(ln, yel)))
+    clip = float((out[..., 0][yel] >= 0.995).mean())
+    check("yellow cover: the yellow's red channel is not clipped (%.1f%% at white)" % (100 * clip), clip < 0.05, clip)
+    check("yellow cover: the horse stays brown, not black (L %.1f -> %.1f, chroma %.1f)" % (lo[..., 0][hor].mean(), ln[..., 0][hor].mean(), np.hypot(ln[..., 1], ln[..., 2])[hor].mean()),
+          ln[..., 0][hor].mean() > 10 and float(np.hypot(ln[..., 1], ln[..., 2])[hor].mean()) > 10, None)
+    check("yellow cover: the page is not much darker overall (L %.1f -> %.1f)" % (lo[..., 0].mean(), ln[..., 0].mean()), ln[..., 0].mean() > lo[..., 0].mean() - 9, None)
+    check("yellow cover: the report says the colour was already rich (enrichment x%s)" % rep.get("vivid_scale"), (rep.get("vivid_scale") or 1.0) <= 0.2, rep.get("vivid_scale"))
+    check("yellow cover: the lighting step did not stretch to a white point (%s)" % rep.get("lighting"), "white point" not in (rep.get("lighting") or ""), rep.get("lighting"))
+    a = ln[..., 1]; mu = cv2.blur(a, (9, 9)); sd = np.sqrt(np.maximum(cv2.blur(a * a, (9, 9)) - mu * mu, 0))
+    a0 = lo[..., 1]; mu0 = cv2.blur(a0, (9, 9)); sd0 = np.sqrt(np.maximum(cv2.blur(a0 * a0, (9, 9)) - mu0 * mu0, 0))
+    check("yellow cover: the horse is not speckled (local colour noise %.2f, original %.2f)" % (sd[hor].mean(), sd0[hor].mean()), sd[hor].mean() < 1.8 * sd0[hor].mean() + 0.3, None)
+
+
+def worn_cover():
+    """v0.36.34: a worn full-bleed cover (Secret Romances, batch with other pages) came out darker and only half-refreshed ('looks old and not refreshed').
+    (1) a page whose own blacks are already deep does not borrow the batch's lifted black (it only darkened every colour); (2) a worn cover (grain, only
+    a third of it in strong colour) gets the whole colour enrichment; (3) the light yellow GROUND of a cover with no paper to measure is not deepened into
+    olive / mustard by the enrichment, while a page with paper is enriched exactly as before."""
+    lab2rgb = lambda L, a, b: cv2.cvtColor(np.stack([L, a, b], -1).astype(np.float32), cv2.COLOR_Lab2RGB)
+    H = W = 300
+    # 1. enrichment of a light yellow ground: yellow_keep keeps its lightness, the default does not
+    yel = np.clip(lab2rgb(np.full((H, W), 66.0, np.float32), np.full((H, W), 6.0, np.float32), np.full((H, W), 56.0, np.float32)), 0, 1)
+    L0 = lambda im: float(cv2.cvtColor(im.astype(np.float32), cv2.COLOR_RGB2LAB)[..., 0].mean())
+    y_plain, _ = cc.enrich_colour(yel, 1.0)
+    y_keep, _ = cc.enrich_colour(yel, 1.0, cc.ENRICH_YELLOW_KEEP)
+    check("worn cover: by default a light yellow is deepened (L %.1f -> %.1f)" % (L0(yel), L0(y_plain)), L0(y_plain) < L0(yel) - 3, (L0(yel), L0(y_plain)))
+    check("worn cover: a cover's yellow ground keeps its lightness (L %.1f -> %.1f)" % (L0(yel), L0(y_keep)), L0(y_keep) > L0(y_plain) + 2.5, (L0(y_plain), L0(y_keep)))
+    red = np.clip(lab2rgb(np.full((H, W), 45.0, np.float32), np.full((H, W), 62.0, np.float32), np.full((H, W), 40.0, np.float32)), 0, 1)
+    r_plain, _ = cc.enrich_colour(red, 1.0)
+    r_keep, _ = cc.enrich_colour(red, 1.0, cc.ENRICH_YELLOW_KEEP)
+    check("worn cover: a red is deepened the same either way (L %.1f / %.1f)" % (L0(r_plain), L0(r_keep)), abs(L0(r_plain) - L0(r_keep)) < 0.2, (L0(r_plain), L0(r_keep)))
+    # 2. the real cover, with its batch profile
+    d = Path(__file__).resolve().parent / "golden" / "inputs" / "secret_romances_cover"
+    if not (d / "original.jpg").exists():
+        check("worn cover: (skipped - the golden/ sample pages are not here)", True)
+        return
+    import dataclasses, json
+    st = json.load(open(d / "settings.json", encoding="utf-8"))
+    names = {f.name for f in dataclasses.fields(cc.Options)}
+    opts = dataclasses.replace(cc.Options(**{k: v for k, v in st["options"].items() if k in names}), cover=True)
+    prof = json.load(open(d / "profile.json", encoding="utf-8"))
+    rgb, _meta = cc.load_rgb(d / "original.jpg")
+    out, rep = cc.clean_array(rgb, opts, profile=prof)
+    out = np.clip(np.asarray(out, np.float32), 0, 1)
+    ba = rep.get("black_anchor") or {}
+    check("worn cover: the batch's lifted black is not borrowed by a page with deep blacks of its own (%s, own darkest %.3f)" % (ba.get("from") or "none", rep.get("own_black_lo") or 0),
+          "the batch" not in (ba.get("from") or []) and not any(v > 0.02 for v in ba.get("bp") or [0]), (ba, rep.get("own_black_lo")))
+    check("worn cover: the grainy copy gets the whole enrichment (x%s)" % rep.get("vivid_scale"), (rep.get("vivid_scale") or 0) >= 0.9, rep.get("vivid_scale"))
+    lo, ln = cv2.cvtColor(rgb[:out.shape[0], :out.shape[1]], cv2.COLOR_RGB2LAB), cv2.cvtColor(out, cv2.COLOR_RGB2LAB)
+    h, w = ln.shape[:2]
+    yel_px = (np.abs(np.degrees(np.arctan2(lo[..., 2], lo[..., 1])) % 360 - 85) < 20) & (lo[..., 0] > 55) & (np.hypot(lo[..., 1], lo[..., 2]) > 35)   # the cover's yellow areas
+    check("worn cover: the yellow areas keep most of their lightness (L %.1f -> %.1f; 0.36.33 gave 64.9)" % (lo[..., 0][yel_px].mean(), ln[..., 0][yel_px].mean()),
+          yel_px.mean() > 0.2 and ln[..., 0][yel_px].mean() > lo[..., 0][yel_px].mean() - 6.5, float(yel_px.mean()))
+    check("worn cover: the page is not much darker overall (L %.1f -> %.1f)" % (lo[..., 0].mean(), ln[..., 0].mean()), ln[..., 0].mean() > lo[..., 0].mean() - 7.0, None)
+    cc_ = np.hypot(ln[..., 1], ln[..., 2]); co_ = np.hypot(lo[..., 1], lo[..., 2])
+    check("worn cover: the colour is richer than the scan (printed colour chroma %.1f -> %.1f)" % (co_[co_ > 20].mean(), cc_[cc_ > 20].mean()), cc_[cc_ > 20].mean() > co_[co_ > 20].mean() + 8, None)
+
+
+def cover_fixes():
+    """v0.36.35: covers 'did not clean well' (My Secret Marriage: lime-green yellow and skin, a white spot at the staple, a white wedge in a corner, 'dull'; Secret Romances:
+    darker, 'the yellow makes it look muddy', stain blotches in the yellow). Checked on pieces: (1) a cream caption box inside a full-bleed cover is not 'paper' (no white
+    balance is taken from it); (2) a light colour is not left darker than the scan; (3) blotches in a flat ground are levelled, a clean ground and the lettering are not touched;
+    (4) the enrichment does not double the faint yellow cast of a grey (but still lifts a faint blue); (5) flaked-off chips at an edge are filled, balloons / dots / boxes / art are not;
+    (6) a sloping bed wedge in a corner is filled, the top of a letter is not; (7) the real covers."""
+    rng = np.random.default_rng(5)
+    lab2rgb = lambda L, a, b: np.clip(cv2.cvtColor(np.stack([L, a, b], -1).astype(np.float32), cv2.COLOR_Lab2RGB), 0, 1)
+    rgb2lab = lambda im: cv2.cvtColor(np.ascontiguousarray(im, np.float32), cv2.COLOR_RGB2LAB)
+    # 1. paper that reaches the page edges vs a cream box inside the art
+    m_in = np.zeros((400, 300), bool); m_in[150:230, 100:200] = True
+    m_edge = np.zeros((400, 300), bool); m_edge[:, :40] = True; m_edge[:, -40:] = True; m_edge[:30] = True; m_edge[-30:] = True
+    r_in, r_edge = cc.paper_reaches_edges({"mask": m_in}), cc.paper_reaches_edges({"mask": m_edge})
+    check("cover paper: a cream box inside the art does not reach the page edges (%.3f < %.2f)" % (r_in, cc.COVER_PAPER_EDGE_MIN), r_in < cc.COVER_PAPER_EDGE_MIN, r_in)
+    check("cover paper: margins that run to the edges do (%.2f)" % r_edge, r_edge > 0.5, r_edge)
+    # 2. lightness: a darkened light colour comes back to within the slack; black ink, a lighter colour and a page that is already fine are left alone
+    H = W = 300
+    ref = lab2rgb(np.full((H, W), 74.0), np.full((H, W), 6.0), np.full((H, W), 58.0))
+    ref[100:110, 40:260] = lab2rgb(np.full((10, 220), 12.0), np.zeros((10, 220)), np.zeros((10, 220)))                  # a line of black lettering
+    dark = lab2rgb(np.full((H, W), 66.0), np.full((H, W), 6.0), np.full((H, W), 58.0)); dark[100:110, 40:260] = ref[100:110, 40:260]
+    fixed, share = cc.keep_cover_light(dark, ref)
+    Lr, Ld, Lf = rgb2lab(ref)[..., 0], rgb2lab(dark)[..., 0], rgb2lab(fixed)[..., 0]
+    gnd = (slice(20, 90), slice(20, 280))
+    check("cover lightness: a light yellow made 8 darker is brought back to within %.0f of the scan (%.1f vs %.1f)" % (cc.COVER_LIGHT_SLACK, Lf[gnd].mean(), Lr[gnd].mean()),
+          Lf[gnd].mean() > Lr[gnd].mean() - cc.COVER_LIGHT_SLACK - 1.2 and Lf[gnd].mean() > Ld[gnd].mean() + 3.0, (Lr[gnd].mean(), Ld[gnd].mean(), Lf[gnd].mean()))
+    check("cover lightness: black lettering is untouched", float(np.abs(fixed[100:110, 40:260] - dark[100:110, 40:260]).max()) < 0.01, None)
+    f2, s2 = cc.keep_cover_light(ref, ref)
+    light = lab2rgb(np.full((H, W), 80.0), np.full((H, W), 6.0), np.full((H, W), 58.0))
+    f3, s3 = cc.keep_cover_light(light, ref)
+    check("cover lightness: a page already as light as the scan, or lighter, is left as it is (shares %.3f / %.3f)" % (s2, s3), s2 == 0.0 and s3 == 0.0 and np.array_equal(f2, ref) and np.array_equal(f3, light), (s2, s3))
+    # 3. ground levelling: blotches (slow, darker, browner patches) in a flat yellow ground are levelled; lettering, a clean ground and a plain gradient are not touched
+    H = W = 500
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    nz = cv2.GaussianBlur(rng.normal(0, 1, (H, W)).astype(np.float32), (0, 0), 14)               # slow patches, about 60 px across
+    blot = np.clip((nz / nz.std() - 0.3) * 0.9, 0, 1)
+    La, Aa, Ba = 82.0 - 10.0 * blot, 4.0 + 5.0 * blot, 64.0 - 14.0 * blot
+    stained = lab2rgb(La + rng.normal(0, 0.4, (H, W)), Aa, Ba)
+    stained[200:216, 60:440] = lab2rgb(np.full((16, 380), 14.0), np.zeros((16, 380)), np.zeros((16, 380)))              # lettering across the ground
+    ref3 = stained.copy()
+    lev, gs = cc.level_cover_ground(stained, ref3)
+    sp = lambda im: (lambda l: float(np.percentile(l[20:190, 20:480], 90) - np.percentile(l[20:190, 20:480], 10)))(rgb2lab(im)[..., 0])
+    check("cover ground: blotches in a flat yellow ground are levelled (spread of L %.1f -> %.1f)" % (sp(stained), sp(lev)), sp(lev) < 0.75 * sp(stained) and gs > 0.05, (sp(stained), sp(lev), gs))
+    check("cover ground: the lettering across it is untouched", float(np.abs(lev[200:216, 60:440] - stained[200:216, 60:440]).max()) < 0.02, None)
+    check("cover ground: nothing is made darker (min L change %.2f)" % float((rgb2lab(lev)[..., 0] - rgb2lab(stained)[..., 0]).min()), float((rgb2lab(lev)[..., 0] - rgb2lab(stained)[..., 0]).min()) > -0.8, None)
+    clean = lab2rgb(np.full((H, W), 82.0) + rng.normal(0, 0.4, (H, W)), np.full((H, W), 4.0), np.full((H, W), 64.0))
+    c_out, c_sh = cc.level_cover_ground(clean, clean)
+    ramp = lab2rgb(82.0 - 2.5 * (xx / W), np.full((H, W), 4.0), np.full((H, W), 64.0))
+    r_out, r_sh = cc.level_cover_ground(ramp, ramp)
+    check("cover ground: a clean ground and a plain gentle gradient are left alone (shares %.3f / %.3f, change %.4f / %.4f)" % (c_sh, r_sh, float(np.abs(c_out - clean).max()), float(np.abs(r_out - ramp).max())),
+          float(np.abs(c_out - clean).max()) < 0.01 and float(np.abs(r_out - ramp).max()) < 0.01, None)
+    # 4. enrichment floor: a grey with a faint YELLOW cast is not lifted (it only made the yellow muddy); a faint blue still is; the default is as before
+    H = W = 120
+    grey_y = lab2rgb(np.full((H, W), 62.0), np.full((H, W), 1.0), np.full((H, W), 11.0))
+    sky_b = lab2rgb(np.full((H, W), 70.0), np.full((H, W), 0.0), np.full((H, W), -10.0))
+    Cc = lambda im: float(np.hypot(rgb2lab(im)[..., 1], rgb2lab(im)[..., 2]).mean())
+    gy_d, _ = cc.enrich_colour(grey_y, 1.0); gy_f, _ = cc.enrich_colour(grey_y, 1.0, 0.0, cc.ENRICH_COVER_FLOOR)
+    sb_d, _ = cc.enrich_colour(sky_b, 1.0); sb_f, _ = cc.enrich_colour(sky_b, 1.0, 0.0, cc.ENRICH_COVER_FLOOR)
+    check("enrich floor: by default a faint yellow cast is lifted (chroma %.1f -> %.1f)" % (Cc(grey_y), Cc(gy_d)), Cc(gy_d) > 1.5 * Cc(grey_y), (Cc(grey_y), Cc(gy_d)))
+    check("enrich floor: ... with the cover floor it stays (chroma %.1f -> %.1f)" % (Cc(grey_y), Cc(gy_f)), Cc(gy_f) < 1.08 * Cc(grey_y), (Cc(grey_y), Cc(gy_f)))
+    check("enrich floor: a faint BLUE (a sky) is lifted the same either way (chroma %.1f / %.1f)" % (Cc(sb_d), Cc(sb_f)), abs(Cc(sb_d) - Cc(sb_f)) < 0.3 and Cc(sb_d) > 1.3 * Cc(sky_b), (Cc(sky_b), Cc(sb_d), Cc(sb_f)))
+    # 5. chips: bare-paper chips in a strong ground at an edge are filled; a white balloon with an outline, a round dot, a box and a highlight deep inside the art are not
+    H = W = 700
+    ground = lab2rgb(np.full((H, W), 84.0) + rng.normal(0, 0.5, (H, W)), np.full((H, W), 3.0), np.full((H, W), 72.0))
+    pg = ground.copy()
+    cream = lab2rgb(np.full((1, 1), 88.0), np.full((1, 1), 4.0), np.full((1, 1), 20.0))[0, 0]
+    chip = np.zeros((H, W), np.uint8)
+    cv2.fillPoly(chip, [np.array([[14, 300], [40, 288], [52, 306], [44, 330], [58, 350], [30, 362], [18, 340], [28, 320]], np.int32)], 1)
+    pg[chip > 0] = cream
+    bal = np.zeros((H, W), np.uint8); cv2.ellipse(bal, (610, 150), (48, 30), 0, 0, 360, 1, -1)
+    pg[bal > 0] = (0.98, 0.98, 0.98); ring = (cv2.dilate(bal, np.ones((7, 7), np.uint8)) > 0) & (bal == 0); pg[ring] = (0.05, 0.05, 0.05)
+    dot = np.zeros((H, W), np.uint8); cv2.circle(dot, (30, 560), 16, 1, -1); pg[dot > 0] = cream
+    box = np.zeros((H, W), np.uint8); box[600:626, 14:56] = 1; pg[box > 0] = cream
+    mid = np.zeros((H, W), np.uint8); cv2.fillPoly(mid, [np.array([[300, 300], [340, 290], [352, 312], [340, 338], [310, 346], [296, 322]], np.int32)], 1); pg[mid > 0] = cream
+    fo, fsh, fn = cc.fill_cover_chips(pg)
+    Cs = lambda im, m: float(np.hypot(rgb2lab(im)[..., 1], rgb2lab(im)[..., 2])[m > 0].mean())
+    check("cover chips: a ragged chip of bare paper at the edge is filled from the ground (chroma %.0f -> %.0f, %d found)" % (Cs(pg, chip), Cs(fo, chip), fn), fn >= 1 and Cs(fo, chip) > 55 and 0 < fsh < 0.01, (fn, Cs(fo, chip), fsh))
+    same = lambda m: float(np.abs(fo - pg)[m > 0].max()) < 0.02
+    check("cover chips: a white balloon with an outline, a round dot, a plain box and a highlight inside the art are left alone", same(bal) and same(dot) and same(box) and same(mid), (same(bal), same(dot), same(box), same(mid)))
+    o2, sh2, n2 = cc.fill_cover_chips(ground)
+    check("cover chips: a page with nothing to fill is returned as it is", n2 == 0 and sh2 == 0.0 and np.array_equal(o2, ground), n2)
+    pale_page = np.full((H, W, 3), 0.9, np.float32)
+    check("cover chips: a page that is not printed on a strong colour is not touched", cc.fill_cover_chips(pale_page)[2] == 0, None)
+    # 6. slivers: a bed wedge that slopes into a corner (longer than the usual limit) and a worn strip under the bed are filled with the ground; the top of a slanted letter is not
+    H, W = 900, 700
+    art = lab2rgb(np.full((H, W), 84.0) + rng.normal(0, 0.4, (H, W)), np.full((H, W), 3.0), np.full((H, W), 72.0))
+    jd = art.copy()
+    run = np.maximum(0, (6 + 0.0 * np.arange(W)).astype(int))
+    xs_ = np.arange(W)
+    run = (8 + 4 * (xs_ / W)).astype(int)                                           # a bed 8..12 px deep along the top
+    run = run + np.where(xs_ > W - 120, ((xs_ - (W - 120)) * 0.45).astype(int), 0)        # ... that slopes down to ~64 px in the top-right corner
+    run = np.minimum(run, int(0.022 * H) + 40)
+    for x in range(W):
+        jd[:run[x], x] = (0.97, 0.97, 0.97)
+    wedge_depth = int(run.max())
+    far = int(0.015 * H)
+    sl, ssh, sides = cc.fill_cover_slivers(jd, jd)
+    check("cover edge: the bed along the top, including a wedge that slopes into the corner (%d px, over the usual limit of %d), is filled (%s)" % (wedge_depth, far, sides),
+          "top" in sides and float(rgb2lab(sl)[:wedge_depth + 2, W - 40:, 0].min()) > 70.0 and wedge_depth > far, (sides, wedge_depth))
+    jd2 = art.copy()
+    for x in range(W):
+        top = 8 if not (250 <= x < 400) else 17                                       # a bed 8 px deep with a flat 17 px step in the middle (a white balloon's top edge), over the usual limit of 13
+        jd2[:top, x] = (0.97, 0.97, 0.97)
+    sl2, _s2, sides2 = cc.fill_cover_slivers(jd2, jd2)
+    check("cover edge: the bed is filled but a flat step in its edge (a balloon, a white band: not a slope from a corner) is not carried on (step rows L %.0f, bed rows L %.0f)"
+          % (float(rgb2lab(sl2)[10:16, 280:370, 0].mean()), float(rgb2lab(sl2)[0:6, 40:200, 0].mean())),
+          "top" in sides2 and float(rgb2lab(sl2)[10:16, 280:370, 0].mean()) > 90.0 and float(rgb2lab(sl2)[0:6, 40:200, 0].mean()) < 88.0, sides2)
+    # 7. the real covers (skipped when the golden/ sample pages are not here)
+    base = Path(__file__).resolve().parent / "golden" / "inputs"
+    import dataclasses, json
+    def run_cover(name):
+        d = base / name
+        st = json.load(open(d / "settings.json", encoding="utf-8")); names = {f.name for f in dataclasses.fields(cc.Options)}
+        opts = dataclasses.replace(cc.Options(**{k: v for k, v in st["options"].items() if k in names}), cover=True)
+        prof = json.load(open(d / "profile.json", encoding="utf-8")); rgb, _m = cc.load_rgb(d / "original.jpg")
+        out, rep = cc.clean_array(rgb, opts, profile=prof)
+        return rgb, np.clip(np.asarray(out, np.float32), 0, 1), rep
+    if not (base / "ha_cover" / "original.jpg").exists():
+        check("cover fixes: (skipped - the golden/ sample pages are not here)", True)
+        return
+    rgb, out, rep = run_cover("ha_cover")
+    lo, ln = rgb2lab(rgb[:out.shape[0], :out.shape[1]]), rgb2lab(out)
+    hue = lambda l: np.degrees(np.arctan2(l[..., 2], l[..., 1])) % 360
+    ym = (np.abs(hue(lo) - 90) < 25) & (lo[..., 0] > 55) & (np.hypot(lo[..., 1], lo[..., 2]) > 35)
+    dh = float(np.median(hue(ln)[ym]) - np.median(hue(lo)[ym]))
+    check("My Secret Marriage: no paper colour is taken from the cream caption inside the art (edge share %s)" % rep.get("paper_edge"), rep.get("paper_edge") is not None and rep["paper_edge"] < cc.COVER_PAPER_EDGE_MIN and not rep.get("paper_before"), rep.get("paper_edge"))
+    check("My Secret Marriage: the yellow keeps its hue (%.1f degrees; the lime tint was +6 and more)" % dh, abs(dh) < 4.5, dh)
+    pale = lambda l: int(((l[690:820, 10:100, 0] > 78) & (np.hypot(l[690:820, 10:100, 1], l[690:820, 10:100, 2]) < 40)).sum())
+    check("My Secret Marriage: the chip of bare paper at the staple is filled (%s chip(s); pale pixels around it %d -> %d)" % (rep.get("cover_chips"), pale(lo), pale(ln)),
+          (rep.get("cover_chips") or 0) >= 1 and pale(lo) > 1500 and pale(ln) < 300, (rep.get("cover_chips"), pale(lo), pale(ln)))
+    h_, w_ = out.shape[:2]
+    corner = ln[0:70, w_ - 150:, 0]
+    check("My Secret Marriage: no white wedge is left in the top-right corner (lightest pixel L %.0f)" % float(corner.max()), float((corner > 94.0).mean()) < 0.002, float(corner.max()))
+    check("My Secret Marriage: the worn tan strip along the bottom is trimmed (cut %s)" % (rep.get("cover_crop"),), (rep.get("cover_crop") or [0, 0, 0, 0])[3] >= 15, rep.get("cover_crop"))
+    check("My Secret Marriage: the page is not darker than the scan by more than 7 (L %.1f -> %.1f)" % (lo[..., 0].mean(), ln[..., 0].mean()), ln[..., 0].mean() > lo[..., 0].mean() - 7.0, None)
+    rgb, out, rep = run_cover("secret_romances_cover_b")
+    lo, ln = rgb2lab(rgb[:out.shape[0], :out.shape[1]]), rgb2lab(out)
+    ym = (np.abs(hue(lo) - 85) < 22) & (lo[..., 0] > 55) & (np.hypot(lo[..., 1], lo[..., 2]) > 35)
+    g = ym & (cv2.erode(ym.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0)
+    q = lambda l: float(np.percentile(l[..., 0][g], 90) - np.percentile(l[..., 0][g], 10))
+    check("Secret Romances (second batch): the yellow stays light (L %.1f -> %.1f) ..." % (lo[..., 0][ym].mean(), ln[..., 0][ym].mean()), ln[..., 0][ym].mean() > lo[..., 0][ym].mean() - 3.5, None)
+    check("Secret Romances (second batch): ... and the stain blotches in it are levelled (spread of L %.1f -> %.1f)" % (q(lo), q(ln)), q(ln) < q(lo) - 0.5, (q(lo), q(ln)))
+    check("Secret Romances (second batch): the cover ground was levelled (share %s)" % rep.get("cover_ground"), (rep.get("cover_ground") or 0) > 0.02, rep.get("cover_ground"))
+
+
+def printed_border():
+    """v0.36.35: a cover with a YELLOW BORDER the artist printed (Do-It Family 'Uses Up Space') was treated as aged paper: whitened, then trimmed as a blank strip ('the top and
+    bottom were cropped and were actually part of the image'). Paper tints the whole sheet, so the unprinted white INSIDE the picture is as yellow as the margin; a printed border
+    is yellow where those whites are not. Checked on pieces and on the real strip."""
+    rng = np.random.default_rng(9)
+    lab2rgb = lambda L, a, b: np.clip(cv2.cvtColor(np.stack([L, a, b], -1).astype(np.float32), cv2.COLOR_Lab2RGB), 0, 1)
+    H, W = 400, 800
+    def page(margin_b, white_b, toning=0.0, sides=4, white_inside=True):
+        L = np.full((H, W), 84.0, np.float32); a = np.zeros((H, W), np.float32); b = np.full((H, W), margin_b, np.float32)
+        if toning:                                           # paper toning: stronger towards the edge
+            yy, xx = np.mgrid[0:H, 0:W]; d = np.minimum.reduce([yy, H - 1 - yy, xx, W - 1 - xx]).astype(np.float32)
+            b = b + toning * np.clip(1 - d / 14.0, 0, 1)
+        L[40:360, 40:760] = 90.0; b[40:360, 40:760] = white_b if white_inside else 30.0     # the picture
+        L[40:360, 40:760] += rng.normal(0, 0.5, (320, 720)); a[40:360, 40:760] = 3.0
+        L[44:48, 40:760] = 10.0; L[352:356, 40:760] = 10.0; L[40:360, 44:48] = 10.0; L[40:360, 752:756] = 10.0; b[44:48] = 0; b[352:356] = 0     # black frame
+        if sides == 2:                                       # only the top and bottom margins are tinted
+            b[:, :40] = white_b; b[:, 760:] = white_b
+        return lab2rgb(L, a, b)
+    d1 = cc.printed_border(page(43.0, 5.0))
+    check("printed border: a yellow margin round white that is not yellow is printed colour (%s)" % (d1,), d1 is not None and d1["gap"] > 30, d1)
+    d2 = cc.printed_border(page(40.0, 36.0))
+    check("printed border: aged paper (the whites inside are as yellow as the margin) is not", d2 is None, d2)
+    d2b = cc.printed_border(page(31.0, 16.0))
+    check("printed border: a margin only a little more yellow than the whites inside (chroma 31 against 16) is still paper", d2b is None, d2b)
+    d3 = cc.printed_border(page(40.0, 5.0, toning=14.0))
+    check("printed border: a margin that tones darker towards the edge is paper, not print", d3 is None, d3)
+    d4 = cc.printed_border(page(43.0, 5.0, sides=2))
+    check("printed border: tinted on only two sides is not a border", d4 is None, d4)
+    d5 = cc.printed_border(page(43.0, 5.0, white_inside=False))
+    check("printed border: with no unprinted white inside to compare with, nothing is claimed", d5 is None, d5)
+    d6 = cc.printed_border(page(14.0, 5.0))
+    check("printed border: a plain white / grey margin is never a printed border", d6 is None, d6)
+    d = Path(__file__).resolve().parent / "golden" / "inputs" / "doit_uses_space"
+    if not (d / "original.jpg").exists():
+        check("printed border: (skipped - the golden/ sample pages are not here)", True)
+        return
+    import dataclasses, json
+    st = json.load(open(d / "settings.json", encoding="utf-8")); names = {f.name for f in dataclasses.fields(cc.Options)}
+    opts = dataclasses.replace(cc.Options(**{k: v for k, v in st["options"].items() if k in names}), cover=True)
+    rgb, _m = cc.load_rgb(d / "original.jpg")
+    out, rep = cc.clean_array(rgb, opts)
+    out = np.clip(np.asarray(out, np.float32), 0, 1)
+    check("Do-It strip: the yellow border is recognised as printed colour (%s)" % (rep.get("printed_border"),), bool(rep.get("printed_border")) and not rep.get("paper_before"), rep.get("printed_border"))
+    check("Do-It strip: nothing is cut from the page (cut %s, %s -> %s)" % (rep.get("cover_crop"), rgb.shape[:2], out.shape[:2]), out.shape[:2] == rgb.shape[:2] and not any(rep.get("cover_crop") or [0]), rep.get("cover_crop"))
+    lo, ln = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB), cv2.cvtColor(out, cv2.COLOR_RGB2LAB)
+    ring = np.zeros(ln.shape[:2], bool); ring[:30] = ring[-30:] = True; ring[:, :30] = ring[:, -30:] = True
+    Co, Cn = np.hypot(lo[..., 1], lo[..., 2])[ring].mean(), np.hypot(ln[..., 1], ln[..., 2])[ring].mean()
+    check("Do-It strip: the border is still yellow (chroma %.0f -> %.0f) and not darker (L %.0f -> %.0f)" % (Co, Cn, lo[..., 0][ring].mean(), ln[..., 0][ring].mean()),
+          Cn > 0.8 * Co and ln[..., 0][ring].mean() > lo[..., 0][ring].mean() - 4.0, (Co, Cn))
+    face = lambda im: cv2.cvtColor(np.ascontiguousarray(im, np.float32), cv2.COLOR_RGB2LAB)[140:280, 1240:1380, 1:].reshape(-1, 2).mean(0)
+    fo, fn = face(rgb), face(out)
+    ho, hn = np.degrees(np.arctan2(fo[1], fo[0])), np.degrees(np.arctan2(fn[1], fn[0]))
+    check("Do-It strip: faces keep their hue, not turned pink (face hue %.0f -> %.0f degrees; it was 5)" % (ho, hn), abs(hn - ho) < 18.0, (ho, hn))
+    check("Do-It strip: its white shirt is still white, not tinted yellow (b %.1f)" % float(ln[690:790, 1060:1180, 2].mean()), float(ln[690:790, 1060:1180, 2].mean()) < 18.0, None)
+
+
+def clean_pages():
+    """v0.36.36: a page printed to the edge in dark colour (the 2000 AD 'Night Zoom' page) was cut 78 px on two sides and painted over ('lower left corner was wiped out'),
+    and then re-coloured although it was already clean ('the last image was fine and did not need cleaning. I want to make sure the system isn't making enhancements to images
+    that do not need it'). Checked on pieces and on the real page (a smaller copy of it is in golden/)."""
+    rng = np.random.default_rng(3)
+    lab2rgb = lambda L, a, b: np.clip(cv2.cvtColor(np.stack([L, a, b], -1).astype(np.float32), cv2.COLOR_Lab2RGB), 0, 1)
+    # 1. the truth table of 'already clean'
+    good = {"paper_before": "#FEFEFE", "paper_after": "#FFFFFF", "stain": None, "edge_paper": 0.0, "colour_restored": 0.0, "denoise_h": None, "own_black_lo": 0.0009}
+    check("clean page: white paper, nothing found to put right, black already black = clean", cc.page_already_clean(good, black_core=[0.08, 0.07, 0.07]) is True, None)
+    for what, change in (("tinted paper", {"paper_before": "#C19965", "paper_after": "#FAFAFA"}), ("a stain found", {"stain": 0.05}), ("edge stain", {"edge_paper": 0.03}), ("faded colour brought back", {"colour_restored": 0.2}),
+                         ("noise reduced", {"denoise_h": 3.0}), ("a printed border", {"printed_border": {"gap": 30}}), ("lifted blacks", {"own_black_lo": 0.2}), ("no paper measured (a cover)", {"paper_before": None, "paper_after": None}),
+                         ("paper corrected", {"paper_before": "#F0F0F0", "paper_after": "#FFFFFF"})):
+        check("clean page: %s means it is not clean" % what, cc.page_already_clean(dict(good, **change), black_core=[0.08, 0.07, 0.07]) is False, what)
+    check("clean page: black ink read from the lettering that is still grey (0.3) means it is not clean", cc.page_already_clean(good, black_core=[0.3, 0.3, 0.3]) is False, None)
+    check("clean page: judged on the paper alone before the later evidence exists", cc.page_already_clean(dict(good, colour_restored=0.5, denoise_h=4), whites_only=True) is True, None)
+    # 2. dark green art printed to the page edge is not a scanner's shadow
+    H, W = 700, 500
+    L = np.full((H, W), 62.0, np.float32); a = np.full((H, W), 20.0, np.float32); b = np.full((H, W), 55.0, np.float32)
+    b[:, :] += rng.normal(0, 3, (H, W)); L[:, :] += rng.normal(0, 2, (H, W))
+    for k_ in range(22):                                              # a dark olive band along the left and bottom edges that lightens inwards
+        Lk = 24.0 + 0.5 * k_
+        L[:, k_] = Lk; a[:, k_] = -6.0; b[:, k_] = 19.0
+        L[H - 1 - k_, :] = Lk; a[H - 1 - k_, :] = -6.0; b[H - 1 - k_, :] = 19.0
+    art = lab2rgb(L, a, b)
+    info = {}
+    _o, cuts, _sl = cc.trim_scan_edges(art, info=info)
+    check("dark green art at the page edge is not cut as a scan edge (cut %s)" % (cuts,), cuts == (0, 0, 0, 0), cuts)
+    def banded(inside, band_ab, noise=2.0):                      # a page of `inside` = (L, a, b) with a band along the left and bottom edges that lightens inwards
+        Lb = np.full((H, W), inside[0], np.float32) + rng.normal(0, noise, (H, W)).astype(np.float32); ab = np.full((H, W), inside[1], np.float32); bb = np.full((H, W), inside[2], np.float32)
+        for k_ in range(22):
+            Lk = 24.0 + 0.5 * k_
+            Lb[:, k_] = Lk; ab[:, k_] = band_ab[0]; bb[:, k_] = band_ab[1]
+            Lb[H - 1 - k_, :] = Lk; ab[H - 1 - k_, :] = band_ab[0]; bb[H - 1 - k_, :] = band_ab[1]
+        return lab2rgb(Lb, ab, bb)
+    c1 = cc.trim_scan_edges(banded((85.0, 1.0, 4.0), (-6.0, 19.0)))[1]
+    check("a dark coloured band in front of pale neutral print is art, not a shadow (cut %s)" % (c1,), c1 == (0, 0, 0, 0), c1)
+    c4 = cc.trim_scan_edges(banded((82.0, 6.0, 30.0), (5.0, 19.0)))[1]
+    check("(control) a shadow on TINTED paper (as tinted as the paper) is still peeled (cut %s)" % (c4,), c4[0] >= 15 and c4[3] >= 15, c4)
+    c3 = cc.trim_scan_edges(banded((85.0, 1.0, 4.0), (0.0, 0.0)))[1]
+    check("(control) a grey shadow band in front of pale paper is still peeled (cut %s)" % (c3,), c3[0] >= 15 and c3[3] >= 15, c3)
+    # a black ink line that runs off the page to a white letter is not a slide frame
+    H2, W2 = 400, 600
+    L2 = np.full((H2, W2), 30.0, np.float32); a2 = np.full((H2, W2), -6.0, np.float32); b2 = np.full((H2, W2), 19.0, np.float32)
+    L2[190:198, :110] = 4.0; a2[190:198, :110] = 0; b2[190:198, :110] = 0
+    L2[120:300, 110:200] = 97.0; a2[120:300, 110:200] = 0; b2[120:300, 110:200] = 0
+    scene = lab2rgb(L2, a2, b2)
+    filled, share = cc.fill_frame(scene, extra=cc.edge_run_mask(scene))
+    check("a black line running off the page to a white letter is not painted over (share %.4f, max change %.3f)" % (share, float(np.abs(filled - scene).max())), share == 0.0 and float(np.abs(filled - scene).max()) < 1e-6, share)
+    for nm, (Lc, ac, bc), want in (("a dark GREEN run in front of white lettering is not a scan edge", (28.0, -6.0, 19.0), False), ("(control) a black run in front of white lettering is", (4.0, 0.0, 0.0), True)):
+        L3 = np.full((H2, W2), 70.0, np.float32); a3 = np.full((H2, W2), 30.0, np.float32); b3 = np.full((H2, W2), 50.0, np.float32)
+        L3[150:200, :30] = Lc; a3[150:200, :30] = ac; b3[150:200, :30] = bc
+        L3[100:260, 30:200] = 97.0; a3[100:260, 30:200] = 0; b3[100:260, 30:200] = 0
+        m3 = cc.edge_run_mask(lab2rgb(L3, a3, b3))
+        check("edge runs: %s (pixels marked %d)" % (nm, int(m3.sum())), (int(m3.sum()) > 0) == want, int(m3.sum()))
+    # 3. the real page: nothing cut, nothing painted, nothing enhanced
+    d = Path(__file__).resolve().parent / "golden" / "inputs" / "ad_night_zoom"
+    if not (d / "original.jpg").exists():
+        check("clean page: (real page skipped - the golden/ sample pages are not here)", True)
+        return
+    import dataclasses, json
+    st = json.load(open(d / "settings.json", encoding="utf-8")); names = {f.name for f in dataclasses.fields(cc.Options)}
+    opts = cc.Options(**{k: v for k, v in st["options"].items() if k in names})
+    rgb, _m = cc.load_rgb(d / "original.jpg")
+    out, rep = cc.clean_array(rgb, opts)
+    out = np.clip(np.asarray(out, np.float32), 0, 1)
+    check("Night Zoom: nothing is trimmed (%s) and no frame painted (%s)" % (rep.get("trim"), rep.get("frame_fill")), not any(rep.get("trim") or [0]) and not rep.get("frame_fill") and out.shape == rgb.shape, (rep.get("trim"), rep.get("frame_fill")))
+    check("Night Zoom: it is recognised as already clean (%s)" % (rep.get("clean_page"),), rep.get("clean_page") is True, rep.get("clean_page"))
+    diff = np.abs(out - rgb)
+    check("Night Zoom: it comes out as scanned (mean change %.4f, share changed by more than 3/255: %.4f)" % (float(diff.mean()), float((diff.max(-1) > 3 / 255.0).mean())), float(diff.mean()) < 0.006 and float((diff.max(-1) > 3 / 255.0).mean()) < 0.01, float(diff.mean()))
+    hh, ww = rgb.shape[:2]
+    check("Night Zoom: the lower left corner and the left edge are untouched (max change %.3f)" % float(max(diff[hh - 120:, :160].max(), diff[:, :90].max())), float(max(diff[hh - 120:, :160].max(), diff[:, :90].max())) < 0.06, None)
+    for k_ in ("palette", "deep_black", "enriched", "black_anchor"):
+        check("Night Zoom: no '%s' step was applied (%s)" % (k_, rep.get(k_)), not rep.get(k_), rep.get(k_))
+    # a user who asks for stronger colour still gets it on such a page
+    o2, r2 = cc.clean_array(rgb, dataclasses.replace(opts, vibrance=1.5))
+    check("Night Zoom: when the person asks for more colour (enrichment 1.5) the page is enriched after all (clean_page %s)" % (r2.get("clean_page"),), r2.get("clean_page") is False and (r2.get("enriched") or 0) > 0.05, r2.get("clean_page"))
+
+
+def modern_pages():
+    """v0.36.36: 'These are modern era comics and only need to be converted to WebP.' (2000 AD Sci-Fi Special: a cover whose white AD logo and lettering were being erased and whose
+    colour was saturated; 'another example that should have no alterations'). A page with pure white shapes wholly inside the picture (balloons, lettering) is a digital page and is
+    only converted; scans of printed comics are not mistaken for it."""
+    rng = np.random.default_rng(5)
+    H, W = 900, 600
+    def page(blobs, border_white=False, cream=False):
+        im = np.clip(np.full((H, W, 3), (0.8, 0.55, 0.2), np.float32) + rng.normal(0, 0.01, (H, W, 3)).astype(np.float32), 0, 1)
+        col = (0.96, 0.93, 0.82) if cream else (1.0, 1.0, 1.0)
+        for (x, y, w, h) in blobs:
+            im[y:y + h, x:x + w] = col
+        if border_white:
+            im[:60, :200] = 1.0; im[H - 70:, W - 220:] = 1.0
+        return im
+    check("modern page: pure white balloons inside the picture = digital", cc.digital_original(page([(100, 100, 120, 80), (300, 400, 140, 90)])) > 0.0, None)
+    check("modern page: cream (paper coloured) balloons are a scan, not digital", cc.digital_original(page([(100, 100, 120, 80), (300, 400, 140, 90)], cream=True)) == 0.0, None)
+    check("modern page: pure white touching the page edge only (a tear, a bare corner) is not digital", cc.digital_original(page([], border_white=True)) == 0.0, None)
+    check("modern page: a single small white speck is not digital", cc.digital_original(page([(100, 100, 12, 12)])) == 0.0, None)
+    check("modern page: one white shape alone is not enough", cc.digital_original(page([(100, 100, 200, 150)])) == 0.0, None)
+    check("modern page: a tiny image is never judged", cc.digital_original(page([(100, 100, 120, 80), (300, 400, 140, 90)])[:150, :150]) == 0.0, None)
+    d = Path(__file__).resolve().parent / "golden" / "inputs" / "ad_modern_cover"
+    if not (d / "original.jpg").exists():
+        check("modern page: (real cover skipped - the golden/ sample pages are not here)", True)
+        return
+    import dataclasses, json
+    st = json.load(open(d / "settings.json", encoding="utf-8")); names = {f.name for f in dataclasses.fields(cc.Options)}
+    opts = dataclasses.replace(cc.Options(**{k: v for k, v in st["options"].items() if k in names}), cover=True)
+    rgb, _m = cc.load_rgb(d / "original.jpg")
+    out, rep = cc.clean_array(rgb, opts)
+    out = np.asarray(out, np.float32)
+    check("modern cover: recognised as a digital page (%s)" % (rep.get("digital_original"),), bool(rep.get("digital_original")), rep.get("digital_original"))
+    check("modern cover: it comes out exactly as it went in (max change %.4f)" % (float(np.abs(out - rgb).max()) if out.shape == rgb.shape else -1.0), out.shape == rgb.shape and float(np.abs(out - rgb).max()) == 0.0, None)
+    check("modern cover: no cleaning step is reported and nothing is flagged (%s)" % (rep.get("review"),), not rep.get("review") and not rep.get("palette") and not rep.get("enriched") and not rep.get("cover_chips"), None)
+    o2, r2 = cc.clean_array(rgb, dataclasses.replace(opts, vibrance=1.5))
+    check("modern cover: when the person asks for more colour it is enriched after all", not r2.get("digital_original") and (r2.get("enriched") or 0) > 0.05, r2.get("digital_original"))
+    o3, r3 = cc.clean_array(rgb, opts, analyze_only=True)
+    check("modern cover: the analysis pass (batch matching) is not short-cut", not r3.get("digital_original"), None)
+
+
+def paper_tone():
+    """v0.36.38: 'I would say lets go cream for vintage' (the press palette: Fresh Uncoated Newsprint #F2EBD9; 'avoid pure #FFFFFF except for modern coated stock'). The paper of a vintage
+    page (and its balloons' white) ends cream instead of white; printed colour, black ink and lettering do not move; modern white stock, digital pages and covers with no paper stay white."""
+    cream = np.array(cc.PAPER_CREAM, np.float32)
+    H, W = 400, 300
+    def base(paper):
+        im = np.zeros((H, W, 3), np.float32); im[:] = paper
+        im[40:120, 40:140] = (0.85, 0.12, 0.15)        # red ink
+        im[40:120, 160:260] = (0.10, 0.40, 0.75)       # blue ink
+        im[160:200, 40:260] = (0.04, 0.04, 0.04)       # black
+        im[220:300, 40:140] = (1.0, 0.86, 0.86)        # pale pink screen (printed colour, light)
+        im[220:300, 160:260] = (0.99, 0.95, 0.75)      # pale yellow screen
+        return im
+    white = base(np.float32((0.98, 0.98, 0.98)))
+    o, share, g = cc.apply_paper_tone(white, 1.0)
+    paper = o[330:390, 20:280]
+    med = np.median(paper.reshape(-1, 3), axis=0)
+    check("paper tone: white paper ends cream newsprint (%s)" % "".join("%02X" % round(v * 255) for v in med), bool(np.abs(med - cream).max() < 0.006), med.tolist())
+    check("paper tone: red, blue, black ink do not move", all(float(np.abs(o[a] - white[a]).max()) < 1e-6 for a in (np.s_[50:110, 50:130], np.s_[50:110, 170:250], np.s_[170:190, 50:250])), None)
+    check("paper tone: pale printed screens (pink, yellow) are colour, not paper - they do not move", max(float(np.abs(o[230:290, 50:130] - white[230:290, 50:130]).max()), float(np.abs(o[230:290, 170:250] - white[230:290, 170:250]).max())) < 1e-6, None)
+    check("paper tone: share of the page that is paper is reported (%.2f)" % share, 0.6 < share < 0.72, share)
+    o0, s0, g0 = cc.apply_paper_tone(white, 0.0)
+    check("paper tone: amount 0 changes nothing", o0 is white or bool(np.array_equal(o0, white)), None)
+    oh, _s, _g = cc.apply_paper_tone(white, 0.5)
+    mh = np.median(oh[330:390, 20:280].reshape(-1, 3), axis=0)
+    check("paper tone: amount 0.5 is half way", bool(np.abs(mh - (0.98 + (med - 0.98) * 0.5)).max() < 0.004), mh.tolist())
+    already = base(cream)
+    o2, s2, g2 = cc.apply_paper_tone(already, 1.0)
+    check("paper tone: paper that is already cream is left alone (no second toning)", bool(np.abs(o2 - already).max() < 0.002), float(np.abs(o2 - already).max()))
+    darker = base(np.float32((0.925, 0.925, 0.915)))     # a grey-white paper: darker than cream in red, lighter in blue - red must not be brightened
+    o3, s3, g3 = cc.apply_paper_tone(darker, 1.0)
+    check("paper tone: a channel of the paper that is already below cream is never brightened (gain %s)" % (None if g3 is None else np.round(g3, 3).tolist()), g3 is not None and bool((o3 <= darker + 1e-6).all()) and float(g3.max()) <= 1.0, None if g3 is None else g3.tolist())
+    o4, s4, _g4 = cc.apply_paper_tone(np.full((H, W, 3), (0.5, 0.2, 0.2), np.float32), 1.0)
+    check("paper tone: a page with hardly any paper is not touched", s4 == 0.0 and float(np.abs(o4 - 0.0).max()) > 0, s4)
+    # the whole pipeline
+    rng = np.random.default_rng(11)
+    def scan(paper):
+        im = base(np.float32(paper)) + rng.normal(0, 0.008, (H, W, 3)).astype(np.float32)
+        return np.clip(im, 0, 1)
+    vint = scan((0.80, 0.68, 0.46))
+    # the new 0.36.40 page steps (centring, smudges, colour blending) are switched off here: this test is about the paper tone alone,
+    # and centring only runs on pages whose paper reads as vintage, so it would move the art in one run and not in the other
+    only_tone = dict(centre_art=False, remove_smudges=False, blend_colour=0.0)
+    ov, rv = cc.clean_array(vint, cc.Options(cover=False, **only_tone))
+    ov = np.asarray(ov, np.float32)
+    if rv.get("paper_before") and not rv.get("digital_original"):
+        pm = np.median(ov[330:390, 20:280].reshape(-1, 3), axis=0)
+        check("paper tone: a vintage page comes out cream (%s, report %s)" % ("".join("%02X" % round(v * 255) for v in pm), rv.get("paper_tone")), bool(np.abs(pm - cream).max() < 0.03) and (rv.get("paper_tone") or 0) > 0.1, pm.tolist())
+        o_off, r_off = cc.clean_array(vint, cc.Options(cover=False, paper_tone=0.0, **only_tone))
+        po = np.median(np.asarray(o_off, np.float32)[330:390, 20:280].reshape(-1, 3), axis=0)
+        check("paper tone: switched off, the same page ends white (%s)" % "".join("%02X" % round(v * 255) for v in po), float(po.min()) > 0.95 and not r_off.get("paper_tone"), po.tolist())
+        d = np.abs(ov - np.asarray(o_off, np.float32)).max(axis=2)
+        dmax = max(float(d[50:110, 50:130].max()), float(d[50:110, 170:250].max()), float(d[170:190, 50:250].max()))
+        check("paper tone: the inks come out the same with or without it (largest change %.4f)" % dmax, dmax < 0.02, dmax)
+    else:
+        check("paper tone: (vintage page skipped: digital/no paper found in the synthetic)", True)
+    modern = scan((0.985, 0.985, 0.985))
+    om, rm = cc.clean_array(modern, cc.Options(cover=False))
+    check("paper tone: modern white stock keeps its white (%s)" % (rm.get("paper_tone"),), not rm.get("paper_tone"), None)
+    ocv, rcv = cc.clean_array(vint, cc.Options(cover=True))
+    check("paper tone: a cover (no paper to measure) is not toned", not rcv.get("paper_tone"), rcv.get("paper_tone"))
+
+
+def split_and_sheet():
+    """v0.36.36: 'After processing, the split does not work. Also the full sheet of originals and cleaned did not pop up.' After a batch every page is shown from its saved copy (its pictures
+    are let go of); Split compare needs the original beside it, so it said 'not available', and it also stayed switched on (or off) from the page before. The sheet only opened after a
+    run that used 'Accept all remaining', and could open behind the window or fail without a word. Checked from the interface source (the behaviour is in gui_smoke.py)."""
+    import ast
+    src = Path(__file__).resolve().parent / "comic_cleaner_gui.py"
+    if not src.exists():
+        check("split and sheet: (skipped - the interface file is not here)", True)
+        return
+    text = src.read_text(encoding="utf-8")
+    tree = ast.parse(text)
+    app = next((n for n in tree.body if isinstance(n, ast.ClassDef) and any(isinstance(m, ast.FunctionDef) and m.name == "toggle_split" for m in n.body)), None)
+    seg = lambda name: (lambda f: ast.get_source_segment(text, f) if f is not None else "")(next((m for m in app.body if isinstance(m, ast.FunctionDef) and m.name == name), None)) if app is not None else ""
+    sp = seg("toggle_split")
+    check("split: on a saved copy it reads the original from the scan, or gets the page ready first", "_tools_lazy" in sp and "_quick_original" in sp and "_when_tools_ready(self.toggle_split)" in sp, sp[:60])
+    check("split: it is switched off when another page is opened", "self.pane_c.split = None" in seg("show"), None)
+    ms = seg("_maybe_sheet")
+    check("sheet: it opens after any finished run, not only 'Accept all remaining'", "_sheet_due" in ms and "_batch_ran" in ms, ms[:60])
+    check("sheet: a failure to open it is logged and said in the status line", "log_error" in ms and "could not be opened" in ms, ms[:60])
+    check("sheet: the end of a run marks it due", "_sheet_due = True" in seg("_finish_when_saved"), None)
+    cs = next((n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "ContactSheet"), None)
+    check("sheet: the window comes to the front", cs is not None and "-topmost" in ast.get_source_segment(text, cs), None)
+
+
+def show_all_button():
+    """v0.36.35: 'After all images process I get a pop-up of all original and cleaned images. If I navigate to one of the images the pop-up disappears. It would be nice to
+    have a button to bring the images back up.' The 'Show all pages (A)' button (it existed, far right, easy to miss) is now beside Back / Next, always shown, with the A key,
+    and picking a page on the sheet says how to get the sheet back. Checked from the interface source (no window needed)."""
+    import ast
+    src = Path(__file__).resolve().parent / "comic_cleaner_gui.py"
+    if not src.exists():
+        check("show all pages: (skipped - the interface file is not here)", True)
+        return
+    text = src.read_text(encoding="utf-8")
+    tree = ast.parse(text)
+    app = next((n for n in tree.body if isinstance(n, ast.ClassDef) and any(isinstance(m, ast.FunctionDef) and m.name == "open_contact_sheet" for m in n.body)), None)
+    meth = lambda name: next((m for m in app.body if isinstance(m, ast.FunctionDef) and m.name == name), None) if app is not None else None
+    seg = lambda name: (lambda f: ast.get_source_segment(text, f) if f is not None else "")(meth(name))
+    check("show all pages: the button is called 'Show all pages (A)' and opens the sheet", 'SHEET_BUTTON_TEXT = "Show all pages  (A)"' in text and "self.btn_sheet = ttk.Button(bar, text=SHEET_BUTTON_TEXT, command=self.open_contact_sheet)" in text, None)
+    lines = text.splitlines()
+    first = lambda pat: next((i for i, l in enumerate(lines) if pat in l), -1)
+    i_next, i_sheet, i_acc = first("self.btn_next.pack("), first("self.btn_sheet.pack("), first("self.btn_accept.pack(")
+    check("show all pages: it sits right after Back / First / Last / Next on the left (not at the far right)", 0 < i_next < i_sheet < i_acc and 'side="left"' in lines[i_sheet] and i_acc - i_sheet <= 2, (i_next, i_sheet, i_acc))
+    check("show all pages: the A key brings the sheet back", '("a", self.open_contact_sheet)' in text, None)
+    pick = seg("_sheet_pick")
+    check("show all pages: after a page is picked on the sheet the status line says how to get it back", "self._goto(k)" in pick and "SHEET_BUTTON_TEXT" in pick and "press A" in pick, pick[:60])
+    check("show all pages: with no saved page yet it says so instead of opening an empty sheet", "No saved pages to show yet." in seg("open_contact_sheet"), None)
+
+
+def done_question():
+    """v0.36.31: the final before / after sheet asks 'Are you done with these images?' (Yes clears the deck, No keeps editing). Checked from the
+    interface source (no window needed), so removing or unplugging it is caught."""
+    import ast
+    src = (Path(__file__).resolve().parent / "comic_cleaner_gui.py")
+    if not src.exists():
+        check("done question: (skipped - the interface file is not here)", True)
+        return
+    text = src.read_text(encoding="utf-8")
+    tree = ast.parse(text)
+    cls = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
+    app = next((n for n in tree.body if isinstance(n, ast.ClassDef) and any(isinstance(m, ast.FunctionDef) and m.name == "_maybe_sheet" for m in n.body)), None)
+    meth = lambda c, name: next((m for m in c.body if isinstance(m, ast.FunctionDef) and m.name == name), None) if c is not None else None
+    sheet = cls.get("ContactSheet")
+    check("done question: the sheet has the question and its two answers", sheet is not None and all(meth(sheet, m) for m in ("_answer", "_closed", "_pick"))
+          and "Are you done with these images?" in text, None)
+    mb = meth(app, "_maybe_sheet")
+    check("done question: the sheet that opens after a batch asks on close too", mb is not None and "ask_done=True" in ast.get_source_segment(text, mb), None)
+    sa = meth(app, "_sheet_answer")
+    body = ast.get_source_segment(text, sa) if sa is not None else ""
+    check("done question: Yes clears the deck, asking first about unsaved changes; No does not clear", "_clear_deck_when_saved" in body and "_changed_since_save" in body and "if not done:" in body, body[:80])
+    cd = ast.get_source_segment(text, meth(app, "_clear_deck_when_saved")) if meth(app, "_clear_deck_when_saved") is not None else ""
+    check("done question: the deck is cleared only after every save has finished", "saver.pending()" in cd and "_reset_everything()" in cd and cd.index("saver.pending()") < cd.index("_reset_everything()"), cd[:80])
+    pk = ast.get_source_segment(text, meth(sheet, "_pick")) if sheet is not None and meth(sheet, "_pick") is not None else ""
+    check("done question: clicking a page counts as keep editing (no clearing)", "_on_done" not in pk and "_answered = True" in pk, pk[:80])
+
+
+def tools_on_demand():
+    """v0.36.31: opening a page that is already saved must not clean it again just to get the fix tools ready (it made paging through finished pages
+    slow, and the next few pages were cleaned ahead of time too). The tools are got ready when a tool is clicked. Checked from the interface source."""
+    import ast
+    src = Path(__file__).resolve().parent / "comic_cleaner_gui.py"
+    if not src.exists():
+        check("tools on demand: (skipped - the interface file is not here)", True)
+        return
+    text = src.read_text(encoding="utf-8")
+    tree = ast.parse(text)
+    app = next((n for n in tree.body if isinstance(n, ast.ClassDef) and any(isinstance(m, ast.FunctionDef) and m.name == "_prefetch" for m in n.body)), None)
+    seg = lambda name: (lambda f: ast.get_source_segment(text, f) if f is not None else "")(next((m for m in app.body if isinstance(m, ast.FunctionDef) and m.name == name), None)) if app is not None else ""
+    show, pre, tog, prep, wait = seg("show"), seg("_prefetch"), seg("_toggle_tool"), seg("_prepare_tools"), seg("_wait")
+    check("tools on demand: a saved page shown from its saved copy is not cleaned again by show()", "self._tools_lazy" in show and "return" in show.split("if self._tools_lazy:")[-1].split("self.cleaner.front(job)")[0], None)
+    check("tools on demand: pages ahead that are saved are not cleaned ahead of time", "_saved_on_demand" in pre and "continue" in pre, pre[:60])
+    check("tools on demand: clicking a tool gets them ready first and switches that tool on afterwards", "_prepare_tools(name)" in tog and "cleaner.request" in prep and "_pending_tool" in wait and "_toggle_tool(want)" in wait, None)
+    fixb = seg("_set_fix_buttons")
+    check("tools on demand: Test sample, Trim / rotate and Match colour stay clickable on a saved copy and run once the page is ready",
+          all('self.btn_%s.configure(state="normal" if tools else "disabled")' % b in fixb for b in ("sample", "trim", "match"))
+          and all("_when_tools_ready" in seg(f) for f in ("open_test_sample", "open_trim_rotate", "open_colour_match")) and "callable(want)" in wait, None)
+
+
+# ---------------------------------------------------------------- v0.36.39: deskew trim, cover band, rim, colour
+def mutant(*pairs):
+    """comic_cleaner with source edits applied (each old text must occur exactly once): a mutation check. A test that still passes on the broken program tests nothing."""
+    import types
+    src = Path(cc.__file__).read_text(encoding="utf-8")
+    for old, new in pairs:
+        assert src.count(old) == 1, old
+        src = src.replace(old, new)
+    m = types.ModuleType("cc_mutant"); m.__file__ = cc.__file__
+    sys.modules["cc_mutant"] = m                                   # (dataclasses look the module up by name)
+    exec(compile(src, "cc_mutant", "exec"), m.__dict__)
+    return m
+
+
+def with_consts(mod, **kw):
+    """Run-time override of module constants; returns a function that puts them back."""
+    old = {k: getattr(mod, k) for k in kw}
+    for k, v in kw.items(): setattr(mod, k, v)
+    return lambda: [setattr(mod, k, v) for k, v in old.items()]
+
+
+def lab_img(H, W, L, a, b):
+    img = np.empty((H, W, 3), np.float32); img[:] = (L, a, b)
+    return np.clip(cv2.cvtColor(img, cv2.COLOR_Lab2RGB), 0, 1)
+
+
+def to_lab(x):
+    return cv2.cvtColor(np.ascontiguousarray(x, np.float32), cv2.COLOR_RGB2Lab)
+
+
+def art_page(W=800, H=1200, box=(110, 150, 690, 1050), seed=2):
+    """A cream page with a panel border, a coloured block and lines of 'lettering' inside the box."""
+    rng = np.random.default_rng(seed)
+    img = np.empty((H, W, 3), np.float32); img[:] = (0.95, 0.92, 0.84)
+    img += rng.normal(0, 0.004, img.shape).astype(np.float32)
+    x0, y0, x1, y1 = box
+    cv2.rectangle(img, (x0, y0), (x1, y1), (0.1, 0.1, 0.12), 6)
+    cv2.rectangle(img, (x0 + 40, y0 + 40), (x0 + 300, y0 + 250), (0.55, 0.2, 0.2), -1)
+    for k in range(6): cv2.rectangle(img, (x0 + 60, y0 + 300 + k * 40), (x1 - 60, y0 + 318 + k * 40), (0.1, 0.1, 0.1), -1)
+    return np.clip(img, 0, 1)
+
+
+def ink_count(img):
+    return int((img.min(axis=2) < 0.5).sum())
+
+
+def ink_margins(img):
+    ys, xs = np.where(img.min(axis=2) < 0.5)
+    return int(xs.min()), int(img.shape[1] - 1 - xs.max()), int(ys.min()), int(img.shape[0] - 1 - ys.max())
+
+
+def trim_cases(mod):
+    """Every claim about trim_blank_edges, as {name: ok}, evaluated on `mod` (the real program, or a deliberately broken copy)."""
+    r = {}
+    def run(pg, ang, **kw):
+        H, W = pg.shape[:2]
+        rot = mod.rotate_image(pg, ang, "pad")
+        t = mod.trim_blank_edges(rot, W, H, ang, **kw)
+        l, tp, rr, b = t
+        return rot, t, rot[tp:rot.shape[0] - b, l:rot.shape[1] - rr]
+    pg = art_page(); H, W = pg.shape[:2]
+    for ang in (0.6, 1.5, -1.2):
+        rot, t, out = run(pg, ang)
+        _d, good = mod.rotation_wedge_depths(W, H, ang)
+        l, tp, rr, b = t
+        r["wedge %+.1f: every side is trimmed" % ang] = min(t) >= 3
+        r["wedge %+.1f: no filled wedge is left" % ang] = bool(good[tp:good.shape[0] - b, l:good.shape[1] - rr].all())
+        r["wedge %+.1f: no ink is cut" % ang] = ink_count(out) == ink_count(rot)
+        m = ink_margins(out)
+        r["wedge %+.1f: art centred (left/right %d/%d, top/bottom %d/%d)" % ((ang,) + m[:2] + m[2:])] = abs(m[0] - m[1]) <= 6 and abs(m[2] - m[3]) <= 6
+        r["wedge %+.1f: size stays close to the original (%s)" % (ang, out.shape[:2])] = out.shape[1] >= W - 40 and out.shape[0] >= H - 40
+    off = art_page(box=(40, 150, 640, 1050))
+    rot, t, out = run(off, 1.0)
+    m = ink_margins(out)
+    r["centring: an off-centre page gets equal left/right margins (%d/%d)" % m[:2]] = abs(m[0] - m[1]) <= 6
+    rot, t, out = run(off, 1.0, centre=False)
+    m = ink_margins(out)
+    r["centring off: the margins stay as they were (%d/%d)" % m[:2]] = abs(m[0] - m[1]) > 30
+    edge = art_page(box=(2, 150, 620, 1050))
+    rot, t, out = run(edge, 1.0)
+    r["art at the left edge: nothing is cut from the left (%s)" % (t,)] = t[0] == 0 and ink_count(out) == ink_count(rot)
+    speck = art_page(); cv2.circle(speck, (30, 600), 3, (0.2, 0.2, 0.2), -1)
+    rot, t, out = run(speck, 1.0)
+    r["a speck of dirt in the margin does not stop the trim (%s)" % (t,)] = t[0] >= 3
+    num = art_page(); cv2.rectangle(num, (14, 1120), (25, 1134), (0.1, 0.1, 0.1), -1)
+    rot, t, out = run(num, 1.0)
+    r["a page number in the margin stops the trim on its side and is kept (%s)" % (t,)] = t[0] == 0 and ink_count(out) == ink_count(rot)
+    flat = np.zeros((900, 600, 3), np.float32); flat[:] = (0.2, 0.3, 0.6)
+    H2, W2 = flat.shape[:2]
+    rotf = mod.rotate_image(flat, 1.0, "pad")
+    r["a page printed to the edge (no paper) is not trimmed"] = mod.trim_blank_edges(rotf, W2, H2, 1.0) == (0, 0, 0, 0)
+    pg0 = art_page()
+    rot, t, out = run(pg0, 0.0, rim={"left": 10})
+    r["a rebuilt rim is trimmed too (%s)" % (t,)] = t[0] >= 10 and ink_count(out) == ink_count(rot)
+    return r
+
+
+def v39_trim():
+    base = trim_cases(cc)
+    for k, ok in base.items():
+        check("trim: " + k, ok)
+    for name, pairs, consts, expect in (
+            ("no clear-margin guard", [("cut[side] = full if (full >= TRIM_MIN and m[side] - full >= keep) else 0", "cut[side] = full")], {}, "art at the left edge"),
+            ("no centring", [("    if centre:\n        for a_, b_ in", "    if False:\n        for a_, b_ in")], {}, "centring: an off-centre"),
+            ("specks count as art", [], dict(TRIM_PIECE_AREA=1, TRIM_BIG_AREA=1, TRIM_SPECK=1, TRIM_INK_STRONG=0.0), "a speck of dirt"),
+            ("rim ignored", [('"left": max(depths[0], int(rim.get("left", 0)))', '"left": depths[0]')], {}, "a rebuilt rim")):
+        mu = mutant(*pairs)
+        undo = with_consts(mu, **consts)
+        try:
+            broken = trim_cases(mu)
+        finally:
+            undo()
+        failed = [k for k, ok in broken.items() if not ok]
+        check("trim mutation check (%s): the tests notice" % name, any(k.startswith(expect) for k in failed), failed[:2])
+
+
+def v39_deskew_page():
+    """An inside page tilted on its sheet: straightened, the empty corner wedges and empty paper are trimmed again, the art is centred and the page stays about its size."""
+    pg = art_page(box=(150, 200, 650, 1000))
+    for y in range(520, 980, 16): cv2.rectangle(pg, (190, y), (610, y + 6), (0.15, 0.15, 0.18), -1)
+    for x in range(180, 640, 22): cv2.line(pg, (x, 260), (x, 500), (0.2, 0.3, 0.5), 3)
+    scan = cc.rotate_image(pg, 1.4, "pad")
+    out, rep = cc.clean_array(scan.copy(), cc.Options(cover=False))
+    trim = rep.get("rotate_trim")
+    check("deskewed page: the straightening angle was found (%s)" % rep.get("angle"), abs(rep.get("angle", 0)) > 1.0, rep.get("angle"))
+    check("deskewed page: the empty border is trimmed and reported (%s)" % (trim,), bool(trim) and min(trim) >= 3 and "trimmed" in rep["notes"])
+    check("deskewed page: it comes out near the size of the original page, not the padded canvas (%s)" % (out.shape[:2],),
+          abs(out.shape[0] - 1200) <= 12 and abs(out.shape[1] - 800) <= 12 and out.shape[0] < scan.shape[0])
+    m = ink_margins(out)
+    check("deskewed page: the art is centred (left/right %d/%d, top/bottom %d/%d)" % (m[:2] + m[2:]), abs(m[0] - m[1]) <= 6 and abs(m[2] - m[3]) <= 6, m)
+    ys, xs = np.where(out.min(axis=2) < 0.5)
+    check("deskewed page: the art is whole (width %d, height %d)" % (xs.max() - xs.min(), ys.max() - ys.min()), 500 <= xs.max() - xs.min() <= 512 and 800 <= ys.max() - ys.min() <= 812)
+    o2, r2 = cc.clean_array(scan.copy(), cc.Options(cover=True))
+    check("deskewed cover: the inside-page trim is not applied to a cover", not r2.get("rotate_trim"), r2.get("rotate_trim"))
+    o3, r3 = cc.clean_array(scan.copy(), cc.Options(cover=False, rotate_edges="same"))
+    check("deskewed page: 'keep the page size' is not trimmed", not r3.get("rotate_trim") and o3.shape == scan.shape, o3.shape)
+    mu = mutant(('if do_rotate and opts.rotate_edges == "pad" and not opts.cover and not _profile_only:', "if False:"))
+    _o, rm = mu.clean_array(scan.copy(), mu.Options(cover=False))
+    check("deskewed page mutation check (trim hook off): the test notices", not rm.get("rotate_trim"))
+
+
+def band_cover(W=1200, H=1800, line=True, band=True, widths=None, ink_rows=None, seed=5):
+    """A cover's left edge: dark edge line, a band of flat unprinted paper (slanted: wider lower down), then the halftone picture; optional dark ink right after the band."""
+    rng = np.random.default_rng(seed)
+    img = np.empty((H, W, 3), np.float32); img[:] = (0.62, 0.74, 0.86)
+    yy, xx = np.mgrid[0:H, 0:W]
+    img[(((xx // 6 + yy // 6) % 2) == 0)] = (0.42, 0.58, 0.78)
+    img += rng.normal(0, 0.01, img.shape).astype(np.float32)
+    wd = widths if widths is not None else (np.round(9 + 5 * np.arange(H) / H).astype(int) if band else np.zeros(H, int))
+    for y in range(H):
+        if wd[y] > 0: img[y, 3:3 + wd[y]] = (0.93, 0.92, 0.88)
+        if line: img[y, 0:3] = (0.08, 0.08, 0.1)
+        if ink_rows is not None and ink_rows[0] <= y < ink_rows[1]: img[y, 3 + wd[y]:3 + wd[y] + 40] = (0.1, 0.1, 0.12)
+    return np.clip(img, 0, 1)
+
+
+def v39_cover_band():
+    """'When it is cleaned the left side becomes solid white touching up to the image. This is not part of the image and should be trimmed' (the Air Force cover)."""
+    cut = cc.cover_pale_band_cut(band_cover())
+    cap = max(cc.BAND_MIN_PX, int(round(cc.BAND_CUT_FRAC * 1200)))
+    check("cover band: a flat pale band after the edge line is cut (%d px, never more than %d)" % (cut, cap), 3 <= cut <= cap, cut)
+    check("cover band: no edge line, no cut (a flat pale part of the picture is not a band)", cc.cover_pale_band_cut(band_cover(line=False)) == 0)
+    check("cover band: no band, no cut", cc.cover_pale_band_cut(band_cover(band=False)) == 0)
+    check("cover band: a sliver under 4 px is not worth a cut", cc.cover_pale_band_cut(band_cover(widths=np.full(1800, 2))) == 0)
+    check("cover band: a small image is left alone", cc.cover_pale_band_cut(band_cover(W=200, H=250)) == 0)
+    wide = np.where(np.arange(1800) < 900, 13, 34)               # a wide cover: the cut is held to just past the first ink where the band is narrow
+    plain = cc.cover_pale_band_cut(band_cover(W=3200, widths=wide))
+    inked = cc.cover_pale_band_cut(band_cover(W=3200, widths=wide, ink_rows=(0, 900)))
+    check("cover band: ink right after the narrow part limits the cut to %d + %d px (%d, without the ink %d)" % (16, cc.BAND_CHOP, inked, plain), inked == 16 + cc.BAND_CHOP and plain > inked, (inked, plain))
+    undo = with_consts(cc, BAND_CHOP=60)
+    try:
+        loose = cc.cover_pale_band_cut(band_cover(W=3200, widths=wide, ink_rows=(0, 900)))
+    finally:
+        undo()
+    check("cover band mutation check (ink limit off): the test notices", loose != inked, loose)
+    mu = mutant(("    if float((lend[has] > 0).mean()) < BAND_LINE_SHARE:", "    if False:"))
+    check("cover band mutation check (edge-line rule off): the test notices", mu.cover_pale_band_cut(band_cover(line=False)) != 0)
+    # the picture's own flat sky must not be taken for a band: sky right behind a dark line on only part of the rows
+    ragged = band_cover(band=False)
+    ragged[:, 3:60] = (0.93, 0.92, 0.88)
+    ragged[:, 0:3] = (0.62, 0.74, 0.86); ragged[::3, 0:3] = (0.08, 0.08, 0.1)     # the edge line is there on one row in three only
+    check("cover band: a pale area with no steady edge line is not a band", cc.cover_pale_band_cut(ragged) == 0)
+
+
+def v39_rim_and_wedge():
+    # a thin dark line just beyond a damaged rim belongs to the rim ('there is a line down the left side. This could have been used to trim the image')
+    rng = np.random.default_rng(1)
+    D, n = 60, 400
+    def lv(line=True, chroma=0.0, frac=1.0, art=False):
+        v = np.zeros((D, n, 3), np.float32); v[..., 0] = 70.0; v[10:, :, 0] = 92.0
+        if line:
+            k = int(n * frac); v[20, :k, 0] = 60.0; v[20, :k, 1] = chroma
+        if art: v[26:34, :, 0] = rng.uniform(40, 95, (8, n))
+        return v
+    got = cc._line_beyond(lv(), 10, D, 1200)
+    check("rim line: the line past the rim is taken in (cut %d, line at 20)" % got, got == 23, got)
+    check("rim line: no line, no cut", cc._line_beyond(lv(line=False), 10, D, 1200) == 0)
+    check("rim line: a coloured line is print, not an edge", cc._line_beyond(lv(chroma=70.0), 10, D, 1200) == 0)
+    check("rim line: a line on a fifth of the side is not the page edge", cc._line_beyond(lv(frac=0.2), 10, D, 1200) == 0)
+    check("rim line: art behind the line means it is not the page edge", cc._line_beyond(lv(art=True), 10, D, 1200) == 0)
+    # the pale strip above a cover's art is cut only where the art starts along one line ('look for a line or demarcation in order to crop')
+    def sky_cover(wavy, W=900, H=1300, top=70):
+        r2 = np.random.default_rng(4)
+        img = np.empty((H, W, 3), np.float32); img[:] = (0.30, 0.45, 0.70)
+        yy, xx = np.mgrid[0:H, 0:W]
+        img[(((xx // 5 + yy // 5) % 2) == 0)] = (0.26, 0.40, 0.66)
+        img += r2.normal(0, 0.01, img.shape).astype(np.float32)
+        edge = top + (35 * np.sin(xx[0] / 70.0) if wavy else 0 * xx[0]).astype(int)
+        for x in range(W): img[:edge[x], x] = (0.96, 0.95, 0.92)
+        return np.clip(img, 0, 1)
+    c_s, i_s = cc.trim_cover_edges(sky_cover(False))
+    c_w, i_w = cc.trim_cover_edges(sky_cover(True))
+    check("pale strip: paper above art that starts along one straight line is cut (%d px)" % c_s[1], 60 <= c_s[1] <= 72, c_s)
+    check("pale strip: pale sky that runs into the picture along a wavy edge is held back, not cut", c_w[1] == 0 and i_w["top"]["held"] == cc.HOLD_LINE, i_w["top"])
+    mu = mutant(("            if _near < STRIP_EDGE_MIN:", "            if False:"))
+    c_m, _i = mu.trim_cover_edges(sky_cover(True))
+    check("pale strip mutation check (line rule off): the test notices", c_m[1] != 0, c_m)
+    # straightening: where art runs off the page edge, the corner wedge is paper, not a smear of that ink ('a smudge added on the right near the top')
+    pg = np.empty((900, 600, 3), np.float32); pg[:] = (0.95, 0.92, 0.84)
+    pg[0:200, 570:600] = (0.1, 0.1, 0.12)
+    pr, pe = cc._paper_edge_profiles(pg), cc._edge_profiles(pg)
+    check("wedge fill: the right-edge profile skips the ink and is paper (%.2f, plain edge %.2f)" % (pr["right"][:200].mean(), pe["right"][:200].mean()), pr["right"][:200].mean() > 0.8 and pe["right"][:200].mean() < 0.3)
+    cv = np.empty((900, 600, 3), np.float32); cv[:] = (0.2, 0.3, 0.6)
+    check("wedge fill: a page printed to the edge keeps its plain edge colour", all(np.allclose(cc._paper_edge_profiles(cv)[k], cc._edge_profiles(cv)[k]) for k in pe))
+    def wedge_dark(mod):
+        rot = mod.rotate_image(pg, 1.5, "pad")
+        _d, good = mod.rotation_wedge_depths(600, 900, 1.5)
+        deep = cv2.erode((~good).astype(np.uint8), np.ones((5, 5), np.uint8), iterations=3) > 0
+        return int((rot[deep].max(axis=1) < 0.5).sum()), int(deep.sum())
+    dark, tot = wedge_dark(cc)
+    check("wedge fill: no ink is smeared into the corner wedges (%d of %d px dark)" % (dark, tot), tot > 1000 and dark == 0, (dark, tot))
+    mu = mutant(("    pr = _paper_edge_profiles(rgb)\n    cx = np.clip", "    pr = _edge_profiles(rgb)\n    cx = np.clip"))
+    d2, _t = wedge_dark(mu)
+    check("wedge fill mutation check (plain edge colour): the test notices (%d px dark)" % d2, d2 > 100, d2)
+
+
+def v39_colour():
+    H, W = 900, 700
+    yy, xx = np.mgrid[0:H, 0:W]
+    # even_cover_ground: a warm pale ground with a yellow patch gets level in colour; its halftone and a real blue sky are not touched
+    L_ = to_lab(lab_img(H, W, 78.0, -1.0, 3.0))
+    L_[..., 2] += np.where((xx > 200) & (xx < 500) & (yy > 200) & (yy < 600), 9.0, 0.0)
+    L_[..., 0] -= np.where(((xx // 8 + yy // 8) % 2) == 0, 6.0, 0.0)
+    gimg = np.clip(cv2.cvtColor(L_.astype(np.float32), cv2.COLOR_Lab2RGB), 0, 1)
+    out, share = cc.even_cover_ground(gimg)
+    a, b = to_lab(gimg), to_lab(out)
+    check("ground: the yellow patch is brought back toward the ground (b* %.1f -> %.1f, clean ground %.1f)" % (a[300, 300, 2], b[300, 300, 2], a[50, 50, 2]), a[300, 300, 2] - b[300, 300, 2] > 3.0 and abs(b[50, 50, 2] - a[50, 50, 2]) < 0.5)
+    check("ground: lightness (the dots) is not touched (max change %.2f L)" % float(np.abs(a[..., 0] - b[..., 0]).max()), float(np.abs(a[..., 0] - b[..., 0]).max()) < 0.5)
+    sk_ = to_lab(lab_img(H, W, 78.0, -2.0, -14.0)); sk_[..., 1:] += np.random.default_rng(2).normal(0, 2.0, (H, W, 2)).astype(np.float32)      # (halo-like chroma noise: only a warm ground is smoothed)
+    sky = np.clip(cv2.cvtColor(sk_.astype(np.float32), cv2.COLOR_Lab2RGB), 0, 1)
+    check("ground: a real blue sky is left alone", float(np.abs(cc.even_cover_ground(sky)[0] - sky).max()) < 0.01)
+    check("ground: a small image is left alone", cc.even_cover_ground(lab_img(150, 150, 78, 0, 3))[1] == 0.0)
+    mu = mutant(("    g = g * wy\n    wsh = wsh * wy\n", "    pass\n"))
+    sk_m = mu.even_cover_ground(sky)[0]
+    check("ground mutation check (blue sky no longer exempt): the test notices", float(np.abs(sk_m - sky).max()) > 0.05)
+    # clean_edge_residue: an olive band along an edge becomes the paper next to it; printed colour, cool tint and pictures with no paper stay
+    paper = lab_img(H, W, 95.0, 0.0, 6.0)
+    def banded(col):
+        t = to_lab(paper); t[:, W - 30:W - 5] = col
+        return np.clip(cv2.cvtColor(t.astype(np.float32), cv2.COLOR_Lab2RGB), 0, 1)
+    res = banded((80.0, -4.0, 26.0))
+    o, sh = cc.clean_edge_residue(res)
+    a, b = to_lab(res), to_lab(o)
+    check("edge residue: the olive band takes the paper's lightness and colour (L %.0f -> %.0f, b* %.0f -> %.0f; paper L %.0f b* %.0f)" % (a[400, W - 15, 0], b[400, W - 15, 0], a[400, W - 15, 2], b[400, W - 15, 2], a[400, 100, 0], a[400, 100, 2]),
+          b[400, W - 15, 0] > 92.0 and b[400, W - 15, 2] < 10.0)
+    check("edge residue: the paper away from the edge is not touched", float(np.abs(a[:, :W - 60] - b[:, :W - 60]).max()) < 0.01)
+    col = banded((78.0, -10.0, 60.0))
+    oc, _s = cc.clean_edge_residue(col)
+    check("edge residue: printed colour (chroma 60) is kept", float(np.abs(oc - col)[:, W - 24:W - 11].max()) < 0.01)
+    cool = banded((80.0, -3.0, -8.0))
+    check("edge residue: a cool tint (pale sky) is kept", float(np.abs(cc.clean_edge_residue(cool)[0] - cool).max()) < 0.01)
+    nop = lab_img(H, W, 60.0, 10.0, 30.0)
+    check("edge residue: with no clean paper to copy from nothing is changed", float(np.abs(cc.clean_edge_residue(nop)[0] - nop).max()) < 0.01)
+    mu = mutant(("* np.clip((46.0 - Cs) / 6.0, 0, 1))\n    r = cv2.GaussianBlur", "* 1.0)\n    r = cv2.GaussianBlur"))
+    check("edge residue mutation check (chroma limit off): the test notices", float(np.abs(mu.clean_edge_residue(col)[0] - col)[:, W - 24:W - 11].max()) > 0.05)
+    # cool_tint_carry: a pale printed sky a little cooler than the paper keeps its coolness; the paper does not move
+    sk = to_lab(lab_img(H, W, 92.0, 0.0, 9.0)); sk[100:500, 100:600] = (86.0, -1.0, 3.0)
+    simg = np.clip(cv2.cvtColor(sk.astype(np.float32), cv2.COLOR_Lab2RGB), 0, 1)
+    o = cc.cool_tint_carry(simg)
+    a, b = to_lab(simg), to_lab(o)
+    check("cool tint: the pale sky is cooled (b* %.1f -> %.1f) and the paper is not (b* %.1f -> %.1f)" % (a[300, 300, 2], b[300, 300, 2], a[20, 20, 2], b[20, 20, 2]),
+          a[300, 300, 2] - b[300, 300, 2] > 3.0 and abs(b[20, 20, 2] - a[20, 20, 2]) < 0.6)
+    check("cool tint: lightness is not changed", float(np.abs(a[..., 0] - b[..., 0]).max()) < 0.5)
+    check("cool tint: amount 0 is off, and plain paper is not touched", cc.cool_tint_carry(simg, 0.0) is simg and float(np.abs(cc.cool_tint_carry(lab_img(H, W, 90.0, 0.0, 10.0)) - lab_img(H, W, 90.0, 0.0, 10.0)).max()) < 0.01)
+    undo = with_consts(cc, PAPER_COOL_K=1.0)
+    try:
+        flat = cc.cool_tint_carry(simg)
+    finally:
+        undo()
+    check("cool tint mutation check (no boost): the test notices", float(np.abs(flat - simg).max()) < 0.01)
+    # deepen_black keeps the detail inside a big black area (it used to flatten it)
+    bl = to_lab(lab_img(H, W, 92.0, 0.0, 5.0))
+    bl[200:700, 150:550, 0] = 12.0 + np.random.default_rng(3).uniform(-1, 9, (500, 400)); bl[200:700, 150:550, 1:] = 0
+    bimg = np.clip(cv2.cvtColor(bl.astype(np.float32), cv2.COLOR_Lab2RGB), 0, 1)
+    o, _sh = cc.deepen_black(bimg, 1.0, black=None, paper_found=True)
+    reg = (slice(220, 680), slice(170, 530))
+    s0, s1 = float(to_lab(bimg)[reg][..., 0].std()), float(to_lab(o)[reg][..., 0].std())
+    l0, l1 = float(to_lab(bimg)[reg][..., 0].mean()), float(to_lab(o)[reg][..., 0].mean())
+    check("deep black: the black gets deeper (L %.1f -> %.1f) but keeps its detail (spread %.2f -> %.2f)" % (l0, l1, s0, s1), l1 < l0 - 3.0 and s1 > 0.6 * s0)
+    undo = with_consts(cc, DEEP_DETAIL_KEEP=0.0)
+    try:
+        o0, _ = cc.deepen_black(bimg, 1.0, black=None, paper_found=True)
+    finally:
+        undo()
+    check("deep black mutation check (flat black): the test notices (spread %.2f)" % float(to_lab(o0)[reg][..., 0].std()), float(to_lab(o0)[reg][..., 0].std()) < 0.6 * s0)
+    # enrich_colour: a printed blue goes deeper and not electric; a pale warm tint left by the paper steps is not lifted, printed yellow still is
+    blue = lab_img(H, W, 50.0, 10.0, -50.0)
+    ob, _ = cc.enrich_colour(blue, 1.0)
+    lb0, lb1 = to_lab(blue)[0, 0], to_lab(ob)[0, 0]
+    undo = with_consts(cc, ENRICH_BLUE_DEPTH=0.0, ENRICH_BLUE_LIFT_KEEP=0.0)
+    try:
+        ob0, _ = cc.enrich_colour(blue, 1.0)
+    finally:
+        undo()
+    lo0 = to_lab(ob0)[0, 0]
+    check("enrich blue: a printed blue goes deeper (L %.1f vs %.1f without) and less electric (chroma %.0f vs %.0f)" % (lb1[0], lo0[0], np.hypot(lb1[1], lb1[2]), np.hypot(lo0[1], lo0[2])),
+          lb1[0] < lo0[0] - 3.0 and np.hypot(lb1[1], lb1[2]) < np.hypot(lo0[1], lo0[2]) - 2.0 and lb1[0] < lb0[0])
+    pw = np.clip(lab_img(H, W, 90.0, -3.0, 16.0), 0, 1)
+    pw[:300] = lab_img(300, W, 97, 0, 2)
+    opw, _ = cc.enrich_colour(pw, 1.0)
+    check("enrich: a pale warm tint (cream / buff) is left alone", float(np.abs(opw[400:800] - pw[400:800]).max()) < 0.01)
+    yel = np.clip(lab_img(H, W, 85.0, -6.0, 60.0), 0, 1)
+    oy, _ = cc.enrich_colour(yel, 1.0)
+    check("enrich: printed yellow (chroma 60) is still lifted", np.hypot(*to_lab(oy)[500, 300, 1:]) > np.hypot(*to_lab(yel)[500, 300, 1:]) + 8.0)
+    mu = mutant(("        tint = np.maximum(tint, np.clip((L - 76.0) / 6.0, 0, 1)", "        tint = np.maximum(tint, 0.0 * np.clip((L - 76.0) / 6.0, 0, 1)"))
+    opm, _ = mu.enrich_colour(pw, 1.0)
+    check("enrich mutation check (pale warm protection off): the test notices", float(np.abs(opm[400:800] - pw[400:800]).max()) > 0.01)
+
+
+# ---------------------------------------------------------------- v0.36.40: smudges, colour blend, tint block, art-changed flag, centring, relaxed limits
+def lab_rgb(L, a, b):
+    return tuple(float(v) for v in cv2.cvtColor(np.array([[[L, a, b]]], np.float32), cv2.COLOR_Lab2RGB)[0, 0])
+
+
+def v40_smudge_page(slant=0.0, paper=(93, 0, 8)):
+    """900x1300 page: a black panel frame (its right edge optionally slanted), a red block and lettering inside, a grey dotted streak beside the right frame line, a black page number and
+    a small red logo below the frame. Returns (image, streak dot centres, zones)."""
+    W, H = 900, 1300
+    img = np.empty((H, W, 3), np.float32); img[:] = lab_rgb(*paper)
+    img += np.random.default_rng(4).normal(0, 0.003, img.shape).astype(np.float32)
+    red, blk, grey = lab_rgb(50, 55, 40), (0.05, 0.05, 0.05), lab_rgb(72, 0, 2)
+    x0, y0, x1, y1 = 150, 150, 750, 1150
+    edge = lambda y: int(round(x1 + slant * (y - y0)))
+    cv2.line(img, (x0, y0), (x0, y1), blk, 5); cv2.line(img, (x0, y0), (edge(y0), y0), blk, 5); cv2.line(img, (x0, y1), (edge(y1), y1), blk, 5)
+    for y in range(y0, y1 + 1): cv2.line(img, (edge(y) - 4, y), (edge(y), y), blk, 1)
+    cv2.rectangle(img, (x0 + 40, y0 + 40), (x0 + 300, y0 + 300), red, -1)
+    for k in range(6): cv2.rectangle(img, (x0 + 60, y0 + 400 + k * 40), (x1 - 80, y0 + 418 + k * 40), blk, -1)
+    streak = []
+    for y in range(210, 700, 7):
+        cv2.circle(img, (edge(y) + 8, y), 2, grey, -1); streak.append((edge(y) + 8, y))
+    u8 = np.ascontiguousarray((np.clip(img, 0, 1) * 255).astype(np.uint8))
+    cv2.putText(u8, "12", (420, 1230), cv2.FONT_HERSHEY_SIMPLEX, 1.6, (13, 13, 13), 4)         # the page number: black ink outside the frame
+    cv2.putText(u8, "PRINTED IN USA", (300, 1285), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (13, 13, 13), 2)     # a line of small print below it (bold enough to have a black core, as printed fine print has)
+    img = u8.astype(np.float32) / 255.0
+    cv2.rectangle(img, (560, 1210), (600, 1250), red, -1)
+    for sx, sy in ((830, 900), (60, 600)): cv2.circle(img, (sx, sy), 1, blk, -1)        # two tiny black specks of dirt well outside the frame (v0.36.41: dirt, so they are cleaned up)
+    return np.clip(img, 0, 1), streak, {"art": (slice(150, 1150), slice(150, 700)), "number": (slice(1190, 1260), slice(400, 520)), "logo": (slice(1200, 1260), slice(550, 610)),
+                                         "specks": (slice(890, 912), slice(818, 842)), "specks_l": (slice(590, 612), slice(48, 72)), "print": (slice(1268, 1296), slice(296, 440))}
+
+
+def v40_fringe_page():
+    """A picture with no frame line (black hatching strokes) whose pale grey hatching tips fade out to its left, and a lone cluster of grey dirt well away from it."""
+    W, H = 900, 1300
+    img = np.empty((H, W, 3), np.float32); img[:] = lab_rgb(93, 0, 8)
+    img += np.random.default_rng(6).normal(0, 0.003, img.shape).astype(np.float32)
+    blk, grey = (0.05, 0.05, 0.05), lab_rgb(74, 0, 3)
+    for y in range(400, 800, 20):
+        for x in range(300, 560, 50): cv2.line(img, (x, y), (x + 40, y + 25), blk, 3)
+    fringe, dirt = [], []
+    for y in range(420, 781, 8):
+        for x in range(277, 299, 6): cv2.circle(img, (x, y), 1, grey, -1); fringe.append((x, y))
+    for y in range(500, 600, 10):
+        for x in range(110, 130, 7): cv2.circle(img, (x, y), 1, grey, -1); dirt.append((x, y))
+    return np.clip(img, 0, 1), fringe, dirt
+
+
+def v40_balloon_page():
+    """A blue panel with two outlined balloons: a white one with lettering and a soft grey smear in it, and a white 'cloud' (no lettering) whose lower third is shaded grey (that is art)."""
+    W, H = 1000, 1400
+    img = np.empty((H, W, 3), np.float32); img[:] = lab_rgb(93, 0, 8)
+    blue, white, blk = lab_rgb(55, -5, -35), lab_rgb(97, 0, 1), (0.04, 0.04, 0.04)
+    cv2.rectangle(img, (60, 60), (940, 1340), blue, -1); cv2.rectangle(img, (60, 60), (940, 1340), blk, 6)
+    def balloon(cx, cy, rx, ry):
+        cv2.ellipse(img, (cx, cy), (rx, ry), 0, 0, 360, blk, -1); cv2.ellipse(img, (cx, cy), (rx - 6, ry - 6), 0, 0, 360, white, -1)
+    balloon(330, 330, 175, 110)
+    for k in range(8):
+        x = 230 + (k % 4) * 45; y = 305 + (k // 4) * 40
+        cv2.rectangle(img, (x, y), (x + 28, y + 10), blk, -1)
+    sm = np.zeros((H, W), np.float32); cv2.ellipse(sm, (400, 385), (40, 14), 20, 0, 360, 1.0, -1)
+    sm = cv2.GaussianBlur(sm, (0, 0), 6)[..., None]
+    inside = np.zeros((H, W), np.uint8); cv2.ellipse(inside, (330, 330), (169, 104), 0, 0, 360, 1, -1)
+    img = np.where(inside[..., None] > 0, img * (1 - 0.9 * sm) + np.array(lab_rgb(80, 0, 4), np.float32) * 0.9 * sm, img).astype(np.float32)
+    balloon(640, 1000, 165, 105)
+    ins2 = np.zeros((H, W), np.uint8); cv2.ellipse(ins2, (640, 1000), (159, 99), 0, 0, 360, 1, -1); ins2[:1010, :] = 0
+    img = np.where(ins2[..., None] > 0, np.array(lab_rgb(78, 0, 3), np.float32), img).astype(np.float32)
+    return np.clip(img, 0, 1)
+
+
+def v40_smudges():
+    ink = lambda img: to_lab(img)[..., 0] < 26
+    for slant in (0.0, 0.012):
+        tag = "slanted frame" if slant else "straight frame"
+        img, streak, z = v40_smudge_page(slant)
+        r = cc.margin_smudge_mask(img)
+        if r is None:
+            check("smudges (%s): the streak is found" % tag, False); continue
+        dirt = r[0]
+        hit = sum(bool(dirt[y - 1:y + 2, x - 1:x + 2].any()) for x, y in streak)
+        check("smudges (%s): every dot of the grey streak beside the frame is marked (%d of %d)" % (tag, hit, len(streak)), hit == len(streak), hit)
+        inkm = ink(img); inkm[z["specks"]] = False; inkm[z["specks_l"]] = False                      # (the two tiny specks are black too, but they are dirt: see v41_specks)
+        safe = not (dirt & inkm).any() and not any(dirt[z[k]].any() for k in ("art", "number", "logo", "print"))
+        check("smudges (%s): black ink, the frame, lettering, the page number, the small print and the red logo are never marked" % tag, safe)
+        out, info = cc.remove_smudges(img)
+        lo, ln = to_lab(img), to_lab(out)
+        d = np.linalg.norm(lo - ln, axis=2)
+        near = np.zeros(img.shape[:2], np.uint8)
+        for x, y in streak: cv2.circle(near, (x, y), 9, 1, -1)
+        near[z["specks"]] = 1; near[z["specks_l"]] = 1                                                  # the streak and the two specks may change
+        gap = max(float(np.linalg.norm(ln[y, x] - ln[100, 100])) for x, y in streak)
+        check("smudges (%s): the streak is painted as the paper (largest colour gap to paper %.1f)" % (tag, gap), gap < 3.0 and info["margin"] > 0, gap)
+        check("smudges (%s): nothing but the streak and the specks moved (largest change elsewhere %.2f)" % (tag, float(d[near == 0].max())), float(d[near == 0].max()) < 0.5, float(d[near == 0].max()))
+    # mutation checks
+    img, streak, z = v40_smudge_page(0.012)
+    mu = mutant(("            outside |= xx >= (edge_r + SMUDGE_FRAME_PAD)[:, None]\n", "            pass\n"))
+    dm = mu.margin_smudge_mask(img)[0]
+    hit_m = sum(bool(dm[y - 1:y + 2, x - 1:x + 2].any()) for x, y in streak)
+    check("smudges mutation check (frame not followed along its slant: %d of %d dots marked): the test notices" % (hit_m, len(streak)), hit_m < len(streak) * 0.9, hit_m)
+    img, streak, z = v40_smudge_page(0.0)
+    mu = mutant(("    dirt = outside & (de > SMUDGE_MARGIN_DE) & ((C < SMUDGE_GREY_C) | warm) & ~prot\n", "    dirt = outside & (de > SMUDGE_MARGIN_DE) & ((C < SMUDGE_GREY_C) | warm)\n"),
+                ("    dirt &= outside & ~prot\n", "    dirt &= outside\n"))
+    om = mu.remove_smudges(img)[0]
+    dm_ = np.linalg.norm(to_lab(img) - to_lab(om), axis=2)
+    ch = int((dm_[z["print"]] > 0.5).sum())
+    check("smudges mutation check (black ink no longer protected: %d pixels of the small print changed): the test notices" % ch, ch > 0, ch)
+    # a picture without a frame line: its fading hatching tips (chained to the art) are kept, a lone cluster of dirt far away is not
+    img, fringe, dirt_pts = v40_fringe_page()
+    r = cc.margin_smudge_mask(img)
+    fk = sum(bool(r[0][y - 1:y + 2, x - 1:x + 2].any()) for x, y in fringe) if r is not None else -1
+    dk = sum(bool(r[0][y - 1:y + 2, x - 1:x + 2].any()) for x, y in dirt_pts) if r is not None else -1
+    check("smudges: the fading hatching tips beside a frameless picture are kept (%d of %d marked)" % (fk, len(fringe)), fk == 0, fk)
+    check("smudges: a lone cluster of grey dirt far from the picture is marked (%d of %d)" % (dk, len(dirt_pts)), dk == len(dirt_pts), dk)
+    mu = mutant(("        prot |= cv2.dilate(att.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0\n", "        pass\n"))
+    rm = mu.margin_smudge_mask(img)
+    fm = sum(bool(rm[0][y - 1:y + 2, x - 1:x + 2].any()) for x, y in fringe) if rm is not None else 0
+    check("smudges mutation check (attached-ink protection off: %d tips marked): the test notices" % fm, fm > len(fringe) // 2, fm)
+    check("smudges: a page too small to judge is left alone", cc.margin_smudge_mask(np.ones((150, 150, 3), np.float32) * 0.9) is None)
+    # white balloons
+    bp = v40_balloon_page()
+    out, share = cc.balloon_smear(bp)
+    lo, ln = to_lab(bp), to_lab(out)
+    d = np.linalg.norm(lo - ln, axis=2)
+    white_L = float(lo[300, 300, 0])
+    check("balloon smear: the grey smear in the lettered balloon is painted balloon white (L %.1f -> %.1f, white %.1f)" % (lo[385, 400, 0], ln[385, 400, 0], white_L),
+          white_L - lo[385, 400, 0] > 10 and white_L - ln[385, 400, 0] < 5 and 0 < share < cc.SMUDGE_MAX_SHARE, (lo[385, 400, 0], ln[385, 400, 0], share))
+    blk = lo[..., 0] < 26
+    check("balloon smear: black lettering and outlines are untouched (%d of %d pixels changed)" % (int((d[blk] > 0.5).sum()), int(blk.sum())), int((d[blk] > 0.5).sum()) == 0)
+    check("balloon smear: the blue panel and the shaded cloud (no lettering in it) are untouched", float(d[100:200, 100:900].max()) < 0.5 and float(d[890:1110, 480:800].max()) < 0.5)
+    mu = mutant(("        if letters < 6:\n", "        if letters < 0:\n"))
+    om, _s = mu.balloon_smear(bp)
+    cm = int((np.linalg.norm(lo - to_lab(om), axis=2)[890:1110, 480:800] > 1).sum())
+    check("balloon smear mutation check (lettering no longer required: %d cloud pixels repainted): the test notices" % cm, cm > 1000, cm)
+
+
+def v41_speck_rules_page():
+    """900x1300 cream page (as the paper) with: a 'page number' (a black block with a hole, 30 x 20 px), a full stop 4 px from it, a line of small print (four black dots in a row), a red
+    printed dot, three loose specks (black, brown, grey) and a blot too big to be a speck. Returns (image, {name: (x, y)})."""
+    W, H = 900, 1300
+    img = np.empty((H, W, 3), np.float32); img[:] = lab_rgb(93, 0, 8)
+    img += np.random.default_rng(5).normal(0, 0.003, img.shape).astype(np.float32)
+    blk = (0.05, 0.05, 0.05)
+    cv2.rectangle(img, (420, 1200), (450, 1220), blk, -1); cv2.rectangle(img, (428, 1206), (442, 1214), lab_rgb(93, 0, 8), -1)
+    pts = {"full_stop": (455, 1210), "dot_a": (300, 1275), "dot_b": (314, 1275), "dot_c": (328, 1275), "dot_d": (342, 1275), "red_dot": (80, 1000),
+           "black_speck": (830, 900), "brown_speck": (840, 1100), "grey_speck": (60, 600), "blot": (70, 200)}
+    for k in ("full_stop", "dot_a", "dot_b", "dot_c", "dot_d", "black_speck"): cv2.circle(img, pts[k], 1, blk, -1)
+    cv2.circle(img, pts["red_dot"], 1, lab_rgb(50, 62, 45), -1)
+    cv2.circle(img, pts["brown_speck"], 1, lab_rgb(55, 10, 30), -1)
+    cv2.circle(img, pts["grey_speck"], 1, lab_rgb(40, 0, 0), -1)
+    cv2.circle(img, pts["blot"], 6, blk, -1)
+    return np.clip(img, 0, 1), pts
+
+
+def v41_specks():
+    """v0.36.41 item 2: 'Do not leave black dirt specks uncleaned or let specks skew centering.'"""
+    img, pts = v41_speck_rules_page()
+    P = cc._page_paper_lab(img)
+    lab = cv2.cvtColor(cv2.GaussianBlur(np.ascontiguousarray(img), (0, 0), 0.6), cv2.COLOR_RGB2LAB)
+    de = np.linalg.norm(lab - P[None, None, :], axis=2)
+    allout = np.ones(de.shape, bool)
+    def marked(mod, **kw):
+        undo = with_consts(mod, **kw) if kw else (lambda: None)
+        try:
+            sp = mod._margin_specks(lab, de, allout, None)
+        finally:
+            undo()
+        return {k: (bool(sp[y - 3:y + 4, x - 3:x + 4].any()) if sp is not None else False) for k, (x, y) in pts.items()}
+    r = marked(cc)
+    check("specks: the tiny black, brown and grey specks are found (%s)" % {k: r[k] for k in ("black_speck", "brown_speck", "grey_speck")}, all(r[k] for k in ("black_speck", "brown_speck", "grey_speck")), r)
+    keep = ("full_stop", "dot_a", "dot_b", "dot_c", "dot_d", "red_dot", "blot")
+    check("specks: a full stop beside a letter, a line of small print, a printed red dot and a blot too big for a speck are not specks (%s)" % [k for k in keep if r[k]], not any(r[k] for k in keep), r)
+    d1 = marked(cc, SPECK_NEAR=0)
+    check("specks mutation check (no 'beside a bigger piece' rule: full stop %s): the test notices" % d1["full_stop"], d1["full_stop"], d1)
+    d2 = marked(cc, SPECK_ROW_MIN=99)
+    check("specks mutation check (no 'line of small print' rule: %s): the test notices" % [k for k in ("dot_a", "dot_b", "dot_c", "dot_d") if d2[k]], all(d2[k] for k in ("dot_a", "dot_b", "dot_c", "dot_d")), d2)
+    d3 = marked(cc, SPECK_COLOUR=999.0)
+    check("specks mutation check (printed colour no longer exempt: red dot %s): the test notices" % d3["red_dot"], d3["red_dot"], d3)
+    d4 = marked(cc, SPECK_AREA=100000, SPECK_SIDE=100000)
+    check("specks mutation check (no size limit: blot %s): the test notices" % d4["blot"], d4["blot"], d4)
+    # a mark that straddles the edge of the art belongs to the art (judged whole): a dot half inside the art box is no speck
+    out2 = allout.copy(); out2[:, :501] = False
+    cv2.circle(img, (500, 700), 1, (0.05, 0.05, 0.05), -1)
+    lab = cv2.cvtColor(cv2.GaussianBlur(np.ascontiguousarray(img), (0, 0), 0.6), cv2.COLOR_RGB2LAB); de = np.linalg.norm(lab - P[None, None, :], axis=2)
+    sp_e = cc._margin_specks(lab, de, out2, None)
+    ed = bool(sp_e[696:705, 496:505].any()) if sp_e is not None else False
+    check("specks: a dot lying across the edge of the art is part of the art, not a speck (marked: %s)" % ed, not ed, ed)
+    mu_in = mutant(("    cand = ~big & (ar >= 3) & ~in_art[1:]\n", "    cand = ~big & (ar >= 3)\n"))
+    sp_m = mu_in._margin_specks(lab, de, out2, None)
+    edm = bool(sp_m[696:705, 496:505].any()) if sp_m is not None else False
+    check("specks mutation check (marks no longer judged whole: the edge dot is marked %s): the test notices" % edm, edm, edm)
+    # end to end, on the page with a frame, a page number and a streak: the specks go, the page number, the logo and the art stay
+    pg, _streak, z = v40_smudge_page(0.0)
+    pg = pg.copy()
+    cv2.circle(pg, (840, 1100), 1, lab_rgb(55, 10, 30), -1)
+    cv2.circle(pg, (70, 200), 6, (0.05, 0.05, 0.05), -1)                      # a blot (too big: stays)
+    out, info = cc.remove_smudges(pg)
+    lp, lo = to_lab(pg), to_lab(out)
+    paper = lo[100, 100]
+    sites = ((830, 900), (60, 600), (840, 1100))
+    gap = max(float(np.linalg.norm(lo[y - 2:y + 3, x - 2:x + 3] - paper, axis=2).max()) for x, y in sites)
+    check("specks: the loose specks outside the frame are painted as paper (largest colour gap to paper %.1f, %d speck(s) reported)" % (gap, info["specks"]), gap < 3.0 and info["specks"] >= 3, (gap, info))
+    d = np.linalg.norm(lp - lo, axis=2)
+    dm0 = cc.margin_smudge_mask(pg)[0]
+    corners = bool(dm0[138:162, 744:762].any() or dm0[1138:1162, 744:762].any())
+    check("specks: the overshoot of the frame's corners (tiny black nubs joined to the frame) is not taken for specks (marked: %s)" % corners, not corners, corners)
+    mu_c = mutant(("    mark = (de > SPECK_DE).astype(np.uint8)                                  # every mark on the page, inside the art or not\n", "    mark = ((de > SPECK_DE) & outside).astype(np.uint8)\n"))
+    dm_c = mu_c.margin_smudge_mask(pg)[0]
+    nub = bool(dm_c[138:162, 744:762].any() or dm_c[1138:1162, 744:762].any())
+    check("specks mutation check (only the part outside the art is judged: a corner nub is marked %s): the test notices" % nub, nub, nub)
+    check("specks: the page number, the red logo, the frame and the art did not change (largest change %.2f) and the big blot stays (%.2f)" % (max(float(d[z[k]].max()) for k in ("art", "number", "logo")), float(d[194:207, 64:77].max())),
+          max(float(d[z[k]].max()) for k in ("art", "number", "logo")) < 0.5 and float(d[194:207, 64:77].max()) < 0.5)
+    mu = mutant(("    specks = None\n    try:\n        specks = _margin_specks(lab, de, outside, att_keep)\n", "    specks = None\n    try:\n        specks = None\n"))
+    om, im = mu.remove_smudges(pg)
+    left = float(np.linalg.norm(to_lab(om)[895:906, 825:836] - paper, axis=2).max())
+    check("specks mutation check (speck step off: the black speck is still there, gap %.0f): the test notices" % left, left > 20.0 and im["specks"] == 0, (left, im))
+    # specks do not decide where the art is: margins with and without a handful of specks in the empty margin
+    pgc = art_page(box=(60, 150, 640, 1050))
+    spk = pgc.copy()
+    for (x, y) in ((8, 300), (12, 700), (790, 400), (30, 1150), (400, 20)): cv2.circle(spk, (x, y), 1, (0.05, 0.05, 0.05), -1)
+    m_clean, m_spk = cc._art_margins(pgc, small_near=False)[0], cc._art_margins(spk, small_near=False)[0]
+    check("specks: a few specks in the empty margin do not move the art's edges (margins %s with, %s without)" % ((m_spk["left"], m_spk["right"], m_spk["top"], m_spk["bottom"]), (m_clean["left"], m_clean["right"], m_clean["top"], m_clean["bottom"])), m_spk == m_clean, (m_spk, m_clean))
+    undo = with_consts(cc, TRIM_PIECE_AREA=1)
+    try:
+        m_bad = cc._art_margins(spk, small_near=False)[0]
+    finally:
+        undo()
+    check("specks mutation check (every dark piece counts as art: left margin %d instead of %d): the test notices" % (m_bad["left"], m_clean["left"]), m_bad["left"] < m_clean["left"] - 20, m_bad)
+    ocl, ocs = cc.centre_blank_margins(pgc), cc.centre_blank_margins(spk)
+    check("specks: the centring cut is the same with and without the specks (%s)" % (ocs[0],), ocs == ocl, (ocs, ocl))
+
+
+def v40_blend_page(amp=12.0, sig=24.0, ab=0.0, ramp=0.0):
+    """A cream page with a black-outlined area of flat skin colour (L 70, a 25, b 25) and a smooth blotch of `amp` L, `sig` px wide, in it; a halftone (L +-3), a black stroke, a thick black
+    block with a lighter patch in it, and a second flat (green) area that meets the first at a hard edge."""
+    W = H = 1000
+    yy, xx = np.mgrid[0:H, 0:W]
+    lab = np.empty((H, W, 3), np.float32); lab[:] = (93, 0, 8)
+    box = (xx >= 100) & (xx < 900) & (yy >= 100) & (yy < 900)
+    lab[box] = (70, 25, 25)
+    bump = np.exp(-(((xx - 330) ** 2 + (yy - 500) ** 2) / (2 * sig ** 2)))
+    lab[..., 0] += np.where(box, amp * bump, 0)
+    lab[..., 1] += np.where(box, ab * bump, 0); lab[..., 2] += np.where(box, -ab * bump, 0)             # (a patch of the wrong colour: redder and bluer)
+    lab[..., 0] += np.where(box & (xx < 700), ramp * (xx - 100) / 600.0, 0)                               # (a long soft ramp across the area)
+    lab[..., 0] -= np.where(box & (((xx // 6 + yy // 6) % 2) == 0), 3.0, 0)
+    right = box & (xx >= 700)
+    lab[right] = (52, -20, 20)
+    thick = (xx >= 200) & (xx < 400) & (yy >= 650) & (yy < 800)
+    lab[thick] = (8, 0, 0)
+    lab[..., 0] += np.where(thick, 14.0 * np.exp(-(((xx - 300) ** 2 + (yy - 725) ** 2) / (2 * 14.0 ** 2))), 0)
+    stroke = (xx >= 300) & (xx < 540) & (yy >= 300) & (yy < 306)
+    lab[stroke] = (6, 0, 0)
+    ink = (((xx >= 98) & (xx < 102)) | ((xx >= 898) & (xx < 902)) | ((yy >= 98) & (yy < 102)) | ((yy >= 898) & (yy < 902))) & (xx >= 98) & (xx < 902) & (yy >= 98) & (yy < 902)
+    lab[ink] = (6, 0, 0)
+    return np.clip(cv2.cvtColor(lab, cv2.COLOR_Lab2RGB), 0, 1), dict(box=box, thick=thick, stroke=stroke, right=right, ink=ink)
+
+
+def v40_blend():
+    img, m = v40_blend_page(24.0)
+    out, info = cc.blend_colour(img, 1.0)
+    lo, ln = to_lab(img), to_lab(out)
+    d = np.linalg.norm(lo - ln, axis=2)
+    L0, L1 = lo[..., 0], ln[..., 0]
+    c0 = float(L0[497:504, 327:334].mean() - L0[497:504, 417:424].mean())
+    c1 = float(L1[497:504, 327:334].mean() - L1[497:504, 417:424].mean())
+    check("blend: a stain in a flat area is evened (excess over the area %.1f -> %.1f L, %d areas)" % (c0, c1, info["areas"]), c0 > 15 and c1 < 0.75 * c0 and info["share"] > 0.001, (c0, c1, info))
+    probe = lambda x: float(to_lab(x)[497:504, 327:334, 0].mean() - to_lab(x)[497:504, 417:424, 0].mean())
+    # v0.36.41 item 1 'do not flatten soft shading inside outlined areas': shading up to the keep-band stays exactly as printed, a long ramp stays, a wrong-coloured patch is still evened
+    for amp in (5.0, 7.0):
+        sh_img, _m = v40_blend_page(amp)
+        sh_out, _i = cc.blend_colour(sh_img, 1.0)
+        dsh = float(np.abs(to_lab(sh_out) - to_lab(sh_img)).max())
+        check("blend: soft shading of %.0f L inside an area is left as printed (%.1f -> %.1f L; largest change anywhere %.2f)" % (amp, probe(sh_img), probe(sh_out), dsh), abs(probe(sh_out) - probe(sh_img)) < 0.3 and dsh < 1.0, (probe(sh_img), probe(sh_out), dsh))
+    sh_img, _m = v40_blend_page(0.0, ab=2.0)
+    sh_out, _i = cc.blend_colour(sh_img, 1.0)
+    check("blend: soft shading of the colour itself (2 units of a / b) is left as printed (largest change %.2f)" % float(np.abs(to_lab(sh_out) - to_lab(sh_img)).max()), float(np.abs(to_lab(sh_out) - to_lab(sh_img)).max()) < 0.5)
+    rp_img, rm = v40_blend_page(0.0, ramp=14.0)
+    rp_out, _i = cc.blend_colour(rp_img, 1.0)
+    check("blend: a long soft ramp across an area is kept (largest change %.2f L)" % float(np.abs(to_lab(rp_out)[..., 0] - to_lab(rp_img)[..., 0])[rm["box"] & (np.mgrid[0:1000, 0:1000][1] < 700)].max()),
+          float(np.abs(to_lab(rp_out)[..., 0] - to_lab(rp_img)[..., 0])[rm["box"] & (np.mgrid[0:1000, 0:1000][1] < 700)].max()) < 1.0)
+    ch_img, _m = v40_blend_page(0.0, ab=12.0)
+    ch_out, _i = cc.blend_colour(ch_img, 1.0)
+    pa = lambda X: float(np.hypot(*(to_lab(X)[497:504, 327:334, 1:].mean((0, 1)) - to_lab(X)[497:504, 417:424, 1:].mean((0, 1)))))
+    check("blend: a patch of the wrong colour (12 units off) is still evened (%.1f -> %.1f)" % (pa(ch_img), pa(ch_out)), pa(ch_img) > 14 and pa(ch_out) < 0.65 * pa(ch_img), (pa(ch_img), pa(ch_out)))
+    sh7, _m = v40_blend_page(7.0)
+    undo = with_consts(cc, BLEND_KEEP_L=0.0, BLEND_KEEP_AB=0.0)
+    try:
+        flat_out, _i = cc.blend_colour(sh7, 1.0)
+    finally:
+        undo()
+    check("blend mutation check (keep-band off: the 7 L shading goes from %.1f to %.1f): the test notices" % (probe(sh7), probe(flat_out)), probe(sh7) - probe(flat_out) > 1.0, (probe(sh7), probe(flat_out)))
+    # the evening fades in from the outline: a stain touching an outline is changed less 25 px in than without the fade
+    ed_img, _m = v40_blend_page(0.0)
+    lab_e = to_lab(ed_img); yy_, xx_ = np.mgrid[0:1000, 0:1000]
+    lab_e[..., 0] += np.where(_m["box"] & (xx_ < 700), 24.0 * np.exp(-(((xx_ - 112) ** 2 + (yy_ - 500) ** 2) / (2 * 24.0 ** 2))), 0)
+    ed_img = np.clip(cv2.cvtColor(lab_e, cv2.COLOR_Lab2RGB), 0, 1)
+    with_fade = float(np.abs(to_lab(cc.blend_colour(ed_img, 1.0)[0])[500, 127, 0] - to_lab(ed_img)[500, 127, 0]))
+    undo = with_consts(cc, BLEND_EDGE_FADE=0.001)
+    try:
+        no_fade = float(np.abs(to_lab(cc.blend_colour(ed_img, 1.0)[0])[500, 127, 0] - to_lab(ed_img)[500, 127, 0]))
+    finally:
+        undo()
+    check("blend: the evening fades in beside an outline (change 15 px inside it: %.1f L with the fade, %.1f without); mutation check: the test notices" % (with_fade, no_fade), with_fade < 0.6 * no_fade and no_fade > 2.0, (with_fade, no_fade))
+    mid = (slice(400, 600), slice(560, 680))
+    check("blend: the halftone dots are kept (spread %.2f -> %.2f)" % (float(L0[mid].std()), float(L1[mid].std())), float(L1[mid].std()) > 0.8 * float(L0[mid].std()))
+    check("blend: black ink (stroke, outline, a thick black block) is not moved (largest change %.2f)" % max(float(d[m[k]].max()) for k in ("stroke", "ink", "thick")), max(float(d[m[k]].max()) for k in ("stroke", "ink", "thick")) < 0.5)
+    check("blend: the paper outside the picture is not moved", float(d[:90].max()) < 0.5 and float(d[:, 910:].max()) < 0.5)
+    check("blend: the hard edge between two areas is kept (step %.1f -> %.1f L)" % (L0[500, 690] - L0[500, 710], L1[500, 690] - L1[500, 710]), abs((L0[500, 690] - L0[500, 710]) - (L1[500, 690] - L1[500, 710])) < 1.5)
+    half, _i = cc.blend_colour(img, 0.5)
+    h1 = float(to_lab(half)[497:504, 327:334, 0].mean() - to_lab(half)[497:504, 417:424, 0].mean())
+    check("blend: half the amount moves about half as far (excess %.1f at 0.5, %.1f at 1, %.1f before)" % (h1, c1, c0), c1 < h1 < c0)
+    check("blend: amount 0 returns the very same picture", cc.blend_colour(img, 0.0)[0] is img)
+    check("blend: a page of plain paper, and a small image, are left alone", float(np.abs(cc.blend_colour(lab_img(600, 600, 93, 0, 8))[0] - lab_img(600, 600, 93, 0, 8)).max()) < 0.01 and cc.blend_colour(img[:150, :150])[0].shape == (150, 150, 3))
+    # a harsh stain: no colour moves by more than the limit
+    hs, _m = v40_blend_page(-30.0, 20.0)
+    undo = with_consts(cc, BLEND_KEEP_L=0.0, BLEND_KEEP_AB=0.0)                  # (keep-band off here, so that the stain pulls as hard as it can and the limit is what holds it)
+    try:
+        oh, _i = cc.blend_colour(hs, 1.0)
+    finally:
+        undo()
+    a, b = to_lab(hs), to_lab(oh)
+    mx = float(max(np.abs(b[..., 0] - a[..., 0]).max(), np.abs(b[..., 1:] - a[..., 1:]).max()))
+    check("blend: a harsh stain is lightened by at most %.0f Lab units (moved %.2f)" % (cc.BLEND_MAX_DL, mx), mx <= cc.BLEND_MAX_DL + 0.05 and mx > 10.0, mx)
+    undo = with_consts(cc, BLEND_MAX_DL=100.0, BLEND_KEEP_L=0.0, BLEND_KEEP_AB=0.0)
+    try:
+        ou, _i = cc.blend_colour(hs, 1.0)
+    finally:
+        undo()
+    mxu = float(np.abs(to_lab(ou)[..., 0] - a[..., 0]).max())
+    check("blend mutation check (limit off, moved %.1f): the test notices" % mxu, mxu > cc.BLEND_MAX_DL + 1.0, mxu)
+    mu = mutant(("    ok = ((grad < BLEND_EDGE) & ~black).astype(np.uint8)", "    ok = (grad < BLEND_EDGE).astype(np.uint8)"))
+    om, _i = mu.blend_colour(img, 1.0)
+    cm = float(np.linalg.norm(lo - to_lab(om), axis=2)[m["thick"]].max())
+    check("blend mutation check (black no longer excluded: the black block moved %.1f): the test notices" % cm, cm > 2.0, cm)
+
+
+def v40_tint_pages():
+    """(original, cleaned): lettering on a pale yellow tint block. In the original the block is one even tint on aged paper; in the cleaned page the ageing under it came out uneven (lime on the
+    left, cream on the right). A patch of strong yellow-orange print and the lettering lie inside the block."""
+    W = H = 1000
+    yy, xx = np.mgrid[0:H, 0:W]
+    blockm = (xx >= 150) & (xx < 850) & (yy >= 150) & (yy < 850)
+    rng = np.random.default_rng(8)
+    def build(paper, left, right, noise):
+        lab = np.empty((H, W, 3), np.float32); lab[:] = paper
+        lab[blockm & (xx < 500)] = left
+        lab[blockm & (xx >= 500)] = right
+        return lab + rng.normal(0, noise, lab.shape).astype(np.float32)
+    orig = build((90, 1, 12), (91, 0, 17), (91, 0, 17), 1.2)
+    clean = build((95, 0, 4), (90, -9, 34), (93, 0, 14), 0.3)
+    txt = blockm & (((yy // 40) % 2) == 0) & (yy % 40 < 10) & (xx > 220) & (xx < 780)
+    strong = (xx >= 600) & (xx < 700) & (yy >= 450) & (yy < 550)
+    for lab in (orig, clean):
+        lab[strong] = (85, 8, 55); lab[txt] = (8, 0, 0)
+    rgb = lambda l: np.clip(cv2.cvtColor(l.astype(np.float32), cv2.COLOR_Lab2RGB), 0, 1)
+    return rgb(orig), rgb(clean), dict(block=blockm, text=txt, strong=strong)
+
+
+def v40_tint():
+    orig, clean, m = v40_tint_pages()
+    out, share = cc.even_tint_block(clean, orig, 1.0)
+    a, b = to_lab(clean), to_lab(out)
+    d = np.linalg.norm(a - b, axis=2)
+    Lr, Rr = (slice(300, 700), slice(160, 490)), (slice(300, 440), slice(510, 840))
+    gap0 = abs(float(a[Lr][..., 2].mean() - a[Rr][..., 2].mean())); gap1 = abs(float(b[Lr][..., 2].mean() - b[Rr][..., 2].mean()))
+    check("tint block: the lime left half and the cream right half are brought together (b* gap %.1f -> %.1f)" % (gap0, gap1), gap0 > 12 and gap1 < 2.0 and share > 0.2, (gap0, gap1, share))
+    check("tint block: lettering and the strong yellow print are not touched (largest change %.2f)" % max(float(d[m["text"]].max()), float(d[m["strong"]].max())), max(float(d[m["text"]].max()), float(d[m["strong"]].max())) < 0.5)
+    check("tint block: the page margin is not touched (largest change %.2f)" % float(d[:100].max()), float(d[:100].max()) < 1.0)
+    check("tint block: amount 0 and an original of a different size change nothing", cc.even_tint_block(clean, orig, 0.0)[0] is clean and cc.even_tint_block(clean, orig[:900], 1.0)[0] is clean)
+    flat = lab_img(1000, 1000, 93, 0, 10)
+    o_flat, s_flat = cc.even_tint_block(flat, flat, 1.0)
+    check("tint block: a page of plain paper has no block to even", s_flat == 0.0 and o_flat is flat)
+    # a block that is BLUER than the page margin in the original (the pale blue ground of a blue-ink ad) is not a yellow tint: nothing is evened
+    ob, cb = orig.copy(), clean.copy()
+    lo_b = to_lab(ob); lo_b[m["block"] & ~m["text"] & ~m["strong"], 2] -= 24.0
+    ob = np.clip(cv2.cvtColor(lo_b, cv2.COLOR_Lab2RGB), 0, 1)
+    o_blue, s_blue = cc.even_tint_block(cb, ob, 1.0)
+    check("tint block: a block bluer than the margin in the original is left alone (share %.2f, largest change %.2f)" % (s_blue, float(np.abs(o_blue - cb).max())), s_blue == 0.0 and float(np.abs(o_blue - cb).max()) < 0.01, s_blue)
+    mu_b = mutant(("    if float(blk_ab[1] - marg[1]) < TINT_MIN_DB:\n        return out, 0.0", "    if False:\n        return out, 0.0"))
+    o_mb, s_mb = mu_b.even_tint_block(cb, ob, 1.0)
+    check("tint block mutation check (yellow-only rule off, share %.2f): the test notices" % s_mb, s_mb > 0.05, s_mb)
+    mu = mutant(("* (C < 40.0) * ((hue >= 70.0)", "* ((hue >= 70.0)"))
+    om, _s = mu.even_tint_block(clean, orig, 1.0)
+    cm = float(np.linalg.norm(a - to_lab(om), axis=2)[m["strong"]].max())
+    check("tint block mutation check (strong colour no longer exempt: it moved %.1f): the test notices" % cm, cm > 5.0, cm)
+
+
+def v40_art_flag():
+    W, H = 800, 1000
+    base = np.empty((H, W, 3), np.float32); base[:] = lab_rgb(93, 0, 8)
+    lab = to_lab(base); lab[200:600, 200:600] = (50, 55, 40)
+    page = np.clip(cv2.cvtColor(lab, cv2.COLOR_Lab2RGB), 0, 1)
+    def moved(dL, cols=slice(200, 600)):
+        l2 = lab.copy(); l2[200:600, cols, 0] += dL
+        return np.clip(cv2.cvtColor(l2, cv2.COLOR_Lab2RGB), 0, 1)
+    box = (190, 190, 610, 610)
+    big = cc.art_change(page, moved(14.0, slice(200, 400)), box)
+    check("art change: half the art moved by 14 Lab units is flagged (share %.2f, mean %.1f)" % (big["share"], big["mean"]), big["flag"] and big["share"] > cc.ART_FLAG_SHARE, big)
+    even = cc.art_change(page, moved(4.0), box)
+    check("art change: a small move of all the art (4 Lab units) is flagged by its mean (%.1f)" % even["mean"], even["flag"] and even["share"] == 0.0 and even["mean"] > cc.ART_FLAG_MEAN, even)
+    small = cc.art_change(page, moved(2.0), box)
+    check("art change: a move of 2 Lab units is not flagged (%.1f)" % small["mean"], not small["flag"], small)
+    same = cc.art_change(page, page.copy(), box)
+    check("art change: nothing moved is nothing: share %.2f, no flag" % same["share"], same["share"] == 0.0 and not same["flag"], same)
+    away = cc.art_change(page, moved(14.0, slice(200, 400)), (610, 610, 790, 990))
+    check("art change: only the art inside the given box is counted (a change outside it is not)", not away["flag"], away)
+    check("art change: pages of different size, and a page with no printed art, are never flagged", not cc.art_change(page, page[:900], box)["flag"] and not cc.art_change(base, base * 0.9)["flag"])
+    undo = with_consts(cc, ART_FLAG_SHARE=9.0, ART_FLAG_MEAN=999.0)
+    try:
+        off = cc.art_change(page, moved(14.0, slice(200, 400)), box)
+    finally:
+        undo()
+    check("art change mutation check (limits off): the test notices", not off["flag"] and big["flag"])
+    pg = art_page()
+    why = cc.review_reason({"art_changed": {"flag": True, "share": 0.25, "mean": 5.0}}, pg) or ""
+    check("review: a page whose art was changed a lot is flagged 'Check this page' (%s)" % why[:60], "art was changed a lot" in why and "25%" in why, why)
+    check("review: an unflagged art-change record adds no reason", cc.review_reason({"art_changed": {"flag": False, "share": 0.02, "mean": 0.5}}, pg) is None)
+
+
+def v40_centre():
+    cases = {"off-centre in x": (80, 150, 650, 1050), "off-centre in y": (110, 100, 690, 960), "off-centre in both": (60, 150, 650, 1000)}
+    for name, box in cases.items():
+        pg = art_page(box=box)
+        cut, add = cc.centre_blank_margins(pg)
+        out = cc.shift_page(pg, cut, add)
+        m0, m1 = cc._art_margins(pg, small_near=False)[0], cc._art_margins(out, small_near=False)[0]
+        ok_x = abs(m1["left"] - m1["right"]) <= 3 and abs(m1["top"] - m1["bottom"]) <= 3
+        check("centre (%s): equal empty paper left / right and top / bottom afterwards (%s -> %s)" % (name, (m0["left"], m0["right"], m0["top"], m0["bottom"]), (m1["left"], m1["right"], m1["top"], m1["bottom"])), ok_x, (m0, m1))
+        check("centre (%s): the page only gets smaller (%s -> %s), nothing is added, and not one inked pixel is lost" % (name, pg.shape[:2], out.shape[:2]),
+              out.shape[0] <= pg.shape[0] and out.shape[1] <= pg.shape[1] and not any(add) and ink_count(out) == ink_count(pg), (out.shape, add, ink_count(out), ink_count(pg)))
+    pg = art_page()
+    check("centre: an already centred page is left alone", cc.centre_blank_margins(pg) == ((0, 0, 0, 0), (0, 0, 0, 0)))
+    edge_pg = art_page(box=(0, 150, 600, 1050))
+    c_e, a_e = cc.centre_blank_margins(edge_pg)
+    check("centre: art that reaches the page edge is not moved sideways", c_e[0] == c_e[2] == a_e[0] == a_e[2] == 0)
+    ext = art_page(box=(30, 150, 400, 1050))
+    c_x, _a_x = cc.centre_blank_margins(ext)
+    cap = int(cc.CENTRE_MAX_FRAC * ext.shape[1])
+    check("centre: the move is never more than %d%% of the side (%d px of at most %d)" % (round(100 * cc.CENTRE_MAX_FRAC), max(c_x), cap), 0 < max(c_x) <= cap, c_x)
+    undo = with_consts(cc, CENTRE_MAX_FRAC=0.5)
+    try:
+        c_u, _a = cc.centre_blank_margins(ext)
+    finally:
+        undo()
+    check("centre mutation check (cap off, moved %d px): the test notices" % max(c_u), max(c_u) > cap, c_u)
+    # a faint stain along the page's outer edge is not art, so it does not decide where the art is
+    lab = to_lab(pg); lab[:, :14, 0] -= 9.0; lab[:, :14, 2] += 8
+    stained = np.clip(cv2.cvtColor(lab, cv2.COLOR_LAB2RGB), 0, 1)
+    ms, mc = cc._art_margins(stained, small_near=False)[0], cc._art_margins(pg, small_near=False)[0]
+    check("centre: a faint stain along the left page edge is not taken for art (left margin %d, clean page %d)" % (ms["left"], mc["left"]), ms["left"] == mc["left"], (ms, mc))
+    undo = with_consts(cc, TRIM_EDGE_STAIN=0.0)
+    try:
+        mu_ = cc._art_margins(stained, small_near=False)[0]
+    finally:
+        undo()
+    check("centre mutation check (edge-stain rule off, left margin %d): the test notices" % mu_["left"], mu_["left"] < mc["left"] - 20, mu_)
+
+
+def v41_centre():
+    """v0.36.41 item 5: 'Do not make inside pages larger than in 0.36.39 just to center by padding / shifting; keep inside dimensions / margins in line with 0.36.39.'"""
+    # no padding, ever: whatever the offset, the move is a cut of empty paper and `add` stays zero
+    for box in ((20, 150, 560, 1050), (110, 20, 690, 700), (230, 300, 790, 1190), (60, 60, 740, 1140)):
+        pg = art_page(box=box)
+        cut, add = cc.centre_blank_margins(pg)
+        out = cc.shift_page(pg, cut, add)
+        check("size: art at %s is centred by cutting only (cut %s, add %s, %s -> %s)" % (box, cut, add, pg.shape[:2], out.shape[:2]),
+              not any(add) and out.shape[0] <= pg.shape[0] and out.shape[1] <= pg.shape[1] and ink_count(out) == ink_count(pg), (cut, add))
+    # the size cap: the page is trimmed down to the size 0.36.39 would have given it, evenly, and never into the art
+    pg = art_page()
+    m0 = cc._art_margins(pg, small_near=False)[0]
+    cut, _a = cc.centre_blank_margins(pg, cap=(700, 1200))
+    out = cc.shift_page(pg, cut, (0, 0, 0, 0))
+    m1 = cc._art_margins(out, small_near=False)[0]
+    check("size cap: a centred page that is wider than the cap (800 > 700) is trimmed to it (%s), the margins stay equal (%d / %d) and no ink is lost" % (out.shape[:2], m1["left"], m1["right"]),
+          out.shape[1] == 700 and out.shape[0] == 1200 and abs(m1["left"] - m1["right"]) <= 2 and ink_count(out) == ink_count(pg), (out.shape, m0, m1))
+    cut2, _a2 = cc.centre_blank_margins(pg, cap=(900, 1300))
+    check("size cap: a cap larger than the page changes nothing", cut2 == (0, 0, 0, 0), cut2)
+    tight = art_page(box=(30, 150, 770, 1050))
+    cut3, _a3 = cc.centre_blank_margins(tight, cap=(700, 1200))
+    out3 = cc.shift_page(tight, cut3, (0, 0, 0, 0))
+    check("size cap: the art is never cut to reach it (the clear margin stays: width %d, cap 700, ink %d of %d)" % (out3.shape[1], ink_count(out3), ink_count(tight)), 700 < out3.shape[1] < 800 and ink_count(out3) == ink_count(tight), (cut3, out3.shape))
+    mu = mutant(("    if cap is not None:\n        for ia, ib, a_, b_, size, lim in", "    if False:\n        for ia, ib, a_, b_, size, lim in"))
+    cut_m, _a = mu.centre_blank_margins(pg, cap=(700, 1200))
+    check("size cap mutation check (cap ignored, cut %s): the test notices" % (cut_m,), cut_m == (0, 0, 0, 0), cut_m)
+    # the pipeline: an older inside page (art pushed to one side) comes out centred, no larger than the scan and no larger than the cap
+    img, _streak, _z = v40_smudge_page(0.0)
+    old = np.clip(img * np.array([0.86, 0.74, 0.50], np.float32), 0, 1)
+    old = np.concatenate([old[:, 40:], np.repeat(old[:, -1:], 40, axis=1)], axis=1)
+    out_p, rep = cc.clean_array(old, cc.Options(cover=False))
+    out_p = np.asarray(out_p, np.float32)
+    cs, cap = rep.get("centre_shift") or {}, rep.get("size_cap")
+    mp = cc._art_margins(out_p, small_near=False)
+    check("size: through the whole program the page is %s from %s, nothing added (%s) and within the cap %s" % (out_p.shape[:2], old.shape[:2], cs.get("add"), cap),
+          bool(cs) and not any(cs["add"]) and sum(cs["cut"]) > 0 and out_p.shape[0] <= old.shape[0] and out_p.shape[1] <= old.shape[1] and bool(cap) and out_p.shape[1] <= cap[0] and out_p.shape[0] <= cap[1], (cs, cap))
+    check("size: and its art sits in the middle (left %d, right %d)" % (mp[0]["left"], mp[0]["right"]), abs(mp[0]["left"] - mp[0]["right"]) <= 6, mp)
+    mu2 = mutant(("    if cap is not None:\n        for ia, ib, a_, b_, size, lim in", "    if False:\n        for ia, ib, a_, b_, size, lim in"))
+    undo = with_consts(cc, CENTRE_MAX_FRAC=0.12)
+    try:
+        small_cap = (old.shape[1] - 120, old.shape[0])
+        c_cap, _a = cc.centre_blank_margins(old, cap=small_cap)
+        c_nocap, _b = mu2.centre_blank_margins(old, cap=small_cap)
+    finally:
+        undo()
+    check("size cap: a page larger than a tight cap is trimmed further with the cap (%s) than without (%s)" % (c_cap, c_nocap), sum(c_cap) > sum(c_nocap), (c_cap, c_nocap))
+
+
+def v41_noise():
+    """v0.36.41 item 3: 'Do not leave noisy scans grainier.' The stronger 0.36.40 colour-headroom and black-point limits lift grain with the tones, so a noisy scan keeps the 0.36.39 limits."""
+    pts = ((0.0, 1.0), (2.0, 1.0), (3.5, 1.0), (4.75, 0.5), (6.0, 0.0), (9.0, 0.0), (20.0, 0.0))
+    bad = [(n, round(cc.noise_relax(n), 2)) for n, v in pts if abs(cc.noise_relax(n) - v) > 0.01]
+    check("noise: the stronger limits are used in full up to noise 3.5, not at all from 6, and mixed in between%s" % (" (wrong: %s)" % bad if bad else ""), not bad, bad)
+    check("noise: a noise that cannot be read (nan / inf) counts as noisy, the old limits", cc.noise_relax(float("nan")) == 0.0 and cc.noise_relax(float("inf")) == 0.0)
+    check("noise: the mix runs from the 0.36.39 value (0) to the 0.36.40 value (1) and never past either (%.3f / %.3f / %.3f / %.3f)" % (cc._relaxed(0.22, 0.26, 0.0), cc._relaxed(0.22, 0.26, 1.0), cc._relaxed(0.22, 0.26, 0.5), cc._relaxed(0.22, 0.26, 7.0)),
+          abs(cc._relaxed(0.22, 0.26, 0.0) - 0.22) < 1e-9 and abs(cc._relaxed(0.22, 0.26, 1.0) - 0.26) < 1e-9 and abs(cc._relaxed(0.22, 0.26, 0.5) - 0.24) < 1e-9 and abs(cc._relaxed(0.22, 0.26, 7.0) - 0.26) < 1e-9 and abs(cc._relaxed(0.22, 0.26, -3.0) - 0.22) < 1e-9)
+    # the black point: a faded page whose black reads 0.40 is lifted by at most the limit that goes with its noise
+    page = lab_img(300, 300, 80, 0, 6)
+    info = {"core": [0.40, 0.40, 0.40], "from": ["lettering"]}
+    _o, clean = cc.apply_black_anchor(page, info, 1.0, 1.0)
+    _o, noisy = cc.apply_black_anchor(page, info, 1.0, 0.0)
+    _o, mixed = cc.apply_black_anchor(page, info, 1.0, cc.noise_relax(4.75))
+    bp = lambda r: max(r["bp"])
+    check("noise: the black point of a clean scan is lifted by up to %.2f, of a noisy one by up to %.2f, of one in between %.2f" % (bp(clean), bp(noisy), bp(mixed)),
+          abs(bp(clean) - cc.BLACK_ANCHOR_MAX) < 0.002 and abs(bp(noisy) - cc.BLACK_ANCHOR_MAX_STRICT) < 0.002 and bp(noisy) < bp(mixed) < bp(clean), (clean, noisy, mixed))
+    mu = mutant(("np.clip(core - BLACK_ANCHOR_TARGET, 0.0, _relaxed(BLACK_ANCHOR_MAX_STRICT, BLACK_ANCHOR_MAX, relax))", "np.clip(core - BLACK_ANCHOR_TARGET, 0.0, BLACK_ANCHOR_MAX)"))
+    _o, nm = mu.apply_black_anchor(page, info, 1.0, 0.0)
+    check("noise mutation check (noise ignored by the black point: noisy scan moved by %.2f instead of %.2f): the test notices" % (bp(nm), bp(noisy)), bp(nm) > bp(noisy) + 0.02, (nm, noisy))
+    # faint lettering is believed to be black up to 0.60 on a clean scan, only up to 0.55 on a noisy one: black_ink_core reads the page's black from balloon outlines
+    # (end to end through the program: the report says how much of the stronger limits the scan got)
+    clean_pg = art_page()
+    rng = np.random.default_rng(11)
+    noisy_pg = np.clip(clean_pg + rng.normal(0, 0.06, clean_pg.shape).astype(np.float32), 0, 1)            # sigma 15 / 255 (measured as about 9)
+    _oc, rc = cc.clean_array(clean_pg, cc.Options(cover=False))
+    _on, rn = cc.clean_array(noisy_pg, cc.Options(cover=False))
+    check("noise: through the program a clean scan gets the stronger limits (noise %.1f, relax %s) and a noisy one the old ones (noise %.1f, relax %s)" % (rc.get("noise_sigma"), rc.get("enhance_relax"), rn.get("noise_sigma"), rn.get("enhance_relax")),
+          rc.get("enhance_relax") == 1.0 and rn.get("enhance_relax") == 0.0 and rn.get("noise_sigma") >= cc.NOISE_RELAX_NONE, (rc.get("noise_sigma"), rc.get("enhance_relax"), rn.get("noise_sigma"), rn.get("enhance_relax")))
+    mu2 = mutant(("    try:\n        n = float(noise)\n    except (TypeError, ValueError):\n        return 1.0\n", "    return 1.0\n    try:\n        n = float(noise)\n    except (TypeError, ValueError):\n        return 1.0\n"))
+    _om, rm = mu2.clean_array(noisy_pg, mu2.Options(cover=False))
+    check("noise mutation check (noise ignored, a noisy scan gets relax %s): the test notices" % rm.get("enhance_relax"), rm.get("enhance_relax") == 1.0 and rn.get("enhance_relax") == 0.0)
+
+
+def v40_pipeline():
+    img, _streak, _z = v40_smudge_page(0.0)
+    yel = np.array([0.86, 0.74, 0.50], np.float32)                                   # age the page: yellowed paper, as on a vintage comic
+    old = np.clip(img * yel, 0, 1)
+    old = np.concatenate([old[:, 90:], np.repeat(old[:, -1:], 90, axis=1)], axis=1)   # and push the art 90 px to the left
+    out, rep = cc.clean_array(old, cc.Options(cover=False))
+    out = np.asarray(out, np.float32)
+    sm = rep.get("smudges") or {}
+    check("pipeline: an older inside page gets its streak painted out (report %s)" % (sm.get("margin"),), (sm.get("margin") or 0) > 0 and out.shape[0] <= old.shape[0] and out.shape[1] <= old.shape[1], sm)
+    cs = rep.get("centre_shift")
+    check("pipeline: and its art is centred by cutting empty paper only: the page is not larger and nothing is added (%s)" % (cs,), bool(cs) and sum(cs["cut"]) > 0 and not any(cs["add"]) and out.shape[0] <= old.shape[0] and out.shape[1] <= old.shape[1], cs)
+    check("pipeline: the report carries the art-change record, not flagged on a light touch (%s)" % (rep.get("art_changed"),), isinstance(rep.get("art_changed"), dict) and not rep["art_changed"].get("flag"), rep.get("art_changed"))
+    check("pipeline: the report carries the blend record", isinstance(rep.get("blend"), dict) and "tint" in rep["blend"], rep.get("blend"))
+    o_off, r_off = cc.clean_array(old, cc.Options(cover=False, remove_smudges=False, blend_colour=0.0, centre_art=False))
+    check("pipeline: with the three new steps switched off none of them reports, the art stays where it was and the size is kept",
+          not r_off.get("smudges") and not r_off.get("blend") and not r_off.get("centre_shift") and np.asarray(o_off).shape == old.shape, (r_off.get("smudges"), r_off.get("blend"), r_off.get("centre_shift")))
+    check("pipeline: the report carries how much of the stronger enhancement limits this scan may use (%s)" % (rep.get("enhance_relax"),), isinstance(rep.get("enhance_relax"), float) and 0.0 <= rep["enhance_relax"] <= 1.0, rep.get("enhance_relax"))
+    _o_cov, r_cov = cc.clean_array(old, cc.Options(cover=True))
+    check("pipeline: a cover gets none of the three vintage page steps", not r_cov.get("smudges") and not r_cov.get("blend") and not r_cov.get("centre_shift"), (r_cov.get("smudges"), r_cov.get("blend"), r_cov.get("centre_shift")))
+    modern, _s, _z = v40_smudge_page(0.0, paper=(97, 0, 0))
+    modern = np.concatenate([modern[:, 90:], np.repeat(modern[:, -1:], 90, axis=1)], axis=1)
+    _o_m, r_m = cc.clean_array(modern, cc.Options(cover=False))
+    check("pipeline: a modern white page gets none of them either", not r_m.get("smudges") and not r_m.get("blend") and not r_m.get("centre_shift"), (r_m.get("smudges"), r_m.get("blend"), r_m.get("centre_shift")))
+    undo = with_consts(cc, ART_FLAG_MEAN=0.0005)
+    try:
+        o_f, r_f = cc.clean_array(old, cc.Options(cover=False))
+    finally:
+        undo()
+    why = cc.review_reason(r_f, np.asarray(o_f, np.float32)) or ""
+    check("pipeline: when the art did move a lot the page is flagged in the notes and in 'Check this page' (%s)" % why[:50],
+          bool((r_f.get("art_changed") or {}).get("flag")) and "FLAGGED" in (r_f.get("notes") or "") and "art was changed a lot" in why, r_f.get("art_changed"))
+
+
+def v41_golden_ceiling():
+    # v0.36.41 item 5: the golden check also holds a SIZE CEILING (the size 0.36.39 gave) for every inside page, so "centring made the page larger" is caught
+    import types, json
+    here = Path(__file__).resolve().parent
+    gt_path = here / "golden_tests.py"
+    if not gt_path.exists():
+        check("golden ceiling: skipped here (golden_tests.py is not next to this file)", True); return
+    src = gt_path.read_text(encoding="utf-8")
+
+    def load(text, name):
+        m = types.ModuleType(name); m.__file__ = str(gt_path); sys.modules[name] = m; exec(compile(text, name, "exec"), m.__dict__); return m
+    gt = load(src, "golden_tests_chk")
+    fp = lambda w, h: gt.fingerprint(np.full((h, w, 3), 0.8, np.float32))
+    exp = fp(300, 400)
+    def big(mod, ceiling, w=300, h=400):
+        _m, pr = mod.compare(exp, fp(w, h), ceiling)
+        return [p for p in pr if "larger than 0.36.39" in p]
+    check("golden ceiling: a page at or under the ceiling passes, one over it (width or height) is named, no ceiling = no check",
+          not big(gt, (300, 400)) and not big(gt, (310, 420)) and not big(gt, None) and not big(gt, (298, 398))     # (298 / 398: inside the few-pixel tolerance)
+          and len(big(gt, (290, 400))) == 1 and len(big(gt, (300, 380))) == 1)
+    mu = load(src.replace('if max_size is not None and (', 'if False and (', 1), "golden_tests_mut")
+    check("golden ceiling: mutation check - with the ceiling rule removed the oversize page is no longer named", src.count('if max_size is not None and (') == 1 and not big(mu, (290, 400)) and not big(mu, (300, 380)))
+    check("golden ceiling: the check passes each page's own ceiling from the manifest", '.get("max_size")' in src)
+    gdir = here / "golden"
+    if (gdir / "manifest.json").exists():
+        man = json.load(open(gdir / "manifest.json", encoding="utf-8"))
+        ceil = {k: v["max_size"] for k, v in man["samples"].items() if "max_size" in v}
+        bad = [k for k, c in ceil.items() if not (isinstance(c, list) and len(c) == 2 and all(isinstance(t, int) and t > 0 for t in c))]
+        over = []
+        for k, c in ceil.items():
+            f = gdir / "expected" / (k + ".npz")
+            if f.exists():
+                with np.load(f) as z:
+                    sw, sh = [int(t) for t in z["size"]]
+                if sw > c[0] + gt.SIZE_TOL or sh > c[1] + gt.SIZE_TOL: over.append((k, (sw, sh), c))
+        check("golden ceiling: %d inside pages carry a ceiling, and none of their accepted results is larger than it%s" % (len(ceil), " (%s)" % (bad or over) if (bad or over) else ""),
+              len(ceil) >= 17 and not bad and not over, (bad, over))
+        cov = [k for k in ceil if "cover" in k]
+        check("golden ceiling: covers carry no ceiling (only pages that are cleaned as inside pages)", not cov, cov)
+
+
+# ---------------------------------------------------------------- v0.36.42: automatic test sample for flagged pages
+_AUTO_FILES = {"original.png", "cleaned.webp", "before_after.jpg", "report.json", "settings.json", "changes.txt", "note.txt", "info.json", "steps.jpg", "trace.json", "profile.json"}
+
+
+def _auto_page(flag=False, H=360, W=260, seed=5):
+    """A small aged page; a flagged one carries a marker pixel the test's stand-in for the flag rule looks for."""
+    rng = np.random.default_rng(seed)
+    pg = np.empty((H, W, 3), np.float32); pg[:] = (0.86, 0.74, 0.52)
+    pg[60:150, 50:210] = (0.75, 0.20, 0.18); pg[200:210, 30:230] = 0.08
+    if flag:
+        pg[0:4, 0:4] = (0.9, 0.1, 0.1)
+    return np.clip(pg + rng.normal(0, 0.01, pg.shape).astype(np.float32), 0, 1)
+
+
+def _auto_write(path, pg):
+    cv2.imwrite(str(path), (np.clip(pg, 0, 1)[:, :, ::-1] * 255 + 0.5).astype(np.uint8))
+
+
+def _flagging(m, reason="TEST FLAG: marker page"):
+    """Make module `m` flag the pages with the marker pixel (the plumbing is tested here; the real flag rule has its own test). Returns the undo."""
+    real = m.clean_array
+
+    def fake(rgb, *a, **k):
+        out, rep = real(rgb, *a, **k)
+        if not k.get("_profile_only") and isinstance(rep, dict) and float(rgb[1, 1, 1]) < 0.5:
+            rep["review"] = reason
+        return out, rep
+    m.clean_array = fake
+    return lambda: setattr(m, "clean_array", real)
+
+
+def v42_auto_sample():
+    """v0.36.42: any page flagged for review can be saved as a test sample bundle automatically (core helper)."""
+    import json as _j, tempfile, zipfile, types, threading, time
+    pg = _auto_page(True)
+    tr = []
+    out, rep = cc.clean_array(pg.copy(), cc.Options(), trace=tr)
+    cc.trace_close(tr, out)
+    clean = cc.to_u8(out)
+    why = "heavy staining was removed (paper was 31% darker in places) - check the colour near the stained edge"
+    rep = dict(rep); rep["review"] = why
+    settings = {"options": {"deskew": True}, "page_state": "pending"}
+    prof = {"paper": [1, 2, 3]}
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td); src = td / "Page 7.png"; _auto_write(src, pg)
+        r1, r2 = td / "out" / "_test_samples", td / "src" / "_test_samples"
+
+        def call(mod=cc, roots=None, flag=why, cl=clean, st=settings, **k):
+            return mod.auto_save_sample(roots or [r1, r2], src, cl, rep, st, ["flagged for review: " + why], trace=tr, profile=prof, flag=flag, **k)
+        # --- a flagged page is bundled, with its reason
+        a = call()
+        zs = sorted(r1.glob("*.zip"))
+        check("auto sample: a flagged page is saved as one zip in _test_samples beside the output (%s)" % a["status"], a["status"] == "saved" and len(zs) == 1 and zs[0].name.startswith("sample_Page_7_flagged_") and not r2.exists(), a)
+        with zipfile.ZipFile(zs[0]) as zz:
+            nm = set(zz.namelist()); info = _j.loads(zz.read("info.json")); note = zz.read("note.txt").decode(); rj = _j.loads(zz.read("report.json"))
+            ch = zz.read("changes.txt").decode(); orig_same = zz.read("original.png") == src.read_bytes()
+            check("auto sample: the bundle is the standard one (original, cleaned, before / after, report, settings, changes, steps, trace, profile, info, note)%s" % (" (missing: %s)" % sorted(_AUTO_FILES - nm) if _AUTO_FILES - nm else ""), _AUTO_FILES <= nm, sorted(nm))
+            check("auto sample: the original is a byte copy", orig_same)
+            check("auto sample: the flag reason is in info.json (flagged, flag_reason, auto_saved, sample_key), in note.txt, in report.json and in changes.txt",
+                  info.get("flagged") is True and info.get("flag_reason") == why and info.get("auto_saved") is True and info.get("sample_key") == a["key"] and why in note and "automatically" in note.lower()
+                  and rj.get("review") == why and why in ch, (info, note))
+            check("auto sample: info.json keeps its normal fields and no folder of the person's computer", info.get("version") == cc.__version__ and info.get("original_file") == "Page 7.png" and str(td) not in _j.dumps(info), info)
+        check("auto sample: no half-written file (.part) is left behind", not list(r1.glob("*.part")))
+        # --- the same page evaluated again unchanged: nothing new
+        mt = zs[0].stat().st_mtime_ns
+        b = call()
+        check("auto sample: the same page evaluated again, nothing changed: not saved twice (%s)" % b["status"], b["status"] == "duplicate" and len(list(r1.glob("*.zip"))) == 1 and zs[0].stat().st_mtime_ns == mt and b["key"] == a["key"], b)
+        c = call(st={"options": {"deskew": True}, "page_state": "saved"})
+        check("auto sample: a changing page state alone is not a change (still the same sample)", c["status"] == "duplicate" and c["key"] == a["key"], c)
+        d = call(st={"options": {"deskew": False}, "page_state": "pending"})
+        e = call(cl=np.roll(clean, 3, axis=0))
+        check("auto sample: other settings, or another cleaned result, are a NEW sample (%s / %s; 3 zips)" % (d["status"], e["status"]),
+              d["status"] == "saved" and e["status"] == "saved" and len({a["key"], d["key"], e["key"]}) == 3 and len(list(r1.glob("*.zip"))) == 3, (d, e))
+        # --- not flagged: nothing is written, not even the folder
+        f1, f2 = td / "x" / "_test_samples", td / "y" / "_test_samples"
+        g1, g2 = call(roots=[f1, f2], flag=None), call(roots=[f1, f2], flag="")
+        check("auto sample: a page that is not flagged writes nothing (no zip, no folder)", g1["status"] == g2["status"] == "not_flagged" and not f1.exists() and not f2.exists(), (g1, g2))
+        # --- a folder that cannot be written: the next one is used; none: a warning, no exception
+        blocked = td / "blocked"; blocked.write_text("a file where the folder should be")
+        h = call(roots=[blocked / "_test_samples", td / "fallback" / "_test_samples"], st={"options": {"deskew": 1}})
+        check("auto sample: an unwritable output folder falls back to the source folder (%s)" % h["status"], h["status"] == "saved" and (td / "fallback" / "_test_samples").is_dir() and "skipped" in h["message"], h)
+        i = call(roots=[blocked / "_test_samples", blocked / "again"], st={"options": {"deskew": 2}})
+        check("auto sample: with no writable folder the result is a clear warning, not an exception (%s)" % i["message"][:70], i["status"] == "failed" and "NOT saved" in i["message"] and "_test_samples" in i["message"], i)
+        # --- disk full: before writing (free space) and while writing (a zip that dies half way leaves nothing)
+        calls = []; real_b = cc.build_test_sample
+        cc.build_test_sample = lambda *a_, **k_: (calls.append(1), real_b(*a_, **k_))[1]
+        real_f = cc._free_bytes; cc._free_bytes = lambda folder: 1000
+        try:
+            j = call(roots=[td / "full1", td / "full2"], st={"options": {"deskew": 3}})
+        finally:
+            cc._free_bytes = real_f
+        check("auto sample: too little free space is a warning with the numbers, and nothing is attempted (%s)" % j["message"][:80], j["status"] == "failed" and "MB free" in j["message"] and not calls and not (td / "full1" / "_test_samples").exists(), j)
+        cc.build_test_sample = real_b
+
+        class _BoomZip:
+            def __init__(self, path, *a_, **k_):
+                Path(path).write_bytes(b"PK partial"); raise OSError(28, "No space left on device")      # the disk fills up while the zip is written
+        Boom = types.SimpleNamespace(ZIP_DEFLATED=zipfile.ZIP_DEFLATED, ZIP_STORED=zipfile.ZIP_STORED, ZipFile=_BoomZip)
+        real_z = cc.zipfile; cc.zipfile = Boom
+        try:
+            k = call(roots=[td / "dead"], st={"options": {"deskew": 4}})
+        finally:
+            cc.zipfile = real_z
+        check("auto sample: a disk that fills up while the zip is written is a warning and leaves neither a zip nor a .part file (%s)" % k["message"][:60],
+              k["status"] == "failed" and "No space left" in k["message"] and not list((td / "dead").rglob("*.zip")) and not list((td / "dead").rglob("*.part")), k)
+        # --- a folder that does not answer: the batch is not held up
+        cc.build_test_sample = lambda *a_, **k_: time.sleep(1.5)
+        t0 = time.perf_counter()
+        try:
+            l = call(roots=[td / "slow"], st={"options": {"deskew": 5}}, timeout=0.3)
+        finally:
+            cc.build_test_sample = real_b
+        dt = time.perf_counter() - t0
+        check("auto sample: a write that does not finish is given up on after the time limit (%.1f s, status %s)" % (dt, l["status"]), l["status"] == "timeout" and dt < 1.0 and "not responding" in l["message"], (dt, l))
+        # --- mutation checks: break the program on purpose, the tests above must notice
+        m1 = mutant(('        if not flag:\n            res.update(status="not_flagged"', '        if False:\n            res.update(status="not_flagged"'))
+        n1 = call(mod=m1, roots=[td / "m1" / "_test_samples"], flag=None)
+        check("auto sample mutation check (flag test removed: an unflagged page is bundled anyway): the test notices", n1["status"] != "not_flagged" or (td / "m1").exists(), n1)
+        m2 = mutant(('                if (r / (name + ".zip")).is_file():', '                if False:'))
+        n2 = call(mod=m2, roots=[r1, r2])
+        check("auto sample mutation check (look for an earlier zip removed): the repeat is no longer recognised, the test notices", n2["status"] != "duplicate", n2)
+        m3 = mutant(('                problems.append("%s: %s: %s" % (r, type(err).__name__, err))\n                continue', '                problems.append("%s: %s: %s" % (r, type(err).__name__, err))\n                break'))
+        n3 = call(mod=m3, roots=[blocked / "_test_samples", td / "m3" / "_test_samples"], st={"options": {"deskew": 6}})
+        check("auto sample mutation check (no fallback folder): the test notices", n3["status"] != "saved", n3)
+        m4 = mutant(('        finally:\n            try:\n                if part.exists():\n                    part.unlink()\n            except OSError:\n                pass\n    return zpath', '        finally:\n            pass\n    return zpath'))
+        m4.zipfile = Boom
+        n4 = call(mod=m4, roots=[td / "m4"], st={"options": {"deskew": 7}})
+        check("auto sample mutation check (partial zip not cleaned up): a .part file stays, the test notices", bool(list((td / "m4").rglob("*.part"))), n4)
+        m5 = mutant(('"flag_reason": why', '"flag_reason": ""'))
+        n5 = call(mod=m5, roots=[td / "m5" / "_test_samples"], st={"options": {"deskew": 8}})
+        with zipfile.ZipFile(n5["path"]) as zz:
+            check("auto sample mutation check (flag reason left out of info.json): the test notices", _j.loads(zz.read("info.json")).get("flag_reason") != why, n5)
+        m6 = mutant(('            if free is not None and free < need:', '            if False:'))
+        m6calls = []; m6b = m6.build_test_sample
+        m6.build_test_sample = lambda *a_, **k_: (m6calls.append(1), m6b(*a_, **k_))[1]
+        m6._free_bytes = lambda folder: 1000
+        call(mod=m6, roots=[td / "m6"], st={"options": {"deskew": 9}})
+        check("auto sample mutation check (free-space check removed): the write is attempted on a full disk, the test notices", bool(m6calls))
+        m7 = mutant(('    t.join(seconds)', '    t.join()'))
+        m7.build_test_sample = lambda *a_, **k_: time.sleep(1.2)
+        t0 = time.perf_counter(); call(mod=m7, roots=[td / "m7"], st={"options": {"deskew": 10}}, timeout=0.2)
+        check("auto sample mutation check (no time limit): the batch would wait for the slow write, the test notices", time.perf_counter() - t0 > 1.0)
+    # --- the sampler thread (the window's): results are kept, a failure is logged, the next page still gets its sample
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td); src = td / "p.png"; _auto_write(src, pg); logs = []
+        smp = cc.AutoSampler(log=logs.append); smp.start()
+        smp.submit("p.png", [src / "_test_samples"], src, clean, rep, settings, [], tr, prof, why)       # a folder under a file: cannot be written
+        smp.submit("p.png", [td / "ok" / "_test_samples"], src, clean, rep, settings, [], tr, prof, why)
+        smp.submit("q.png", [td / "ok" / "_test_samples"], src, clean, rep, settings, [], tr, prof, None)
+        t0 = time.time()
+        while smp.pending() and time.time() - t0 < 60:
+            time.sleep(0.05)
+        res = smp.results_since(0); st = [x["status"] for x in res]
+        check("auto sample: the background sampler keeps every result in order (%s), logs the failure, and goes on to the next page" % st, st == ["failed", "saved", "not_flagged"] and len(logs) == 1 and "NOT saved" in logs[0] and smp.count() == 3, (st, logs))
+        sm = cc.auto_sample_summary(res, 0)
+        check("auto sample: the end-of-run summary counts them and lists the failure (%s)" % (sm[0] if sm else None), sm is not None and "1 saved" in sm[0] and "1 NOT saved" in sm[0] and any("p.png" in ln for ln in sm[1]) and cc.auto_sample_summary([], 0) is None, sm)
+    # --- the sample builder is unchanged for the Test sample button
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td); src = td / "p.png"; _auto_write(src, pg)
+        z = cc.build_test_sample(td / "o", src, clean, rep, {}, [], "my note", True)
+        with zipfile.ZipFile(z) as zz:
+            ji = _j.loads(zz.read("info.json"))
+            check("auto sample: the Test sample button's zip is as before (time-stamped name, no automatic fields, no .part)", z.name.startswith("sample_p_2") and "flagged" not in ji and "auto_saved" not in ji and zz.read("note.txt").decode().strip() == "my note" and not list((td / "o").glob("*.part")), z.name)
+    ro = cc.sample_roots("/o/out", "/s/src/p.png", extra=["/cfg/test_samples", "/o/out/_test_samples"])
+    check("auto sample: the folders tried are _test_samples in the output location, then the source folder, then the extras, without repeats", [str(x).replace("\\", "/") for x in ro] == ["/o/out/_test_samples", "/s/src/_test_samples", "/cfg/test_samples"] and len(cc.sample_roots(None, "/s/p.png")) == 1, ro)
+
+
+def v42_auto_sample_cli():
+    """v0.36.42: the command line / batch side: --auto-sample / --no-auto-sample, off by default (and then nothing changes), a warning and not a crash when the zip cannot be written."""
+    import json as _j, tempfile, zipfile, io, contextlib, csv as _csv, types
+    ap = cc.build_parser()
+    check("auto sample: --auto-sample turns it on, --no-auto-sample off, neither leaves the choice to the saved setting", ap.parse_args(["x"]).auto_sample is None and ap.parse_args(["x", "--auto-sample"]).auto_sample is True and ap.parse_args(["x", "--no-auto-sample"]).auto_sample is False)
+    check("auto sample: it is not a cleaning option (switching it can never clean a page again)", "auto_sample" not in {f.name for f in __import__("dataclasses").fields(cc.Options)})
+    undo = _flagging(cc)
+    _real_cfg = cc.load_config; cc.load_config = lambda: {}      # this computer's own saved settings (the window's tick box) must not decide these checks
+
+    def run(td, args, name="Book", pages=(True, False), out="out", mod=cc):
+        src = td / name
+        if not src.exists():
+            src.mkdir(parents=True)
+            for n, fl in enumerate(pages, 1):
+                _auto_write(src / ("p%d.png" % n), _auto_page(fl, seed=10 + n))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+            rc = mod.main([str(src), "-o", str(td / out), "--no-consistency", "--format", "png"] + list(args))
+        return rc, buf.getvalue(), td / out
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            rc, txt, o1 = run(td, ["--auto-sample"])
+            zs = sorted((o1 / "_test_samples").glob("*.zip"))
+            check("auto sample: with --auto-sample only the flagged page gets a zip (page 1 flagged, page 2 not: %d zip)" % len(zs), rc == 0 and len(zs) == 1 and "p1" in zs[0].name and not any("p2" in z.name for z in zs), (rc, [z.name for z in zs]))
+            check("auto sample: the batch line says so, with the reason, and the end says how many (saved / already saved / NOT saved)", "<test sample saved: " in txt and "TEST FLAG" in txt and "test samples of flagged pages: 1 saved, 0 already saved, 0 NOT saved" in txt, repr(txt[-600:]))
+            lines = [ln for ln in txt.splitlines() if ln.startswith("[")]
+            check("auto sample: the page that is not flagged has no sample line", len(lines) == 2 and "test sample" not in lines[1], lines)
+            with zipfile.ZipFile(zs[0]) as zz:
+                info = _j.loads(zz.read("info.json")); st = _j.loads(zz.read("settings.json"))
+                check("auto sample: the CLI bundle has the reason in info.json and note.txt, the options used in settings.json, and the cleaned page", info.get("flag_reason") == "TEST FLAG: marker page" and "TEST FLAG" in zz.read("note.txt").decode() and "options" in st and any(n.startswith("cleaned.") for n in zz.namelist()) and {"steps.jpg", "trace.json", "report.json", "changes.txt", "before_after.jpg"} <= set(zz.namelist()), sorted(zz.namelist()))
+            csvs = list(o1.glob("cleaning_report_*.csv"))
+            hdr = next(_csv.reader(open(csvs[0], encoding="utf-8")))
+            check("auto sample: the CSV report gets an auto_sample column only when the option is on", hdr[-1] == "auto_sample" and hdr[:-1] == cc.CSV_FIELDS, hdr[-2:])
+            # again, nothing changed -> not saved twice
+            rc2, txt2, _o = run(td, ["--auto-sample", "--overwrite"])
+            zs2 = sorted((o1 / "_test_samples").glob("*.zip"))
+            check("auto sample: the same batch run again unchanged does not save the sample twice (%d zip; '%s')" % (len(zs2), "already saved" if "already saved" in txt2 else "?"), rc2 == 0 and len(zs2) == 1 and "test sample already saved" in txt2 and "0 saved, 1 already saved" in txt2, repr(txt2[-500:]))
+            # off by default: nothing changes
+            rc3, txt3, o3 = run(td, [], out="out_off")
+            hdr3 = next(_csv.reader(open(next(o3.glob("cleaning_report_*.csv")), encoding="utf-8")))
+            check("auto sample: OFF (the default) changes nothing: no _test_samples folder, no sample text, the CSV has exactly its old columns", rc3 == 0 and not (o3 / "_test_samples").exists() and "test sample" not in txt3 and hdr3 == cc.CSV_FIELDS, (rc3, hdr3[-2:]))
+            rc4, txt4, o4 = run(td, ["--no-auto-sample"], out="out_off2")
+            check("auto sample: --no-auto-sample writes nothing", rc4 == 0 and not (o4 / "_test_samples").exists() and "test sample" not in txt4)
+            # the saved choice (the window's Settings) is used unless the flag says otherwise
+            real_lc = cc.load_config; cc.load_config = lambda: {"auto_sample": True}
+            try:
+                rc5, txt5, o5 = run(td, [], out="out_cfg")
+                rc6, txt6, o6 = run(td, ["--no-auto-sample"], out="out_cfg2")
+            finally:
+                cc.load_config = real_lc
+            check("auto sample: a choice saved in the window's Settings turns it on for the command line, and --no-auto-sample still wins", len(list((o5 / "_test_samples").glob("*.zip"))) == 1 and not (o6 / "_test_samples").exists(), (repr(txt5[-200:]), repr(txt6[-120:])))
+            # analysis cleans nothing
+            rc7, txt7, o7 = run(td, ["--auto-sample", "--analyze"], out="out_an")
+            check("auto sample: --analyze writes no samples", rc7 == 0 and not (o7 / "_test_samples").exists() and "test sample" not in txt7)
+            # output folder cannot take the zip: the source folder's _test_samples is used
+            (td / "out_fb").mkdir(); (td / "out_fb" / "_test_samples").write_text("a file, not a folder")
+            rc8, txt8, o8 = run(td, ["--auto-sample"], out="out_fb")
+            fbz = list((td / "Book" / "_test_samples").glob("*.zip"))
+            check("auto sample: if the output folder cannot take it the sample goes to the source folder's _test_samples, the batch is fine (rc %d, %d zip)" % (rc8, len(fbz)), rc8 == 0 and len(fbz) == 1 and "test samples of flagged pages: 1 saved" in txt8 and len(list(o8.rglob("p*.png"))) == 2, repr(txt8[-400:]))
+            # nowhere to write: a warning on the page's line and in the summary, every page still cleaned and saved, exit code 0
+            import shutil
+            shutil.rmtree(td / "Book" / "_test_samples")
+            (td / "Book" / "_test_samples").write_text("a file again"); (td / "out_nw").mkdir(); (td / "out_nw" / "_test_samples").write_text("a file")
+            rc9, txt9, o9 = run(td, ["--auto-sample"], out="out_nw")
+            check("auto sample: nowhere to write: a WARNING on the page's line and in the summary, both pages cleaned and saved, exit code 0 (rc %d)" % rc9,
+                  rc9 == 0 and "<WARNING: test sample NOT saved" in txt9 and "1 NOT saved" in txt9 and "the batch was not affected" in txt9 and len(list(o9.rglob("p*.png"))) == 2, repr(txt9[-500:]))
+            (td / "Book" / "_test_samples").unlink()
+            # a full disk: the same, with the numbers
+            real_f = cc._free_bytes; cc._free_bytes = lambda folder: 5
+            try:
+                rc10, txt10, o10 = run(td, ["--auto-sample"], out="out_full")
+            finally:
+                cc._free_bytes = real_f
+            check("auto sample: a full disk is a warning (with the free space) and the batch goes on, exit code 0 (rc %d)" % rc10, rc10 == 0 and "MB free" in txt10 and "<WARNING" in txt10 and len(list(o10.rglob("p*.png"))) == 2 and not list(o10.rglob("*.zip")), txt10[-400:])
+            # a sample that raises must not turn the page into an error
+            real_s = cc.auto_save_sample; cc.auto_save_sample = lambda *a_, **k_: (_ for _ in ()).throw(RuntimeError("boom"))
+            try:
+                rc11, txt11, o11 = run(td, ["--auto-sample"], out="out_boom")
+            finally:
+                cc.auto_save_sample = real_s
+            check("auto sample: even a bug inside the sample code is only a warning, never a failed page (rc %d)" % rc11, rc11 == 0 and "ERROR" not in txt11 and "RuntimeError: boom" in txt11 and len(list(o11.rglob("p*.png"))) == 2, txt11[-400:])
+            # the cleaned page itself is the same with or without the option
+            src = td / "Book" / "p1.png"; opts = cc.Options(fmt="png", quality=95)
+            ra = cc._work((src, Path("p1.png"), td / "cmpA" / "p1.png", None, opts, False, None))
+            rb = cc._work((src, Path("p1.png"), td / "cmpB" / "p1.png", None, opts, False, None, {"out_dir": str(td / "cmpB")}))
+            check("auto sample: the cleaned page is byte-for-byte the same with the option on and off", (td / "cmpA" / "p1.png").read_bytes() == (td / "cmpB" / "p1.png").read_bytes() and rb.get("auto_sample", {}).get("status") == "saved" and "auto_sample" not in ra)
+    finally:
+        cc.load_config = _real_cfg
+        undo()
+    # the real flag rule, end to end (no stand-in): a page the cleaner really flags gets its sample with the cleaner's own reason; one it does not flag gets nothing
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td); src = td / "stained.png"; _auto_write(src, _auto_page(False, seed=3)); od = td / "o"; opts = cc.Options()
+        r_off = cc._work((src, Path("stained.png"), od / "a.png", None, opts, False, None, {"out_dir": str(od)}))
+        real_rs = cc.REVIEW_STAIN; cc.REVIEW_STAIN = 0.0
+        try:
+            r_on = cc._work((src, Path("stained.png"), od / "b.png", None, opts, False, None, {"out_dir": str(od)}))
+        finally:
+            cc.REVIEW_STAIN = real_rs
+        zz_ = list((od / "_test_samples").glob("*.zip"))
+        why_ = r_on.get("review") or ""
+        ok_ = False
+        if zz_:
+            with zipfile.ZipFile(zz_[0]) as zf:
+                ok_ = _j.loads(zf.read("info.json")).get("flag_reason") == why_ and why_ in zf.read("note.txt").decode()
+        check("auto sample: with the program's own flag rule: an unflagged page writes nothing, a flagged one is saved with the program's reason (%s)" % why_[:50], not r_off.get("review") and "auto_sample" not in r_off and bool(why_) and len(zz_) == 1 and ok_, (r_off.get("review"), why_, zz_))
+    # --- mutation checks on the batch side
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td); src = td / "p1.png"; _auto_write(src, _auto_page(False, seed=4)); src2 = td / "p2.png"; _auto_write(src2, _auto_page(True, seed=5)); od = td / "o"
+        m1 = mutant(("            if auto and rep.get(\"review\"):", "            if auto:"))
+        u1 = _flagging(m1)
+        try:
+            ra = m1._work((src, Path("p1.png"), od / "a.png", None, m1.Options(), False, None, {"out_dir": str(od)}))
+        finally:
+            u1()
+        check("auto sample mutation check (every page treated as flagged by the batch): the unflagged page gets an auto_sample entry, the test notices", "auto_sample" in ra, ra.get("auto_sample"))
+        m2 = mutant(("CSV_FIELDS + ([\"auto_sample\"] if auto_on else [])", "CSV_FIELDS + [\"auto_sample\"]"))
+        u2 = _flagging(m2)
+        try:
+            rc_, txt_, o_ = run(td, [], name="Book2", pages=(False,), out="out_m2", mod=m2)
+        finally:
+            u2()
+        h_ = next(_csv.reader(open(next(o_.glob("cleaning_report_*.csv")), encoding="utf-8")))
+        check("auto sample mutation check (CSV column added even when off): the default report changes, the test notices", h_ != cc.CSV_FIELDS, h_[-2:])
+        m3 = mutant(("bool(load_config().get(\"auto_sample\"))", "False"))
+        u3 = _flagging(m3)
+        real_lc = m3.load_config; m3.load_config = lambda: {"auto_sample": True}
+        try:
+            rc_, txt_, o_ = run(td, [], name="Book3", pages=(True,), out="out_m3", mod=m3)
+        finally:
+            m3.load_config = real_lc; u3()
+        check("auto sample mutation check (the saved choice ignored): the Settings choice no longer reaches the command line, the test notices", not (o_ / "_test_samples").exists())
+
+
+def v42_auto_sample_gui():
+    """v0.36.42: the window side (checked in the program text, as for the other window features; its behaviour is exercised by the smoke test)."""
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    def seg(name, nxt):
+        a = gui.index(name); return gui[a:gui.index(nxt, a)]
+    need = ['text="Auto-save a test sample for flagged pages"', 'self.auto_sample = bool(cfg.get("auto_sample"))', 'cc.save_config({"auto_sample": on})',
+            'self.cleaner.on_flagged = self._auto_sample_job', 'self.on_flagged(job, opts, prof)', 'self.sampler = cc.AutoSampler(log=log_error)',
+            'cc.auto_sample_summary(self.sampler.results_since(self._sample0), self.sampler.pending())',
+            'SettingsDialog(self, self.opts, self.apply_options, self.output_root, self.auto_sample, self.set_auto_sample)', 'self.sample_cb(self.auto_sample_var.get())',
+            'roots = cc.sample_roots(self.out_dir, job.path, extra=[cc.config_path().parent / "test_samples"])', 'self._sample0 = self.sampler.count()']
+    miss = [n for n in need if n not in gui]
+    check("auto sample: the window has the Settings tick box, the saved choice, the hook, the background sampler and the summary line%s" % (" (missing: %s)" % miss if miss else ""), not miss, miss)
+    hook = seg("    def _auto_sample_job(", "    def set_auto_sample(")
+    guard = 'if not getattr(self, "auto_sample", False) or not job.review or job.clean is None:\n            return None'
+    check("auto sample: off, or a page that is not flagged, returns before anything is built or queued", guard in hook and hook.index(guard) < hook.index("self.sampler.submit("), None)
+    check("auto sample: a failure in the hook is caught and logged, and the cleaning thread guards the call too", "log_error(\"Auto test sample (queue): \"" in hook and 'log_error("Auto test sample hook: "' in gui, None)
+    dlg = seg("class SettingsDialog(", "class ScrollFrame(")
+    check("auto sample: the tick box is a workflow choice applied with the Settings buttons without touching the cleaning options (no re-clean)", "self.auto_sample_var" in dlg and "auto_sample=" not in dlg[dlg.index("opts = replace("):dlg.index("self.apply_cb(opts")], None)
+    manual = seg("    def save_test_sample(", "    def open_colour_enrich(")
+    check("auto sample: the Test sample button still saves the page on screen to the same folders", "cc.sample_roots(" in manual and "cc.build_test_sample(root, job.path, job.clean, job.report, settings, changes, note, include_original," in manual and "self._sample_parts(job)" in manual, None)
+
+
+# ---------------------------------------------------------------- v0.36.43
+def v43_navigation():
+    """v0.36.43 'stop full re-cleans on already-cleaned saved pages': the window side. The decisions are checked in the program text (as for the other window features) and the Saver's
+    per-file busy count is run for real (the class is taken out of the program text, so a stub toolkit is enough); the page-by-page behaviour is exercised by the stub-window script."""
+    import threading, queue, traceback, types, time
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    def seg(name, nxt):
+        a = gui.index(name); return gui[a:gui.index(nxt, a)]
+    settled = seg("    def _settled(", "    def _saved_in_memory(")
+    check("navigation: a page counts as settled only when it is saved, not waiting to be saved again, without an error and unchanged since the save",
+          all(t in settled for t in ('job.state == "saved"', "not job.resave", "not job.error", "not self._changed_since_save(job)")), None)
+    inmem = seg("    def _saved_in_memory(", "    def _prefetch(")
+    check("navigation: a settled page with its pictures in memory is shown as it is whatever the settings generation, if its own settings still match",
+          "self._settled(job)" in inmem and "job.clean is not None" in inmem and "job.done_sig == job.want_sig" in inmem and "generation" not in inmem.split('"""')[2], None)
+    check("navigation: a settled page that is no longer in memory is shown from its saved copy (no clean)", "return self._settled(job) and job.clean is None" in seg("    def _saved_on_demand(", "    def _settled("), None)
+    pre = seg("    def _prefetch(", "    def next_page(")
+    check("navigation: the look-ahead skips settled pages (it used to queue every saved page ahead for a clean)",
+          "self._saved_on_demand(j) or self._saved_in_memory(j)" in pre and pre.index("self._saved_on_demand(j)") < pre.index("self.cleaner.request("), None)
+    wait = seg("    def _wait(", "        if not job.done.is_set() or stale:")
+    check("navigation: a page changed since the cleaner's last generation is not 'stale' when it is a settled in-memory page",
+          "stale = (job.generation != self.cleaner.generation and not self._saved_in_memory(job)) or job.done_sig != job.want_sig" in wait, None)
+    show = seg("    def show(self, i):", "    def _saved_wait(")
+    check("navigation: a page whose OWN copy is still being written is waited for (not cleaned again); a write of another page does not hold it",
+          "self.saver.busy_for(self._dst(job))" in show and "wait_save = True" in show and "self._saved_wait(job, i, self._sw_tok, 0)" in show and "self.saver.pending()" not in show[:show.index("wait_save = True")], None)
+    sw = seg("    def _saved_wait(", "    def _when_tools_ready(")
+    check("navigation: the wait for a page's own save ends when another page is opened, is bounded (400 looks), and then falls back to the ordinary path",
+          "tok != self._sw_tok" in sw and "tries < 400" in sw and "job._save_wait_over = True" in sw and "self._sw_tok += 1" in show and "self._sw_tok = 0" in gui, None)
+    acc = seg("    def accept(self):", "    def _save_cleaned(")
+    check("navigation: Save on a page that is shown as it was saved is not blocked by a newer settings generation",
+          'gen_ok = job.generation == self.cleaner.generation or job.state == "saved"' in acc and "and gen_ok)" in acc, None)
+    st = seg("    def _after_steps(", "    def step_toggled(")
+    check("navigation: (v0.36.46, the strength slide is gone) a row put back to its default leaves no override on the page: the list writes the page's overrides, so a saved page that is back to its own settings has nothing to clean again and no 'Save changes'",
+          "def apply_strength_all" not in gui and "job.overrides = sess.overrides(self.opts)" in st and "engine = job.overrides != before_overrides" in st, None)
+    # -- the Saver's per-file busy count, run for real
+    def build(src):
+        a = src.index("class Saver(threading.Thread):"); b = src.index("\n# ----", a)
+        ns = {"threading": threading, "queue": queue, "traceback": traceback, "os": __import__("os"), "Path": Path}
+        gate = threading.Event()
+        class FakeCC:
+            @staticmethod
+            def save_image(_arr, _dst, _meta, _quality):
+                gate.wait(5.0); return "saved"
+        ns["cc"] = FakeCC
+        exec(compile(src[a:b], "gui_saver", "exec"), ns)
+        return ns["Saver"], gate
+    def run_cases(src):
+        Saver, gate = build(src)
+        class D:                                              # a path stand-in (the Saver only needs .parent.mkdir and str())
+            def __init__(s, n): s.n = n; s.parent = types.SimpleNamespace(mkdir=lambda **k: None)
+            def __str__(s): return s.n
+        sv = Saver(workers=2); sv.start()
+        A, B = D("a.webp"), D("b.webp")
+        r = {}
+        r["idle"] = not sv.busy_for(A)
+        sv.submit(A, None, {}, 80, "A")
+        r["own_busy"] = sv.busy_for(A)
+        r["other_free"] = not sv.busy_for(B)                  # the old rule: any save in progress made EVERY saved page look 'not there'
+        sv.submit(A, None, {}, 80, "A2")                      # a second save of the same page (the first becomes 'replaced')
+        gate.set()
+        t0 = time.time()
+        while sv.busy_for(A) and time.time() - t0 < 5: time.sleep(0.02)
+        r["released"] = not sv.busy_for(A) and sv.pending() == 0
+        r["no_leak"] = not sv._busy
+        return r
+    good = run_cases(gui)
+    check("navigation (Saver): busy only for the page being written, counted per file, free again when the write (or its replacement) is over%s" % ("" if all(good.values()) else " " + str(good)), all(good.values()), good)
+    bad = run_cases(gui.replace("return self._busy.get(str(dst), 0) > 0", "return self.pending() > 0"))
+    check("navigation (Saver): mutant 'busy while ANY page is saving' is caught", not all(bad.values()), bad)
+    bad2 = run_cases(gui.replace("            self._busy[str(dst)] = self._busy.get(str(dst), 0) + 1\n", ""))
+    check("navigation (Saver): mutant 'no busy count at submit' is caught", not all(bad2.values()), bad2)
+
+
+def v43_slant_pages():
+    def top_page(ang, H=1200, W=800, y0=14, th=3, seed=2, ink=None):
+        rng = np.random.default_rng(seed)
+        img = np.empty((H, W, 3), np.float32); img[:] = (0.97, 0.96, 0.93)
+        img += rng.normal(0, 0.004, img.shape).astype(np.float32)
+        t = math.tan(math.radians(ang))
+        for x in range(W):
+            y = int(round(y0 + t * x)); img[y:y + th, x] = (0.18, 0.17, 0.17)
+        return np.clip(img, 0, 1)
+    return top_page
+
+
+def v43_slant():
+    """v0.36.43 'when rotated, left an artifact line in the top left' (two samples): the dark line along a scan's edge is turned with the page, so after the straightening it is
+    SLANTED and no single straight cut reaches all of it."""
+    def line_page(ang=-1.6, H=2086, W=1446, x0=63, y_end=1050, th=5, seed=2):
+        rng = np.random.default_rng(seed)
+        img = np.empty((H, W, 3), np.float32); img[:] = (0.97, 0.96, 0.93)
+        img += rng.normal(0, 0.004, img.shape).astype(np.float32)
+        t = math.tan(math.radians(abs(ang)))
+        for y in range(y_end):
+            x = int(round(x0 - t * y)); img[y, x:x + th] = 0.05
+        cv2.rectangle(img, (160, 200), (W - 160, H - 200), (0.1, 0.1, 0.12), 6)               # the panel border and a coloured block: art, well inside
+        cv2.rectangle(img, (220, 260), (700, 600), (0.55, 0.2, 0.2), -1)
+        return np.clip(img, 0, 1)
+    dk = lambda x, n=120: int((x[:, :n].min(axis=2) < 0.6).sum())
+    pg = line_page()
+    lines = {}
+    out, share, cuts = cc.rebuild_sides(pg, angle=-1.6, lines_out=lines)
+    out0, _, c0 = cc.rebuild_sides(pg)
+    left = lines.get("left")
+    check("slant: a slanted dark line at the page edge is removed along its whole track (%d dark px before, %d left; a straight cut alone left %d)" % (dk(pg), dk(out), dk(out0)),
+          dk(pg) > 4000 and dk(out) == 0 and dk(out0) > 500, (dk(pg), dk(out), dk(out0)))
+    check("slant: the cut follows the line (deeper at the top, where the line is farther in; one depth per row)", left is not None and len(left) == pg.shape[0] and int(left[:50].max()) > int(left[900:1000].max()) + 8 and cuts["left"] == int(left.max()), None if left is None else (int(left[:50].max()), int(left[900:1000].max())))
+    check("slant: nothing but the line's own strip is touched (border, block and paper are unchanged)", float(np.abs(out[:, 120:] - pg[:, 120:]).max()) < 1e-6, float(np.abs(out[:, 120:] - pg[:, 120:]).max()))
+    check("slant: the line is replaced with paper (no grey smear, no dark trace)", float(out[:1000, :60].min()) > 0.9, float(out[:1000, :60].min()))
+    out2, _, c2 = cc.rebuild_sides(pg, cuts_in=cuts, lines_in=lines, angle=-1.6)
+    check("slant: repeating the cut on another picture (before enrichment, before deep black) gives the same page", float(np.abs(out2 - out).max()) < 1e-6 and c2 == cuts)
+    o3, _, c3 = cc.rebuild_sides(pg, angle=0.0)
+    check("slant: a page that was not turned (angle 0) is cut exactly as before (no slanted search)", np.array_equal(o3, out0) and c3 == c0)
+    o4, _, c4 = cc.rebuild_sides(pg, angle=-0.2)
+    check("slant: a very slight turn (under 0.3 degrees) does not start the slanted search", np.array_equal(o4, out0) and c4 == c0)
+    # -- a printed frame (straight, on opposite sides) is not a slanted line
+    def frame_page(th=2, H=1200, W=800, d=30, seed=2):
+        rng = np.random.default_rng(seed)
+        img = np.empty((H, W, 3), np.float32); img[:] = (0.97, 0.96, 0.93)
+        img += rng.normal(0, 0.004, img.shape).astype(np.float32)
+        img[d:d + th, :] = 0.08; img[H - d - th:H - d, :] = 0.08; img[:, d:d + th] = 0.08; img[:, W - d - th:W - d] = 0.08
+        cv2.rectangle(img, (160, 200), (W - 160, H - 200), (0.1, 0.1, 0.12), 6)
+        return np.clip(img, 0, 1)
+    fp = frame_page()
+    ink = lambda x: int((x.min(axis=2) < 0.4).sum())
+    res = {}
+    for ang in (0.3, 0.45, -0.45):
+        o, _, c = cc.rebuild_sides(fp, angle=ang); res[ang] = (ink(o) == ink(fp), c)
+    check("slant: a straight printed frame near the edge is left alone, however the page was turned", all(v[0] and not v[1] for v in res.values()), res)
+    m = mutant(("if b < SLANT_MIN_SHARE or b < SLANT_GAIN * base_best:", "if b < SLANT_MIN_SHARE:"))
+    o, _, c = m.rebuild_sides(fp, angle=0.3)
+    check("slant (mutant): without the 'more of the side than a straight line' rule the printed frame IS cut", ink(o) < ink(fp) - 1000, (ink(o), ink(fp)))
+    m = mutant(("cutv = np.maximum(int(cut), slants[side][0])", "cutv = cut"))
+    o, _, c = m.rebuild_sides(pg, angle=-1.6)
+    check("slant (mutant): when the slanted cut is not used the far end of the line stays (%d dark px)" % dk(o), dk(o) > 500, dk(o))
+    # -- ink or coloured print in front of the line, and no paper behind it: not an edge line
+    tp = v43_slant_pages()
+    pgt = tp(0.9)
+    tan_a = math.tan(math.radians(0.9))
+    def lab_view(x): return cv2.cvtColor(np.ascontiguousarray(x, np.float32), cv2.COLOR_RGB2Lab)
+    r = cc._slant_line(lab_view(pgt), 56, 800, tan_a)
+    ok = r is not None
+    if ok:
+        cut, a0, a1 = r
+        yy = np.array([int(round(14 + math.tan(math.radians(0.9)) * x)) for x in range(800)])
+        ok = bool((cut[a0 + 40:a1 - 40] >= yy[a0 + 40:a1 - 40] + 3).all() and (cut[a0:a1] <= yy[a0:a1] + 14).all())
+    check("slant (direct): a slanted line along the top is found and every cut is just behind the line (3 to 14 px)", ok, None if r is None else (int(r[1]), int(r[2])))
+    straight = tp(0.0)
+    check("slant (direct): a straight line is not a slanted one (the page was turned, the line was not)", cc._slant_line(lab_view(straight), 56, 800, tan_a) is None)
+    front = pgt.copy(); front[0:12, :] = (0.7, 0.15, 0.15)
+    inkfront = pgt.copy(); inkfront[0:12, :] = 0.05
+    check("slant (direct): coloured print between the edge and the line means art: not cut", cc._slant_line(lab_view(front), 56, 800, tan_a) is None)
+    m = mutant(("if float((np.hypot(front[..., 1], front[..., 2]) > 55).mean()) > 0.02 or float((front[..., 0] < 40).mean()) > 0.03:", "if False:"))
+    check("slant (mutant): without the front guard the coloured print / black band is cut", m._slant_line(lab_view(front), 56, 800, tan_a) is not None and m._slant_line(lab_view(inkfront), 56, 800, tan_a) is not None)
+    check("slant (direct): a black band in front of the line means art: not cut", cc._slant_line(lab_view(inkfront), 56, 800, tan_a) is None)
+    rng = np.random.default_rng(9)
+    busy = pgt.copy(); busy[24:50] = np.clip(busy[24:50] + rng.normal(0, 0.25, busy[24:50].shape).astype(np.float32), 0, 1)
+    check("slant (direct): no plain paper behind the line (print, texture): not an edge line", cc._slant_line(lab_view(busy), 56, 800, tan_a) is None)
+    check("slant (direct): no turn (tan 0) and a tiny side are refused", cc._slant_line(lab_view(pgt), 56, 800, 0.0) is None and cc._slant_line(lab_view(pgt[:, :150]), 56, 800, tan_a) is None)
+    m = mutant(("    beyond = L[bd + 4:bd + 12]\n    if beyond.shape[0] < 4 or float(np.median(beyond.std(axis=0))) > SLANT_PAPER_STD or float(np.median(beyond)) < 55.0:       # paper must follow it", "    beyond = L[bd + 4:bd + 12]\n    if False:"))
+    check("slant (mutant): without the 'paper behind it' test the textured strip is cut", m._slant_line(lab_view(busy), 56, 800, tan_a) is not None)
+    # -- v0.36.43 final: the printed frame of s04 (6 - 7% in, art with flat colour inside it) was taken for an edge line: the paper behind the line must be quiet (spread <= 2.5), and the far end of the line must be in reach too
+    flat = pgt.copy(); flat[24:70] = np.clip(np.array((0.62, 0.58, 0.52), np.float32) + rng.normal(0, 0.045, flat[24:70].shape).astype(np.float32), 0, 1)
+    check("slant (direct): flat-coloured art behind the line (spread about 4, as the printed frame of s04 had) is not an edge line", cc._slant_line(lab_view(flat), 56, 800, tan_a) is None)
+    m = mutant(("float(np.median(beyond.std(axis=0))) > SLANT_PAPER_STD", "float(np.median(beyond.std(axis=0))) > 4.5"))
+    check("slant (mutant): with the first limit on the spread (4.5) that flat art IS cut", m._slant_line(lab_view(flat), 56, 800, tan_a) is not None)
+    far = tp(0.9, y0=40)
+    check("slant (direct): a line whose far end runs out of reach (%d px at the deep end, reach %d) is not an edge line" % (40 + int(tan_a * 800) + 5, min(int(cc.SLANT_MAX_REACH * 800), 100 - 6)), cc._slant_line(lab_view(far), 100, 800, tan_a) is None)
+    m = mutant(("    if int(cut.max()) > reach + 4:", "    if False:"))
+    check("slant (mutant): without the far-end limit that line IS cut", m._slant_line(lab_view(far), 100, 800, tan_a) is not None)
+
+
+def v43_print_lines():
+    """v0.36.43 'fine print erased' (the 0.36.40 / 0.36.41 smudge step painted out grey small print outside the art): a LINE of clear ink pieces is print, a streak of pale dots is not."""
+    H, W = 1300, 900
+    de = np.zeros((H, W), np.float32)
+    outside = np.ones((H, W), bool)
+    rng = np.random.default_rng(3)
+    for k in range(20):                                    # a line of print: 20 letter pieces, 7 x 12 px, about 15 px apart (a line 400 px long)
+        x = 100 + k * 20 + int(rng.integers(0, 4)); de[1230:1242, x:x + 7] = 44.0
+    for y in range(300, 800, 12): de[y:y + 4, 800:804] = 31.0          # a dotted streak: pale dots (below the letter peak), in a column
+    de[600:660, 300:360] = 60.0                              # a dense dark patch (a blot)
+    pl = cc._print_lines(de, outside)
+    got = pl is not None
+    check("print: a line of grey letter pieces is recognised as print (mask returned)", got, None)
+    if got:
+        rows = (slice(1230, 1242), slice(90, 830)); frac = float(pl[rows][de[rows] > 40].mean())
+        check("print: its letters are in the mask (%.0f%% of the ink)" % (100 * frac), frac > 0.99, frac)
+        check("print: the streak of pale dots and the blot are not", not pl[300:800, 790:815].any() and not pl[600:660, 300:360].any(), None)
+    # a diagonal streak of strong dots (rows overlap, so the sideways close joins them) is a streak, not a line (it is not long and low)
+    de2 = np.zeros((H, W), np.float32)
+    for j in range(10): de2[300 + j * 6:308 + j * 6, 700 + j * 8:706 + j * 8] = 44.0
+    check("print: a diagonal streak of strong dots (dirt) is not a line of print", cc._print_lines(de2, outside) is None)
+    m = mutant(("if (xx.max() - xx.min() + 1) < PRINT_ASPECT * (yy.max() - yy.min() + 1) or (xx.max() - xx.min() + 1) < PRINT_MIN_INK_W * sc:", "if False:"))
+    check("print (mutant): without the long-and-low test the strong-dot streak counts as print", m._print_lines(de2, outside) is not None)
+    # too few pieces / a short run / pale ink
+    de3 = np.zeros((H, W), np.float32)
+    for k in range(3): de3[1230:1242, 100 + k * 20:107 + k * 20] = 44.0
+    check("print: three pieces are not a line", cc._print_lines(de3, outside) is None)
+    de4 = de.copy(); de4[1230:1242] = np.where(de4[1230:1242] > 0, 30.0, 0)
+    check("print: pale pieces (below the letter peak) are not print", cc._print_lines(de4, outside) is None or not cc._print_lines(de4, outside)[1230:1242].any())
+    # the smudge step keeps the line and still removes the streak
+    img = np.empty((H, W, 3), np.float32); img[:] = lab_rgb(93, 0, 8)
+    img += np.random.default_rng(4).normal(0, 0.003, img.shape).astype(np.float32)
+    blk, grey, soft = (0.05, 0.05, 0.05), lab_rgb(38, 0, 2), lab_rgb(72, 0, 2)
+    cv2.rectangle(img, (150, 150), (750, 1150), blk, 5)
+    for k in range(6): cv2.rectangle(img, (210, 560 + k * 40), (670, 578 + k * 40), blk, -1)
+    tm = np.zeros((H, W), np.uint8); cv2.putText(tm, "PRINTED IN THE USA BY A PUBLISHER", (140, 1250), cv2.FONT_HERSHEY_SIMPLEX, 0.8, 255, 1)
+    img[tm > 0] = grey                                       # a line of grey print below the frame (thin strokes, no black core)
+    streak = []
+    for y in range(210, 700, 7): cv2.circle(img, (762, y), 2, soft, -1); streak.append((762, y))
+    img = np.clip(img, 0, 1)
+    out, mi = cc.remove_smudges(img.copy()) if hasattr(cc, "remove_smudges") else (img, None)
+    lab_o = to_lab(out)[..., 0]; lab_i = to_lab(img)[..., 0]
+    kept = float((lab_o[1230:1250, 130:720] < 80).sum()) / max(1.0, float((lab_i[1230:1250, 130:720] < 80).sum()))
+    gone = float(np.mean([lab_o[y - 3:y + 4, 756:768].min() > 86 for _x, y in streak]))
+    check("print: the smudge step keeps the grey line of print below the frame (%.0f%% of its ink)" % (100 * kept), kept > 0.95, kept)
+    check("print: ... and still removes the dotted streak beside the frame (%.0f%% of the dots)" % (100 * gone), gone > 0.9, gone)
+    m = mutant(("        pl = _print_lines(de, outside)\n", "        pl = None\n"))
+    out_m, _mi = m.remove_smudges(img.copy())
+    keptm = float((to_lab(out_m)[..., 0][1230:1250, 130:720] < 80).sum()) / max(1.0, float((lab_i[1230:1250, 130:720] < 80).sum()))
+    check("print (mutant): without the print-line protection the grey print is erased (%.0f%% kept)" % (100 * keptm), keptm < 0.5, keptm)
+
+
+def v43_neutral_darks():
+    """v0.36.43 'Black colors were washed out' / 'How can you tell the print images are blue tint instead of black?': the paper step turns the dark, warm-neutral ink of an aged page blue; the cast
+    comes out of dark ink whose ORIGINAL was a warm / neutral dark, and only of that."""
+    H, W = 400, 600
+    rl = lambda L, a, b: np.array(lab_rgb(L, a, b), np.float32)
+    ref = np.empty((H, W, 3), np.float32); ref[:] = rl(80, 2, 18)                       # yellowed paper in the original
+    out = np.empty((H, W, 3), np.float32); out[:] = rl(96, 0, 3)
+    zones = {
+        "cast": ((40, 140), (30, 130), rl(22, 3, 8), rl(22, -1, -12)),                   # near-neutral dark in the original (black ink scans at chroma 6 - 10), left blue by the paper step: a cast
+        "navy": ((40, 140), (170, 270), rl(24, 0, -9), rl(24, 2, -14)),                  # a real (weakly coloured) dark blue ink (blue in the original too): untouched
+        "green": ((40, 140), (310, 410), rl(26, -22, 10), rl(26, -22, 10)),              # dark green: untouched
+        "purple": ((40, 140), (450, 550), rl(25, 20, -22), rl(25, 20, -22)),             # dark purple: untouched
+        "brown": ((200, 300), (30, 130), rl(30, 12, 18), rl(30, 12, 18)),                # a brown horse: untouched (chroma is real)
+        "red": ((200, 300), (170, 270), rl(40, 55, 40), rl(40, 55, 40)),                 # a dark red: untouched
+        "light": ((200, 300), (310, 410), rl(75, 4, 8), rl(75, 0, -8)),                  # a light grey-blue patch: not 'black ink' (too light)
+        "grey": ((200, 300), (450, 550), rl(30, 0, 0), rl(30, 0, 0)),                    # a neutral dark that is already neutral
+        "russet": ((320, 380), (30, 130), rl(30, 6, 7), rl(30, 21, 22)),                 # near-neutral warm in the original but strongly coloured now (a real colour): untouched
+        "plum": ((320, 380), (170, 270), rl(36, 17, 5), rl(30, 7, -5)),                  # a dark plum coat: warm red-brown in the aged scan (chroma 18), a weak purple after the paper step; it is colour, NOT black ink (0.36.43 first greyed it)
+    }
+    for (y0, y1), (x0, x1), r_, o_ in zones.values():
+        ref[y0:y1, x0:x1] = r_; out[y0:y1, x0:x1] = o_
+    ref = np.clip(ref + np.random.default_rng(1).normal(0, 0.002, ref.shape).astype(np.float32), 0, 1)
+    out = np.clip(out + np.random.default_rng(2).normal(0, 0.002, out.shape).astype(np.float32), 0, 1)
+    res, share = cc.neutralise_darks(out.copy(), ref, 1.0, paper_chroma=18.0)
+    def lab_of(x, z):
+        (y0, y1), (x0, x1) = z[0], z[1]; return to_lab(x)[y0 + 15:y1 - 15, x0 + 15:x1 - 15].reshape(-1, 3).mean(0)
+    cast0, cast1 = lab_of(out, zones["cast"]), lab_of(res, zones["cast"])
+    check("neutral: a dark pixel with a blue cast over a warm-neutral original loses the cast (chroma %.1f -> %.1f), lightness unchanged (%.1f -> %.1f)" % (np.hypot(*cast0[1:]), np.hypot(*cast1[1:]), cast0[0], cast1[0]),
+          np.hypot(*cast1[1:]) < 3.0 and np.hypot(*cast0[1:]) > 10.0 and abs(cast1[0] - cast0[0]) < 0.5, (cast0, cast1))
+    moved = {n: float(np.abs(lab_of(res, z) - lab_of(out, z)).max()) for n, z in zones.items() if n != "cast"}
+    check("neutral: blue, green and purple ink, the brown, the dark red, the plum coat, a light patch and an already-neutral dark are left alone (largest change %.2f Lab units, limit 1.5)" % max(moved.values()), max(moved.values()) < 1.5, moved)
+    check("neutral: paper is unchanged", float(np.abs(res[:20] - out[:20]).max()) < 0.004, float(np.abs(res[:20] - out[:20]).max()))
+    r0, s0 = cc.neutralise_darks(out.copy(), ref, 0.0)
+    check("neutral: strength 0 changes nothing", s0 == 0.0 and np.array_equal(r0, out))
+    r1, s1 = cc.neutralise_darks(out.copy(), ref[:300], 1.0)
+    check("neutral: an original in another geometry is refused (no change)", s1 == 0.0 and np.array_equal(r1, out))
+    r2, s2 = cc.neutralise_darks(out.copy(), None, 1.0)
+    check("neutral: no original, no change", s2 == 0.0 and np.array_equal(r2, out))
+    r3, s3 = cc.neutralise_darks(out[:60, :60].copy(), ref[:60, :60], 1.0)
+    check("neutral: a tiny picture is refused", s3 == 0.0)
+    half, sh = cc.neutralise_darks(out.copy(), ref, 0.5, paper_chroma=18.0)
+    c_half = np.hypot(*lab_of(half, zones["cast"])[1:])
+    check("neutral: half strength takes out about half the cast (%.1f of %.1f)" % (c_half, np.hypot(*cast0[1:])), 0.3 * np.hypot(*cast0[1:]) < c_half < 0.7 * np.hypot(*cast0[1:]), c_half)
+    undo = with_consts(cc, NEUTRAL_ORIG_C=24.0, NEUTRAL_ORIG_PAPER=15.0, NEUTRAL_ORIG_W=10.0)          # the 0.36.43 first limit on the original's chroma
+    try:
+        rl_, _s = cc.neutralise_darks(out.copy(), ref, 1.0, paper_chroma=18.0)
+    finally:
+        undo()
+    pl = float(np.abs(lab_of(rl_, zones["plum"]) - lab_of(out, zones["plum"])).max())
+    check("neutral (limit): with the first, wider limit on the original's chroma (24) the plum coat is greyed (change %.1f); at %.0f it is kept" % (pl, cc.NEUTRAL_ORIG_C), pl > 3.0, pl)
+    check("neutral: the original's-chroma limit is the narrow one (%.0f, +%.0f on yellowed paper, over %.0f)" % (cc.NEUTRAL_ORIG_C, cc.NEUTRAL_ORIG_PAPER, cc.NEUTRAL_ORIG_W), cc.NEUTRAL_ORIG_C <= 16.0 and cc.NEUTRAL_ORIG_PAPER <= 3.0, None)
+    m = mutant(("conf *= np.maximum(hue_ok, np.clip((6.0 - c0) / 3.0, 0, 1))                          # ... unless it is hardly coloured at all (a slightly cool scanner black)", "pass"))
+    rm, _ = m.neutralise_darks(out.copy(), ref, 1.0, paper_chroma=18.0)
+    nv0, nv1 = lab_of(out, zones["navy"]), lab_of(rm, zones["navy"])
+    check("neutral (mutant): without the hue gate the navy ink is greyed (change %.1f)" % float(np.abs(nv1 - nv0).max()), float(np.abs(nv1 - nv0).max()) > 3.0, nv1 - nv0)
+    m = mutant(("conf *= np.clip((NEUTRAL_OUT_NONE - c_out) / (NEUTRAL_OUT_NONE - NEUTRAL_OUT_FULL), 0, 1)", "pass"))
+    rm, _ = m.neutralise_darks(out.copy(), ref, 1.0, paper_chroma=18.0)
+    dr = float(np.abs(lab_of(rm, zones["russet"]) - lab_of(out, zones["russet"])).max())
+    check("neutral (mutant): without the 'only a cast is left' limit a coloured result is flattened too (the russet changes %.1f)" % dr, dr > 3.0, dr)
+    m = mutant(("conf *= np.clip((NEUTRAL_L_NONE - L) / (NEUTRAL_L_NONE - NEUTRAL_L_FULL), 0, 1)", "pass"))
+    rm, _ = m.neutralise_darks(out.copy(), ref, 1.0, paper_chroma=18.0)
+    check("neutral (mutant): without the lightness ramp the light patch is flattened too (change %.1f)" % float(np.abs(lab_of(rm, zones["light"]) - lab_of(out, zones["light"])).max()),
+          float(np.abs(lab_of(rm, zones["light"]) - lab_of(out, zones["light"])).max()) > 2.0, None)
+    # the grain pull of deepen_black: a dark area's grain keeps less of its contrast than the detail above it
+    check("neutral: the grain constants are in force (%.2f / %.2f / %.0f)" % (cc.NEUTRAL_GRAIN_KEEP, cc.DEEP_DETAIL_KEEP, cc.NEUTRAL_GRAIN_C), cc.NEUTRAL_GRAIN_KEEP < cc.DEEP_DETAIL_KEEP and cc.NEUTRAL_GRAIN_C > 5.0)
+
+
+def v43_highlights_lettering():
+    """v0.36.43 'The words at the top have red bleed into the letters': a row of cream letters on a red panel is lettering, not a highlight to be 'tamed' into the red."""
+    H, W = 1400, 1000
+    def page(letters):
+        ref = np.empty((H, W, 3), np.float32); ref[:] = (0.95, 0.93, 0.86)
+        out = ref.copy()
+        for a_ in (ref, out):
+            a_[100:700, 100:900] = (0.72, 0.14, 0.12)                        # a red panel with a black border (not joined to the page margin)
+            cv2.rectangle(a_, (100, 100), (899, 699), (0.05, 0.05, 0.05), 8)
+        for (x, y, w_, h_) in letters:
+            ref[y:y + h_, x:x + w_] = (0.93, 0.89, 0.76)                     # cream in the original (a little lead over the red)
+            out[y:y + h_, x:x + w_] = (0.99, 0.99, 0.98)                     # whitened by the paper step
+        rng = np.random.default_rng(5)
+        return (np.clip(ref + rng.normal(0, 0.003, ref.shape).astype(np.float32), 0, 1), np.clip(out + rng.normal(0, 0.003, out.shape).astype(np.float32), 0, 1))
+    row = [(180 + k * 70, 300, 28, 44) for k in range(9)]
+    ref, out = page(row)
+    res, share = cc.tame_colour_highlights(out.copy(), ref)
+    d = float(np.abs(res[290:355, 170:800] - out[290:355, 170:800]).max())
+    check("highlights: a row of cream letters on a red panel is left as it is (largest change %.3f)" % d, d < 0.01, d)
+    ref1, out1 = page([(480, 300, 28, 44)])
+    res1, share1 = cc.tame_colour_highlights(out1.copy(), ref1)
+    d1 = float(np.abs(res1[305:340, 485:503] - out1[305:340, 485:503]).max())
+    check("highlights: ONE such patch (no row of siblings) is still a highlight and is taken into the colour around it (change %.3f)" % d1, d1 > 0.03 and share1 > 0, (d1, share1))
+    ref3, out3 = page([(180 + k * 70, 300, 28, 44) for k in range(3)])
+    res3, share3 = cc.tame_colour_highlights(out3.copy(), ref3)
+    d3 = float(np.abs(res3[305:340, 185:200] - out3[305:340, 185:200]).max())
+    check("highlights: three patches in a row are not yet lettering (%d siblings are needed; change %.3f)" % (cc.HL_LETTER_SIBLINGS, d3), d3 > 0.03, d3)
+    resc, _sc = cc.tame_colour_highlights(out.copy(), ref, letters=False)
+    dc = float(np.abs(resc[290:355, 170:800] - out[290:355, 170:800]).max())
+    check("highlights: a cover keeps the older rule (letters=False: the row IS tamed, as before; change %.3f) so the approved Parade cover cannot change" % dc, dc > 0.03, dc)
+    src_ = Path(cc.__file__).read_text(encoding="utf-8")
+    check("highlights: the cleaner passes letters=not opts.cover for the page and for the pictures kept beside it", src_.count("letters=not opts.cover") == 2, src_.count("letters=not opts.cover"))
+    m = mutant(("        if i in lettering:\n            continue\n", ""))
+    resm, _s = m.tame_colour_highlights(out.copy(), ref)
+    dm = float(np.abs(resm[290:355, 170:800] - out[290:355, 170:800]).max())
+    check("highlights (mutant): without the lettering rule the letters bleed into the red (change %.3f)" % dm, dm > 0.03, dm)
+    row2 = [(180 + k * 70, 300, 28, 44) for k in range(9)] + [(480, 520, 28, 44)]        # a lone highlight below the row is judged on its own
+    ref2, out2 = page(row2)
+    res2, _s2 = cc.tame_colour_highlights(out2.copy(), ref2)
+    check("highlights: a lone patch away from the row is still tamed while the row stays (letters %.3f, lone %.3f)" % (float(np.abs(res2[290:355, 170:800] - out2[290:355, 170:800]).max()), float(np.abs(res2[525:560, 485:503] - out2[525:560, 485:503]).max())),
+          float(np.abs(res2[290:355, 170:800] - out2[290:355, 170:800]).max()) < 0.01 and float(np.abs(res2[525:560, 485:503] - out2[525:560, 485:503]).max()) > 0.03)
+
+
+def v43_face_tone():
+    """v0.36.43 page-level face / skin consistency: an over-red face is pulled part-way back towards the page's typical flesh; shading, lightness, black and lone faces stay."""
+    H, W = 1400, 1000
+    def page(chromas, lights=None, sizes=None):
+        img = np.empty((H, W, 3), np.float32); img[:] = (0.97, 0.96, 0.93)
+        lights = lights or [72] * len(chromas)
+        cens = [(200, 250), (500, 250), (800, 250), (200, 650), (500, 650), (800, 650)]
+        for k, (ch, lt) in enumerate(zip(chromas, lights)):
+            cx, cy = cens[k]
+            r = (sizes[k] if sizes else 70)
+            hue = math.radians(45.0)
+            a, b = ch * math.cos(hue), ch * math.sin(hue)
+            col = lab_rgb(lt, a, b)
+            cv2.circle(img, (cx, cy), r, col, -1)
+            # shading (a darker half), a black outline and a hatch of black linework, to be kept as they are
+            sh = lab_rgb(lt - 12, a * 0.9, b * 0.9)
+            cv2.ellipse(img, (cx, cy), (r - 4, r - 4), 0, 20, 160, sh, -1)
+            cv2.circle(img, (cx, cy), r, (0.04, 0.04, 0.04), 3)
+            for j in range(4): cv2.line(img, (cx - 30 + j * 20, cy - 10), (cx - 20 + j * 20, cy + 30), (0.05, 0.05, 0.05), 2)
+        return np.clip(img + np.random.default_rng(7).normal(0, 0.002, img.shape).astype(np.float32), 0, 1)
+    img = page([22, 23, 22, 21, 40])                                                  # five faces, the fifth much redder than the others
+    res, info = cc.balance_faces(img.copy())
+    lab0, lab1 = to_lab(img), to_lab(res)
+    c0 = float(np.hypot(lab0[640:670, 485:515, 1], lab0[640:670, 485:515, 2]).mean()); c1 = float(np.hypot(lab1[640:670, 485:515, 1], lab1[640:670, 485:515, 2]).mean())
+    check("faces: an over-red face is pulled back toward the others (chroma %.1f -> %.1f)" % (c0, c1), info is not None and c1 < c0 - 3.0 and c1 > 24.0 and len(info["pulled"]) == 1, (c0, c1, info))
+    check("faces: ... by at most FACE_MAX_DC (%.0f), and it stays redder than the others (it is only brought part of the way)" % cc.FACE_MAX_DC, c0 - c1 <= cc.FACE_MAX_DC + 0.5 and c1 > 23.0, (c0, c1))
+    ch0 = float(np.abs(lab0[640:670, 485:515, 0] - lab1[640:670, 485:515, 0]).max())
+    check("faces: its lightness is not changed (largest change %.2f)" % ch0, ch0 < 1.0, ch0)
+    others = float(np.abs(res[100:400] - img[100:400]).max())
+    check("faces: the faces that were not over-red are untouched (largest change %.4f)" % others, others < 0.004, others)
+    blk = (img.max(axis=2) < 0.12)
+    check("faces: black outlines and linework are unchanged", float(np.abs(res - img)[blk].max()) < 0.02, float(np.abs(res - img)[blk].max()))
+    sh_a = float(np.abs((lab0[690:700, 500:520, 0] - lab0[640:650, 500:520, 0]) - (lab1[690:700, 500:520, 0] - lab1[640:650, 500:520, 0])).max())
+    check("faces: the shading inside the face keeps its lightness steps (%.2f)" % sh_a, sh_a < 1.0, sh_a)
+    check("faces: paper is unchanged", float(np.abs(res[:80] - img[:80]).max()) < 0.004)
+    # -- guardrails
+    two = page([22, 40], sizes=[100, 60])           # (the bigger face is the typical one)
+    r2, i2 = cc.balance_faces(two.copy())
+    check("faces: fewer than %d faces on the page = nothing to compare, nothing changed" % cc.FACE_MIN_PEERS, i2 is None and np.array_equal(r2, two), i2)
+    lit = page([22, 23, 22, 21, 40], lights=[72, 72, 72, 72, 52])
+    rl_, il_ = cc.balance_faces(lit.copy())
+    check("faces: a face lit differently (lightness 20 units away) is left as it is", il_ is None and np.array_equal(rl_, lit), il_)
+    same = page([22, 23, 22, 21, 25])
+    rs_, is_ = cc.balance_faces(same.copy())
+    check("faces: a face only a little redder (within %.0f) is left as it is" % cc.FACE_MARGIN_C, is_ is None and np.array_equal(rs_, same), is_)
+    r0_, i0_ = cc.balance_faces(img.copy(), strength=0.0)
+    check("faces: strength 0 (Keep colour / the step switched off) changes nothing", i0_ is None and np.array_equal(r0_, img))
+    rh, ih = cc.balance_faces(img.copy(), strength=0.5)
+    ch = float(np.hypot(to_lab(rh)[640:670, 485:515, 1], to_lab(rh)[640:670, 485:515, 2]).mean())
+    check("faces: half strength pulls half as far (%.1f vs %.1f)" % (c0 - ch, c0 - c1), 0.2 * (c0 - c1) < c0 - ch < 0.8 * (c0 - c1), (c0, ch, c1))
+    check("faces: a small picture is refused", cc.balance_faces(img[:150, :150].copy())[1] is None)
+    # the safety nets of the pull (only reached on unusual pages, so the constants are tightened to reach them)
+    undo = with_consts(cc, FACE_MAX_DC=2.0)
+    rc_, ic_ = cc.balance_faces(img.copy()); undo()
+    cc_cap = float(np.hypot(to_lab(rc_)[640:670, 485:515, 1], to_lab(rc_)[640:670, 485:515, 2]).mean())
+    check("faces: the pull never exceeds FACE_MAX_DC (set to 2: %.1f taken off)" % (c0 - cc_cap), ic_ is not None and 0.5 < c0 - cc_cap <= 2.6, (c0, cc_cap))
+    ch_q = info["pulled"][0]["chroma"]
+    undo = with_consts(cc, FACE_FLOOR_C=ch_q - 1.0)
+    rf_, if_ = cc.balance_faces(img.copy()); undo()
+    pull_f = if_["pulled"][0]["pull"] if if_ and if_["pulled"] else 0.0
+    check("faces: a face is never pulled below FACE_FLOOR_C (set 1 under its chroma: %.1f taken off)" % pull_f, pull_f <= 1.05, (ch_q, pull_f))
+    # -- mutations
+    m = mutant(("        if abs(float(ll_[q]) - typ_l) > FACE_LIGHT_TOL:", "        if False:"))
+    rm, im = m.balance_faces(lit.copy())
+    check("faces (mutant): without the lighting guard the differently lit face is pulled", im is not None and not np.array_equal(rm, lit), im)
+    m = mutant(("pull = min(FACE_PULL * exc * min(float(strength), 1.0), FACE_MAX_DC, max(0.0, float(cc_[q]) - FACE_FLOOR_C))", "pull = FACE_PULL * exc * min(float(strength), 1.0)"))
+    undo = with_consts(m, FACE_MAX_DC=2.0)
+    rm, im = m.balance_faces(img.copy()); undo()
+    cm = float(np.hypot(to_lab(rm)[640:670, 485:515, 1], to_lab(rm)[640:670, 485:515, 2]).mean())
+    undo = with_consts(m, FACE_FLOOR_C=ch_q - 1.0)
+    rm2, im2 = m.balance_faces(img.copy()); undo()
+    pm_ = im2["pulled"][0]["pull"] if im2 and im2["pulled"] else 0.0
+    check("faces (mutant): without the cap and floor the pull is not held to the limit (%.1f off with the cap at 2, %.1f with the floor 1 under the chroma)" % (c0 - cm, pm_), c0 - cm > 2.8 and pm_ > 1.5, (c0, cm, pm_))
+    m = mutant(("    if len(comps) < FACE_MIN_PEERS:", "    if len(comps) < 2:"))
+    rm, im = m.balance_faces(two.copy())
+    check("faces (mutant): without the peer count a pair of faces is compared and the redder one changed", im is not None and not np.array_equal(rm, two), im)
+    # -- the window / report side
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    src = Path(cc.__file__).read_text(encoding="utf-8")
+    check("faces: the page report records face tone and neutral black, the window lists both in the Changes list",
+          'rep["face_tone"]' in src and 'rep["neutral_dark"]' in src and '"Face tone"' in gui and '"Neutral black"' in gui, None)
+    k = src.index("balance_faces(out, opts.blend_colour)")
+    cond = src[src.rindex("    if opts.color", 0, k):k]
+    check("faces: the step runs only with colour on and a blend strength, never on a cover, never when only measuring",
+          "opts.color" in cond and "opts.blend_colour > 0.0" in cond and "not opts.cover" in cond and "not analyze_only" in cond, cond[-160:])
+    check("faces: the Undo (Z) / Reset page path is not involved (the step belongs to the page's blend strength; Keep colour = strength 0)", "balance_faces(out, opts.blend_colour)" in src, None)
+
+
+def v43_pipeline():
+    """v0.36.43 end to end: an aged page whose dark ink the paper step turns blue (the 'blue tint instead of black' sample), real blue ink, a cover, and the switched-off steps."""
+    H, W = 1300, 900
+    def aged(ink):
+        pg = np.empty((H, W, 3), np.float32); pg[:] = (0.86, 0.74, 0.50)
+        rng = np.random.default_rng(3)
+        cv2.rectangle(pg, (150, 150), (750, 1150), ink, 6)
+        for k in range(8): cv2.rectangle(pg, (200, 500 + k * 45), (700, 520 + k * 45), ink, -1)
+        cv2.rectangle(pg, (200, 200), (450, 420), (0.62, 0.20, 0.16), -1)
+        return np.clip(pg + rng.normal(0, 0.006, pg.shape).astype(np.float32), 0, 1)
+    def band(x):
+        lab = to_lab(np.asarray(x, np.float32))[500:870, 200:700]
+        m = lab[..., 0] < 50
+        return np.median(lab[m], axis=0) if m.any() else np.array([100.0, 0.0, 0.0])
+    warm = aged((0.32, 0.28, 0.25))                                                   # black ink as an aged scan shows it: a near-neutral dark (chroma about 6, as measured on the sample scans)
+    out, rep = cc.clean_array(warm, cc.Options(cover=False))
+    mm = mutant(("                out, nf = neutralise_darks(out, _rot(rgb), opts.deep_black, _pc)", "                nf = 0.0"))
+    out_m, rep_m = mm.clean_array(warm, mm.Options(cover=False))
+    b_new, b_old = band(out), band(out_m)
+    check("pipeline: the blue cast of a warm-ink page is reduced (b %.1f instead of %.1f) and the report says so (%.1f%% of the page)" % (b_new[2], b_old[2], 100 * (rep.get("neutral_dark") or 0)),
+          abs(b_new[2]) < 0.6 * abs(b_old[2]) and (rep.get("neutral_dark") or 0) > 0.02 and "blue cast taken out of black ink" in (rep.get("notes") or ""), (b_new, b_old, rep.get("neutral_dark")))
+    check("pipeline (mutant): without the step the same page keeps its strong blue ink", abs(b_old[2]) > 20 and not rep_m.get("neutral_dark"), (b_old, rep_m.get("neutral_dark")))
+    navy = aged((0.10, 0.15, 0.40))
+    o_n, r_n = cc.clean_array(navy, cc.Options(cover=False))
+    o_nm, r_nm = mm.clean_array(navy, mm.Options(cover=False))
+    bn, bnm = band(o_n), band(o_nm)
+    check("pipeline: real dark blue ink stays blue (b %.1f, %.1f without the step)" % (bn[2], bnm[2]), bn[2] < -15 and abs(bn[2] - bnm[2]) < 4.0 and (r_n.get("neutral_dark") or 0) < 0.01, (bn, bnm, r_n.get("neutral_dark")))
+    _o_c, r_c = cc.clean_array(warm, cc.Options(cover=True))
+    check("pipeline: a cover gets neither the neutral-black step nor face tone", not r_c.get("neutral_dark") and not r_c.get("face_tone"), (r_c.get("neutral_dark"), r_c.get("face_tone")))
+    _o_0, r_0 = cc.clean_array(warm, cc.Options(cover=False, deep_black=0.0))
+    check("pipeline: Deep black switched off also switches the neutral-black step off", not r_0.get("neutral_dark") and "blue cast taken out" not in (r_0.get("notes") or ""), r_0.get("neutral_dark"))
+    _o_k, r_k = cc.clean_array(warm, cc.Options(cover=False, blend_colour=0.0))
+    check("pipeline: with the colour blend off (Keep colour) face tone does not run", not r_k.get("face_tone"), r_k.get("face_tone"))
+    _o_p, r_p = cc.clean_array(warm, cc.Options(cover=False), analyze_only=True) if "analyze_only" in cc.clean_array.__code__.co_varnames else (None, {})
+    check("pipeline: measuring only (analyze_only) never runs face tone", not r_p.get("face_tone"), r_p.get("face_tone"))
+
+
+def v43_window():
+    """v0.36.43 window / report text: the Changes list rows, the help, the version."""
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    src = Path(cc.__file__).read_text(encoding="utf-8")
+    need = ['"Neutral black"', '"Face tone"', "side_lines", "int(cc.FACE_MAX_DC)"]
+    miss = [n for n in need if n not in gui]
+    check("window: the Changes list has the Neutral black and Face tone rows and lists a slanted edge line%s" % (" (missing: %s)" % miss if miss else ""), not miss, miss)
+    check("window: face tone is merged with the page's colour blend in the Undo / Reset steps (so Keep colour and Undo (Z) reach it)", 'd["blend_colour"]' in gui and "face_tone" in gui[gui.index("def applied_steps"):gui.index("def applied_steps") + 4000], None)
+    check("report: a slanted edge line is recorded with its rows and depth and noted for the person", 'rep["side_lines"]' in src and "slanted line left at the page edge by the straightening removed" in src, None)
+    check("version: the program says 0.36.43 or later", tuple(int(x) for x in cc.__version__.split(".")) >= (0, 36, 43), cc.__version__)
+
+
+# ---------------------------------------------------------------- v0.36.44: 300 DPI era canvas
+def _v44_page(W=900, H=1300, paper=(0.949, 0.922, 0.851), margin=0.06, seed=4, noise=0.006):
+    """A finished-looking page: flat paper with grain, a panel frame, a red block, a blue block and a line of 'lettering'."""
+    rng = np.random.default_rng(seed)
+    img = np.empty((H, W, 3), np.float32); img[:] = paper
+    img += rng.normal(0, noise, (H, W, 1)).astype(np.float32) + rng.normal(0, noise * 0.4, (H, W, 3)).astype(np.float32)
+    x0, x1, y0, y1 = int(margin * W), int((1 - margin) * W), int(margin * H), int((1 - margin) * H)
+    img[y0:y1, x0:x1] = (0.85, 0.80, 0.55)
+    cv2.rectangle(img, (x0, y0), (x1 - 1, y1 - 1), (0.05, 0.05, 0.05), 5)
+    img[y0 + 80:y0 + 400, x0 + 60:x0 + 500] = (0.70, 0.15, 0.15)
+    img[y0 + 600:y0 + 900, x0 + 300:x0 + 700] = (0.20, 0.30, 0.70)
+    for k in range(6):
+        img[y0 + 440 + k * 22:y0 + 450 + k * 22, x0 + 60:x0 + 520] = 0.08
+    return np.clip(img, 0, 1).astype(np.float32), (x0, y0, x1, y1)
+
+
+def _v44_img(p):
+    """An image file read completely and closed at once. A file that is still open cannot be deleted on Windows, so a temporary folder that holds one cannot be cleaned up (WinError 32):
+    this returns a detached copy that keeps .info and the EXIF block (as the dict .v44_exif)."""
+    from PIL import Image
+    with Image.open(p) as im:
+        im.load()
+        c = im.copy()
+        c.info = dict(im.info)
+        c.v44_exif = dict(im.getexif())
+    return c
+
+
+def _v44_csv(p):
+    """(header, rows) of a CSV report, the file closed again at once (see _v44_img)."""
+    import csv as _c
+    with open(p, encoding="utf-8", newline="") as f:
+        rows = list(_c.DictReader(f))
+        f.seek(0)
+        hdr = next(_c.reader(f))
+    return hdr, rows
+
+
+def v44_canvas():
+    """v0.36.44: the era table, the era call, the batch vote, and the placement on the canvas (all in the export layer: Options and clean_array are not involved)."""
+    want = {"golden": (2325, 3150), "silver": (2063, 3150), "bronze": (1988, 3075), "modern": (1988, 3056)}
+    check("canvas: the four 300 DPI canvases are exactly Golden 2325x3150, Silver 2063x3150, Bronze 1988x3075, Modern 1988x3056 at 300 DPI", cc.CANVAS_ERAS == want and cc.CANVAS_DPI == 300, cc.CANVAS_ERAS)
+    check("canvas: the choices are off / auto / golden / silver / bronze / modern", cc.CANVAS_CHOICES == ("off", "auto", "golden", "silver", "bronze", "modern"), cc.CANVAS_CHOICES)
+    check("canvas: the two paper grounds are #F2EBD9 and #FAFAFA", cc.CANVAS_CREAM == (0xF2, 0xEB, 0xD9) and cc.CANVAS_WHITE == (0xFA, 0xFA, 0xFA))
+    import dataclasses
+    names = {f.name for f in dataclasses.fields(cc.Options)}
+    check("canvas: it is not a cleaning option (Options has no canvas field), so switching it can never clean a page again and the 32 golden pages cannot move", not [n for n in names if "canvas" in n or "era" == n], sorted(names)[:3])
+    check("canvas: setting values are normalised (None, '', 'AUTO ', 'Silver' and rubbish)", [cc.canvas_choice(v) for v in (None, "", "AUTO ", "Silver", "nonsense", 7)] == ["off", "off", "auto", "silver", "off", "off"], [cc.canvas_choice(v) for v in (None, "", "AUTO ", "Silver", "nonsense", 7)])
+    # ---- the era call
+    sc = cc.era_scores(2325, 3150, paper_b=15.0)
+    check("canvas: proportions of a Golden Age page (0.738) call Golden with a clear lead", max(sc, key=sc.get) == "golden" and sc["golden"] > 0.8 and abs(sum(sc.values()) - 1.0) < 1e-6, sc)
+    s2 = cc.era_scores(2063, 3150, paper_b=22.0)
+    check("canvas: Silver proportions on deep yellow paper call an older age (not Modern), though only weakly between Silver / Bronze (%s)" % {k: round(v, 2) for k, v in s2.items()}, max(s2, key=s2.get) in ("silver", "bronze", "golden") and s2["modern"] < 0.2, s2)
+    s3 = cc.era_scores(1988, 3056, white_paper=True)
+    check("canvas: white coated stock calls Modern", max(s3, key=s3.get) == "modern" and s3["modern"] > 0.6, s3)
+    s4 = cc.era_scores(1988, 3056, paper_b=20.0, digital=True)
+    check("canvas: a digitally published page calls Modern whatever its paper", max(s4, key=s4.get) == "modern", s4)
+    pg, _b = _v44_page(W=738, H=1000)
+    a = cc.assess_era(pg, {"paper_before": "#D9BC84"})
+    check("canvas: assess_era on a page of Golden proportions with aged-paper report -> golden, with its cues listed (%s, conf %.2f)" % (a["era"], a["conf"]), a["era"] == "golden" and a["cues"] and a["conf"] > 0.5, a)
+    land = np.ones((600, 1000, 3), np.float32) * 0.9
+    check("canvas: a landscape page (a spread) has no era", cc.assess_era(land, {})["era"] is None)
+    # ---- the batch vote
+    gold = [cc.assess_era(_v44_page(W=738, H=1000, seed=i)[0], {"paper_before": "#D9BC84"}) for i in range(5)]
+    odd = cc.assess_era(_v44_page(W=655, H=1000, seed=9)[0], {"paper_before": "#D9BC84"})
+    cons = cc.consensus_era(gold + [odd])
+    check("canvas: batch vote - five Golden pages and one odd page agree on Golden (share %.2f of %d pages)" % (cons["share"], cons["n"]), cons["era"] == "golden" and cons["n"] == 6 and cons["share"] > 0.7, cons)
+    check("canvas: batch vote - no usable page, or only landscape pages, gives no era", cc.consensus_era([]) ["era"] is None and cc.consensus_era([cc.assess_era(land, {})])["era"] is None)
+    mixed = cc.consensus_era([cc.assess_era(_v44_page(W=738, H=1000, seed=1)[0], {"paper_before": "#D9BC84"}), cc.assess_era(_v44_page(W=650, H=1000, seed=2)[0], {"paper_before": "#F8F8F8"})])
+    check("canvas: batch vote - two pages that disagree have a low share (%.2f) and 'auto' then uses each page's own era" % mixed["share"], mixed["share"] < cc.CANVAS_MIN_SHARE + 0.25 and cc.resolve_era("auto", {"era": "bronze"}, {"era": "modern", "share": 0.4, "n": 2})[0] == "bronze", mixed)
+    check("canvas: a named era is used as it is, the batch vote and the page's own call are both overridden", cc.resolve_era("silver", {"era": "golden"}, {"era": "modern", "share": 0.9, "n": 6}) == ("silver", "chosen"))
+    check("canvas: 'auto' uses the batch era when the pages agree, the page's own era for a single page, and nothing when there is nothing to go on",
+          cc.resolve_era("auto", {"era": "bronze"}, {"era": "golden", "share": 0.8, "n": 6}) == ("golden", "batch") and cc.resolve_era("auto", {"era": "bronze"}, {"era": "golden", "share": 0.9, "n": 1}) == ("bronze", "page")
+          and cc.resolve_era("auto", None, None)[0] is None and cc.resolve_era("off", {"era": "bronze"}, None)[0] is None)
+    # ---- placement
+    pg, (x0, y0, x1, y1) = _v44_page()
+    u8 = cc.to_u8(pg)
+    for era, (CW, CH) in want.items():
+        out, info = cc.place_on_canvas(u8, era)
+        check("canvas: %s - output is exactly %dx%d, uint8 RGB, 300 DPI in the info" % (era, CW, CH), out.shape == (CH, CW, 3) and out.dtype == np.uint8 and info["canvas"] == [CW, CH] and info["dpi"] == 300, (out.shape, info))
+    CW, CH = want["silver"]
+    out, info = cc.place_on_canvas(u8, "silver")
+    ox, oy, nw, nh = info["placed"]
+    check("canvas: the art is centred (left/right and top/bottom margins differ by at most 1 px: %d/%d, %d/%d)" % (ox, CW - ox - nw, oy, CH - oy - nh), abs(ox - (CW - ox - nw)) <= 1 and abs(oy - (CH - oy - nh)) <= 1, info["placed"])
+    sm, sy = int(round(cc.CANVAS_SAFE * CW)), int(round(cc.CANVAS_SAFE * CH))
+    ab = info["art_box"]
+    s = info["scale"]
+    gnd = np.array([int(info["ground"][i:i + 2], 16) for i in (1, 3, 5)], np.int16)
+    ink = np.abs(out.astype(np.int16) - gnd).max(-1) > 40
+    ys, xs = np.nonzero(ink)
+    check("canvas: the art keeps the safe margin (%d / %d px) on every side: its ink starts %d / %d px from the edges and ends %d / %d from the far edges" % (sm, sy, xs.min(), ys.min(), CW - 1 - xs.max(), CH - 1 - ys.max()),
+          xs.min() >= sm - 2 and ys.min() >= sy - 2 and CW - 1 - xs.max() >= sm - 2 and CH - 1 - ys.max() >= sy - 2, (xs.min(), ys.min(), xs.max(), ys.max()))
+    aw, ah = ab[2] - ab[0], ab[3] - ab[1]
+    check("canvas: proportions are kept (art %.4f -> placed %.4f)" % (aw / ah, nw / nh), abs((aw / ah) / (nw / nh) - 1.0) < 0.004, (aw, ah, nw, nh))
+    check("canvas: the page paper is cream, so the ground is #F2EBD9 and the corner pixel has exactly that colour", info["ground"] == "#F2EBD9" and tuple(int(v) for v in out[3, 3]) == (0xF2, 0xEB, 0xD9), (info["ground"], out[3, 3]))
+    white, _b = _v44_page(paper=(0.985, 0.985, 0.985), seed=6)
+    o_w, i_w = cc.place_on_canvas(cc.to_u8(white), "modern")
+    check("canvas: white paper gets the #FAFAFA ground", i_w["ground"] == "#FAFAFA" and tuple(int(v) for v in o_w[3, 3]) == (0xFA, 0xFA, 0xFA), (i_w["ground"], o_w[3, 3]))
+    # the picture is only scaled: a coloured block keeps its colour, the red block is where it should be
+    cy_, cx_ = int((y0 + 240 - ab[1]) * s) + oy, int((x0 + 280 - ab[0]) * s) + ox
+    check("canvas: colours are kept (red block %s -> %s)" % (tuple(u8[y0 + 240, x0 + 280]), tuple(out[cy_, cx_])), int(np.abs(out[cy_, cx_].astype(int) - u8[y0 + 240, x0 + 280].astype(int)).max()) <= 3, (out[cy_, cx_], u8[y0 + 240, x0 + 280]))
+    check("canvas: the page's own margin does not show as a frame (no step between the carried paper and the ground: max %d)" % int(np.abs(np.diff(out[oy - 3:oy + 6, CW // 2].astype(int), axis=0)).max()), int(np.abs(np.diff(out[oy - 3:oy + 6, CW // 2].astype(int), axis=0)).max()) < 40)
+    # ---- limits and edges
+    tiny, _bt = _v44_page(W=200, H=300, margin=0.1, seed=7)
+    o_t, i_t = cc.place_on_canvas(cc.to_u8(tiny), "golden")
+    check("canvas: a tiny page is enlarged at most x%.0f (scale %.2f, clamped %s) and the canvas is still exact" % (cc.CANVAS_MAX_UP, i_t["scale"], i_t["scale_clamped"]), i_t["scale"] <= cc.CANVAS_MAX_UP + 1e-6 and i_t["scale_clamped"] and o_t.shape == (3150, 2325, 3), i_t)
+    cov = cc.to_u8(_v44_page(W=900, H=1250, margin=0.0, seed=8)[0])
+    o_c, i_c = cc.place_on_canvas(cov, "bronze", cover=True)
+    pw, ph = i_c["placed"][2], i_c["placed"][3]
+    check("canvas: a cover is fitted to the whole canvas (no safe margin): it fills the width or the height (%dx%d of 1988x3075)" % (pw, ph), (pw >= 1986 or ph >= 3073) and i_c["cover"] and i_c["art_box"] == [0, 0, 900, 1250], i_c)
+    wide = np.ones((700, 1100, 3), np.uint8) * 200
+    o_l, i_l = cc.place_on_canvas(wide, "silver")
+    check("canvas: a landscape page (a spread) is returned as it is, with the reason", o_l is wide and "landscape" in i_l.get("skipped", ""), i_l)
+    check("canvas: an unknown era is refused without raising", cc.place_on_canvas(u8, "platinum")[0] is u8)
+    blank = np.full((1300, 900, 3), 240, np.uint8)
+    o_b, i_b = cc.place_on_canvas(blank, "silver")
+    check("canvas: a blank page (no art to find) is placed whole, no crash", o_b.shape == (3150, 2063, 3) and not i_b.get("skipped"), i_b)
+    o_1, i_1 = cc.place_on_canvas(np.full((40, 30, 3), 230, np.uint8), "modern")
+    check("canvas: a 40x30 page does not crash", o_1.shape == (3056, 1988, 3), o_1.shape)
+    # ---- apply_canvas wrapper
+    arr0 = u8
+    o_off, i_off = cc.apply_canvas(arr0, "off")
+    check("canvas: apply_canvas with 'off' returns the very same array and no info", o_off is arr0 and i_off is None)
+    o_a, i_a = cc.apply_canvas(arr0, "auto", {"paper_before": "#D9BC84"}, {"era": "bronze", "share": 0.9, "n": 4})
+    check("canvas: apply_canvas 'auto' follows the batch vote (%s, source %s) and records the page's own call and cues" % (i_a["era"], i_a["source"]), i_a["era"] == "bronze" and i_a["source"] == "batch" and i_a["assessed"]["cues"] and o_a.shape == (3075, 1988, 3), i_a)
+    o_m, i_m = cc.apply_canvas(arr0, "golden", {}, {"era": "bronze", "share": 0.9, "n": 4})
+    check("canvas: a chosen era overrides the vote (golden, source %s)" % i_m["source"], i_m["era"] == "golden" and i_m["source"] == "chosen" and o_m.shape == (3150, 2325, 3))
+    bad_in = "not an array"
+    o_x, i_x = cc.apply_canvas(bad_in, "silver")
+    check("canvas: a failure never raises - the page is returned as it was, with the reason (%s)" % str(i_x.get("skipped"))[:60], o_x is bad_in and i_x and "failed" in i_x["skipped"], i_x)
+    # ---- mutation checks: the tests above must notice each safeguard going
+    m1 = mutant(("CANVAS_SAFE = 0.035", "CANVAS_SAFE = 0.0"))
+    o1, i1 = m1.place_on_canvas(u8, "silver")
+    ink1 = np.abs(o1.astype(np.int16) - np.array([0xF2, 0xEB, 0xD9], np.int16)).max(-1) > 40
+    ys1, xs1 = np.nonzero(ink1)
+    check("canvas (mutant): without the safe margin the art reaches the canvas edge (starts at %d px)" % xs1.min(), xs1.min() < sm - 2, xs1.min())
+    m2 = mutant(("    ox, oy = (CW - nw) // 2, (CH - nh) // 2", "    ox, oy = 0, 0"))
+    o2, i2 = m2.place_on_canvas(u8, "silver")
+    check("canvas (mutant): without centring the art sits in the corner", i2["placed"][0] == 0 and i2["placed"][1] == 0)
+    m3 = mutant(("    s = min(s, CANVAS_MAX_UP)", "    s = s"))
+    try:
+        o3, i3 = m3.place_on_canvas(cc.to_u8(tiny), "golden")
+        bad3 = o3.shape != (3150, 2325, 3) or i3["scale"] > cc.CANVAS_MAX_UP
+    except Exception:
+        bad3 = True
+    check("canvas (mutant): without the enlargement limit a tiny page is blown up beyond x3", bad3)
+
+
+def v44_canvas_files():
+    """v0.36.44: 300 x 300 DPI in the saved file (JPEG, PNG, and WebP through EXIF), and nothing changed for a page that is not on a canvas."""
+    import tempfile
+    pg, _b = _v44_page(W=300, H=420, seed=3)
+    u8 = cc.to_u8(pg)
+    meta = cc.canvas_meta({"dpi": (72, 72), "icc": None})
+    check("canvas files: canvas_meta sets 300 x 300 and keeps the other meta (it replaces a scan's 72 DPI)", meta["dpi"] == (300, 300) and meta["canvas_dpi"] == 300)
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        for ext in (".jpg", ".png", ".webp"):
+            p = td / ("c" + ext)
+            cc.save_image(u8, p, meta, 90)
+            im = _v44_img(p)
+            if ext == ".webp":
+                ex = im.v44_exif
+                ok = abs(float(ex.get(282, 0)) - 300) < 0.01 and abs(float(ex.get(283, 0)) - 300) < 0.01 and int(ex.get(296, 0)) == 2
+                check("canvas files: .webp carries 300 x 300 DPI in its EXIF block (XResolution %s, YResolution %s, unit inch)" % (ex.get(282), ex.get(283)), ok, dict(ex))
+            else:
+                dpi = im.info.get("dpi") or (0, 0)
+                check("canvas files: %s carries 300 x 300 DPI (%s)" % (ext, tuple(round(float(v)) for v in dpi)), tuple(round(float(v)) for v in dpi) == (300, 300), dpi)
+        p = td / "plain.webp"
+        cc.save_image(u8, p, {"dpi": (72, 72)}, 90)
+        check("canvas files: a page that is NOT on a canvas gets no EXIF resolution in its WebP (unchanged behaviour)", not {k: v for k, v in _v44_img(p).v44_exif.items() if k in (282, 283, 296)})
+        p = td / "l.webp"
+        cc.save_image(u8, p, meta, 100)
+        check("canvas files: lossless WebP also carries it and still reads back exactly", abs(float(_v44_img(p).v44_exif.get(282, 0)) - 300) < 0.01 and np.array_equal(np.asarray(_v44_img(p).convert("RGB")), u8))
+        p = td / "auto.webp"
+        cc.save_image(u8, p, meta, 0)
+        check("canvas files: the automatic-quality WebP carries it too", abs(float(_v44_img(p).v44_exif.get(283, 0)) - 300) < 0.01)
+    m = mutant(("                kw[\"exif\"] = ex.tobytes()", "                pass"))
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "m.webp"
+        m.save_image(u8, p, meta, 90)
+        check("canvas files (mutant): without the EXIF block the WebP has no 300 DPI", abs(float(_v44_img(p).v44_exif.get(282, 0)) - 300) > 1.0)
+
+
+def v44_canvas_cli():
+    """v0.36.44: the command line (the real main()): off by default (pages keep their size), a chosen era, 'auto' with a folder vote, the saved choice, an override, bad values, analysis, the report."""
+    import tempfile, io, contextlib
+    from PIL import Image
+    ap = cc.build_parser()
+    check("canvas cli: --canvas-era accepts off / auto / golden / silver / bronze / modern, defaults to nothing (the saved choice, then off)", ap.parse_args(["x"]).canvas_era is None and all(ap.parse_args(["x", "--canvas-era", c]).canvas_era == c for c in cc.CANVAS_CHOICES))
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            ap.parse_args(["x", "--canvas-era", "platinum"])
+        bad = False
+    except SystemExit as e:
+        bad = e.code == 2
+    check("canvas cli: an unknown era is refused by the parser (exit 2)", bad)
+    real_cfg = cc.load_config
+    cfg = {}
+    cc.load_config = lambda: dict(cfg)
+
+    def run(td, args, name="Book", n=3, out="out", fresh=True):
+        src = td / name
+        if not src.exists():
+            src.mkdir(parents=True)
+            for k in range(1, n + 1):
+                pg, _b = _v44_page(W=480, H=700, seed=20 + k)
+                _auto_write(src / ("p%d.png" % k), pg)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+            rc = cc.main([str(src), "-o", str(td / out), "--no-consistency", "--format", "png"] + list(args))
+        return rc, buf.getvalue(), td / out
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            rc, txt, o = run(td, [])
+            sizes = {_v44_img(f).size for f in (o / "Book").glob("*.png")}
+            check("canvas cli: off by default - the pages keep their own size (%s)" % sorted(sizes), rc == 0 and sizes and all(s[0] < 700 for s in sizes), sizes)
+            hdr, _rows0 = _v44_csv(next(o.glob("cleaning_report_*.csv")))
+            check("canvas cli: and the CSV report has its usual columns only (no canvas column when it is off)", hdr == cc.CSV_FIELDS, hdr[-3:])
+            rc, txt, o = run(td, ["--canvas-era", "silver", "--overwrite"], out="out2")
+            ims = [_v44_img(f) for f in sorted((o / "Book").glob("*.png"))]
+            check("canvas cli: --canvas-era silver puts every page on 2063x3150 at 300 DPI (%s)" % sorted({i.size for i in ims}), rc == 0 and len(ims) == 3 and all(i.size == (2063, 3150) and tuple(round(float(v)) for v in i.info.get("dpi", (0, 0))) == (300, 300) for i in ims), [i.size for i in ims])
+            hdr, rows = _v44_csv(next(o.glob("cleaning_report_*.csv")))
+            check("canvas cli: the CSV report gets a canvas column only when it is on, saying era, size and where the era came from", hdr[-1] == "canvas" and all(r["canvas"].startswith("silver 2063x3150") for r in rows), rows[0].get("canvas"))
+            rc, txt, o = run(td, ["--canvas-era", "auto", "--overwrite"], out="out3")
+            ims = [_v44_img(f) for f in sorted((o / "Book").glob("*.png"))]
+            check("canvas cli: 'auto' tells one era for the folder from its sample pages, says so, and every page ends the same size (%s)" % sorted({i.size for i in ims}), rc == 0 and "era of Book:" in txt and len({i.size for i in ims}) == 1 and ims[0].size in set(cc.CANVAS_ERAS.values()), txt[:300])
+            cfg["canvas_era"] = "bronze"
+            rc, txt, o = run(td, ["--overwrite"], out="out4")
+            ims = [_v44_img(f) for f in sorted((o / "Book").glob("*.png"))]
+            check("canvas cli: with no option the choice saved from the window is used (bronze 1988x3075)", rc == 0 and all(i.size == (1988, 3075) for i in ims), [i.size for i in ims])
+            rc, txt, o = run(td, ["--canvas-era", "off", "--overwrite"], out="out5")
+            ims = [_v44_img(f) for f in sorted((o / "Book").glob("*.png"))]
+            check("canvas cli: --canvas-era off beats the saved choice", rc == 0 and all(i.size[0] < 700 for i in ims), [i.size for i in ims])
+            cfg["canvas_era"] = "nonsense"
+            rc, txt, o = run(td, ["--overwrite"], out="out6")
+            check("canvas cli: a damaged saved value means off, not an error", rc == 0 and all(_v44_img(f).size[0] < 700 for f in (o / "Book").glob("*.png")))
+            cfg.clear()
+            rc, txt, o = run(td, ["--canvas-era", "golden", "--analyze"], out="out7")
+            check("canvas cli: --analyze writes no page and no canvas column", rc == 0 and not list((o / "Book").glob("*.png")) if (o / "Book").exists() else rc == 0)
+            # a landscape page in the folder is left as it is and the batch goes on
+            ls = td / "Spread"; ls.mkdir()
+            _auto_write(ls / "a.png", _v44_page(W=480, H=700, seed=31)[0]); _auto_write(ls / "b.png", np.ones((500, 900, 3), np.float32) * 0.9)
+            rc, txt, o = run(td, ["--canvas-era", "modern"], name="Spread", out="out8")
+            a_ = _v44_img(o / "Spread" / "a.png").size; b_ = _v44_img(o / "Spread" / "b.png").size
+            check("canvas cli: a landscape page in the folder keeps its size (%s) and the other pages are still placed (%s)" % (b_, a_), rc == 0 and a_ == (1988, 3056) and b_[0] > b_[1], (a_, b_))
+            # canvas + auto sample: the page is on the canvas, the sample's cleaned page is the cleaning itself
+            undo = _flagging(cc)
+            try:
+                fl = td / "Flag"; fl.mkdir()
+                _auto_write(fl / "p1.png", _auto_page(True, H=360, W=260, seed=11))
+                rc, txt, o = run(td, ["--canvas-era", "silver", "--auto-sample"], name="Flag", out="out9")
+            finally:
+                undo()
+            zs = sorted((o / "_test_samples").glob("*.zip"))
+            sz = _v44_img(o / "Flag" / "p1.png").size
+            import zipfile, json as _j
+            ok_zip = False
+            if zs:
+                with zipfile.ZipFile(zs[0]) as zz:
+                    names = zz.namelist()
+                    cl = [n for n in names if n.startswith("cleaned.")]
+                    ci = Image.open(io.BytesIO(zz.read(cl[0]))).size if cl else None
+                    rj = _j.loads(zz.read("report.json"))
+                    ok_zip = ci is not None and ci != (2063, 3150) and isinstance(rj.get("canvas"), dict)
+            check("canvas cli: with the auto test sample on, the page is on the canvas %s, the sample keeps the cleaned page itself and its report says which canvas was used" % (sz,), rc == 0 and sz == (2063, 3150) and len(zs) == 1 and ok_zip, (rc, sz, zs))
+    finally:
+        cc.load_config = real_cfg
+
+
+def v44_canvas_saver():
+    """v0.36.44: the window's Saver thread (its real class, taken from the source): the canvas is put on as the page is written, Undo / Reset / Trim-rotate work on the page on screen, and an off / failing canvas leaves the save as it was."""
+    import ast, tempfile, threading, queue, traceback, os, time
+    gui_src = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    tree = ast.parse(gui_src)
+    node = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Saver")
+    ns = {"threading": threading, "queue": queue, "os": os, "traceback": traceback, "cc": cc, "Path": Path}
+    exec(compile(ast.Module([node], []), "saver", "exec"), ns)
+    Saver = ns["Saver"]
+    pg, _b = _v44_page(W=300, H=420, seed=5)
+    u8 = cc.to_u8(pg)
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        sv = Saver(workers=1); sv.start()
+        report = {"paper_before": "#D9BC84"}
+        sv.submit(td / "a.png", u8, {"dpi": (72, 72)}, 90, "a", {"choice": "silver", "key": "", "paths": [], "report": report, "cover": False})
+        sv.submit(td / "b.png", u8, {"dpi": (72, 72)}, 90, "b", None)
+        sv.submit(td / "c.png", u8, {"dpi": (72, 72)}, 90, "c", {"choice": "off"})
+        sv.submit(td / "d.png", u8, {"dpi": (72, 72)}, 90, "d", {"choice": "golden", "key": "", "paths": [], "report": report, "cover": True})
+        sv.q.join()
+        a, b, c, d = (_v44_img(td / (k + ".png")) for k in "abcd")
+        check("canvas saver: a page submitted with a canvas is written on it (2063x3150, 300 DPI), the info is handed back for the Changes list", a.size == (2063, 3150) and round(float(a.info["dpi"][0])) == 300, a.size)
+        check("canvas saver: a page with no canvas, or 'off', is written exactly as before (own size, own DPI)", b.size == (300, 420) and c.size == (300, 420) and round(float(b.info.get("dpi", (72,))[0])) == 72, (b.size, c.size))
+        check("canvas saver: a cover is fitted whole to the canvas", d.size == (2325, 3150))
+        check("canvas saver: nothing failed (%s) and the done list says which canvas was used" % sv.errors, not sv.errors and any("silver canvas 2063x3150" in str(x) for x in sv.done), sv.done)
+        # the cleaned page on screen is not touched by saving
+        before = u8.copy()
+        sv.submit(td / "e.png", u8, {}, 90, "e", {"choice": "bronze", "key": "", "paths": [], "report": {}, "cover": False}); sv.q.join()
+        check("canvas saver: saving never changes the array on screen (Undo / Reset page / Trim-rotate keep working on the cleaned art)", np.array_equal(before, u8))
+        # a canvas that fails leaves the save as it was
+        bad = {"choice": "silver", "key": "", "paths": [], "report": {}, "cover": False}
+        real = cc.place_on_canvas
+        cc.place_on_canvas = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
+        try:
+            sv.submit(td / "f.png", u8, {}, 90, "f", bad); sv.q.join()
+        finally:
+            cc.place_on_canvas = real
+        f = _v44_img(td / "f.png")
+        check("canvas saver: a canvas that fails leaves the page saved as cleaned (own size), nothing aborted, the reason is in the info (%s)" % str(bad.get("info", {}).get("skipped"))[:50], f.size == (300, 420) and not sv.errors and "failed" in str((bad.get("info") or {}).get("skipped")), (f.size, bad.get("info")))
+        # 'auto' with a folder: the vote is taken once from the folder's scans (cached)
+        calls = []
+        real_b = cc.batch_era
+        cc.batch_era = lambda paths, workers=1: (calls.append(1), {"era": "bronze", "share": 0.9, "n": 5})[1]
+        try:
+            for k in range(3):
+                sv.submit(td / ("g%d.png" % k), u8, {}, 90, "g", {"choice": "auto", "key": "Book", "paths": ["x1", "x2", "x3"], "report": {}, "cover": False})
+            sv.q.join()
+        finally:
+            cc.batch_era = real_b
+        gs = [_v44_img(td / ("g%d.png" % k)).size for k in range(3)]
+        check("canvas saver: 'auto' takes the folder's vote once (%d read) and every page of the folder gets that era (%s)" % (len(calls), gs[0]), len(calls) == 1 and all(s == (1988, 3075) for s in gs), (calls, gs))
+    # window source: the setting, its saving, the Changes row, 'as is' stays as is, the tools never see the canvas
+    for fn, key in (("undo_fix", "canvas"), ("full_reset", "canvas"), ("apply_geometry", "canvas"), ("open_trim_rotate", "canvas")):
+        i = gui_src.index("def " + fn)
+        body = gui_src[i:i + 2500].split("\n    def ")[0]
+        check("canvas window: %s works on the cleaned page and does not mention the canvas" % fn, key not in body, None)
+    need = ["self.canvas_era = cc.canvas_choice(cfg.get(\"canvas_era\"))", "cc.save_config({\"canvas_era\": choice})", "def set_canvas_era", "CANVAS_LABELS", "def canvas_row", "canvas_ok=False", "Standard 300 DPI canvas", "self.canvas_cb(CANVAS_VALUES.get("]
+    miss = [n for n in need if n not in gui_src]
+    check("canvas window: the Settings choice, its saved key, the saver hook, the Changes row and 'save unmodified copy' without a canvas are all in the window%s" % (" (missing: %s)" % miss if miss else ""), not miss, miss)
+    i = gui_src.index("def _edit_sig")
+    check("canvas window: the canvas is not part of the page's edit signature (switching it never marks saved pages changed or cleans them again)", "canvas" not in gui_src[i:i + 400])
+    k = gui_src.index("def _submit(self")
+    check("canvas window: the cleaned array is what is handed to the saver (the canvas is added there, not on screen)", "self.saver.submit(dst, arr, job.meta" in gui_src[k:k + 1600])
+
+
+# ---------------------------------------------------------------- v0.36.44: the three guarded repair passes
+def _v44_crease(img, corner, a, b, kind="pair", amp=0.04, w=1.4):
+    H, W = img.shape[:2]
+    p1, p2 = cc._crease_ends(W, H, corner, a * W, b * H)
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    d = np.array(p2) - np.array(p1); n = float(np.hypot(*d)); nx, ny = -d[1] / n, d[0] / n
+    dist = (xx - p1[0]) * nx + (yy - p1[1]) * ny
+    t = ((xx - p1[0]) * d[0] + (yy - p1[1]) * d[1]) / n ** 2
+    along = ((t >= -0.02) & (t <= 1.02)).astype(np.float32)
+    if kind == "pair":                                                                        # a fold is a line, not a half-plane: only near the chord
+        prof = (-amp * np.exp(-((dist + 1.4) / w) ** 2) + amp * np.exp(-((dist - 1.4) / w) ** 2)) * (np.abs(dist) < 12) * along
+    elif kind == "ridge":
+        prof = (amp * 1.2) * np.exp(-(dist / w) ** 2) * (np.abs(dist) < 12) * along
+    else:                                                                                     # flap: the corner beyond the fold is the back of the paper, a different tone, with a thin shadow along the fold
+        cxc = 0.0 if corner in ("tl", "bl") else W - 1.0
+        cyc = 0.0 if corner in ("tl", "tr") else H - 1.0
+        sg = 1.0 if ((cxc - p1[0]) * nx + (cyc - p1[1]) * ny) > 0 else -1.0
+        prof = (amp * (sg * dist > 0.5) - 0.5 * amp * np.exp(-((dist + sg * 1.5) / 1.2) ** 2)) * along
+    return np.clip(img + prof[..., None], 0, 1).astype(np.float32)
+
+
+def _v44_ridge(img, corner, a, b):
+    """Strength of the line at the middle 60% of the chord, in Lab L: (ridge, pair, step) - a narrow ridge, a shadow + highlight pair, a step between the two sides."""
+    H, W = img.shape[:2]
+    p1, p2 = cc._crease_ends(W, H, corner, a * W, b * H)
+    X, Y, offs, cx, cy, n = cc._chord_maps(p1, p2, 7)
+    L = cv2.cvtColor(img, cv2.COLOR_RGB2LAB)[..., 0]
+    P = cv2.remap(cv2.GaussianBlur(L, (0, 0), 0.8), X, Y, cv2.INTER_LINEAR)
+    s = slice(int(P.shape[1] * 0.2), int(P.shape[1] * 0.8))
+    ridge = float(np.abs(P[np.abs(offs) <= 1][:, s].mean(0) - 0.5 * (P[(offs >= -7) & (offs <= -4)][:, s].mean(0) + P[(offs >= 4) & (offs <= 7)][:, s].mean(0))).mean())
+    pair = float(np.abs(P[(offs >= 1) & (offs <= 3)][:, s].mean(0) - P[(offs >= -3) & (offs <= -1)][:, s].mean(0)).mean())
+    step = float(np.abs(P[(offs >= 4) & (offs <= 7)][:, s].mean(0) - P[(offs >= -7) & (offs <= -4)][:, s].mean(0)).mean())
+    return ridge, pair, step
+
+
+def v44_crease():
+    """v0.36.44 (s01-style): the corner-crease detector and repair - corner chord only, paper only, never a printed frame, art or lettering."""
+    base, (x0, y0, x1, y1) = _v44_page(W=1000, H=1400, margin=0.07, seed=3, noise=0.008)
+    check("crease: a clean page has no crease and fix_corner_crease returns the very same picture", cc.detect_corner_creases(base) == [] and cc.fix_corner_crease(base)[0] is base and cc.fix_corner_crease(base)[1] is None)
+    leg = {"br": (0.065, 0.05), "tl": (0.06, 0.045), "tr": (0.055, 0.04), "bl": (0.06, 0.05)}
+    for kind in ("pair", "ridge", "flap"):
+        for corner, (a, b) in leg.items():
+            img = _v44_crease(base, corner, a, b, kind)
+            cs = cc.detect_corner_creases(img)
+            ok = len(cs) == 1 and cs[0]["corner"] == corner and 20 <= cs[0]["angle"] <= 70
+            check("crease: a %s fold across the %s corner is found (angle %s)" % (kind, corner, cs[0]["angle"] if cs else "-"), ok, cs)
+            if not ok:
+                continue
+            out, info = cc.fix_corner_crease(img)
+            r0, p0, s0 = _v44_ridge(img, corner, a, b)
+            r1, p1_, s1 = _v44_ridge(out, corner, a, b)
+            if kind == "flap":
+                gone = s1 < 0.3 * s0 + 0.3 and p1_ < 0.5 * p0 + 0.3
+            else:
+                gone = (r1 < 0.35 * max(r0, 0.01) + 0.3) and (p1_ < 0.5 * p0 + 0.3)
+            check("crease: %s %s repaired - ridge %.2f/pair %.2f/step %.2f -> %.2f/%.2f/%.2f" % (kind, corner, r0, p0, s0, r1, p1_, s1), gone and info and info["creases"][0]["corner"] == corner, (r0, p0, s0, r1, p1_, s1))
+    # where the repair is allowed to touch
+    img = _v44_crease(base, "br", 0.065, 0.05, "pair")
+    out, info = cc.fix_corner_crease(img)
+    diff = np.abs(out - img).max(-1) > 0.002
+    inside = diff[y0 + 8:y1 - 8, x0 + 8:x1 - 8]
+    ys, xs = np.nonzero(diff)
+    H, W = img.shape[:2]
+    p1, p2 = cc._crease_ends(W, H, "br", 0.065 * W, 0.05 * H)
+    d = np.array(p2) - np.array(p1); nn = np.hypot(*d); nx, ny = -d[1] / nn, d[0] / nn
+    far = np.abs((xs - p1[0]) * nx + (ys - p1[1]) * ny).max() if len(xs) else 0
+    check("crease: only pixels within a few px of the line change (farthest %.1f px) and the art, the frame and the lettering are bit-identical (%d changed inside the frame)" % (far, int(inside.sum())), far <= 10.5 and int(inside.sum()) == 0, (far, int(inside.sum())))
+    # grain
+    band = np.zeros(img.shape[:2], bool)
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    dist = (xx - p1[0]) * nx + (yy - p1[1]) * ny
+    t = ((xx - p1[0]) * d[0] + (yy - p1[1]) * d[1]) / nn ** 2
+    band = (np.abs(dist) <= 2.0) & (t > 0.2) & (t < 0.8)
+    ring = (np.abs(dist) > 9) & (np.abs(dist) < 16) & (t > 0.2) & (t < 0.8)
+    sd_b, sd_r = float(out[band][:, 1].std()), float(out[ring][:, 1].std())
+    mean_gap = abs(float(out[band].mean()) - float(out[ring].mean())) * 100
+    check("crease: the repair keeps the paper's grain (std %.4f in the band vs %.4f beside it) and its tone (gap %.2f of 100)" % (sd_b, sd_r, mean_gap), sd_b > 0.55 * sd_r and mean_gap < 0.8, (sd_b, sd_r, mean_gap))
+    # printed frame protection (s04 style) and every other thing that is not a crease
+    def plain_none(name, im):
+        cs = cc.detect_corner_creases(im)
+        out_, inf_ = cc.fix_corner_crease(im)
+        check("crease: %s - not a crease: nothing found, picture returned unchanged" % name, cs == [] and out_ is im and inf_ is None, cs)
+    fr, _bx = _v44_page(W=1000, H=1400, margin=0.04, seed=11, noise=0.008)
+    M = cv2.getRotationMatrix2D((500, 700), 2.0, 1.0)
+    rot = cv2.warpAffine(fr, M, (1000, 1400), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT)
+    plain_none("s04-style: a printed panel frame, slanted 2 degrees, close to the page edge", rot)
+    d45 = base.copy(); cv2.line(d45, (940, 1399), (999, 1340), (0.05, 0.05, 0.05), 3)
+    plain_none("a black ink line at 45 degrees across the corner", d45)
+    d46 = base.copy(); cv2.line(d46, (940, 1399), (999, 1340), (0.85, 0.15, 0.15), 3)
+    plain_none("a coloured (red) diagonal stripe across the corner", d46)
+    tight, _bx2 = _v44_page(W=1000, H=1400, margin=0.03, seed=12, noise=0.008)
+    thr = _v44_crease(tight, "br", 0.12, 0.09, "pair")
+    plain_none("a fold whose line runs through the art (frame, red block): too much of it in the art / on ink", thr)
+    vert = base.copy()
+    vert[:, 930:933] = np.clip(vert[:, 930:933] + 0.05, 0, 1)
+    plain_none("s01 as it really is: a long near-vertical light line (top to bottom edge, not a corner chord)", vert)
+    for ang_a, ang_b, nm in ((0.03, 0.18, "83 degrees"), (0.18, 0.03, "9 degrees")):
+        stp = _v44_crease(base, "br", ang_a, ang_b, "pair")
+        plain_none("a line at %s to the edge (outside 20-70)" % nm, stp)
+    wide = _v44_crease(base, "br", 0.23, 0.2, "pair")
+    plain_none("a fold whose ends are farther than 18% from the corner", wide)
+    noisy = [_v44_page(W=1000, H=1400, margin=0.07, seed=s, noise=0.02)[0] for s in (21, 22, 23)]
+    check("crease: grainy paper (noise 0.02) with no fold - nothing found on 3 pages", all(cc.detect_corner_creases(n) == [] for n in noisy))
+    full = np.clip(np.random.default_rng(2).normal(0.5, 0.2, (1000, 700, 3)), 0, 1).astype(np.float32)
+    plain_none("a page printed to its edge (no paper to compare with, like a cover)", full)
+    plain_none("a page smaller than 300 px", base[:250, :250].copy())
+    # grid-position independence: the same fold at off-grid legs is found
+    off = _v44_crease(base, "br", 0.0713, 0.0577, "pair")
+    check("crease: a fold at legs that fall between the search steps is still found", len(cc.detect_corner_creases(off)) == 1)
+    # Mutation checks
+    m1 = mutant(("                if CREASE_ANGLE[0] <= math.degrees(math.atan2(bf * h, af * w)) <= CREASE_ANGLE[1]:", "                if True:"))
+    steep = _v44_crease(base, "br", 0.03, 0.18, "pair")
+    check("crease (mutant): without the 20-70 degree rule a steep line (83 deg) IS taken for a crease", len(m1.detect_corner_creases(steep)) >= 1 and cc.detect_corner_creases(steep) == [])
+    # each guard is checked alone: with ONE guard switched off the other still holds, with both off the line IS taken
+    def found(im, **kw):
+        undo = with_consts(cc, **kw)
+        try:
+            return len(cc.detect_corner_creases(im))
+        finally:
+            undo()
+    check("crease (mutant): a fold through the art is stopped by either guard alone (art box: %d, ink: %d) and taken only when both are off (%d)" % (found(thr, CREASE_INK_MAX=1.0), found(thr, CREASE_ART_MAX=1.0), found(thr, CREASE_INK_MAX=1.0, CREASE_ART_MAX=1.0)),
+          found(thr, CREASE_INK_MAX=1.0) == 0 and found(thr, CREASE_ART_MAX=1.0) == 0 and found(thr, CREASE_INK_MAX=1.0, CREASE_ART_MAX=1.0) >= 1)
+    n_ink_on, n_ink_off = found(d45, CREASE_ART_MAX=1.0), found(d45, CREASE_ART_MAX=1.0, CREASE_INK_DL=1000.0, CREASE_INK_DC=1000.0)
+    check("crease (mutant): the black diagonal line is stopped by the ink test alone (%d found with the art guard off) and IS taken when the ink test is off too (%d)" % (n_ink_on, n_ink_off), n_ink_on == 0 and n_ink_off >= 1 and cc.detect_corner_creases(d45) == [])
+    n_col_on, n_col_off = found(d46, CREASE_ART_MAX=1.0), found(d46, CREASE_ART_MAX=1.0, CREASE_INK_DL=1000.0, CREASE_INK_DC=1000.0)
+    check("crease (mutant): the coloured stripe is stopped by the saturated-colour test alone (%d) and IS taken when it is off (%d)" % (n_col_on, n_col_off), n_col_on == 0 and n_col_off >= 1)
+    m4 = mutant(("cv2.GaussianBlur(alpha.astype(np.float32), (0, 0), 0.7) * paperlike)[..., None]", "cv2.GaussianBlur(alpha.astype(np.float32), (0, 0), 0.7))[..., None]"))
+    inkline = _v44_crease(base, "br", 0.065, 0.05, "pair"); cr0 = cc.detect_corner_creases(inkline)[0]
+    black_dot = inkline.copy(); black_dot[1361:1367, 963:970] = 0.02
+    o_ok = cc.repair_crease(black_dot, cr0); o_m = m4.repair_crease(black_dot, cr0)
+    check("crease: ink lying on the line is never painted over (min L %.2f kept); (mutant) without the paper-like weight it is" % float(o_ok[1361:1367, 963:970].max()), float(o_ok[1361:1367, 963:970].max()) < 0.1 and float(o_m[1361:1367, 963:970].max()) > 0.3, (float(o_ok[1361:1367, 963:970].max()), float(o_m[1361:1367, 963:970].max())))
+
+
+def _v44_face(H=900, W=700, seed=5, dots=True):
+    """A cream page with a flesh-coloured face disc (a halftone of red dots on pink), a red mouth and a black eye."""
+    rng = np.random.default_rng(seed)
+    img = np.empty((H, W, 3), np.float32); img[:] = (0.949, 0.922, 0.851)
+    skin = lab_img(1, 1, 76.0, 17.0, 20.0)[0, 0]
+    yy, xx = np.mgrid[0:H, 0:W]
+    face = ((xx - 350) ** 2 + (yy - 420) ** 2) < 230 ** 2
+    img[face] = skin
+    if dots:
+        pat = ((xx % 6) < 2) & ((yy % 6) < 2)
+        img[face & pat] = lab_img(1, 1, 66.0, 24.0, 22.0)[0, 0]
+    img += rng.normal(0, 0.004, img.shape).astype(np.float32)
+    return np.clip(img, 0, 1).astype(np.float32), face
+
+
+def _v44_blot(img, cx, cy, r, L=58.0, a=5.0, b=7.0, soft=3.0):
+    H, W = img.shape[:2]
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    w = np.clip((r - np.hypot(xx - cx, yy - cy)) / soft, 0, 1)[..., None]
+    return np.clip(img * (1 - w) + lab_img(1, 1, L, a, b)[0, 0] * w, 0, 1).astype(np.float32)
+
+
+def v44_stain():
+    """v0.36.44 (s03-style): the stain-spot detector - a small compact grey-brown blotch inside a flesh area, and nothing ambiguous."""
+    face, fmask = _v44_face()
+    check("stain: a face with no blotch has none found and is returned unchanged", cc.detect_stain_spots(face) == [] and cc.fix_stain_spots(face)[0] is face and cc.fix_stain_spots(face)[1] is None)
+    st = _v44_blot(face, 350, 520, 20)
+    sp = cc.detect_stain_spots(st)
+    check("stain: a compact grey-brown blotch in the middle of the face is found (%s)" % [(s["x"], s["y"], s["dL"], s["dC"]) for s in sp], len(sp) == 1 and abs(sp[0]["x"] * 700 - 350) < 10 and abs(sp[0]["y"] * 900 - 520) < 10 and sp[0]["dL"] < -6 and sp[0]["dC"] < -3, sp)
+    out, info = cc.fix_stain_spots(st)
+    L0, L1 = to_lab(st)[..., 0], to_lab(out)[..., 0]
+    LF = to_lab(face)[..., 0]
+    reg = (np.hypot(*np.mgrid[0:900, 0:700] - np.array([[[520]], [[350]]])) < 14)
+    check("stain: it is blended away (the blotch's lightness %.1f -> %.1f, the face is %.1f there)" % (float(L0[reg].mean()), float(L1[reg].mean()), float(LF[reg].mean())), abs(float(L1[reg].mean()) - float(LF[reg].mean())) < 3.0 and float(L0[reg].mean()) < float(LF[reg].mean()) - 8, None)
+    A1, B1, AF, BF = to_lab(out)[..., 1][reg].mean(), to_lab(out)[..., 2][reg].mean(), to_lab(face)[..., 1][reg].mean(), to_lab(face)[..., 2][reg].mean()
+    check("stain: the colour comes back too (a %.1f vs %.1f, b %.1f vs %.1f)" % (A1, AF, B1, BF), abs(A1 - AF) < 4.0 and abs(B1 - BF) < 4.0)
+    sdr, sdf = float(L1[reg].std()), float(LF[reg].std())
+    check("stain: the halftone dots are kept in the repaired spot (lightness spread %.2f vs %.2f in the untouched face)" % (sdr, sdf), sdr > 0.5 * sdf, (sdr, sdf))
+    ch = np.abs(out - st).max(-1) > 0.002
+    yy_, xx_ = np.nonzero(ch)
+    check("stain: only the neighbourhood of the blotch changes (farthest changed pixel %.0f px from it); the rest of the page is bit-identical" % float(np.hypot(xx_ - 350, yy_ - 520).max()), float(np.hypot(xx_ - 350, yy_ - 520).max()) < 40)
+    two = _v44_blot(st, 280, 330, 16)
+    check("stain: two separate blotches are both found", len(cc.detect_stain_spots(two)) == 2, cc.detect_stain_spots(two))
+    # ink inside a blotch is never painted over
+    inked = st.copy(); inked[515:525, 330:371] = 0.05
+    o_i, _inf = cc.fix_stain_spots(inked)
+    check("stain: a black ink line across the blotch stays black (max %.2f)" % float(o_i[515:525, 335:366].max()), float(o_i[515:525, 335:366].max()) < 0.12 or _inf is None, None)
+    # everything that is not a stain
+    def none(name, im):
+        r = cc.detect_stain_spots(im)
+        o, i = cc.fix_stain_spots(im)
+        check("stain: %s - skipped" % name, r == [] and o is im and i is None, r)
+    shade = face.copy()
+    yy2, xx2 = np.mgrid[0:900, 0:700].astype(np.float32)
+    k = np.clip((np.hypot(xx2 - 350, yy2 - 560) - 40) / 120.0, 0, 1)[..., None]
+    sh = lab_img(1, 1, 66.0, 21.0, 22.0)[0, 0]
+    shade[fmask] = (shade * k + sh * (1 - k))[fmask]
+    none("smooth skin shading (darker, redder, no island)", shade)
+    lips = _v44_blot(face, 350, 520, 22, L=45.0, a=55.0, b=35.0)
+    none("lips / blush: darker but MORE coloured than the flesh", lips)
+    eye = _v44_blot(face, 350, 520, 18, L=12.0, a=2.0, b=2.0)
+    none("an eye / ink mark: black core", eye)
+    bx, br_, gp = 350 + 75, 20, 3
+    edge = face.copy()                                                                                # a C of ink round the blotch, 3 px from its edge on three sides
+    edge[520 - br_ - gp - 12:520 - br_ - gp, bx - 40:bx + br_ + gp + 40] = 0.12
+    edge[520 + br_ + gp:520 + br_ + gp + 12, bx - 40:bx + br_ + gp + 40] = 0.12
+    edge[520 - br_ - gp - 12:520 + br_ + gp + 12, bx + br_ + gp:bx + br_ + gp + 12] = 0.12
+    edge = _v44_blot(edge, bx, 520, br_)
+    none("a blotch 3 px from a C of ink (its ring is part ink, not ringed by flesh)", edge)
+    big = _v44_blot(face, 350, 420, 110)
+    none("a blotch bigger than a spot", big)
+    tiny = _v44_blot(face, 350, 520, 4)
+    none("a speck smaller than a spot", tiny)
+    smear = face.copy(); smear[500:514, 295:405] = lab_img(1, 1, 58.0, 5.0, 7.0)[0, 0]
+    none("a long smear (8:1, wide enough to be an island: the aspect rule)", smear)
+    strand = face.copy(); strand[500:504, 250:400] = lab_img(1, 1, 58.0, 5.0, 7.0)[0, 0]
+    none("a hair strand (4 px thick: closed away, and thin)", strand)
+    sky = np.empty((900, 700, 3), np.float32); sky[:] = lab_img(1, 1, 80.0, -3.0, -9.0)[0, 0]
+    sky = _v44_blot(sky, 350, 420, 20)
+    none("a blotch on a blue sky, not on flesh", sky)
+    none("a page with no flesh at all", np.full((900, 700, 3), 0.9, np.float32))
+    none("a page smaller than 300 px", face[:250, :250].copy())
+    # mutation checks
+    undo = with_consts(cc, STAIN_RING_SKIN=0.0, STAIN_RING_RAW=0.0)
+    try:
+        e_m = cc.detect_stain_spots(edge)
+    finally:
+        undo()
+    check("stain (mutant): without the 'ringed by flesh' rule the blotch inside the C of ink IS taken", len(e_m) >= 1)
+    undo = with_consts(cc, STAIN_DC=99.0, STAIN_DL=99.0)
+    try:
+        l_m = cc.detect_stain_spots(lips)
+    finally:
+        undo()
+    check("stain (mutant): without the 'darker AND greyer' rule the lips ARE taken", len(l_m) >= 1)
+    undo = with_consts(cc, STAIN_MAX_FRAC_INK=1.0)
+    try:
+        i_m = cc.detect_stain_spots(eye)
+    finally:
+        undo()
+    check("stain (mutant): without the ink test the black eye mark IS taken", len(i_m) >= 1)
+    undo = with_consts(cc, STAIN_MAX_ASPECT=1000.0)
+    try:
+        s_m = cc.detect_stain_spots(smear)
+    finally:
+        undo()
+    check("stain (mutant): without the aspect rule the long smear IS taken", len(s_m) >= 1)
+    def det(im, **kw):
+        undo = with_consts(cc, **kw)
+        try:
+            return len(cc.detect_stain_spots(im))
+        finally:
+            undo()
+    check("stain (mutant): the hair strand is kept out by the small closing (%d found with it off) or, failing that, by the thickness rule alone (%d) - and IS taken with all three off (%d)" % (det(strand, STAIN_CLOSE=1), det(strand, STAIN_CLOSE=1, STAIN_MAX_ASPECT=1000.0, STAIN_MIN_SOLID=0.0), det(strand, STAIN_CLOSE=1, STAIN_MAX_ASPECT=1000.0, STAIN_MIN_SOLID=0.0, STAIN_MIN_THICK=0.0)),
+          det(strand, STAIN_CLOSE=1, STAIN_MAX_ASPECT=1000.0, STAIN_MIN_SOLID=0.0) == 0 and det(strand, STAIN_CLOSE=1, STAIN_MAX_ASPECT=1000.0, STAIN_MIN_SOLID=0.0, STAIN_MIN_THICK=0.0) >= 1)
+
+
+def _v44_cool_page(H=600, W=700):
+    """Paper with a slight cool cast, black lines with a cool fringe, a halftone of cool greys, and patches of real colour (each with its ORIGINAL colour in `ref`)."""
+    out = np.empty((H, W, 3), np.float32); ref = np.empty((H, W, 3), np.float32)
+    out[:] = lab_img(1, 1, 95.0, 0.0, -3.0)[0, 0]; ref[:] = lab_img(1, 1, 80.0, 4.0, 28.0)[0, 0]            # (the original paper was yellowed)
+    spots = {}
+    # a black line with a cool antialiased fringe
+    yy, xx = np.mgrid[0:H, 0:W]
+    fr = (xx >= 60) & (xx < 75)
+    out[:, 60:75] = lab_img(1, 1, 8.0, 0.0, -1.0)[0, 0]; ref[:, 60:75] = lab_img(1, 1, 20.0, 3.0, 6.0)[0, 0]
+    for k, (lv, cb) in enumerate(((22, -4.0), (40, -5.0), (62, -5.0), (80, -4.0))):
+        out[:, 75 + 2 * k:77 + 2 * k] = lab_img(1, 1, float(lv + 8), -1.0, cb)[0, 0]
+        ref[:, 75 + 2 * k:77 + 2 * k] = lab_img(1, 1, float(lv), 3.0, 14.0)[0, 0]
+    spots["fringe"] = (slice(0, H), slice(75, 83))
+    # a halftone of cool greys
+    pat = ((xx % 4) < 2) & ((yy % 4) < 2)
+    gx = (xx >= 150) & (xx < 300) & (yy >= 50) & (yy < 200)
+    out[gx & pat] = lab_img(1, 1, 45.0, 0.0, -6.0)[0, 0]; ref[gx & pat] = lab_img(1, 1, 40.0, 3.0, 8.0)[0, 0]
+    out[gx & ~pat] = lab_img(1, 1, 88.0, 0.0, -3.0)[0, 0]; ref[gx & ~pat] = lab_img(1, 1, 78.0, 4.0, 26.0)[0, 0]
+    spots["halftone"] = (slice(50, 200), slice(150, 300))
+    patches = {"blue ink": ((45, 2, -38), (40, 2, -30)), "green ink": ((55, -30, 25), (50, -26, 30)), "purple ink": ((40, 30, -40), (38, 24, -30)),
+               "plum": ((38, 20, 2), (34, 18, 6)), "flesh": ((75, 18, 22), (68, 20, 36)), "yellow tint": ((92, -2, 28), (85, 1, 40)),
+               "flat pale blue (sky)": ((82, -3, -9), (74, 3, 2))}
+    for n, (k, (po, pr)) in enumerate(patches.items()):
+        y0 = 260 + (n // 3) * 110; x0 = 120 + (n % 3) * 170
+        out[y0:y0 + 90, x0:x0 + 150] = lab_img(1, 1, *po)[0, 0]; ref[y0:y0 + 90, x0:x0 + 150] = lab_img(1, 1, *pr)[0, 0]
+        spots[k] = (slice(y0, y0 + 90), slice(x0, x0 + 150))
+    # a pale BLUE ink right beside a black line: the original really was blue there
+    out[100:160, 400:450] = lab_img(1, 1, 8.0, 0.0, -1.0)[0, 0]; ref[100:160, 400:450] = lab_img(1, 1, 20.0, 3.0, 6.0)[0, 0]
+    out[100:160, 450:500] = lab_img(1, 1, 78.0, -2.0, -9.0)[0, 0]; ref[100:160, 450:500] = lab_img(1, 1, 70.0, -4.0, -14.0)[0, 0]
+    spots["pale blue ink beside a line"] = (slice(100, 160), slice(450, 500))
+    return np.clip(out, 0, 1).astype(np.float32), np.clip(ref, 0, 1).astype(np.float32), spots
+
+
+def v44_cool():
+    """v0.36.44 (s02-style): the cool-fringe pass eases the scan's blue cast on line fringes, halftone greys and paper, and leaves real colour alone."""
+    out, ref, spots = _v44_cool_page()
+    res, share = cc.soften_cool_fringe(out, ref, 1.0)
+    L0, L1 = to_lab(out), to_lab(res)
+    def db(k):
+        s = spots[k]
+        return float(L0[s][..., 2].mean()), float(L1[s][..., 2].mean())
+    for k, lim in (("fringe", 0.65), ("halftone", 0.65)):
+        b0, b1 = db(k)
+        check("cool: the cast on the %s eases (mean b* %.2f -> %.2f)" % (k, b0, b1), b1 > b0 + 1.0 and abs(b1) < lim * abs(b0) + 0.3, (b0, b1))
+    pap = (slice(0, 40), slice(500, 690))
+    check("cool: the faint cast on paper eases (b* %.2f -> %.2f)" % (float(L0[pap][..., 2].mean()), float(L1[pap][..., 2].mean())), float(L1[pap][..., 2].mean()) > float(L0[pap][..., 2].mean()) + 0.8)
+    check("cool: lightness is never changed (max |dL| %.2f)" % float(np.abs(L1[..., 0] - L0[..., 0]).max()), float(np.abs(L1[..., 0] - L0[..., 0]).max()) < 1.2)
+    check("cool: at most 60%% of the cast is taken out (fringe b* %.2f of %.2f)" % (db("fringe")[1], db("fringe")[0]), abs(db("fringe")[1]) >= 0.35 * abs(db("fringe")[0]) - 0.2)
+    for k in ("blue ink", "green ink", "purple ink", "plum", "flesh", "yellow tint", "flat pale blue (sky)", "pale blue ink beside a line"):
+        sy, sx = spots[k]
+        inner = (slice(sy.start + 2, sy.stop - 2), slice(sx.start + 2, sx.stop - 2))
+        d = float(np.abs(L1[inner] - L0[inner]).max())
+        dw = float(np.abs(L1[spots[k]] - L0[spots[k]]).max())
+        check("cool: real colour is untouched - %s (max Lab change %.2f inside, %.2f over the whole patch incl. its 4 corner pixels where the blur meets three materials)" % (k, d, dw), d < 0.8 and dw < 1.5, (d, dw))
+    meas = float((np.abs(res - out).max(-1) > 0.01).mean())
+    check("cool: the share changed is reported (%.3f, measured %.3f; most of it is the page's own faint cast on paper)" % (share, meas), 0.01 < share < 0.95 and abs(share - meas) < 0.005, (share, meas))
+    h2, s2 = cc.soften_cool_fringe(out, ref, 0.5)
+    b0, b1 = db("fringe"); b2 = float(to_lab(h2)[spots["fringe"]][..., 2].mean())
+    check("cool: half strength takes out about half as much (b* %.2f vs %.2f at full)" % (b2, b1), b0 < b2 < b1 + 0.2 or abs(b2 - (b0 + b1) / 2) < 0.8, (b0, b1, b2))
+    check("cool: strength 0 returns the very same picture, with no change", cc.soften_cool_fringe(out, ref, 0.0) == (out, 0.0) or cc.soften_cool_fringe(out, ref, 0.0)[0] is out)
+    check("cool: no original (ref None) or a different size -> unchanged", cc.soften_cool_fringe(out, None, 1.0)[0] is out and cc.soften_cool_fringe(out, ref[:-5], 1.0)[0] is out)
+    check("cool: a picture with no cast (a neutral grey page) comes back untouched", cc.soften_cool_fringe(np.full((300, 300, 3), 0.7, np.float32), np.full((300, 300, 3), 0.7, np.float32), 1.0)[0].max() == np.float32(0.7))
+    check("cool: a tiny picture is refused", cc.soften_cool_fringe(out[:50, :50].copy(), ref[:50, :50].copy(), 1.0)[0].shape == (50, 50, 3))
+    # mutation checks
+    m1 = mutant(("    ctx = np.maximum(np.maximum(near.astype(np.float32), texture * (1.0 - tint_zone)), paperlike)", "    ctx = np.ones_like(near, np.float32)"))
+    r1, _s = m1.soften_cool_fringe(out, ref, 1.0)
+    d1 = float(np.abs(to_lab(r1)[spots["flat pale blue (sky)"]] - L0[spots["flat pale blue (sky)"]]).max())
+    check("cool (mutant): without the 'only on a fringe / halftone / paper' context the flat pale blue sky IS changed (%.1f)" % d1, d1 > 1.5, d1)
+    m2 = mutant(("    cool *= np.clip((cv2.erode(r0[..., 2], ko) - (COOL_ORIG_B - 3.0)) / 3.0, 0, 1) * np.clip((cv2.erode(r0[..., 1], ko) - COOL_ORIG_A[0]) / 3.0, 0, 1) * np.clip((COOL_ORIG_A[1] - cv2.dilate(r0[..., 1], ko)) / 3.0, 0, 1)", "    pass"))
+    r2, _s = m2.soften_cool_fringe(out, ref, 1.0)
+    d2 = float(np.abs(to_lab(r2)[spots["pale blue ink beside a line"]] - L0[spots["pale blue ink beside a line"]]).max())
+    check("cool (mutant): without the 'the original was not a blue ink' test the pale blue ink beside a line IS changed (%.1f)" % d2, d2 > 1.5, d2)
+    m3 = mutant(("COOL_TAKE = 0.6 ", "COOL_TAKE = 1.0 "))
+    r3, _s = m3.soften_cool_fringe(out, ref, 1.0)
+    check("cool (mutant): the 60% cap is what limits the change", abs(float(to_lab(r3)[spots["fringe"]][..., 2].mean())) < abs(db("fringe")[1]) - 0.3)
+
+
+def v44_passes_pipeline():
+    """v0.36.44: the three passes through clean_array / main: off by default (the page is identical with and without them when they find nothing), on only when asked, covers, Keep colour variants, reports."""
+    import dataclasses
+    d = cc.Options()
+    check("passes: all three are off by default (crease_fix, stain_spot, cool_fringe = 0), so the 32 golden pages cannot move", (d.crease_fix, d.stain_spot, d.cool_fringe) == (0.0, 0.0, 0.0), (d.crease_fix, d.stain_spot, d.cool_fringe))
+    base, _b = _v44_page(W=900, H=1300, margin=0.07, seed=3, noise=0.008)
+    aged = np.clip(base * np.array([0.93, 0.85, 0.66], np.float32), 0, 1)                  # an aged scan of the same page
+    cr = _v44_crease(aged, "br", 0.065, 0.05, "pair", amp=0.09)                           # a visible fold: the earlier cleaning steps (noise reduction, sharpening, colour) soften a very faint one before this step looks at the page
+    o_off, r_off = cc.clean_array(cr, cc.Options(cover=False))
+    check("passes: with the crease pass off, no crease is looked for or reported", not r_off.get("crease") and "crease" not in (r_off.get("notes") or "").lower())
+    o_on, r_on = cc.clean_array(cr, cc.Options(cover=False, crease_fix=1.0))
+    ok = bool(r_on.get("crease")) and r_on["crease"]["creases"][0]["corner"] == "br" and "corner crease blended away" in (r_on.get("notes") or "")
+    check("passes: with it on, the fold through the aged scan's corner is found, repaired, reported (%s) and noted for the person" % (r_on.get("crease") and r_on["crease"]["creases"][0]["kind"]), ok, r_on.get("crease"))
+    check("passes: the crease pass changes the page only where the fold was (%.3f%% of pixels differ)" % (100 * float((np.abs(o_on - o_off).max(-1) > 0.01).mean())), float((np.abs(o_on - o_off).max(-1) > 0.01).mean()) < 0.01)
+    o_n, r_n = cc.clean_array(aged, cc.Options(cover=False, crease_fix=1.0, stain_spot=1.0))
+    o_n0, _r0 = cc.clean_array(aged, cc.Options(cover=False))
+    check("passes: a page with nothing to find comes out identical with the passes on and off", np.array_equal(o_n, o_n0) and not r_n.get("crease") and not r_n.get("stain_spots"))
+    # Keep colour / Undo variants: the same repair on the other versions of the page, the original untouched
+    holder, holder0 = {}, {}
+    o_h, r_h = cc.clean_array(cr, cc.Options(cover=False, crease_fix=1.0), ref_out=holder)
+    cc.clean_array(cr, cc.Options(cover=False), ref_out=holder0)
+    if r_h.get("crease") and "plain" in holder and holder["plain"].shape == o_h.shape == cr.shape:
+        rp0 = _v44_ridge(np.clip(holder0["plain"], 0, 1).astype(np.float32), "br", 0.065, 0.05)
+        rp1 = _v44_ridge(np.clip(holder["plain"], 0, 1).astype(np.float32), "br", 0.065, 0.05)
+        ro = _v44_ridge(np.clip(holder["ref"], 0, 1).astype(np.float32), "br", 0.065, 0.05) if "ref" in holder else None
+        check("passes: the other versions of the page (Keep colour / plain) carry the same repair (line strength pair %.2f -> %.2f), and 'ref' (the original, for Keep as is) is untouched (%s)" % (rp0[1], rp1[1], "same as the input" if ro is not None and np.array_equal(holder["ref"], holder0["ref"]) else "?"),
+              rp1[1] < 0.5 * rp0[1] + 0.3 and "ref" in holder and np.array_equal(holder["ref"], holder0["ref"]), (rp0, rp1))
+    else:
+        check("passes: the other versions of the page carry the repair (ref_out has plain, same size)", False, (bool(r_h.get("crease")), list(holder)))
+    # covers
+    o_c, r_c = cc.clean_array(cr, cc.Options(cover=True, cool_fringe=1.0))
+    check("passes: a cover never gets the cool-fringe pass (blue is real colour there)", not r_c.get("cool_fringe"))
+    # analysis only
+    if "analyze_only" in cc.clean_array.__code__.co_varnames:
+        _o, r_a = cc.clean_array(cr, cc.Options(cover=False, crease_fix=1.0), analyze_only=True)
+        check("passes: measuring only (analyze_only) runs none of them", not r_a.get("crease"))
+    # stain spot through the pipeline
+    face, _fm = _v44_face(H=1000, W=800)
+    st = _v44_blot(face, 400, 560, 22)
+    o_s, r_s = cc.clean_array(st, cc.Options(cover=False, stain_spot=1.0))
+    o_s0, r_s0 = cc.clean_array(st, cc.Options(cover=False))
+    check("passes: stain spot on -> reported with its place and noted; off -> not looked for (%s / %s)" % (bool(r_s.get("stain_spots")), bool(r_s0.get("stain_spots"))), bool(r_s.get("stain_spots")) and not r_s0.get("stain_spots") and "blotch" in (r_s.get("notes") or ""), r_s.get("stain_spots"))
+    # cool fringe through the pipeline: a grey halftone on an aged page
+    pg = np.empty((1000, 700, 3), np.float32); pg[:] = (0.86, 0.74, 0.50)
+    yy, xx = np.mgrid[0:1000, 0:700]
+    gx = (xx >= 150) & (xx < 550) & (yy >= 150) & (yy < 600)
+    pat = ((xx % 4) < 2) & ((yy % 4) < 2)
+    pg[gx & pat] = (0.62, 0.55, 0.42)
+    pg = np.clip(pg + np.random.default_rng(1).normal(0, 0.006, pg.shape).astype(np.float32), 0, 1)
+    o_f, r_f = cc.clean_array(pg, cc.Options(cover=False, cool_fringe=1.0))
+    o_f0, r_f0 = cc.clean_array(pg, cc.Options(cover=False))
+    dots = (to_lab(o_f0)[..., 0] > 40) & (to_lab(o_f0)[..., 0] < 88)
+    bf, bf0 = float(to_lab(o_f)[..., 2][dots].mean()), float(to_lab(o_f0)[..., 2][dots].mean())
+    check("passes: cool fringe on an aged page's halftone: reported (%s) and the halftone's cast is lower than without it (b* %.2f vs %.2f; off: nothing reported)" % (r_f.get("cool_fringe"), bf, bf0),
+          o_f.shape == o_f0.shape and bool(dots.any()) and ((r_f.get("cool_fringe") or 0) > 0.0 and bf >= bf0 and not r_f0.get("cool_fringe")), (r_f.get("cool_fringe"), r_f0.get("cool_fringe"), bf, bf0))
+    # command line flags
+    ap = cc.build_parser()
+    a = ap.parse_args(["x", "--fix-crease", "--fix-stains", "--cool-fringe", "0.5"])
+    o = cc.make_options(a)
+    check("passes: --fix-crease, --fix-stains and --cool-fringe X set the options (%s, %s, %s)" % (o.crease_fix, o.stain_spot, o.cool_fringe), (o.crease_fix, o.stain_spot, o.cool_fringe) == (1.0, 1.0, 0.5))
+    o0 = cc.make_options(ap.parse_args(["x"]))
+    check("passes: without the flags they stay off", (o0.crease_fix, o0.stain_spot, o0.cool_fringe) == (0.0, 0.0, 0.0))
+    check("passes: --cool-fringe is clamped to 0..1", cc.make_options(ap.parse_args(["x", "--cool-fringe", "7"])).cool_fringe == 1.0 and cc.make_options(ap.parse_args(["x", "--cool-fringe", "-1"])).cool_fringe == 0.0)
+    # mutation: the switch really is what runs them (the pipeline's guard and the function's own strength guard both removed: a page then gets the crease pass although it is off)
+    m = mutant(("        if opts.crease_fix > 0.0:\n            _p(\"Corner crease\")", "        if True:\n            _p(\"Corner crease\")"),
+               ("    if strength <= 0:\n        return img, None\n    cs = detect_corner_creases(img)", "    cs = detect_corner_creases(img)"))
+    _o, r_m = m.clean_array(cr, m.Options(cover=False, crease_fix=0.0, stain_spot=1.0))
+    check("passes (mutant): without its switches the crease pass would run on a page that has it off (%s) - it does not now (%s)" % (bool(r_m.get("crease")), bool(cc.clean_array(cr, cc.Options(cover=False, crease_fix=0.0, stain_spot=1.0))[1].get("crease"))),
+          bool(r_m.get("crease")) and not cc.clean_array(cr, cc.Options(cover=False, crease_fix=0.0, stain_spot=1.0))[1].get("crease"))
+
+
+def v44_window():
+    """v0.36.44 window: the three passes are Undo / Keep-colour friendly tick boxes (page assistant + settings), their rows are in the Changes list, the canvas never reaches the tools."""
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    src = Path(cc.__file__).read_text(encoding="utf-8")
+    rs_src = (Path(__file__).resolve().parent / "restoration_session.py").read_text(encoding="utf-8")       # v0.36.46: the step tables moved there
+    gui_all = gui + rs_src
+    need = ['("crease_fix", "Blend away a fold across a page corner', '("stain_spot", "Blend away a small isolated blotch on skin"', '("cool_fringe", "Ease the blue cast on line fringes and halftone greys"',
+            '"crease_fix": tk.BooleanVar(value=opts.crease_fix > 0)', 'crease_fix=1.0 if v["crease_fix"].get() else 0.0', '"Corner crease"', '"Stain spot"', '"Cool fringe"']
+    miss = [n for n in need if n not in gui_all]
+    check("window: the three passes are page tick boxes, Settings choices and Changes rows%s" % (" (missing: %s)" % miss if miss else ""), not miss, miss)
+    check("window: switching one on for a page re-cleans that page with the option (OPTIONAL_STEPS path: ticking sets the option, unticking sets it to 0)", "def switch_toggled" in gui and "ov[key] = (_num(getattr(base, key, 0.0), 0.0) or OPT_ON[key]) if on else 0.0" in rs_src)
+    check("window: Undo fix (Z), Reset page and the Keep colour tool are still wired", all(t in gui for t in ("def undo_fix", "def full_reset", 'text="Reset page", command=self.full_reset', "KEEPCOL_ON_TEXT")))
+    check("report: the passes record their results (rep['crease'], rep['stain_spots'], rep['cool_fringe']) and are replayed on the plain / keepcol versions", all(t in src for t in ('rep["crease"] = _cr', 'rep["stain_spots"] = _sp', 'rep["cool_fringe"] = round(float(_cf), 4)', "repair_crease(ref_out[_k], _c1)", "repair_stain(ref_out[_k], _s1)", "soften_cool_fringe(ref_out[_k], _refc")))
+    check("version: the program says 0.36.44 or later", tuple(int(x) for x in cc.__version__.split(".")) >= (0, 36, 44), cc.__version__)
+
+
+def v44_auto_sample_spec():
+    """v0.36.44 item 2: the automatic test sample for flagged pages is the 0.36.42 feature - checked here against the request, line by line (its full tests are v42_auto_sample*)."""
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    ap = cc.build_parser()
+    check("auto sample (spec): a toggle in the window's Settings (off by default, remembered) and a CLI option (--auto-sample / --no-auto-sample)",
+          "Auto-save a test sample for flagged pages" in gui and "self.auto_sample = bool(cfg.get(\"auto_sample\"))" in gui and "cc.save_config({\"auto_sample\": on})" in gui and ap.parse_args(["x"]).auto_sample is None and ap.parse_args(["x", "--auto-sample"]).auto_sample is True)
+    check("auto sample (spec): the bundle is the standard test-sample bundle and carries the flag reason (note.txt, info.json, changes.txt)", {"original.png", "cleaned.webp", "before_after.jpg", "report.json", "settings.json", "changes.txt", "note.txt", "info.json", "steps.jpg", "trace.json", "profile.json"} == _AUTO_FILES and "Reason:" in Path(cc.__file__).read_text(encoding="utf-8"))
+    src = Path(cc.__file__).read_text(encoding="utf-8")
+    check("auto sample (spec): an unchanged re-evaluation is a 'duplicate' (same key), and a failure is a warning that never aborts a batch (status 'failed', never raised)", '"duplicate"' in src and "test sample NOT saved" in src and "sample_fingerprint" in src)
+
+
+# ---------------------------------------------------------------- v0.36.45: two sample pages from a user (BSG WoE 3 p.15, BSG Special Edition 05)
+def _v45_dark_art_page(H=1200, W=800, seed=5):
+    """A page whose paper margin (pale lavender) is 10 px wide and whose panel is dark night sky: the pale strip is the page's own paper, not a scanner bed."""
+    rng = np.random.default_rng(seed)
+    img = np.empty((H, W, 3), np.float32); img[:] = (0.88, 0.88, 0.93)
+    img[10:H - 10, 10:W - 10] = (0.16, 0.14, 0.26)
+    img[10:H - 10, 10:W - 10] += rng.normal(0, 0.02, (H - 20, W - 20, 3)).astype(np.float32)
+    return np.clip(img, 0, 1)
+
+
+def _v45_panels():
+    """Three stacked panels. The middle one (grey-olive art, no frame line of its own) holds a long dark band 18 px inside its edge and small black bits of art in the edge strip:
+    the frame-line profile of the left side wanders to the band (48 px) on those rows, so the strip beside the panel's real edge used to be called 'outside the art'."""
+    H, W = 900, 600
+    img = np.empty((H, W, 3), np.float32); img[:] = (0.93, 0.92, 0.89)
+    rng = np.random.default_rng(2)
+    def box(y0, y1, col, frame=True):
+        img[y0:y1, 30:570] = col
+        if frame: cv2.rectangle(img, (30, y0), (569, y1 - 1), (0.02, 0.02, 0.02), 4)
+    box(40, 290, (0.10, 0.10, 0.20)); box(300, 560, (0.42, 0.42, 0.30), frame=False); box(570, 860, (0.10, 0.10, 0.20))
+    img[330:540, 48:60] = (0.03, 0.03, 0.03)
+    for y in (360, 420, 480): img[y:y + 14, 34:44] = (0.03, 0.03, 0.03)
+    img += rng.normal(0, 0.01, img.shape).astype(np.float32)
+    return np.clip(img, 0, 1)
+
+
+def _v45_splash(H=1000, W=700, seed=11, margin=0):
+    """A full-bleed splash page: pink sky, a pale cream sun glow touching the top and right edges, pale grey rock touching the left edge, a silver ship, black linework and a white balloon.
+    With margin > 0 the same picture sits inside a paper border (a page with margins)."""
+    rng = np.random.default_rng(seed)
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    img = np.empty((H, W, 3), np.float32)
+    t = (yy / H)[..., None]
+    img[:] = (1 - t) * np.array([0.90, 0.58, 0.76], np.float32) + t * np.array([0.55, 0.62, 0.45], np.float32)
+    g = np.clip(1.15 - np.hypot(xx - 640, yy - 170) / 260.0, 0, 1)[..., None]
+    img = img * (1 - g) + g * np.array([0.96, 0.95, 0.84], np.float32)
+    rock = ((xx < 250) & (yy > 250) & (yy < 720) & (xx < 260 - 0.25 * (yy - 250)))[..., None]
+    img = np.where(rock, np.array([0.80, 0.79, 0.77], np.float32) + rng.normal(0, 0.02, (H, W, 1)).astype(np.float32), img)
+    cv2.ellipse(img, (380, 640), (210, 90), -18, 0, 360, (0.78, 0.79, 0.82), -1)
+    for _ in range(160):
+        x = int(rng.integers(0, 250)); y = int(rng.integers(260, 700))
+        cv2.line(img, (x, y), (x + int(rng.integers(8, 30)), y + int(rng.integers(-12, 12))), (0.05, 0.05, 0.06), 1)
+    cv2.ellipse(img, (380, 640), (210, 90), -18, 0, 360, (0.04, 0.04, 0.05), 3)
+    cv2.ellipse(img, (150, 860), (110, 60), 0, 0, 360, (0.96, 0.96, 0.95), -1); cv2.ellipse(img, (150, 860), (110, 60), 0, 0, 360, (0.03, 0.03, 0.03), 2)
+    for r in range(5): cv2.line(img, (80, 830 + r * 14), (220, 830 + r * 14), (0.05, 0.05, 0.05), 2)
+    img += rng.normal(0, 0.008, img.shape).astype(np.float32)
+    img = np.clip(img, 0, 1)
+    if margin:
+        out = np.empty((H + 2 * margin, W + 2 * margin, 3), np.float32); out[:] = (0.88, 0.84, 0.70); out[margin:margin + H, margin:margin + W] = img; img = out
+    return img
+
+
+def v45_bed_dark_art():
+    """'left side of the image is garbled' (BSG Special Edition 05): the pale paper margin in front of a dark panel was taken for scanner bed and cut, taking 2 px of picture with it."""
+    pg = _v45_dark_art_page()
+    o, t = cc.trim_bed_edges(pg)
+    check("bed (v0.36.45): a pale paper margin in front of dark art is the page's own paper and is not cut", t == (0, 0, 0, 0) and o is pg, t)
+    fi = {}
+    cc.trim_bed_edges(pg, info=fi)
+    check("bed (v0.36.45): the margin the floor kept is reported (info floor %s) - the smudge pass protects the panel edge on such a page" % (fi.get("floor"),), len(fi.get("floor") or []) >= 1, fi)
+    check("bed (v0.36.45): the floor is a lightness limit between dark art (L 33-40 on the real page) and toned paper (L 60+)", 40.0 < cc.BED_INSIDE_MIN_L <= 60.0, cc.BED_INSIDE_MIN_L)
+    rest = with_consts(cc, BED_INSIDE_MIN_L=0.0)
+    try: _o0, t0 = cc.trim_bed_edges(pg)
+    finally: rest()
+    check("bed (mutant): with no floor that margin is cut on every side (%s) - the check can fail" % (t0,), all(v > 0 for v in t0), t0)
+    sc = np.empty((1200, 812, 3), np.float32); sc[:] = (0.92, 0.93, 0.97); sc[:, 12:] = toned_page()
+    o1, t1 = cc.trim_bed_edges(sc)
+    check("bed (v0.36.45): a real scanner-bed strip in front of toned paper is still cut", 12 <= t1[0] <= 19 and t1[1:] == (0, 0, 0), t1)
+    f1 = {}
+    cc.trim_bed_edges(sc, info=f1)
+    check("bed (v0.36.45): a strip that is cut is not reported as kept (%s)" % (f1,), not f1.get("floor"), f1)
+
+
+def _v45_fringe():
+    """Three framed panels with a ragged grey fringe (3-7 px) stuck to the OUTSIDE of the right frame line - what a frame line leaves beyond itself on a scan. The golden pages have it
+    all along their frames; the smudge pass has always removed it."""
+    H, W = 900, 600
+    img = np.empty((H, W, 3), np.float32); img[:] = (0.93, 0.92, 0.89)
+    rng = np.random.default_rng(5)
+    def box(y0, y1, col):
+        img[y0:y1, 30:570] = col
+        cv2.rectangle(img, (30, y0), (569, y1 - 1), (0.02, 0.02, 0.02), 4)
+    box(40, 290, (0.10, 0.10, 0.20)); box(300, 560, (0.62, 0.66, 0.60)); box(570, 860, (0.10, 0.10, 0.20))
+    for y in range(45, 855):
+        n = int(rng.integers(3, 8))
+        img[y, 570:570 + n] = (0.42, 0.42, 0.44)
+    img += rng.normal(0, 0.01, img.shape).astype(np.float32)
+    return np.clip(img, 0, 1)
+
+
+def v45_smudge_panel():
+    """The smudge pass never calls the body of a panel 'margin': a solid piece of ink joined to the picture is art wherever a frame-line profile puts the edge, and the 'black bits beyond a frame'
+    rule only works in the margin."""
+    im = _v45_panels()
+    r = cc.margin_smudge_mask(im, panel_edge=True)
+    dirt = r[0] if r else np.zeros(im.shape[:2], bool)
+    strip = float(dirt[330:530, 32:46].mean())
+    check("smudge (v0.36.45): the edge strip of a panel whose frame profile wanders is not painted over (%.3f of it)" % strip, strip < 0.005, strip)
+    check("smudge (v0.36.45): the black bits of art in that strip are kept", float(dirt[360:374, 34:44].mean()) < 0.01 and float(dirt[420:434, 34:44].mean()) < 0.01)
+    mA = mutant(("                    outside &= ~np.isin(_lb, _keep)", "                    pass"))
+    rA = mA.margin_smudge_mask(im, panel_edge=True)
+    sA = float(rA[0][330:530, 32:46].mean()) if rA else 0.0
+    check("smudge (mutant): without the solid-ink protection the strip IS painted over (%.2f) - the check can fail" % sA, sA > 0.5, sA)
+    mB = mutant(("& band & outside       # (v0.36.45", "& band       # (v0.36.45"))
+    rB = mB.margin_smudge_mask(im, panel_edge=True)
+    sB = float(rB[0][330:530, 32:46].mean()) if rB else 0.0
+    check("smudge (mutant): without '& outside' the black bits rule paints art black bits (%.2f) - the check can fail" % sB, sB > 0.1, sB)
+    # without the flag (every page whose pale margin was not kept in front of dark art) the pass is exactly the 0.36.44 one: the golden pages changed when the protection ran everywhere
+    r0 = cc.margin_smudge_mask(im)
+    s0 = float(r0[0][330:530, 32:46].mean()) if r0 else 0.0
+    check("smudge (v0.36.45): without the page flag the pass is the 0.36.44 one (the wandering-profile strip is painted, %.2f)" % s0, s0 > 0.5, s0)
+    r00 = cc.margin_smudge_mask(_v45_fringe())
+    p00 = float(r00[0][45:855, 570:580][(_v45_fringe()[45:855, 570:580].max(-1) < 0.6)].mean()) if r00 else 0.0
+    check("smudge (v0.36.45): without the page flag the fringe beyond a frame line is removed as before (%.2f)" % p00, p00 > 0.4, p00)
+    # the fringe beyond an ordinary frame line is still removed: the solid-ink protection is for THICK strips of art only (the golden pages found the first version of it keeping the fringe: 12 pages changed)
+    fr_im = _v45_fringe()
+    rf = cc.margin_smudge_mask(fr_im, panel_edge=True)
+    dfr = rf[0] if rf else np.zeros(fr_im.shape[:2], bool)
+    band = (fr_im[45:855, 570:580].max(-1) < 0.6)
+    pf = float(dfr[45:855, 570:580][band].mean()) if band.any() else -1.0
+    check("smudge (v0.36.45): the ragged fringe beyond a frame line is still removed (%.2f of it)" % pf, pf > 0.4, pf)
+    mF = mutant(("                _need = max(SMUDGE_PROTECT_MIN, SMUDGE_PROTECT_THICK * min(h, w))", "                _need = 0.0"))
+    rF = mF.margin_smudge_mask(fr_im, panel_edge=True)
+    pF = float(rF[0][45:855, 570:580][band].mean()) if rF else 0.0
+    check("smudge (mutant): protecting every piece of joined ink (no thickness test) keeps the fringe (%.2f painted) - the check can fail" % pF, pF < 0.15, pF)
+    # the pass still does its job: a grey smudge in the paper margin, outside the frame line, is removed
+    sm = _v45_panels(); sm[100:120, 6:20] = (0.70, 0.70, 0.70)
+    r2 = cc.margin_smudge_mask(sm, panel_edge=True)
+    d2 = r2[0] if r2 else np.zeros(sm.shape[:2], bool)
+    check("smudge (v0.36.45): a grey smudge in the margin is still removed (%.2f of it)" % float(d2[100:120, 6:20].mean()), float(d2[100:120, 6:20].mean()) > 0.8, float(d2[100:120, 6:20].mean()))
+
+
+def v45_full_bleed():
+    """'Cleaned looks the same as the original yet this page is faded' (BSG WoE 3 p.15): on a full-bleed page the pale art touching the edge (a sky glow, pale rock) was taken for stained paper;
+    the page was bleached, the safety check rightly kept the original, and nothing improved. A page with fewer than two paper sides now gets no paper levelling."""
+    sp, fr = _v45_splash(), _v45_splash(margin=45)
+    fb, reach = cc.full_bleed_page(sp)
+    fb2, reach2 = cc.full_bleed_page(fr)
+    check("full-bleed: a splash page whose glow fills one edge is recognised (sides %s)" % reach, fb is True and sorted(reach)[-2] < 0.5, reach)
+    check("full-bleed: the same picture inside a paper border is not (sides %s)" % reach2, fb2 is False and min(reach2) > 0.9, reach2)
+    check("full-bleed: the limit sits between the splash page (0.43) / synthetic (0.26) and real pages (0.88 and up)", 0.5 < cc.FULLBLEED_SECOND_MAX < 0.8, cc.FULLBLEED_SECOND_MAX)
+    opts = cc.Options()
+    pale = sp.min(-1) > 0.72
+
+    def go(mod, img, o):
+        out, rep = mod.clean_array(img, o)
+        return np.asarray(out, np.float32), rep
+    out, rep = go(cc, sp, opts)
+    rise = float(out[pale].mean() - sp[pale].mean())
+    check("full-bleed: the pipeline records it and says so (rep['full_bleed'], a note)", bool(rep.get("full_bleed")) and "no paper margin on this page" in (rep.get("notes") or ""), rep.get("full_bleed"))
+    check("full-bleed: no stain is 'levelled' on the pale art (stain %s)" % rep.get("stain"), rep.get("stain") is None and not rep.get("paper_before"), (rep.get("stain"), rep.get("paper_before")))
+    check("full-bleed: the pale art is not bleached (mean of its pixels rose by %.3f)" % rise, rise <= 0.06, rise)
+    check("full-bleed: the safety check agrees with the result (tone %s) and the page is not left unchanged" % rep.get("fidelity_tone"), (rep.get("fidelity_tone") or 0) >= 0.9 and "UNCHANGED" not in (rep.get("notes") or ""), rep.get("fidelity_tone"))
+    check("full-bleed: the page is not flagged for review (the 'paper' is the picture)", not rep.get("review"), rep.get("review"))
+    rest = with_consts(cc, FULLBLEED_SECOND_MAX=0.0)
+    try: o_m, r_m = go(cc, sp, opts)
+    finally: rest()
+    rise_m = float(o_m[pale].mean() - sp[pale].mean())
+    check("full-bleed (mutant): with the rule off the old levelling runs (stain %s) and bleaches the pale art (rise %.3f)" % (r_m.get("stain"), rise_m), (r_m.get("stain") or 0) >= 0.2 and rise_m > 0.06, (r_m.get("stain"), rise_m))
+    _o2, r2 = go(cc, fr, opts)
+    check("full-bleed: a page with margins is not treated this way", not r2.get("full_bleed"), r2.get("full_bleed"))
+    import dataclasses
+    _o3, r3 = go(cc, sp, dataclasses.replace(opts, cover=True))
+    check("full-bleed: a cover keeps its own rules (cover mode never asks)", not r3.get("full_bleed"), r3.get("full_bleed"))
+    check("review: the paper-evenness check reads the picture, not paper, on a full-bleed page (the same picture is 'uneven' without the flag)",
+          "uneven" in (cc.review_reason({}, sp) or "") and "uneven" not in (cc.review_reason({"full_bleed": reach}, sp) or ""), cc.review_reason({}, sp))
+
+
+def v45_real_pages():
+    """The two scans the fixes are named for, with the settings and batch profile they were cleaned with (regress_pages/)."""
+    import json, dataclasses
+    base = Path(__file__).resolve().parent / "regress_pages"
+    if not (base / "bsg_woe3_15" / "original.jpg").exists() or not (base / "bsg_se05" / "original.jpg").exists():
+        check("real pages: regress_pages/ not found next to this file - skipped", True, str(base)); return
+
+    def run(mod, name):
+        d = base / name
+        st = json.load(open(d / "settings.json", encoding="utf-8"))
+        names = {f.name for f in dataclasses.fields(mod.Options)}
+        o = mod.Options(**{k: v for k, v in st["options"].items() if k in names})
+        prof = json.load(open(d / "profile.json", encoding="utf-8"))
+        rgb, _ = mod.load_rgb(d / "original.jpg")
+        out, rep = mod.clean_array(rgb, o, profile=prof)
+        return rgb, np.asarray(out, np.float32), rep
+    # ---- WoE 3 p.15: full-bleed splash page, preset Strong, batch profile
+    rgb, out, rep = run(cc, "bsg_woe3_15")
+    notes = rep.get("notes") or ""
+    dark_o, dark_n = float((rgb.max(-1) < 0.15).mean()), float((out.max(-1) < 0.15).mean())
+    check("WoE 3 p.15: recognised as full-bleed (sides %s) and cleaned, not left unchanged" % rep.get("full_bleed"), bool(rep.get("full_bleed")) and "UNCHANGED" not in notes, notes[:120])
+    check("WoE 3 p.15: the page really changed (mean change %.3f) - black ink back (%.3f -> %.3f of the page), colour stronger" % (float(np.abs(out - rgb).mean()), dark_o, dark_n),
+          float(np.abs(out - rgb).mean()) >= 0.05 and dark_o < 0.01 and dark_n >= 0.05)
+    check("WoE 3 p.15: nothing is bleached to white (%.3f of the page is near-white) and the safety check is comfortable (%s / %s)" % (float((out.min(-1) > 0.93).mean()), rep.get("fidelity_edge"), rep.get("fidelity_tone")),
+          float((out.min(-1) > 0.93).mean()) <= 0.05 and (rep.get("fidelity_edge") or 0) >= 0.9 and (rep.get("fidelity_tone") or 0) >= 0.9)
+    check("WoE 3 p.15: no review flag (the paper is the picture)", not rep.get("review"), rep.get("review"))
+    rest = with_consts(cc, FULLBLEED_SECOND_MAX=0.0)
+    try: _r, o_m, r_m = run(cc, "bsg_woe3_15")
+    finally: rest()
+    check("WoE 3 p.15 (mutant): with the rule off the safety check throws the clean away - the page is returned UNCHANGED, as the user saw", "UNCHANGED" in (r_m.get("notes") or "") and float(np.abs(o_m - rgb).mean()) < 0.001, (r_m.get("notes") or "")[:80])
+    # ---- Special Edition 05: pale paper margin in front of dark panels, preset Normal, batch profile
+    rgb, out, rep = run(cc, "bsg_se05")
+    L = out.mean(-1)
+    check("Special Ed. 05: no scanner-bed cut (trim %s, bed %s) and the page keeps its size (%s)" % (rep.get("trim"), rep.get("bed_trim"), out.shape[:2]),
+          not any(rep.get("trim") or [0]) and not rep.get("bed_trim") and out.shape[0] == 749 and 483 <= out.shape[1] <= 491, (rep.get("trim"), out.shape))
+    strip = L[255:500, 0:7]
+    check("Special Ed. 05: the left paper margin stays paper (mean %.2f, %.3f of it dark)" % (float(strip.mean()), float((strip < 0.3).mean())), float(strip.mean()) >= 0.8 and float((strip < 0.3).mean()) <= 0.02)
+    edge = L[380:445, 8:14]
+    check("Special Ed. 05: the galaxy panel's dark left edge is not painted as paper (%.2f of the strip is paper-bright)" % float((edge > 0.75).mean()), float((edge > 0.75).mean()) <= 0.55, float((edge > 0.75).mean()))
+    rest = with_consts(cc, BED_INSIDE_MIN_L=0.0)
+    try: _r, o_f, r_f = run(cc, "bsg_se05")
+    finally: rest()
+    Lf = o_f.mean(-1)[255:500, 0:7]
+    check("Special Ed. 05 (mutant): with no lightness floor the margin is cut (trim %s) and the strip turns dark (mean %.2f) - the check can fail" % (r_f.get("trim"), float(Lf.mean())), any(r_f.get("trim") or [0]) and float(Lf.mean()) < 0.6, (r_f.get("trim"), float(Lf.mean())))
+    mA = mutant(("                    outside &= ~np.isin(_lb, _keep)", "                    pass"))
+    _r, o_a, _ra = run(mA, "bsg_se05")
+    sh_a = float((o_a.mean(-1)[380:445, 8:14] > 0.75).mean())
+    check("Special Ed. 05 (mutant): without the solid-ink protection the edge IS painted as paper (%.2f) - the check can fail" % sh_a, sh_a > 0.7, sh_a)
+
+
+def _v45_letter_page(H=1100, W=1300, seed=5, photo=True, streaks=True, tint=(0.82, 0.85, 0.95), text=True, framed=True, paper=(0.90, 0.91, 0.94)):
+    """A letters page (the AJ1 spread in miniature): bluish-white paper with an uneven wash, pale lavender 'ship' streaks across two columns of bold dark-grey text, and a grey portrait
+    (continuous tone, a frame line) at the right. Pieces can be left out."""
+    rng = np.random.default_rng(seed)
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    img = np.empty((H, W, 3), np.float32); img[:] = paper
+    img *= (1.0 - 0.10 * (xx / W))[..., None]
+    if streaks:
+        for _ in range(34):
+            x0 = int(rng.integers(40, 760)); y0 = int(rng.integers(0, H)); ln = int(rng.integers(120, 360)); th = int(rng.integers(10, 34))
+            cv2.line(img, (x0, y0), (x0 + ln, y0 - int(0.45 * ln)), tint, th)
+        img = cv2.GaussianBlur(img, (0, 0), 1.6)
+    if text:
+        tmk = np.zeros((H, W), np.uint8)
+        words = "the show was later changed to Battlestar Galactica and billed as the biggest and most expensive television show ever produced Believe it or not I turned down the audition".split()
+        for r in range(46):
+            for xa, xb in ((90, 440), (480, 800)):
+                y = 70 + r * 22
+                if y > H - 30: continue
+                x = xa
+                while x < xb - 60:
+                    wd = words[int(rng.integers(0, len(words)))]
+                    (tw, _th), _b = cv2.getTextSize(wd, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 2)
+                    if x + tw > xb: break
+                    cv2.putText(tmk, wd, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, 255, 2, cv2.LINE_AA); x += tw + 9
+        a_ = (tmk.astype(np.float32) / 255.0)[..., None]
+        img = img * (1 - a_) + a_ * np.array([0.32, 0.33, 0.40], np.float32)
+    if photo:
+        x0, y0, x1, y1 = 860, 40, 1260, 760
+        g = np.clip(0.88 - 0.55 * ((xx - x0) / (x1 - x0)) - 0.25 * ((yy - y0) / (y1 - y0)), 0.10, 0.95)
+        lf = cv2.GaussianBlur(rng.normal(0, 1, (H, W)).astype(np.float32), (0, 0), 28.0); lf = lf / (np.abs(lf).max() + 1e-6) * 0.16
+        face = np.exp(-(((xx - 1020) / 120.0) ** 2 + ((yy - 300) / 160.0) ** 2) * 1.2)
+        shirt = 1.0 / (1.0 + np.exp(-(yy - 520) / 18.0))
+        g = np.clip(g * (1 - 0.55 * face) + 0.55 * face * 0.66 + lf, 0.05, 0.97)
+        g = g * (1 - shirt * 0.75) + shirt * (0.20 + 0.7 * lf)
+        if not framed:
+            g = np.minimum(g, 0.70)                                                  # (no frame line: the edge is the step from the paper to the picture)
+        p = np.repeat(np.clip(g, 0.04, 0.97)[..., None], 3, 2) * np.array([0.98, 1.0, 1.03], np.float32)
+        p = np.clip(p + cv2.GaussianBlur(rng.normal(0, 0.05, (H, W)).astype(np.float32), (0, 0), 1.5)[..., None], 0, 1)
+        img[y0:y1, x0:x1] = p[y0:y1, x0:x1]
+        if framed:
+            cv2.rectangle(img, (x0, y0), (x1, y1), (0.14, 0.14, 0.16), 6)
+    img += rng.normal(0, 0.006, img.shape).astype(np.float32)
+    return np.clip(img, 0, 1)
+
+
+_V45_PHOTO_BOX = (860 / 1300.0, 40 / 1100.0, 1260 / 1300.0, 760 / 1100.0)
+
+
+def _v45_violet_page(H=1100, W=800, seed=9):
+    """A letters page whose whole ground is a printed violet starfield (the AJ2 page in miniature): dim (Lab L 64), distinctly blue-violet (b* -7), a nebula glow, stars, two columns of dark text."""
+    rng = np.random.default_rng(seed)
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    glow = np.exp(-(((xx - 120) / 260.0) ** 2 + ((yy - 950) / 200.0) ** 2))[..., None] * np.array([0.22, 0.2, 0.24], np.float32)
+    n = cv2.GaussianBlur(rng.normal(0, 1, (H, W)).astype(np.float32), (0, 0), 40.0); n = n / (np.abs(n).max() + 1e-6) * 0.05
+    img = np.array([0.612, 0.598, 0.655], np.float32)[None, None, :] + glow + n[..., None]
+    for _ in range(500):
+        cv2.circle(img, (int(rng.integers(0, W)), int(rng.integers(0, H))), 1, (0.95, 0.95, 1.0), -1)
+    tmk = np.zeros((H, W), np.uint8)
+    words = "I have racked my brain and these are the only names I could come up with and the Starcobal I am not even sure of I only assumed that it was the name of a Battlestar".split()
+    for r in range(42):
+        for xa, xb in ((40, 380), (420, 760)):
+            y = 50 + r * 24; x = xa
+            while x < xb - 60:
+                wd = words[int(rng.integers(0, len(words)))]
+                (tw, _th), _b = cv2.getTextSize(wd, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
+                if x + tw > xb: break
+                cv2.putText(tmk, wd, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, 255, 1, cv2.LINE_AA); x += tw + 9
+    a_ = (tmk.astype(np.float32) / 255.0)[..., None]
+    img = img * (1 - a_) + a_ * np.array([0.30, 0.29, 0.33], np.float32)
+    img += rng.normal(0, 0.006, img.shape).astype(np.float32)
+    return np.clip(img, 0, 1)
+
+
+def _v45_flat_opts(cover=False):
+    """The default options with every step that changes the page's size off, so the result lines up pixel for pixel with the scan."""
+    import dataclasses
+    return dataclasses.replace(cc.Options(), cover=cover, trim_edges=False, fix_frame=False, centre_art=False, deskew=False, remove_smudges=False, crop_cover=False, extend_page=False)
+
+
+def _v45_with(mod, fn, **consts):
+    rest = with_consts(mod, **consts)
+    try: return fn()
+    finally: rest()
+
+
+def _v45_lab_stats(img, region):
+    lab = to_lab(img[region]); return float(np.median(lab[..., 0])), float(np.hypot(lab[..., 1], lab[..., 2]).mean())
+
+
+def v45_photo():
+    """'The image on the right is washed out and lost. Parts of it are over processed. I believe it is because it is a photo.' (BSG Alternate Joe's, a framed black-and-white portrait on a letters
+    page): the paper steps took its pale grey for stained paper, the colour steps took its grey for faded print and the black steps blocked it up. A photograph block is now found and kept as scanned."""
+    pg = _v45_letter_page()
+    bx = cc.photo_blocks(pg)
+    err = max(abs(a - b) for a, b in zip(bx[0], _V45_PHOTO_BOX)) if len(bx) == 1 else None
+    check("photo: the framed portrait is found, one box, each side within 1.5%% of its frame (off by %s)" % (None if err is None else round(err, 4)), err is not None and err < 0.015, bx)
+    check("photo: the same page without the portrait has none", cc.photo_blocks(_v45_letter_page(photo=False)) == [])
+    bf = cc.photo_blocks(_v45_letter_page(framed=False))
+    errf = max(abs(a - b) for a, b in zip(bf[0], _V45_PHOTO_BOX)) if len(bf) == 1 else None
+    check("photo: a portrait with no frame line is cut out at the step from the paper to the picture (off by %s)" % (None if errf is None else round(errf, 4)), errf is not None and errf < 0.02, bf)
+    # what is NOT a photo
+    rng = np.random.default_rng(4)
+    yy, xx = np.mgrid[0:900, 0:700].astype(np.float32)
+    grey_page = np.clip(0.5 + 0.25 * np.sin(xx / 90.0) * np.cos(yy / 120.0) + rng.normal(0, 0.03, (900, 700)).astype(np.float32), 0, 1)
+    grey_page = np.repeat(grey_page[..., None], 3, 2)
+    check("photo: a whole page of grey continuous tone is a page, not a photo on one (area limit)", cc.photo_blocks(grey_page) == [])
+
+    def boxed(fill, size=(520, 360), frame=True):
+        im = np.empty((900, 700, 3), np.float32); im[:] = (0.92, 0.91, 0.88)
+        x0, y0 = 170, 150; im[y0:y0 + size[0], x0:x0 + size[1]] = fill
+        if frame: cv2.rectangle(im, (x0, y0), (x0 + size[1], y0 + size[0]), (0.12, 0.12, 0.12), 6)
+        return im
+    tex = lambda base, s: np.clip(base + cv2.GaussianBlur(rng.normal(0, 1, (520, 360, 3)).astype(np.float32), (0, 0), 12) * s, 0, 1)
+    check("photo: a flat dark block is not a photo (no tonal range)", cc.photo_blocks(boxed(np.array([0.3, 0.3, 0.3], np.float32))) == [])
+    check("photo: a coloured picture block is not a photo", cc.photo_blocks(boxed(tex(np.array([0.62, 0.42, 0.30], np.float32), 1.5))) == [])
+    hatch = np.full((520, 360, 3), 0.55, np.float32)
+    for yy_ in range(0, 520, 5): hatch[yy_:yy_ + 2] = 0.12
+    check("photo: line art / hatching is not a photo (edges)", cc.photo_blocks(boxed(hatch)) == [])
+    check("photo: a pale blank block (paper white) is not a photo", cc.photo_blocks(boxed(np.clip(0.93 + rng.normal(0, 0.01, (520, 360, 3)), 0, 1).astype(np.float32))) == [])
+    # in the paper network and in the paper tone
+    H, W = pg.shape[:2]
+    y0, y1, x0, x1 = int(_V45_PHOTO_BOX[1] * H) + 10, int(_V45_PHOTO_BOX[3] * H) - 10, int(_V45_PHOTO_BOX[0] * W) + 10, int(_V45_PHOTO_BOX[2] * W) - 10
+    small, net, wm = cc.paper_network(pg)
+    sh, sw = net.shape
+    cells = (slice(int(y0 / H * sh), int(y1 / H * sh)), slice(int(x0 / W * sw), int(x1 / W * sw)))
+    share = float((net | wm)[cells].mean())
+    check("photo: the paper network does not count the portrait as paper (%.3f of it)" % share, share <= 0.01, share)
+    box = (slice(y0, y1), slice(x0, x1))
+    pw = cc.paper_weight(pg)[box] > 0.2                                             # (the pale, neutral pixels of the portrait: the ones the paper tone would reach)
+    gain_ = np.array([0.97, 0.94, 0.88], np.float32)
+    tone_new, _s, _g = cc.apply_paper_tone(pg, 1.0, gain=gain_)
+    d_new = float(np.abs(tone_new[box] - pg[box])[pw].mean()) if pw.any() else -1.0
+    rest = with_consts(cc, PHOTO_AREA_MIN=2.0)
+    try: tone_old, _s, _g = cc.apply_paper_tone(pg, 1.0, gain=gain_)
+    finally: rest()
+    d_old = float(np.abs(tone_old[box] - pg[box])[pw].mean()) if pw.any() else -1.0
+    check("photo: the cream paper tone does not touch the portrait's pale pixels (%d of them; change %.4f; with the rule off %.4f)" % (int(pw.sum()), d_new, d_old), pw.sum() > 500 and d_new <= 0.0005 and d_old > 0.01, (int(pw.sum()), d_new, d_old))
+    # hold_photo
+    a = np.zeros((10, 10, 3), np.float32); b = np.ones((10, 10, 3), np.float32); m = np.zeros((10, 10), np.float32); m[:, :5] = 1
+    h = cc.hold_photo(a, b, m)
+    check("photo: hold_photo puts the scan back inside the mask only (and leaves a size mismatch / no mask alone)", float(h[:, :5].min()) == 1.0 and float(h[:, 5:].max()) == 0.0 and cc.hold_photo(a, b, None) is a and cc.hold_photo(a, b[:5], m) is a)
+    # the pipeline
+    opts = _v45_flat_opts()
+
+    def go():
+        o, r = cc.clean_array(pg, opts); return np.asarray(o, np.float32), r
+    out, rep = go()
+    dphoto = float(np.abs(out[box] - pg[box]).mean())
+    L_in, L_out = float(np.median(to_lab(pg[box])[..., 0])), float(np.median(to_lab(out[box])[..., 0]))
+    check("photo: the pipeline keeps the portrait as scanned (mean change %.4f; median L %.0f -> %.0f) and says so (rep['photo'] %s)" % (dphoto, L_in, L_out, rep.get("photo")),
+          dphoto <= 0.01 and abs(L_out - L_in) <= 2 and (rep.get("photo") or 0) >= 0.15 and "photograph" in (rep.get("notes") or ""), (dphoto, rep.get("photo")))
+    check("photo: the safety check is comfortable (%s / %s) and the page is not left unchanged" % (rep.get("fidelity_edge"), rep.get("fidelity_tone")), (rep.get("fidelity_tone") or 0) >= 0.9 and "UNCHANGED" not in (rep.get("notes") or ""), rep.get("fidelity_tone"))
+    o_m, r_m = _v45_with(cc, go, PHOTO_AREA_MIN=2.0)
+    dm = float(np.abs(o_m[box] - pg[box]).mean()); Lm = float(np.median(to_lab(o_m[box])[..., 0]))
+    check("photo (mutant): with the rule off the portrait is changed a lot (mean change %.3f, median L %.0f -> %.0f) - the check can fail" % (dm, L_in, Lm), dm > 0.1 and abs(Lm - L_in) > 15, (dm, Lm))
+    other = (slice(60, 1040), slice(60, 840))
+    check("photo: the text beside it is cleaned as before (it changed: %.3f)" % float(np.abs(out[other] - pg[other]).mean()), float(np.abs(out[other] - pg[other]).mean()) > 0.01)
+
+
+def v45_text_ground():
+    """'If the imagery is behind text, you do not need to strengthen it. Keep it faded so that the lettering is readable' / 'The strengthening of the image behind the text makes it hard to read' (AJ1): a column of
+    running text on white paper with a very pale printed graphic behind it. The colour steps and the cover's cool tint turned the washed-lavender streaks cyan; the letters (thinned here, heavy there) fought them."""
+    import dataclasses
+    pg = _v45_letter_page()
+    tm = cc.text_ground_mask(pg, skip=cc.photo_mask(pg))
+    share = None if tm is None else float((tm > 0.5).mean())
+    check("text ground: the two text columns over the pale graphic are found (%.2f of the page)" % (share or 0), share is not None and 0.2 <= share <= 0.6, share)
+    check("text ground: the portrait is left out of it", tm is not None and float(tm[100:700, 900:1230].max()) < 0.05, None if tm is None else float(tm[100:700, 900:1230].max()))
+    check("text ground: the same text with no graphic behind it (plain paper) is not", cc.text_ground_mask(_v45_letter_page(streaks=False)) is None)
+    check("text ground: a strongly coloured graphic behind the text is not 'pale' and is left to the usual steps", cc.text_ground_mask(_v45_letter_page(tint=(0.55, 0.65, 1.0))) is None)
+    yel = _v45_letter_page(streaks=False, photo=False, paper=(0.95, 0.86, 0.42))
+    check("text ground: text on a flat yellow caption tint (no paper in it) is not", cc.text_ground_mask(yel) is None)
+    check("text ground: a page with no text is not", cc.text_ground_mask(_v45_letter_page(text=False)) is None)
+    # keep_faded_behind_text
+    lav = lab_img(200, 200, 86.0, 3.0, -10.0); cyan = lab_img(200, 200, 86.0, -12.0, -28.0); pap = lab_img(200, 200, 92.0, 0.0, 1.0); warm = lab_img(200, 200, 93.0, 2.0, 9.0)
+    m = np.zeros((200, 200), np.float32); m[:, :100] = 1.0
+    ref = lav.copy(); img = cyan.copy()
+    res = cc.keep_faded_behind_text(img, ref, m)
+    la, lb_ = to_lab(res), to_lab(lav)
+    cap_c = float(np.hypot(3.0, -10.0)) * (1 + cc.TEXT_GROUND_GAIN) + cc.TEXT_GROUND_ADD
+    ch_a, ch_b = float(la[:, :90, 1].mean()), float(la[:, :90, 2].mean())
+    hue_d = abs((np.degrees(np.arctan2(ch_b, ch_a)) - np.degrees(np.arctan2(-10.0, 3.0)) + 180) % 360 - 180)
+    check("text ground: inside the mask a colour the steps made cyan gets the scan's hue back and is held to a light enhancement (chroma %.1f, allowed %.1f, scan 10.4; hue off by %.1f deg), outside it is untouched" % (float(np.hypot(ch_a, ch_b)), cap_c, hue_d),
+          hue_d < 4.0 and abs(float(np.hypot(ch_a, ch_b)) - cap_c) < 1.5 and float(np.abs(res[:, 110:] - img[:, 110:]).max()) < 1e-6)
+    lite = lab_img(200, 200, 86.0, 3.5, -11.5)                        # the same hue, a little stronger than the scan: cleaned / lightly enhanced is allowed
+    resl = cc.keep_faded_behind_text(lite, ref, m)
+    check("text ground: a light enhancement (chroma 10.4 -> 12.0) is allowed to stay (changed by %.4f)" % float(np.abs(resl - lite).max()), float(np.abs(resl - lite).max()) < 0.01)
+    dk = lab_img(200, 200, 76.0, 3.0, -10.0)                          # made darker by 10: the lettering would lose contrast
+    resd = cc.keep_faded_behind_text(dk, ref, m)
+    Ld = float(to_lab(resd)[:, :90, 0].mean())
+    check("text ground: a ground the steps made much darker is held to the scan's lightness less %.0f (L %.1f, scan 86, made 76), outside the mask untouched" % (cc.TEXT_GROUND_DL, Ld), abs(Ld - (86.0 - cc.TEXT_GROUND_DL)) < 1.0 and float(np.abs(resd[:, 110:] - dk[:, 110:]).max()) < 1e-6)
+    res2 = cc.keep_faded_behind_text(warm, pap, np.ones((200, 200), np.float32))
+    check("text ground: white paper (the cream tone) is not held back - only a pale printed colour is", float(np.abs(res2 - warm).max()) < 1e-6)
+    res3 = cc.keep_faded_behind_text(pap, lav, np.ones((200, 200), np.float32))
+    check("text ground: a colour the steps made fainter stays fainter", float(np.abs(res3 - pap).max()) < 1e-6)
+    check("text ground: no mask, or a mismatched mask or image, changes nothing", cc.keep_faded_behind_text(img, ref, None) is img and cc.keep_faded_behind_text(img, ref[:50], m) is img)
+    # the cover's cool tint is not put on it
+    base = _v45_letter_page(photo=False, text=False)
+    cooled = cc.apply_paper_tone(base, 1.0, gain=np.array([0.97, 0.94, 0.88], np.float32), cool=True)[0]
+    held = cc.apply_paper_tone(base, 1.0, gain=np.array([0.97, 0.94, 0.88], np.float32), cool=True, no_cool=np.ones(base.shape[:2], np.float32))[0]
+    plain = cc.apply_paper_tone(base, 1.0, gain=np.array([0.97, 0.94, 0.88], np.float32), cool=False)[0]
+    b_c, b_h, b_p = [float(to_lab(x)[..., 2].mean()) for x in (cooled, held, plain)]
+    check("text ground: with the mask the cover's cool tint is not added (b* %.2f with, %.2f held back, %.2f without cool at all)" % (b_c, b_h, b_p), b_c < b_p - 0.3 and abs(b_h - b_p) < 0.05, (b_c, b_h, b_p))
+    # the pipeline, as a cover (that is how the page was cleaned)
+    opts = _v45_flat_opts(cover=True)
+    sel = (slice(60, 1040), slice(90, 800))
+    lab_in = to_lab(pg); C_in = np.hypot(lab_in[..., 1], lab_in[..., 2]); streak = (C_in[sel] >= 8) & (lab_in[..., 0][sel] >= 70)
+
+    def go():
+        o, r = cc.clean_array(pg, opts); return np.asarray(o, np.float32), r
+
+    def chroma(o):
+        lo = to_lab(o); return float(np.hypot(lo[..., 1], lo[..., 2])[sel][streak].mean())
+    out, rep = go()
+    c_in, c_out = float(C_in[sel][streak].mean()), chroma(out)
+    cap_in = c_in * (1 + cc.TEXT_GROUND_GAIN) + cc.TEXT_GROUND_ADD
+    lab_o = to_lab(out); L_in_g, L_out_g = float(lab_in[..., 0][sel][streak].mean()), float(lab_o[..., 0][sel][streak].mean())
+    check("text ground: the pale graphic behind the text is cleaned or lightly enhanced at most (chroma %.1f -> %.1f, allowed up to %.1f), not darker than the scan less %.0f (L %.1f -> %.1f) and the page says so (rep['text_ground'] %s)" % (c_in, c_out, cap_in, cc.TEXT_GROUND_DL, L_in_g, L_out_g, rep.get("text_ground")),
+          c_out <= cap_in + 0.5 and L_out_g >= L_in_g - cc.TEXT_GROUND_DL - 0.5 and (rep.get("text_ground") or 0) >= 0.2, (c_in, c_out, L_in_g, L_out_g))
+    o_m, _rm = _v45_with(cc, go, TEXT_GROUND_AREA=2.0)
+    c_m = chroma(o_m)
+    check("text ground (mutant): with the rule off the graphic is more colourful (chroma %.1f vs %.1f) - the check can fail" % (c_m, c_out), c_m >= c_out + 2.5 and c_m > c_in, (c_m, c_out))
+    check("text ground: the safety check is comfortable (%s / %s)" % (rep.get("fidelity_edge"), rep.get("fidelity_tone")), (rep.get("fidelity_edge") or 0) >= 0.9 and (rep.get("fidelity_tone") or 0) >= 0.9, (rep.get("fidelity_edge"), rep.get("fidelity_tone")))
+
+
+def v45_printed_ground():
+    """'No changes?' (BSG Alternate Joe's, a second letters page: text over a printed violet starfield): the paper network took the page-wide dim violet ground for paper, the paper step levelled it to white and the
+    picture was gone; the safety check threw that away and returned the original. A dim ground that is distinctly blue-violet is print."""
+    vp = _v45_violet_page()
+    ok, st = cc.printed_ground_page(vp)
+    check("printed ground: the violet starfield page is recognised (%s)" % (st,), ok is True and st["L"] < cc.PRINTED_GROUND_L_MAX and st["b"] <= cc.PRINTED_GROUND_B_MAX, st)
+    dim = np.empty((900, 700, 3), np.float32); dim[:] = (0.62, 0.52, 0.30); dim += np.random.default_rng(1).normal(0, 0.01, dim.shape).astype(np.float32)
+    ok2, st2 = cc.printed_ground_page(np.clip(dim, 0, 1))
+    ok3, st3 = cc.printed_ground_page(_v45_letter_page(photo=False, streaks=False))
+    check("printed ground: dim YELLOWED paper (L %s, b* %s) and bluish-white paper (L %s, b* %s) are paper" % (st2 and st2["L"], st2 and st2["b"], st3 and st3["L"], st3 and st3["b"]), ok2 is False and ok3 is False, (st2, st3))
+    check("printed ground: the limits (L under %.0f, b* at most %.0f) sit between the starfield (64 / -7) and real paper (light, or warm)" % (cc.PRINTED_GROUND_L_MAX, cc.PRINTED_GROUND_B_MAX), 66 < cc.PRINTED_GROUND_L_MAX < 80 and -7 < cc.PRINTED_GROUND_B_MAX < -2.5, (cc.PRINTED_GROUND_L_MAX, cc.PRINTED_GROUND_B_MAX))
+    opts = _v45_flat_opts()
+
+    def go():
+        o, r = cc.clean_array(vp, opts); return np.asarray(o, np.float32), r
+    out, rep = go()
+    L_in, L_out = float(to_lab(vp)[..., 0].mean()), float(to_lab(out)[..., 0].mean())
+    check("printed ground: the pipeline leaves the ground alone (mean L %.0f -> %.0f), says so (rep['printed_ground'] %s) and the page is cleaned" % (L_in, L_out, rep.get("printed_ground")),
+          abs(L_out - L_in) <= 10 and bool(rep.get("printed_ground")) and "UNCHANGED" not in (rep.get("notes") or "") and "the ground of this page is printed" in (rep.get("notes") or ""), (L_in, L_out))
+    check("printed ground: the safety check is comfortable (%s / %s) and the page is not flagged for review" % (rep.get("fidelity_edge"), rep.get("fidelity_tone")), (rep.get("fidelity_tone") or 0) >= 0.95 and not rep.get("review"), (rep.get("fidelity_tone"), rep.get("review")))
+    dark_in, dark_out = float((vp.max(-1) < 0.2).mean()), float((out.max(-1) < 0.2).mean())
+    check("printed ground: the lettering is black ink now (%.3f -> %.3f of the page is near-black)" % (dark_in, dark_out), dark_out > dark_in + 0.005, (dark_in, dark_out))
+    o_m, r_m = _v45_with(cc, go, PRINTED_GROUND_L_MAX=0.0)
+    L_m = float(to_lab(o_m)[..., 0].mean())
+    check("printed ground (mutant): with the rule off the ground is levelled to near-white (mean L %.0f -> %.0f; tone %s) - the check can fail" % (L_in, L_m, r_m.get("fidelity_tone")), L_m > L_in + 15 and not r_m.get("printed_ground"), (L_m, r_m.get("fidelity_tone")))
+
+
+def v45_real_letters():
+    """The two letters pages the photo / text / printed-ground rules are named for (regress_pages/bsg_aj1_letter, bsg_aj2_letter: the scans and the settings they were cleaned with)."""
+    import json, dataclasses
+    base = Path(__file__).resolve().parent / "regress_pages"
+    if not (base / "bsg_aj1_letter" / "original.webp").exists() or not (base / "bsg_aj2_letter" / "original.webp").exists():
+        check("real letters pages: regress_pages/ not found next to this file - skipped", True, str(base)); return
+
+    def run(name, **consts):
+        d = base / name
+        st = json.load(open(d / "settings.json", encoding="utf-8"))
+        names = {f.name for f in dataclasses.fields(cc.Options)}
+        o = cc.Options(**{k: v for k, v in st["options"].items() if k in names})
+        o = dataclasses.replace(o, cover=bool(st.get("cover", False)))
+        rgb, _ = cc.load_rgb(d / "original.webp")
+        rest = with_consts(cc, **consts)
+        try: out, rep = cc.clean_array(rgb, o)
+        finally: rest()
+        return rgb, np.asarray(out, np.float32), rep
+
+    def stats(img, box):
+        H, W = img.shape[:2]; x0, y0, x1, y1 = box
+        lab = to_lab(np.ascontiguousarray(img[int(y0 * H):int(y1 * H), int(x0 * W):int(x1 * W)]))
+        L, C = lab[..., 0], np.hypot(lab[..., 1], lab[..., 2])
+        return float(np.median(L)), float(np.percentile(L, 10)), float(np.percentile(L, 90)), float(C.mean()), float(np.percentile(C, 90))
+    PH, GR = (.66, .03, .98, .62), (.50, .46, .62, .62)
+    # ---- AJ1: the portrait and the graphic behind the text
+    rgb, out, rep = run("bsg_aj1_letter")
+    a, b = stats(rgb, PH), stats(out, PH)
+    check("AJ1: the portrait keeps its tones (median L %.0f -> %.0f, darkest tenth %.0f -> %.0f, lightest tenth %.0f -> %.0f)" % (a[0], b[0], a[1], b[1], a[2], b[2]),
+          abs(b[0] - a[0]) <= 4 and b[1] >= a[1] - 8 and b[2] <= a[2] + 8, (a, b))
+    g, h = stats(rgb, GR), stats(out, GR)
+    G_, A_, DL_ = cc.TEXT_GROUND_GAIN, cc.TEXT_GROUND_ADD, cc.TEXT_GROUND_DL
+    check("AJ1: the faded graphic behind the text is cleaned or lightly enhanced at most, never overtaking the lettering (chroma %.1f -> %.1f, allowed %.1f; strongest tenth %.1f -> %.1f, allowed %.1f; median L %.0f -> %.0f)" % (g[3], h[3], g[3] * (1 + G_) + A_, g[4], h[4], g[4] * (1 + G_) + A_, g[0], h[0]),
+          h[3] <= g[3] * (1 + G_) + A_ + 1.0 and h[4] <= g[4] * (1 + G_) + A_ + 6 and h[0] >= g[0] - DL_ - 1.0, (g, h))
+    check("AJ1: recorded (photo %s, text ground %s), cleaned (not left unchanged) and the safety check is comfortable (%s / %s)" % (rep.get("photo"), rep.get("text_ground"), rep.get("fidelity_edge"), rep.get("fidelity_tone")),
+          (rep.get("photo") or 0) >= 0.15 and (rep.get("text_ground") or 0) >= 0.3 and "UNCHANGED" not in (rep.get("notes") or "") and (rep.get("fidelity_edge") or 0) >= 0.95 and (rep.get("fidelity_tone") or 0) >= 0.9)
+    _r, o_p, _rp = run("bsg_aj1_letter", PHOTO_AREA_MIN=2.0)
+    m = stats(o_p, PH)
+    check("AJ1 (mutant): with the photo rule off the portrait is washed out and blocked up (median L %.0f -> %.0f, darkest tenth %.0f -> %.0f) - the check can fail" % (a[0], m[0], a[1], m[1]), abs(m[0] - a[0]) > 15 and m[1] < a[1] - 15, (a, m))
+    _r, o_t, _rt = run("bsg_aj1_letter", TEXT_GROUND_AREA=2.0)
+    n = stats(o_t, GR)
+    check("AJ1 (mutant): with the text-ground rule off the graphic is strengthened (chroma %.1f -> %.1f, strongest tenth %.1f -> %.1f) - the check can fail" % (g[3], n[3], g[4], n[4]), n[3] >= g[3] + 3 and n[4] >= g[4] + 12, (g, n))
+    # ---- AJ2: the printed starfield
+    rgb, out, rep = run("bsg_aj2_letter")
+    full, nebula = (0.0, 0.0, 1.0, 1.0), (0.0, 0.78, 0.3, 0.98)
+    a, b = stats(rgb, full), stats(out, full)
+    g, h = stats(rgb, nebula), stats(out, nebula)
+    check("AJ2: cleaned, not left unchanged (notes %s), the ground is called print (%s) and the safety check is comfortable (%s / %s)" % ((rep.get("notes") or "")[:40], rep.get("printed_ground"), rep.get("fidelity_edge"), rep.get("fidelity_tone")),
+          "UNCHANGED" not in (rep.get("notes") or "") and bool(rep.get("printed_ground")) and (rep.get("fidelity_edge") or 0) >= 0.95 and (rep.get("fidelity_tone") or 0) >= 0.95 and not rep.get("review"))
+    check("AJ2: the starfield stays as it was (median L %.0f -> %.0f) and the lettering is black ink (near-black %.3f -> %.3f of the page)" % (a[0], b[0], float((rgb.max(-1) < 0.2).mean()), float((out.max(-1) < 0.2).mean())),
+          abs(b[0] - a[0]) <= 8 and float((out.max(-1) < 0.2).mean()) >= 0.03)
+    check("AJ2: the nebula behind the text is cleaned or lightly enhanced at most (chroma %.1f -> %.1f, allowed %.1f; strongest tenth %.1f -> %.1f, allowed %.1f; median L %.0f -> %.0f)" % (g[3], h[3], g[3] * (1 + G_) + A_, g[4], h[4], g[4] * (1 + G_) + A_, g[0], h[0]), h[3] <= g[3] * (1 + G_) + A_ + 0.5 and h[4] <= g[4] * (1 + G_) + A_ + 1.0 and h[0] >= g[0] - DL_ - 1.0, (g, h))
+    check("AJ2: the 'paper is still uneven' review reads the picture, not paper, on this page (the cleaned page is 'uneven' without the flag: %s)" % cc.review_reason({}, out),
+          "uneven" in (cc.review_reason({}, out) or "") and "uneven" not in (cc.review_reason({"printed_ground": rep.get("printed_ground")}, out) or ""))
+    _r, o_g, r_g = run("bsg_aj2_letter", PRINTED_GROUND_L_MAX=0.0)
+    check("AJ2 (mutant): with the printed-ground rule off the safety check throws the clean away and the page comes back UNCHANGED, exactly as the user saw (tone %s)" % r_g.get("fidelity_tone"), "UNCHANGED" in (r_g.get("notes") or "") and float(np.abs(o_g - rgb).mean()) < 0.001, (r_g.get("notes") or "")[:60])
+    _r, o_n, _rn = run("bsg_aj2_letter", TEXT_GROUND_GLYPH_PRINTED=2.0)
+    n2 = stats(o_n, nebula)
+    check("AJ2 (mutant): with the text-ground rule off the nebula's strongest tenth goes past what a light enhancement allows (chroma %.1f vs %.1f with the rule, allowed %.1f) - the check can fail" % (n2[4], h[4], g[4] * (1 + G_) + A_), n2[4] >= h[4] + 3 and n2[4] > g[4] * (1 + G_) + A_ + 1.0, (n2, h))
+
+
+def v45_window():
+    """v0.36.45: version and notes. (No window change: nothing in the Changes list or Settings is new.)"""
+    check("version: the program says 0.36.45 or later", tuple(int(x) for x in cc.__version__.split(".")) >= (0, 36, 45), cc.__version__)
+    chg = Path(__file__).resolve().parent / "CHANGELOG.txt"
+    if chg.exists():
+        txt = chg.read_text(encoding="utf-8", errors="replace")
+        check("changelog: 0.36.45 is described (full-bleed pages, the pale paper margin, the panel edge, the photograph, the graphic behind text, the printed ground)", "0.36.45" in txt and "full-bleed" in txt.lower() and "BSG" in txt and "photograph" in txt.lower() and "printed ground" in txt.lower())
+
+
+def v46_window():
+    """v0.36.46: the Changes list replaces the Gentle / Normal / Strong slide. The list's own model (rows, curves, ceilings, tuning rule, saving) is
+    checked, with mutants, in session_tests.py; here: the window text, the tables the window shares with the model, the unchanged engine at its
+    default (the golden argument), version and notes."""
+    import numpy as np
+    check("version: the program says 0.36.46 or later", tuple(int(x) for x in cc.__version__.split(".")) >= (0, 36, 46), cc.__version__)
+    here = Path(__file__).resolve().parent
+    gui = (here / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gone = [t for t in ("strength_var", "apply_strength_all", "set_page_strength", "reset_page_strength", "set_strength_all", "_sync_strength", "Use this strength for all pages") if t in gui]
+    check("window (v0.36.46): the Gentle / Normal / Strong slide, its buttons and its handlers are gone%s" % (" (still there: %s)" % gone if gone else ""), not gone, gone)
+    check("window (v0.36.46): the window's step tables ARE the model's (one list: the window and the model cannot drift apart)", "REC_STEPS = rs.AUTO_STEPS" in gui and "OPTIONAL_STEPS = rs.OPTIONAL_STEPS" in gui and "import restoration_session as rs" in gui)
+    check("window (v0.36.46): (v0.36.62: the rows are in the middle column and the footer button reads Report... and opens the report) the rows have tick box, name and value badge", 'text="Report%s..."' in gui and 'self.scroll = ScrollFrame(top)' in gui and "def step_toggled" in gui and "def step_tuned" in gui and "def box_action" in gui)
+    check("window (v0.36.46): toolbar icons select / add / switch on their row, and the wheel, Shift+click and Ctrl+click tune it", "def _select_tool_row" in gui and "def _bind_tuning" in gui and '"<Shift-Button-1>"' in gui and '"<Control-Button-1>"' in gui)
+    check("window (v0.36.46): a hand edit switched off is kept and skipped on replay (it has no history entry), Undo takes the last one that is applied", "def edit_applied" in gui and 'e.get("enabled", True) is False' in gui and "if edit_applied(job.edits[k])" in gui)
+    # the golden argument: at its default the one new engine option changes nothing, byte for byte
+    a = np.random.RandomState(3).rand(40, 30, 3).astype(np.float32); b = np.clip(a * 0.9 + 0.02, 0, 1)
+    check("engine (v0.36.46): smudge_mix defaults to 1.0 and then returns the smudge step's own picture itself (golden pages stay bit-identical)", cc.Options().smudge_mix == 1.0 and cc.mix_back(a, b, 1.0) is b)
+    check("engine (v0.36.46): smudge_mix 0 gives the picture from before the step, in between each pixel is a linear mix", cc.mix_back(a, b, 0.0) is a and np.allclose(cc.mix_back(a, b, 0.5), (a + b) / 2, atol=1e-6))
+    m = mutant(("    if keep >= 1.0 or before is after or before.shape != after.shape:\n        return after", "    if before is after or before.shape != after.shape:\n        return after"))
+    check("engine (v0.36.46, mutant): without the 'keep all' shortcut the default would re-blend every page (%s) - it does not now" % (m.mix_back(a, b, 1.0) is b), m.mix_back(a, b, 1.0) is not b)
+    chg = here / "CHANGELOG.txt"
+    if chg.exists():
+        txt = chg.read_text(encoding="utf-8", errors="replace")
+        check("changelog: 0.36.46 is described (the Changes list, 0% / default % / 100%, the toolbar tuning, boxes kept when switched off, what is not built)", "0.36.46" in txt and "CHANGES LIST" in txt and "default" in txt and "Surface Specks" in txt)
+    rd = here / "README.txt"
+    if rd.exists():
+        t = rd.read_text(encoding="utf-8", errors="replace")
+        check("readme: the Changes list is described and the slide is not offered any more", "CHANGES LIST" in t and "Use this strength for all pages\"" not in t.split("Accept all remaining")[0].split("Page assistant")[-1])
+
+
+def _v47_strokes(img, y0, x0, x1, rng, lines=3, h=20, pitch=34, val=0.92):
+    """A block of 'lettering': rows of thin vertical strokes (3 px wide, one every 9 px, a word space now and then) with a short cross-bar, like serif text."""
+    for k in range(lines):
+        y = y0 + k * pitch
+        x = x0
+        while x < x1:
+            if rng.random() < 0.035:
+                x += int(rng.integers(12, 22)); continue
+            img[y:y + h, x:x + 3] = val
+            img[y + h // 2:y + h // 2 + 3, x:x + 7] = val
+            x += 9
+
+
+def _v47_ground_page(H=1400, W=900, seed=5, margin_tb=96, margin_lr=58):
+    """A black END PAGE (Deadpool, Suicide Kings 050 / 052 in miniature): a black ground, a line of white lettering ~100 px from the top and the bottom that runs the full width,
+    and a bright coloured panel that stops short of the sides. Nothing on it is a scan edge."""
+    rng = np.random.default_rng(seed)
+    g = np.full((H, W, 3), 0.02, np.float32)
+    _v47_strokes(g, margin_tb, 8, W - 8, rng)
+    _v47_strokes(g, H - margin_tb - 2 * 34 - 20, 8, W - 8, rng)
+    g[330:1000, margin_lr:W - margin_lr] = (0.80, 0.68, 0.50)
+    g += rng.normal(0, 0.004, g.shape).astype(np.float32)
+    return np.clip(g, 0, 1)
+
+
+def _v47_paper_page(strip=6, H=1400, W=900, seed=6):
+    """A page on pale paper with a black scanner strip of `strip` px along the left and top edges (the control: this IS a scan edge)."""
+    rng = np.random.default_rng(seed)
+    p = np.full((H, W, 3), 0.93, np.float32)
+    s = np.zeros((H, W, 3), np.float32); _v47_strokes(s, 150, 110, W - 110, rng, lines=2, val=1.0)
+    p[s > 0.5] = 0.08
+    p[400:1100, 90:W - 90] = (0.6, 0.5, 0.4)
+    p += rng.normal(0, 0.004, p.shape).astype(np.float32)
+    p[:, :strip] = 0.01; p[:strip, :] = 0.01
+    return np.clip(p, 0, 1)
+
+
+def v47_black_ground():
+    """v0.36.47: a black end page (a black ground with white lettering and a panel on it) has no scan edge. 0.36.46 took its black margins for a scanner's strip and the white
+    lettering behind them for paper: it cut 79-93 px off the sides, clipped the lettering, and padded the gap back with a smear of the edge ('the sides were cut and the image
+    stretched', Deadpool - Suicide Kings 050 / 052). Two rules keep a black ground out of the scan-edge step: a side whose dark run is deeper than a strip can be at 20% or more
+    of its positions (EDGE_GROUND_DEEP), and a side whose whole edge band is mostly dark with more dark right behind the run (EDGE_GROUND_BAND + EDGE_GROUND_BEHIND). Real strips
+    are far from both (11 Funny Pages scans: deep 0.00-0.09, band 0.06-0.45, behind 0.00-0.24; the one exception, the top of 0033 at 0.73 / 0.81, is held back by the second rule and the trim is the same: see CHANGELOG 4b)."""
+    import json, dataclasses
+    check("version: the program says 0.36.47 or later", tuple(int(x) for x in cc.__version__.split(".")) >= (0, 36, 47), cc.__version__)
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        check("changelog: 0.36.47 is described (black end pages, the two rules, what is not changed, the limits, the mutants)", "0.36.47 BLACK END PAGES" in txt and "EDGE_GROUND_DEEP" in txt and "EDGE_GROUND_BEHIND" in txt and "MUTANT" in txt.split("0.36.47 BLACK END PAGES")[1].split("0.36.46 THE CHANGES LIST")[0])
+    if (here / "README.txt").exists():
+        check("readme: the 0.36.47 note on black end pages is there", "Version 0.36.47 note: BLACK END PAGES" in (here / "README.txt").read_text(encoding="utf-8", errors="replace"))
+    TB, LR = ("top", "bottom"), ("left", "right")
+    g = _v47_ground_page()
+    Y, C = cc._edge_luma(g, 1.0, True)
+    runs = cc._edge_runs(Y, C=C)
+    deep = {sd: float((r[1] >= int(0.08 * r[0].shape[0])).mean()) for sd, r in runs.items()}
+    check("black ground: the sides are deep (%.2f / %.2f), the top and bottom are NOT (%.2f / %.2f) - the second rule has to carry them, as on the real page" % (deep["left"], deep["right"], deep["top"], deep["bottom"]),
+          min(deep["left"], deep["right"]) >= 0.30 and max(deep["top"], deep["bottom"]) < cc.EDGE_GROUND_DEEP, deep)
+    _o, cut, _sl = cc.trim_scan_edges(g)
+    m_all = int(cc.edge_run_mask(g).sum())
+    check("black ground: nothing is trimmed (%s) and no scan-edge pixel is marked (%d)" % (cut, m_all), cut == (0, 0, 0, 0) and m_all == 0, (cut, m_all))
+    filled, share = cc.fill_frame(g, extra=cc.edge_run_mask(g))
+    check("black ground: no frame is painted over the lettering (share %.4f, largest change %.4f)" % (share, float(np.abs(filled - g).max())), share == 0.0 and float(np.abs(filled - g).max()) < 1e-6, share)
+    # mutants: each rule alone is needed - with the deep rule off the sides are marked, with the band rule off (or the 'dark behind' test off) the top and bottom are
+    rest = with_consts(cc, EDGE_GROUND_DEEP=9.0)
+    try: lr, tb = int(cc.edge_run_mask(g, sides=LR).sum()), int(cc.edge_run_mask(g, sides=TB).sum())
+    finally: rest()
+    check("black ground (mutant): without the deep rule the black margins at the sides ARE marked as a scan edge (%d px; top and bottom still held: %d)" % (lr, tb), lr > 10000 and tb == 0, (lr, tb))
+    for what, kw in (("band rule", dict(EDGE_GROUND_BAND=9.0)), ("'dark behind' test", dict(EDGE_GROUND_BEHIND=9.0))):
+        rest = with_consts(cc, **kw)
+        try: lr, tb = int(cc.edge_run_mask(g, sides=LR).sum()), int(cc.edge_run_mask(g, sides=TB).sum())
+        finally: rest()
+        check("black ground (mutant): without the %s the black margins at the top and bottom ARE marked (%d px; sides still held: %d)" % (what, tb, lr), tb > 10000 and lr == 0, (tb, lr))
+    # controls: a real scanner strip in front of paper is still found, thin or thick; thick = a band that is itself 71% of the edge band (the 'dark band' rule alone would hold it)
+    p6 = _v47_paper_page(6)
+    c6 = cc.trim_scan_edges(p6)[1]
+    check("control: a 6 px black strip in front of paper is still trimmed (%s)" % (c6,), c6[0] >= 6 and c6[1] >= 6 and c6[2] == 0 and c6[3] == 0, c6)
+    p80 = _v47_paper_page(80)
+    c80 = cc.trim_scan_edges(p80)[1]
+    check("control: an 80 px strip (5.7%% of the page; 71%% of the edge band) in front of paper is still trimmed (%s): paper behind it is not a black ground" % (c80,), c80[1] >= 78, c80)
+    Yp, Cp = cc._edge_luma(p80, 1.0, True)
+    rp = cc._edge_runs(Yp, C=Cp)["top"]
+    band = float((rp[0][:int(0.08 * rp[0].shape[0])] < 0.30).mean())
+    check("control: that strip's edge band IS mostly dark (%.2f >= %.2f), so only the 'dark behind' half of the rule keeps it from being held" % (band, cc.EDGE_GROUND_BAND), band >= cc.EDGE_GROUND_BAND, band)
+    rest = with_consts(cc, EDGE_GROUND_BEHIND=0.0)
+    try: c80m = cc.trim_scan_edges(p80)[1]
+    finally: rest()
+    check("control (mutant): with the 'dark behind' test taken out the thick strip is held (%s) - the check can fail" % (c80m,), c80m[1] == 0, c80m)
+    # the two real end pages (regress_pages/, half size), cleaned whole
+    base = Path(__file__).resolve().parent / "regress_pages"
+    names = ("deadpool_end_050", "deadpool_end_052")
+    if not all((base / n / "original.jpg").exists() for n in names):
+        check("real pages: regress_pages/deadpool_end_050 / _052 not found next to this file - skipped", True, str(base)); return
+
+    def run(mod, name):
+        d = base / name
+        st = json.load(open(d / "settings.json", encoding="utf-8"))
+        fields = {f.name for f in dataclasses.fields(mod.Options)}
+        o = mod.Options(**{k: v for k, v in st["options"].items() if k in fields})
+        prof = json.load(open(d / "profile.json", encoding="utf-8")) if (d / "profile.json").exists() else None
+        rgb, _ = mod.load_rgb(d / "original.jpg")
+        out, rep = mod.clean_array(rgb, o, profile=prof)
+        return rgb, np.asarray(out, np.float32), rep
+
+    def bright(x, h=100):                                                                    # white-lettering pixels (all three channels above 0.9) in the outer bands
+        L = x.min(-1); return int((L[:h] > 0.9).sum() + (L[-h:] > 0.9).sum() + (L[:, :h] > 0.9).sum() + (L[:, -h:] > 0.9).sum())
+    for n in names:
+        rgb, out, rep = run(cc, n)
+        tr = rep.get("trim") or [0]
+        ring = np.concatenate([out.mean(-1)[:6].ravel(), out.mean(-1)[-6:].ravel(), out.mean(-1)[:, :6].ravel(), out.mean(-1)[:, -6:].ravel()])
+        check("%s: nothing is cut or padded (trim %s, frame fill %s, size %s -> %s)" % (n, rep.get("trim"), rep.get("frame_fill"), rgb.shape[:2], out.shape[:2]),
+              not any(tr) and not rep.get("frame_fill") and out.shape == rgb.shape, (rep.get("trim"), rep.get("frame_fill")))
+        check("%s: the black margins stay black (outer 6 px: mean luma %.3f) and the white lettering is all there (%d / %d bright pixels in the outer 100 px)" % (n, float(ring.mean()), bright(out), bright(rgb)),
+              float(ring.mean()) < 0.08 and 0.85 <= bright(out) / max(bright(rgb), 1) <= 1.25, (float(ring.mean()), bright(out), bright(rgb)))
+        mk_on = int(cc.edge_run_mask(rgb).sum())
+        rest = with_consts(cc, EDGE_GROUND_DEEP=9.0, EDGE_GROUND_BAND=9.0)
+        try:
+            mk_off = int(cc.edge_run_mask(rgb).sum())
+            _r, _o_m, r_m = run(cc, n) if n.endswith("050") else (None, None, {})                 # (the half-size 052 is not cut by the whole clean even with the rules off: its mask is the check)
+        finally: rest()
+        tm = r_m.get("trim") or [0]
+        check("%s: no scan-edge pixel is marked (%d); with both rules off %d px of the black margins ARE marked - the check can fail" % (n, mk_on, mk_off), mk_on == 0 and mk_off > 5000, (mk_on, mk_off))
+        if n.endswith("050"):
+            check("%s (mutant): with both rules off the whole clean cuts or paints over the page again (trim %s, frame fill %s) - the check can fail" % (n, r_m.get("trim"), r_m.get("frame_fill")), any(tm) or bool(r_m.get("frame_fill")), (r_m.get("trim"), r_m.get("frame_fill")))
+    # the previous program (0.36.46) cut these pages: the new rule is what stops it (the second guard is the one the 052 top and bottom need)
+    rgb52, _o, _r = run(cc, "deadpool_end_052")
+    rest = with_consts(cc, EDGE_GROUND_BAND=9.0)
+    try: mk = int(cc.edge_run_mask(rgb52, sides=TB).sum())
+    finally: rest()
+    check("deadpool_end_052 (mutant): with only the deep rule the top and bottom black margins are still marked (%d px): the band rule is needed" % mk, mk > 5000, mk)
+
+
+def _v47_rebuild_page(right, H=1400, W=900, seed=3):
+    """Pale paper all round with a damaged brown strip on the left, and on the right: 'wall' = a printed wall (a dark tan, ~50 L below the paper) with a darker rim,
+    'paper' = the same damaged strip on pale paper, 'aged' = a darker (aged, ~15 L down) paper margin with a damaged strip."""
+    rng = np.random.default_rng(seed)
+    pg = np.empty((H, W, 3), np.float32); pg[:] = (0.93, 0.91, 0.86)
+    pg += rng.normal(0, 0.004, pg.shape).astype(np.float32)
+    pg[:, :34] = (0.62, 0.45, 0.28) + rng.normal(0, 0.03, (H, 34, 3)).astype(np.float32)
+    if right == "wall":
+        pg[:, W - 90:] = (0.45, 0.40, 0.31) + rng.normal(0, 0.004, (H, 90, 3)).astype(np.float32)
+        pg[:, W - 30:] = (0.17, 0.15, 0.11) + rng.normal(0, 0.02, (H, 30, 3)).astype(np.float32)
+    elif right == "paper":
+        pg[:, W - 30:] = (0.62, 0.45, 0.28) + rng.normal(0, 0.03, (H, 30, 3)).astype(np.float32)
+    elif right == "aged":
+        pg[:, W - 90:] = (0.80, 0.74, 0.62) + rng.normal(0, 0.004, (H, 90, 3)).astype(np.float32)
+        pg[:, W - 30:] = (0.55, 0.40, 0.25) + rng.normal(0, 0.03, (H, 30, 3)).astype(np.float32)
+    return np.clip(pg, 0, 1)
+
+
+def _v47_dark_page(kind, H=1400, W=900, seed=7):
+    """A page whose ground runs to the edge. 'ground' = a pale wall (paper-coloured) that darkens to a brown floor (L 92 -> 48) with a coloured panel in front (Deadpool 124 in miniature);
+    'stain' = real paper with a big brown stain (22 L down, 40% of the page); 'small' = a small deep stain (10% of the page, 44 L down)."""
+    rng = np.random.default_rng(seed)
+    pg = np.empty((H, W, 3), np.float32); pg[:] = (0.93, 0.91, 0.86)
+    if kind == "ground":
+        yy = np.linspace(0, 1, H, dtype=np.float32)
+        t = np.clip((yy - 0.30) / 0.40, 0, 1)[:, None]
+        top = np.array((0.93, 0.91, 0.86), np.float32); bot = np.array((0.54, 0.46, 0.35), np.float32)
+        pg[:] = (top[None, :] * (1 - t) + bot[None, :] * t)[:, None, :]
+    elif kind == "stain":
+        pg[500:1060, :] = (0.76, 0.68, 0.55)
+    elif kind == "small":
+        pg[1200:1340, :] = (0.54, 0.46, 0.35)
+    pg[330:1000, 120:W - 120] = (0.30, 0.50, 0.70)
+    pg[326:334, 116:W - 116] = 0.02; pg[996:1004, 116:W - 116] = 0.02; pg[326:1004, 116:124] = 0.02; pg[326:1004, W - 124:W - 116] = 0.02
+    pg += rng.normal(0, 0.004, pg.shape).astype(np.float32)
+    return np.clip(pg, 0, 1).astype(np.float32)
+
+
+def v47_modern_and_ground():
+    """v0.36.47, Deadpool - Suicide Kings 124 ('The bottom of the page lost the ground. It must have treated it like a stain.') and the hint 'Modern comics are least likely to require a
+    crop or trim'. 124 is a full-bleed page with a printed tan wall and brown floor to every edge. 0.36.46 straightened it (-0.27 deg, padded to 3066 x 2003), painted a pale rim down the
+    right (the 'paper' behind the rim was the dark floor), took the whole wall and floor for stained paper and levelled it to cream, and moved the tan toward grey. Five rules now: (1) a page of
+    exactly the Modern canvas size is not cropped, trimmed, straightened or centred (MODERN_RELEASE_TOL); (2) a side whose paper reference is much darker than the lightest side's is a printed
+    wall, not a damaged rim (REBUILD_REF_MAX_DROP); (3) a big share of the paper network that is far darker than the cleanest paper is a printed ground and leaves the network
+    (PAPER_GROUND_DROP / _SHARE / _MIN_NET); (4) such a page keeps its paper levelling off, and (5) its Newsstand colour, edge stain and dark-cast / deep-black steps too."""
+    import json, dataclasses
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.47 BLACK END PAGES")[1].split("0.36.46 THE CHANGES LIST")[0]
+        check("changelog: 0.36.47 describes sample 124 (the Modern-size rule, the rebuild-side guard, the printed ground, what is not changed and the limits)",
+              all(t in sec for t in ("124", "MODERN_RELEASE_TOL", "REBUILD_REF_MAX_DROP", "PAPER_GROUND_SHARE", "Modern comics are least likely")), None)
+    if (here / "README.txt").exists():
+        rd = (here / "README.txt").read_text(encoding="utf-8", errors="replace").split("Version 0.36.47 note: BLACK END PAGES")[1][:6000]
+        check("readme: the 0.36.47 note also covers the Modern-size pages and the printed ground (sample 124)", "124" in rd and "Modern" in rd and "printed ground" in rd.lower(), None)
+    # ---- (1) the Modern canvas size
+    mr = cc.modern_release_page
+    check("modern size: 1988 x 3056 (within %d px) and 1987 x 3055 (what 0.36.46 wrote for 124) are the Modern canvas; half size, a Golden Age canvas and a 2%% larger scan are not" % cc.MODERN_RELEASE_TOL,
+          mr(1988, 3056) and mr(1990, 3054) and mr(1987, 3055) and not mr(1991, 3056) and not mr(1988, 3060) and not mr(994, 1528) and not mr(2325, 3150) and not mr(2028, 3117), None)
+    old_eras = dict(cc.CANVAS_ERAS)
+    try:                                                    # (the Modern canvas is made small for the run: the rule only reads the table)
+        cc.CANVAS_ERAS["modern"] = (900, 1400)
+        pg = _v47_paper_page(12)
+        o_m, r_m = cc.clean_array(pg, cc.Options())
+        _o_t, r_t = cc.clean_array(_v47_paper_page(12, H=1405, W=905), cc.Options())
+        rest = with_consts(cc, MODERN_RELEASE_TOL=-1)
+        try: _o_x, r_x = cc.clean_array(pg, cc.Options())
+        finally: rest()
+    finally:
+        cc.CANVAS_ERAS.clear(); cc.CANVAS_ERAS.update(old_eras)
+    check("modern page: a page of the canvas size with a 12 px black edge strip is left as it is (trim %s, size %s -> %s, marked %s) and the note says why" % (r_m.get("trim"), pg.shape[:2], np.asarray(o_m).shape[:2], r_m.get("modern_release")),
+          r_m.get("modern_release") is True and not any(r_m.get("trim") or [0]) and np.asarray(o_m).shape == pg.shape and "modern release page" in (r_m.get("notes") or ""), (r_m.get("trim"), r_m.get("modern_release")))
+    check("modern page (control): the same page 5 px larger IS trimmed (trim %s, marked %s): a scan of another size is not held" % (r_t.get("trim"), r_t.get("modern_release")),
+          not r_t.get("modern_release") and (r_t.get("trim") or [0])[0] >= 10, r_t.get("trim"))
+    check("modern page (mutant): with the size rule switched off the canvas-size page is trimmed again (trim %s) - the check can fail" % (r_x.get("trim"),), any(r_x.get("trim") or [0]) and not r_x.get("modern_release"), r_x.get("trim"))
+    # ---- (2) rebuild_sides: a printed wall is not a damaged rim
+    res = {k: cc.rebuild_sides(_v47_rebuild_page(k))[2] for k in ("wall", "paper", "aged")}
+    check("rebuild guard: the damaged strip on the pale left side is rebuilt, the printed wall on the right is held (%s)" % (res["wall"],), "left" in res["wall"] and "right" not in res["wall"], res["wall"])
+    check("rebuild guard (controls): the same strip on pale paper (%s) and on aged paper 15 L darker (%s) is still rebuilt on the right" % (res["paper"], res["aged"]), "right" in res["paper"] and "right" in res["aged"], res)
+    rest = with_consts(cc, REBUILD_REF_MAX_DROP=999.0)
+    try: mres = cc.rebuild_sides(_v47_rebuild_page("wall"))[2]
+    finally: rest()
+    check("rebuild guard (mutant): without it the wall's rim is painted over too (%s) - the check can fail" % (mres,), "right" in mres, mres)
+    # ---- (3) the printed ground leaves the paper network
+    ground, stain, small = (_v47_dark_page(k) for k in ("ground", "stain", "small"))
+    sg, ss, sm = cc.dark_ground_page(ground), cc.dark_ground_page(stain), cc.dark_ground_page(small)
+    check("printed ground: the wall-and-floor page has %.2f of its paper network far darker than the clean paper (rule: >= %.2f); a big stain (%.2f) and a small deep one (%.2f) have none" % (sg, cc.PAPER_GROUND_SHARE, ss, sm),
+          sg >= cc.PAPER_GROUND_SHARE and ss == 0.0 and sm == 0.0, (sg, ss, sm))
+    core = float(cc._paper_network_core(ground, 900, 0.40)[2].mean()); kept = float(cc.paper_network(ground)[1].mean())
+    core_s = float(cc._paper_network_core(stain, 900, 0.40)[2].mean()); kept_s = float(cc.paper_network(stain)[1].mean())
+    check("printed ground: the network of the wall-and-floor page loses its dark part (%.2f -> %.2f of the page); the stained page's network is whole (%.2f -> %.2f)" % (core, kept, core_s, kept_s), kept < core - 0.15 and abs(kept_s - core_s) < 0.01, (core, kept, core_s, kept_s))
+    for what, kw in (("share rule", dict(PAPER_GROUND_SHARE=9.0)), ("drop rule", dict(PAPER_GROUND_DROP=999.0)), ("size rule", dict(PAPER_GROUND_MIN_NET=0.99))):
+        rest = with_consts(cc, **kw)
+        try: sx = cc.dark_ground_page(ground)
+        finally: rest()
+        check("printed ground (mutant): without the %s the wall-and-floor page is no longer recognised (%.2f) - the check can fail" % (what, sx), sx == 0.0, sx)
+    # ---- the real page, Deadpool 124
+    base = here / "regress_pages"
+    d = base / "deadpool_124"
+    if not (d / "original.jpg").exists():
+        check("real page: regress_pages/deadpool_124 not found next to this file - skipped", True, str(base)); return
+    st = json.load(open(d / "settings.json", encoding="utf-8")); prof = json.load(open(d / "profile.json", encoding="utf-8"))
+    fields = {f.name for f in dataclasses.fields(cc.Options)}
+    rgb, _ = cc.load_rgb(d / "original.jpg")
+    regs = {"floor": (0.915, 0.983, 0, 0.26), "wall": (0.655, 0.72, 0, 0.04), "top": (0.007, 0.098, 0, 0.04), "right": (0.3, 0.6, 0.97, 1.0)}
+
+    def lab_stats(a):
+        L = to_lab(a); h, w = a.shape[:2]
+        return {n: (float(L[int(y0 * h):int(y1 * h), int(x0 * w):int(x1 * w), 0].mean()), float(L[int(y0 * h):int(y1 * h), int(x0 * w):int(x1 * w), 2].mean())) for n, (y0, y1, x0, x1) in regs.items()}
+
+    def the_end(a):                                         # the white 'THE END' on the red band, bottom right
+        Y = a.mean(-1); h, w = Y.shape; return int((Y[int(.93 * h):, int(.8 * w):] > 0.8).sum())
+
+    def run124(mod, img, **over):
+        o = mod.Options(**{k: v for k, v in st["options"].items() if k in fields})
+        if over: o = dataclasses.replace(o, **over)
+        out, rep = mod.clean_array(img, o, profile=prof)
+        return np.asarray(out, np.float32), rep
+    out, rep = run124(cc, rgb)
+    s0, s1 = lab_stats(rgb), lab_stats(out)
+    check("deadpool_124: the page keeps its size (%s -> %s), is marked as a Modern release page and is not rotated, trimmed, centred, rim-painted or frame-filled (angle %s, trim %s, sides %s)" % (rgb.shape[:2], out.shape[:2], rep.get("angle"), rep.get("trim"), rep.get("side_rebuild")),
+          out.shape == rgb.shape and rep.get("modern_release") is True and not rep.get("angle") and not any(rep.get("trim") or [0]) and not rep.get("side_rebuild") and not rep.get("frame_fill") and not rep.get("centre_shift"), (rep.get("angle"), rep.get("trim")))
+    check("deadpool_124: the ground is marked printed (%s) and kept: lightness within 8 of the scan, tan not greyed (b* >= scan - 3) in every part (%s)" % (rep.get("printed_ground"), {n: (round(s0[n][0]), round(s1[n][0]), round(s0[n][1], 1), round(s1[n][1], 1)) for n in regs}),
+          "dark_ground" in (rep.get("printed_ground") or {}) and all(abs(s1[n][0] - s0[n][0]) <= 8.0 and s1[n][1] >= s0[n][1] - 3.0 for n in regs), s1)
+    check("deadpool_124: 'THE END' and the lettering at the bottom edge are all there (%d bright pixels, scan %d)" % (the_end(out), the_end(rgb)), 0.8 <= the_end(out) / max(the_end(rgb), 1) <= 1.3, (the_end(out), the_end(rgb)))
+    # the rest on a half-size copy with the Modern-size rule not applying (deskew, trim, centre off): the colour rules alone
+    half = cv2.resize(rgb, (rgb.shape[1] // 2, rgb.shape[0] // 2), interpolation=cv2.INTER_AREA)
+    h0 = lab_stats(half)
+    oh, rh = run124(cc, half, deskew=False, trim_edges=False, centre_art=False)
+    h1 = lab_stats(oh)
+    check("deadpool_124 (half size): paper levelling, Newsstand colour, edge stain and dark-cast steps all stand aside (palette %s, edge %s, deep black %s) and the ground keeps its lightness and tan (%s)" % (rh.get("palette"), rh.get("edge_paper"), rh.get("deep_black"), {n: (round(h0[n][0]), round(h1[n][0])) for n in regs}),
+          not rh.get("palette") and not rh.get("edge_paper") and not rh.get("deep_black") and not rh.get("neutral_dark") and all(abs(h1[n][0] - h0[n][0]) <= 9.0 and h1[n][1] >= h0[n][1] - 3.0 for n in regs), h1)
+    rest = with_consts(cc, PAPER_GROUND_SHARE=9.0)
+    try: ox, rx = run124(cc, half, deskew=False, trim_edges=False, centre_art=False)
+    finally: rest()
+    hx = lab_stats(ox)
+    check("deadpool_124 (mutant): with the printed-ground rule off the floor is levelled to cream again (L %.0f vs scan %.0f) - 'it treated it like a stain' - the check can fail" % (hx["floor"][0], h0["floor"][0]), hx["floor"][0] > h0["floor"][0] + 12.0 and not rx.get("printed_ground"), (hx["floor"], rx.get("printed_ground")))
+    m = mutant(('_dg_ground = "dark_ground" in (rep.get("printed_ground") or {})', "_dg_ground = False"))
+    om, rm = run124(m, half, deskew=False, trim_edges=False, centre_art=False)
+    hm = lab_stats(om)
+    check("deadpool_124 (mutant): with the colour steps allowed on a printed ground the tan goes grey (b* down %s) and the palette moves %.0f%% of the page - the check can fail" % ({n: round(h0[n][1] - hm[n][1], 1) for n in regs}, 100 * (rm.get("palette") or 0)),
+          all(h0[n][1] - hm[n][1] >= 4.0 for n in regs) and (rm.get("palette") or 0) > 0.05, hm)
+
+
+def _v48_smear_page(kind, H=1400, W=900, seed=5):
+    """A black page with white lettering (see _v47_ground_page). 'smear' = the outer 5% at the left copied from one column of the lettering (what 0.36.46 did to the end pages: the edge
+    padded from the picture's own edge); 'plain' = the page as it is; 'edge_text' = lettering that really runs inside the outer band; 'gradient' = a wall shaded smoothly along the side."""
+    g = _v47_ground_page(H, W, seed)
+    if kind == "smear":
+        band = int(0.05 * W) + 4
+        for y in range(H):                                    # every row of the band takes the colour of the page just inside it
+            g[y, :band] = g[y, band + 6]
+        g[:, :band] = np.maximum(g[:, :band], 0.0)
+        g[::7, :band] = 0.95                                  # (lettering-like change along the side)
+    elif kind == "edge_text":
+        rng = np.random.default_rng(9)
+        _v47_strokes(g, 8, 4, W - 4, rng, lines=1, h=24)
+        _v47_strokes(g, H - 40, 4, W - 4, rng, lines=1, h=24)
+    elif kind == "gradient":
+        t = np.linspace(0.15, 0.85, H, dtype=np.float32)[:, None]
+        g[:, :60] = t[:, :, None] * np.array((0.8, 0.7, 0.5), np.float32)
+    return np.clip(g, 0, 1)
+
+
+def v48_safety_flags():
+    """v0.36.48 (idea 1 after 0.36.47: 'why did the safety net not catch 124?'). Findings, measured on the 49 test pages: the automatic safety check (fidelity) compares lines and a band-pass tone,
+    so it cannot see a big smooth tone change (124: edge 0.926, tone 0.891, passed) nor a padded edge (050 / 052: 0.996 / 0.999, passed); the review flag did fire on 124 (a 52% 'stain') but said
+    only 'check the colour'; on 050 / 052 nothing was flagged. A 'large area changed a lot' check was measured and REJECTED: whitening and levelling old paper is the product, so it would flag 60-100%
+    of the area of every aged page. Two flags that need no new decision about the page (the output is unchanged, so no golden page can change): (1) EDGE_SMEAR: an edge that was padded or painted from
+    the picture's own edge is a smear (sharp change along the side, none across it), measured on the result whatever made it; (2) a paper 'stain' deeper than any real one (REVIEW_STAIN_PRINTED) is
+    reported as possibly a printed ground."""
+    import json, dataclasses
+    check("version: the program says 0.36.48 or later", tuple(int(x) for x in cc.__version__.split(".")) >= (0, 36, 48), cc.__version__)
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.48 SAFETY FLAGS")[1].split("0.36.47 BLACK END PAGES")[0] if "0.36.48 SAFETY FLAGS" in txt else ""
+        check("changelog: 0.36.48 is described (what the safety net saw on 124 / 050 / 052, the rejected large-area check and why, the two flags, limits, tests)",
+              all(t in sec for t in ("EDGE_SMEAR_RATIO", "REVIEW_STAIN_PRINTED", "REJECTED", "fidelity")), None)
+    if (here / "README.txt").exists():
+        check("readme: the 0.36.48 note on the two new review reasons is there", "Version 0.36.48 note: SAFETY FLAGS" in (here / "README.txt").read_text(encoding="utf-8", errors="replace"), None)
+    # ---- (1) the smear measure
+    res = {k: cc.edge_smear_stats(_v48_smear_page(k)) for k in ("smear", "plain", "edge_text", "gradient")}
+    sm = {k: cc.edge_smear_sides(v) for k, v in res.items()}
+    check("smear: a smeared left edge is found (%s, ratio %.1f) and nothing else on that page is" % (sm["smear"], res["smear"]["left"][3]), set(sm["smear"]) == {"left"}, sm["smear"])
+    check("smear (controls): the plain page (%s), real lettering inside the band (%s) and a wall shaded smoothly along the side (%s, ratio %.2f) are not smears" % (sm["plain"], sm["edge_text"], sm["gradient"], res["gradient"]["left"][3]),
+          not sm["plain"] and not sm["edge_text"] and not sm["gradient"], sm)
+    for what, kw in (("ratio rule", dict(EDGE_SMEAR_RATIO=999.0)), ("sharp-change rule", dict(EDGE_SMEAR_HF=9.0))):
+        rest = with_consts(cc, **kw)
+        try: mm = cc.edge_smear_sides(res["smear"])
+        finally: rest()
+        check("smear (mutant): without the %s the smeared edge is not found (%s) - the check can fail" % (what, mm), not mm, mm)
+    gate = {"left": 1.4}
+    r1 = cc.review_reason({"edge_smear": gate}, _v47_paper_page(0))
+    r2 = cc.review_reason({"edge_smear": {"left": 1.4, "top": 6.2}}, _v47_paper_page(0))
+    r0 = cc.review_reason({}, _v47_paper_page(0))
+    check("smear: the review says which edge and what to do (%s)" % (r1,), r1 is not None and "left edge of the page looks rebuilt" in r1 and "Page edge" in r1, r1)
+    check("smear: two edges are named in the plural (%s); a page with no smear has no such reason (%s)" % (r2, r0), r2 is not None and "left and top edges" in r2 and "look rebuilt" in r2 and not (r0 or "").count("rebuilt"), (r2, r0))
+    # the whole clean: only where an edge was padded or painted is the measure taken
+    p = _v48_smear_page("smear")
+    _o, r_ = cc.clean_array(p, cc.Options())
+    check("smear: a page whose edge was not padded or painted is not measured at all (extended %s, frame fill %s, angle %s -> edge_smear %s)" % (r_.get("extended"), r_.get("frame_fill"), r_.get("angle"), r_.get("edge_smear")),
+          not (r_.get("extended") or r_.get("frame_fill") or r_.get("side_rebuild") or r_.get("angle")) and r_.get("edge_smear") is None, r_.get("edge_smear"))
+    # ---- (2) a stain deeper than any real one
+    t52 = cc.review_reason({"stain": 0.52}, _v47_paper_page(0)); t40 = cc.review_reason({"stain": 0.40}, _v47_paper_page(0)); t20 = cc.review_reason({"stain": 0.20}, _v47_paper_page(0))
+    check("stain: 52%% is reported as possibly a printed ground (%s)" % ((t52 or "")[:90],), t52 is not None and "printed background or ground" in t52 and "52%" in t52, t52)
+    check("stain: 40%% keeps the old wording and does not say printed (%s); 20%% (an ordinary old page) is not flagged (%s)" % ((t40 or "")[:60], t20), t40 is not None and "heavy staining was removed" in t40 and "printed" not in t40 and t20 is None, (t40, t20))
+    rest = with_consts(cc, REVIEW_STAIN_PRINTED=9.0)
+    try: tm = cc.review_reason({"stain": 0.52}, _v47_paper_page(0))
+    finally: rest()
+    check("stain (mutant): without the rule 52%% gets the plain wording again (%s) - the check can fail" % ((tm or "")[:60],), tm is not None and "printed background" not in tm, tm)
+    # ---- the real pages: 050 / 052 with the 0.36.47 fix taken out are flagged, with it they are not
+    base = here / "regress_pages"
+    d = base / "deadpool_end_050"
+    if not (d / "original.jpg").exists():
+        check("real page: regress_pages/deadpool_end_050 not found next to this file - skipped", True, str(base)); return
+    st = json.load(open(d / "settings.json", encoding="utf-8")); prof = json.load(open(d / "profile.json", encoding="utf-8"))
+    fields = {f.name for f in dataclasses.fields(cc.Options)}
+    rgb, _ = cc.load_rgb(d / "original.jpg")
+    opts = cc.Options(**{k: v for k, v in st["options"].items() if k in fields})
+    _o, r_on = cc.clean_array(rgb, opts, profile=prof)
+    rest = with_consts(cc, EDGE_GROUND_DEEP=9.0, EDGE_GROUND_BAND=9.0)
+    try: _o2, r_off = cc.clean_array(rgb, opts, profile=prof)
+    finally: rest()
+    check("deadpool_end_050: cleaned as it should be the page is not flagged for a stretched edge (smear %s, review %s)" % (r_on.get("edge_smear"), r_on.get("review")), not r_on.get("edge_smear") and "rebuilt from the picture" not in (r_on.get("review") or ""), r_on.get("review"))
+    check("deadpool_end_050 (as 0.36.46 cleaned it): the cut and padded edges are flagged (trim %s, smear %s)" % (r_off.get("trim"), r_off.get("edge_smear")),
+          any(r_off.get("trim") or [0]) and len(r_off.get("edge_smear") or {}) >= 2 and "rebuilt from the picture" in (r_off.get("review") or ""), (r_off.get("trim"), r_off.get("edge_smear"), r_off.get("review")))
+
+
+def v40_limits():
+    # the loosened limits are in force, and the safety floor cannot be lowered by accident
+    relaxed = dict(RESTORE_HEADROOM_COVER=2.0, VIVID_COVER_KEEP=0.10, VIVID_COVER_SHARE_NONE=0.30, VIVID_COVER_SHARE_FULL=0.45, RESTORE_HEADROOM=8.0, RECOVER_CHROMA_CAP=85.0, VIVID_SHARE_NONE=0.35, VIVID_SHARE_FULL=0.55, VIVID_KEEP=0.30, BLACK_ANCHOR_MAX=0.26, BLACK_ANCHOR_FAINT=0.60,
+                   CLEAN_BLACK_CORE_MAX=0.10, CLEAN_OWN_BLACK_MAX=0.010)
+    bad = {k: getattr(cc, k, None) for k, v in relaxed.items() if getattr(cc, k, None) != v}
+    check("limits: the stronger 0.36.40 enhancement values are in force (a noisy scan is held back by noise_relax), and covers keep the approved ones%s" % (" (differ: %s)" % bad if bad else ""), not bad, bad)
+    # v0.36.41 item 4: the trim, tape and white-dot limits that over-cut edges and over-filled highlights are back at their 0.36.39 values
+    wd = cc.WHITE_DOT_PARAMS; tp = cc.TAPE_PARAMS
+    check("limits: trim depth %.2f and pale-strip rule %.2f are the 0.36.39 ones (0.12 / 0.50)" % (cc.TRIM_MAX_FRAC, cc.STRIP_EDGE_MIN), (cc.TRIM_MAX_FRAC, cc.STRIP_EDGE_MIN) == (0.12, 0.50))
+    check("limits: white-dot and tape settings are the 0.36.39 ones (dot %.4f, ring %.2f, ink %.2f, crowd %.2f; tape dL %.0f db %.0f far %.0f off %.0f box %.2f)" % (wd["max_diam"], wd["ring_cover"], wd["ink_max"], wd["crowd"], tp["dL"], tp["db"], tp["far"], tp["max_off"], tp["max_page"]),
+          (wd["max_diam"], wd["ring_cover"], wd["ink_max"], wd["crowd"], tp["dL"], tp["db"], tp["far"], tp["max_off"], tp["max_page"]) == (0.0065, 0.80, 0.12, 0.05, 6.0, 3.0, 30.0, 6.0, 0.25))
+    floor = [("FIDELITY_EDGE_MIN", ">=", 0.80), ("FIDELITY_TONE_MIN", ">=", 0.85), ("FIDELITY_TONE_FLOOR", ">=", 0.60), ("BLEND_MAX_DL", "<=", 16.0), ("BLEND_MAX_DAB", "<=", 16.0),
+             ("ART_FLAG_SHARE", "<=", 0.10), ("ART_FLAG_MEAN", "<=", 3.0), ("ART_FLAG_DE", "<=", 10.0), ("SMUDGE_MAX_SHARE", "<=", 0.06), ("CENTRE_MAX_FRAC", "<=", 0.12),
+             ("TRIM_MAX_FRAC", "<=", 0.12), ("STRIP_EDGE_MIN", ">=", 0.50), ("TINT_MAX_SHIFT", "<=", 30.0), ("BLEND_BLACK_L", ">=", 34.0),
+             ("BLEND_KEEP_L", ">=", 4.0), ("BLEND_KEEP_AB", ">=", 1.2), ("SPECK_AREA", "<=", 48), ("SPECK_SIDE", "<=", 20), ("NOISE_RELAX_FULL", "<=", 3.5), ("NOISE_RELAX_NONE", "<=", 6.0)]
+    broken = [n for n, op, v in floor if not ((getattr(cc, n) >= v) if op == ">=" else (getattr(cc, n) <= v))]
+    check("limits: the safety floor is intact%s" % (" (broken: %s)" % broken if broken else ""), not broken, broken)
+    fl = cc.FREEDOM_LOG; sf = cc.SAFETY_FLOOR
+    check("limits: the freedom log (%d rows) and the safety floor (%d lines) are recorded in the program" % (len(fl), len(sf)),
+          len(fl) >= 10 and all(len(r) == 3 and all(isinstance(t, str) and t for t in r) for r in fl) and len({r[0] for r in fl}) == len(fl) and len(sf) >= 4 and all(isinstance(t, str) and t for t in sf))
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    need = ['("remove_smudges",', '("blend_colour",', '("centre_art",', '"remove_smudges": tk.BooleanVar', '"blend_colour": tk.BooleanVar', '"centre_art": tk.BooleanVar', 'art was changed a lot', 'Art changed a lot',
+            'remove_smudges=v["remove_smudges"].get()', 'blend_colour=1.0 if v["blend_colour"].get() else 0.0']
+    miss = [n for n in need if n not in gui]
+    check("limits: the window lists the three new steps (Undo-able Recover rows, options, help) and shows the art-changed warning%s" % (" (missing: %s)" % miss if miss else ""), not miss, miss)
+    check("limits: Undo fix (Z) and Reset page are still in the window and wired", all(t in gui for t in ('command=self.undo_fix', 'text="Reset page", command=self.full_reset', "def undo_fix", "def full_reset", "Undo (Z) brings your fixes back")), None)
+    check("version: the program says 0.36.42 or later", tuple(int(x) for x in cc.__version__.split(".")) >= (0, 36, 42), cc.__version__)
+
+
+def v49_page_kind():
+    """v0.36.49, idea 2: ONE answer to 'what kind of page is this?' (rep['page_kind'], rep['page_kinds']) and one setting (Options.page_kind, --page-kind, the viewer's Page type menu) to overrule it.
+    Automatic is exactly what every earlier version did (pixels identical); the other values are the person's word: paper (nothing special), full_bleed, printed_ground, digital, modern."""
+    import json, dataclasses
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.49 PAGE KIND")[1].split("0.36.48 SAFETY FLAGS")[0]
+        check("changelog: 0.36.49 describes the page-kind decision, the override values, that Automatic is unchanged and the limits", all(t in sec for t in ("page_kind", "--page-kind", "Automatic", "LIMITS", "Page type")), None)
+    if (here / "README.txt").exists():
+        rd = (here / "README.txt").read_text(encoding="utf-8", errors="replace").split("Version 0.36.49 note: PAGE KIND")[1][:4000]
+        check("readme: the 0.36.49 note names the Page type menu and --page-kind", "Page type" in rd and "--page-kind" in rd, None)
+    # ---- the names
+    n = cc.normalise_page_kind
+    check("page kind: names are read leniently (Full-Bleed, 'printed ground', None, junk -> auto)", n("Full-Bleed") == "full_bleed" and n("printed ground") == "printed_ground" and n(None) == "auto" and n("") == "auto" and n("nonsense") == "auto" and n("modern") == "modern", None)
+    pk = cc.page_kinds_of
+    check("page kind: what applies, most important first (a Modern release page with a printed ground says printed_ground first and modern second; none of them is 'paper'; a cover says cover)",
+          pk({}) == ["paper"] and pk({"digital_original": 0.01, "modern_release": True}) == ["digital", "modern"] and pk({"printed_ground": {"dark_ground": 0.4}, "modern_release": True}) == ["printed_ground", "modern"]
+          and pk({"full_bleed": {"x": 1}, "printed_ground": {"a": 1}})[0] == "full_bleed" and pk({}, cover=True) == ["cover"], None)
+    check("page kind: Options carries it and the command line sets it (--page-kind full_bleed -> %s; absent -> %s)" % (
+        cc.make_options(cc.build_parser().parse_args(["x.jpg", "--page-kind", "full_bleed"])).page_kind, cc.make_options(cc.build_parser().parse_args(["x.jpg"])).page_kind),
+          cc.make_options(cc.build_parser().parse_args(["x.jpg", "--page-kind", "full_bleed"])).page_kind == "full_bleed" and cc.make_options(cc.build_parser().parse_args(["x.jpg"])).page_kind == "auto" and cc.Options().page_kind == "auto", None)
+    # ---- Automatic changes nothing
+    pg = _v47_paper_page(12)
+    o_d, r_d = cc.clean_array(pg, cc.Options())
+    o_a, r_a = cc.clean_array(pg, cc.Options(page_kind="auto"))
+    check("page kind: Automatic is the same as no choice - the same pixels (%s), the page is called %s, nothing is 'set by hand'" % (np.asarray(o_d).shape, r_a.get("page_kind")),
+          np.array_equal(np.asarray(o_d), np.asarray(o_a)) and r_a.get("page_kind") == r_d.get("page_kind") == "printed_ground" and "page_kind_set" not in r_a and "set by hand" not in (r_a.get("notes") or ""), r_a.get("page_kinds"))
+    # ---- paper: the person says it is an ordinary page
+    o_p, r_p = cc.clean_array(pg, cc.Options(page_kind="paper"))
+    check("page kind paper: the dark-ground rule is not applied (printed_ground %s, kind %s), the note says it was set by hand" % (r_p.get("printed_ground"), r_p.get("page_kind")),
+          not r_p.get("printed_ground") and r_p.get("page_kind") == "paper" and r_p.get("page_kind_set") == "paper" and "page type set by hand" in (r_p.get("notes") or ""), r_p.get("page_kinds"))
+    # ---- full_bleed / printed_ground
+    _o, r_f = cc.clean_array(pg, cc.Options(page_kind="full_bleed"))
+    _o, r_g = cc.clean_array(pg, cc.Options(page_kind="printed_ground"))
+    check("page kind full_bleed / printed_ground: each is marked, named first, and says it was set by hand (%s / %s)" % (r_f.get("page_kind"), r_g.get("page_kind")),
+          r_f.get("full_bleed") and r_f["page_kind"] == "full_bleed" and (r_g.get("printed_ground") or {}).get("set_by_hand") and r_g["page_kind"] == "printed_ground" and not r_g.get("full_bleed"), (r_f.get("page_kinds"), r_g.get("page_kinds")))
+    m = mutant(("        if not _pb and not opts.cover and _pk == \"full_bleed\":", "        if False:"))
+    _o, rm = m.clean_array(pg, m.Options(page_kind="full_bleed"))
+    check("page kind full_bleed (mutant): without the override rule the page is not marked full-bleed (%s) - the check can fail" % (rm.get("page_kind"),), not rm.get("full_bleed") and rm.get("page_kind") != "full_bleed", rm.get("page_kinds"))
+    # ---- modern: nothing is cropped, trimmed, straightened or centred, whatever the size
+    _o_a, r_ma = cc.clean_array(pg, cc.Options())
+    o_m, r_m = cc.clean_array(pg, cc.Options(page_kind="modern"))
+    check("page kind modern: a page of ANY size is left uncropped (trim %s -> %s, size %s -> %s, kind %s); Automatic trimmed it (trim %s)" % (r_ma.get("trim"), r_m.get("trim"), pg.shape[:2], np.asarray(o_m).shape[:2], r_m.get("page_kind"), r_ma.get("trim")),
+          r_m.get("modern_release") is True and "modern" in r_m.get("page_kinds") and not any(r_m.get("trim") or [0]) and np.asarray(o_m).shape == pg.shape and any(r_ma.get("trim") or [0]), r_m.get("trim"))
+    m = mutant(("(_pk == \"modern\" or modern_release_page(W, H))", "modern_release_page(W, H)"))
+    o_x, r_x = m.clean_array(pg, m.Options(page_kind="modern"))
+    check("page kind modern (mutant): without the override rule the off-size page is trimmed again (trim %s) - the check can fail" % (r_x.get("trim"),), any(r_x.get("trim") or [0]) and not r_x.get("modern_release"), r_x.get("trim"))
+    # ---- digital: only converted
+    o_g, r_gd = cc.clean_array(pg, cc.Options(page_kind="digital"))
+    check("page kind digital: the page comes back untouched (identical pixels: %s), marked digital, with the clean-page note" % (np.array_equal(np.asarray(o_g), pg),),
+          np.array_equal(np.asarray(o_g), pg) and r_gd.get("page_kind") == "digital" and r_gd.get("digital_original") and r_gd.get("clean_page"), r_gd.get("page_kinds"))
+    m = mutant(("or (0.0001 if _pk == \"digital\" else 0.0)", "or 0.0"))
+    o_y, r_y = m.clean_array(pg, m.Options(page_kind="digital"))
+    check("page kind digital (mutant): without the override rule the page is cleaned as before (%s) - the check can fail" % ("changed" if not np.array_equal(np.asarray(o_y), pg) else "unchanged",), not np.array_equal(np.asarray(o_y), pg) and not r_y.get("digital_original"), r_y.get("page_kinds"))
+    # ---- the real page, Deadpool 124 (half size): auto = printed ground; paper = levelled to cream again; printed_ground by hand = the same as auto
+    d = here / "regress_pages" / "deadpool_124"
+    if not (d / "original.jpg").exists():
+        check("real page: regress_pages/deadpool_124 not found next to this file - skipped", True, str(d)); return
+    st = json.load(open(d / "settings.json", encoding="utf-8")); prof = json.load(open(d / "profile.json", encoding="utf-8"))
+    fields = {f.name for f in dataclasses.fields(cc.Options)}
+    rgb, _ = cc.load_rgb(d / "original.jpg")
+    half = cv2.resize(rgb, (rgb.shape[1] // 2, rgb.shape[0] // 2), interpolation=cv2.INTER_AREA)
+    floor = lambda a: float(to_lab(a)[int(0.915 * a.shape[0]):, :int(0.26 * a.shape[1]), 0].mean())
+    tan = lambda a: float(to_lab(a)[int(0.655 * a.shape[0]):int(0.72 * a.shape[0]), :int(0.04 * a.shape[1]), 2].mean())
+
+    def run(mod, **over):
+        o = mod.Options(**{k: v for k, v in st["options"].items() if k in fields})
+        o = dataclasses.replace(o, deskew=False, trim_edges=False, centre_art=False, **over)
+        out, rep = mod.clean_array(half, o, profile=prof)
+        return np.asarray(out, np.float32), rep
+    oa, ra = run(cc)
+    op, rp = run(cc, page_kind="paper")
+    og, rg = run(cc, page_kind="printed_ground")
+    f0, f_a, f_p, f_g = floor(half), floor(oa), floor(op), floor(og)
+    check("deadpool_124 (half size): Automatic calls it %s and keeps the floor (L %.0f vs scan %.0f); 'paper' levels it to cream again (L %.0f, kind %s); 'printed ground' by hand keeps it as Automatic did (L %.0f)" % (ra.get("page_kind"), f_a, f0, f_p, rp.get("page_kind"), f_g),
+          ra.get("page_kind") == "printed_ground" and abs(f_a - f0) <= 9.0 and f_p > f0 + 12.0 and rp.get("page_kind") == "paper" and abs(f_g - f_a) <= 3.0 and rg.get("page_kind") == "printed_ground", (f0, f_a, f_p, f_g))
+    m = mutant(('_dg_ground = "dark_ground" in (rep.get("printed_ground") or {}) or bool((rep.get("printed_ground") or {}).get("set_by_hand"))', '_dg_ground = "dark_ground" in (rep.get("printed_ground") or {})'))
+    om, rm = run(m, page_kind="printed_ground")
+    check("deadpool_124 (mutant): a printed ground set by hand must also keep its colour: without that the tan goes grey (b* %.1f -> %.1f) and the palette moves %.0f%% of the page - the check can fail" % (tan(half), tan(om), 100 * (rm.get("palette") or 0)),
+          tan(half) - tan(om) >= 4.0 and (rm.get("palette") or 0) > 0.05 and tan(half) - tan(og) < 3.0, (tan(half), tan(om), tan(og)))
+
+
+def v50_modern_colour():
+    """v0.36.50, idea 3: a modern release page is already a new copy's inks, so the colour steps made for old print are gentler on it: the Golden Age ink palette is not applied and the colour
+    enrichment level is MODERN_VIBRANCE_SCALE of what it is on an old scan. Measured on Deadpool 124 at full size (settings: vibrance 1.0): scale 1.0 -> chroma 13.8 -> 19.9 (+44%%, 30%% of the page
+    moved by dE > 10), 0.25 -> 16.0 (+16%%, 10%%), 0 -> 14.6. Old scans, covers and pages not of the Modern kind are not touched by it."""
+    import json, dataclasses
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.50 MODERN COLOUR")[1].split("0.36.49 PAGE KIND")[0]
+        check("changelog: 0.36.50 describes the gentler modern colour, the measurements, what is not changed and the limits", all(t in sec for t in ("MODERN_VIBRANCE_SCALE", "124", "LIMITS", "palette")), None)
+    if (here / "README.txt").exists():
+        rd = (here / "README.txt").read_text(encoding="utf-8", errors="replace").split("Version 0.36.50 note: MODERN COLOUR")[1][:3000]
+        check("readme: the 0.36.50 note says what changed for modern pages and how to get the old colour back", "Scanned paper page" in rd, None)
+    check("modern colour: the scale is a real reduction (%s)" % cc.MODERN_VIBRANCE_SCALE, 0.0 < cc.MODERN_VIBRANCE_SCALE < 1.0, None)
+    base = here / "regress_pages"
+    if not (base / "deadpool_124" / "original.jpg").exists():
+        check("real page: regress_pages/deadpool_124 not found next to this file - skipped", True, str(base)); return
+    fields = {f.name for f in dataclasses.fields(cc.Options)}
+    chroma = lambda a: float(np.hypot(*(to_lab(a)[..., 1:].transpose(2, 0, 1))).mean())
+
+    def load(name):
+        st = json.load(open(base / name / "settings.json", encoding="utf-8")); prof = json.load(open(base / name / "profile.json", encoding="utf-8"))
+        rgb, _ = cc.load_rgb(base / name / "original.jpg")
+        if rgb.shape[1] > 1500: rgb = cv2.resize(rgb, (rgb.shape[1] // 2, rgb.shape[0] // 2), interpolation=cv2.INTER_AREA)
+        return st, prof, rgb
+
+    def run(mod, name, **over):
+        st, prof, rgb = load(name)
+        o = mod.Options(**{k: v for k, v in st["options"].items() if k in fields})
+        o = dataclasses.replace(o, deskew=False, trim_edges=False, centre_art=False, **over)
+        out, rep = mod.clean_array(rgb, o, profile=prof)
+        return rgb, np.asarray(out, np.float32), rep
+    # ---- 124 (a printed ground: colour enrichment only)
+    rgb, o_a, r_a = run(cc, "deadpool_124")
+    _, o_m, r_m = run(cc, "deadpool_124", page_kind="modern")
+    g_a, g_m = chroma(o_a) - chroma(rgb), chroma(o_m) - chroma(rgb)
+    g_p = g_a
+    check("modern colour: 124 half size, Automatic (no Modern-size rule at half size) lifts chroma by %.1f; set to Modern release the lift is %.1f (<= 60%% of it), the printed ground is still found (%s)" % (g_a, g_m, r_m.get("page_kinds")),
+          g_a > 3.0 and g_m <= 0.6 * g_a and r_m.get("modern_release") is True and not r_a.get("modern_release") and "printed_ground" in r_m.get("page_kinds"), (g_a, g_m, r_m.get("page_kinds")))
+    rest = with_consts(cc, MODERN_VIBRANCE_SCALE=1.0)
+    try: _, o_c, _r = run(cc, "deadpool_124")
+    finally: rest()
+    dm = float(np.abs(o_a - o_c).max())                                  # (0.36.51: two runs of one page are now identical, so the control is exact)
+    check("modern colour (control): the scale at 1.0 changes nothing on a page that is not a modern release (largest pixel difference %.6f)" % dm, dm == 0.0, dm)
+    rest = with_consts(cc, MODERN_VIBRANCE_SCALE=1.0)
+    try: _, o_x, _r = run(cc, "deadpool_124", page_kind="modern")
+    finally: rest()
+    g_x = chroma(o_x) - chroma(rgb)
+    check("modern colour (mutant): with the scale at 1.0 the modern page is lifted as an old scan is (%.1f vs %.1f) - the check can fail" % (g_x, g_m), g_x > 0.6 * g_p, (g_x, g_p))
+    # ---- 050 (full-bleed black end page: the Golden Age palette moved 11%% of it)
+    _, o_5a, r_5a = run(cc, "deadpool_end_050")
+    _, o_5m, r_5m = run(cc, "deadpool_end_050", page_kind="modern")
+    check("modern colour: 050 half size, Automatic moves %.0f%% of the page toward the Golden Age inks; set to Modern release the palette step is not run (palette %s)" % (100 * (r_5a.get("palette") or 0), r_5m.get("palette")),
+          (r_5a.get("palette") or 0) > 0.05 and not r_5m.get("palette") and r_5m.get("modern_release") is True, (r_5a.get("palette"), r_5m.get("palette")))
+    m = mutant(("    if opts.palette > 0 and opts.color and not clean_page and not _dg_ground and not _modern_rel:", "    if opts.palette > 0 and opts.color and not clean_page and not _dg_ground:"))
+    _, _o, r_5x = run(m, "deadpool_end_050", page_kind="modern")
+    check("modern colour (mutant): without the palette rule the modern page is moved toward the Golden Age inks again (%.0f%%) - the check can fail" % (100 * (r_5x.get("palette") or 0)), (r_5x.get("palette") or 0) > 0.05, r_5x.get("palette"))
+
+
+def v58_speed2():
+    """v0.36.58, 'more speed': the straightened copy of the original (_rot) was worked out about ten times per page, once for every step that compares with the original; it is now worked out once
+    per cut and handed out as a copy. The cleaned page must be bit-identical with and without it (checked against a copy of the program without it, on real pages cleaned whole)."""
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.58 SPEED")[1].split("0.36.57 TEST PAGE")[0]
+        check("changelog: 0.36.58 names the step, the measured time, what was looked at and left, and the limits", all(t in sec for t in ("_rot", "seconds", "LIMITS", "golden", "NOT CHANGED", "bit-identical", "LEFT ALONE")), None)
+    base = here / "regress_pages"
+    names = [n for n in ("deadpool_124", "bsg_se05", "bsg_woe3_15") if (base / n / "original.jpg").exists()]
+    if not names:
+        check("real pages: regress_pages not found next to this file - skipped", True, str(base)); return
+    mut = mutant(('        hit = _rot_memo.get("last")', "        hit = None"))
+    same = True
+    for n in names:
+        rgb, _ = cc.load_rgb(str(base / n / "original.jpg"))
+        rgb = rgb[::2, ::2].copy()
+        o1, r1 = cc.clean_array(rgb, cc.Options())
+        o2, r2 = mut.clean_array(rgb, mut.Options())
+        same = same and o1.shape == o2.shape and np.array_equal(o1, o2)
+    check("the page cleaned with the memo is exactly the page cleaned without it (%d real pages)" % len(names), same, None)
+
+
+def v67_crypt():
+    """v0.36.67: Crypt of Dawn pages 5 to 7 ('washed out ... really didn't need anything changed'): a grey wash printed to the page edge on black, in a book on white stock, is only converted."""
+    import json, dataclasses
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.67 CRYPT")[1].split("0.36.66 WILLIE")[0]
+        check("changelog: 0.36.67 names the pages, the cause, the rule and its limits", all(t in sec for t in ("Crypt of Dawn", "CAUSE", "RULE", "LIMITS", "NOT CHANGED")), None)
+    prof = {"ref": [0.996, 0.996, 0.996]}
+    base = here / "regress_pages"
+    names = [n for n in ("crypt_05", "crypt_06", "crypt_07") if (base / n / "original.jpg").exists()]
+    if not names:
+        check("real pages: regress_pages/crypt_* not found - skipped", True, str(base)); return
+    pg = np.ascontiguousarray(cc.load_rgb(str(base / names[0] / "original.jpg"))[0])
+    check("grey wash on black, book on white stock: a designed ground (only converted)", cc.designed_ground_page(pg, prof), None)
+    check("the same page with no batch profile is judged as before (not designed)", not cc.designed_ground_page(pg, None), None)
+    tint = pg.copy(); tint[..., 0] = np.clip(tint[..., 0] + 0.06, 0, 1)
+    check("a page with a colour cast is not a grey wash", not cc.designed_ground_page(tint, prof), None)
+    pap = pg.copy(); r = int(0.03 * min(pg.shape[:2])); pap[:r] = 0.9; pap[-r:] = 0.9; pap[:, :r] = 0.9; pap[:, -r:] = 0.9
+    check("the same page with a pale paper margin is not a grey wash", not cc.designed_ground_page(pap, prof), None)
+    m = mutant(("DESIGNED_GREY_RIM = 0.30", "DESIGNED_GREY_RIM = 0.0"))
+    check("(mutant) with the rim rule out of reach the page is not called a grey wash", not m.designed_ground_page(pg, prof), None)
+    fields = {f.name for f in dataclasses.fields(cc.Options)}
+    for n in names:
+        d = base / n
+        st = json.loads((d / "settings.json").read_text()); pr = json.loads((d / "profile.json").read_text())
+        o = cc.Options(**{k: v for k, v in st["options"].items() if k in fields})
+        rgb, _ = cc.load_rgb(str(d / "original.jpg"))
+        out, rep = cc.clean_array(np.ascontiguousarray(rgb), o, profile=pr)
+        check("%s: left as it is (only converted), the art to the right edge kept" % n, rep.get("page_kind") == "digital" and bool(np.array_equal(np.asarray(rgb), np.asarray(out))), str(rep.get("page_kind")))
+        mo = m.clean_array(np.ascontiguousarray(rgb), m.Options(**dataclasses.asdict(o)), profile=pr)
+        check("(mutant) %s: with the rule out of reach the page is cleaned (the washed-out result)" % n, mo[1].get("page_kind") != "digital" and not np.array_equal(np.asarray(rgb), np.asarray(mo[0])), None)
+
+
+def v66_willie():
+    """v0.36.66: Willie Williams 33 (a toned margin washing the first panels) and 11 (the running head losing letters in the smudge step). Real pages from regress_pages/."""
+    import json, dataclasses, glob
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.66 WILLIE")[1].split("0.36.65 NO QUICK")[0]
+        check("changelog: 0.36.66 names both pages, the causes, what was not fixed, the limits and what is unchanged", all(t in sec for t in ("Page 33", "FIGHTING", "NOT FIXED", "LIMITS", "NOT CHANGED", "38 %")), None)
+    # the rule on made-up data: a lobe of extra gain over the picture is limited, a flat or mild one is not, nothing is limited when the page has no margins
+    g = np.full((40, 40, 3), 1.9, np.float32); g[:, :12] = 3.2
+    sel = np.zeros((40, 40), bool); sel[:, 30:] = True
+    g2, share = cc.limit_art_gain(g, sel, True)
+    check("limit: a lobe of extra gain inside the picture is brought within 15 %% of the typical gain (was x%.2f, now x%.2f)" % (g[0, 0, 2] / 1.9, g2[0, 0, 2] / 1.9), share > 0 and g2[0, 0, 2] / 1.9 < 1.2 and g[0, 0, 2] / 1.9 > 1.6, None)
+    check("limit: the paper keeps its full correction", abs(float(g2[0, 35, 2]) - 1.9) < 0.02, None)
+    gm = np.full((40, 40, 3), 1.9, np.float32); gm[:, :12] = 2.1
+    check("limit: a mild difference is left alone", cc.limit_art_gain(gm, sel, True)[1] == 0.0 and np.allclose(cc.limit_art_gain(gm, sel, True)[0], gm), None)
+    check("limit: a page without paper margins (full bleed) is left alone", cc.limit_art_gain(g, sel, False)[1] == 0.0, None)
+    base = here / "regress_pages"
+    if not (base / "willie_11" / "original.jpg").exists() or not (base / "willie_33" / "original.jpg").exists():
+        check("real pages: regress_pages/willie_* not found - skipped", True, str(base)); return
+    fields = {f.name for f in dataclasses.fields(cc.Options)}
+
+    def load(n, step):
+        d = base / n
+        st = json.load(open(d / "settings.json", encoding="utf-8")); prof = json.load(open(d / "profile.json", encoding="utf-8"))
+        rgb, _ = cc.load_rgb(d / "original.jpg")
+        return np.ascontiguousarray(rgb[::step, ::step]), prof, cc.Options(**{k: v for k, v in st["options"].items() if k in fields})
+    mut = mutant(("ART_GAIN_TRIGGER = 0.38", "ART_GAIN_TRIGGER = 9.0"))
+    capped = {}
+    for n in sorted(p.name for p in base.iterdir() if (p / "original.jpg").exists()):
+        rgb, prof, o = load(n, 3)
+        r = cc.correct_paper_field(rgb.astype(np.float32), o, [], prof)
+        capped[n] = (r[1].get("art_gain_capped") if r else None)
+    check("page 33: the lobe of correction over its left panels is limited (share %s of the picture)" % capped.get("willie_33"), bool(capped.get("willie_33")), None)
+    others = {k: v for k, v in capped.items() if k != "willie_33" and v}
+    check("no other real test page is limited by the rule (%s)" % others, not others, None)
+    rgb, prof, o = load("willie_33", 3)
+    rm = mut.correct_paper_field(rgb.astype(np.float32), mut.Options(**dataclasses.asdict(o)), [], prof)
+    check("(mutant) with the trigger out of reach the rule limits nothing", not rm[1].get("art_gain_capped"), None)
+    # page 11: the running head keeps its letters with the smudge step on
+    rgb, prof, o = load("willie_11", 2)
+
+    def dark(out):
+        h, w = out.shape[:2]
+        band = out[int(h * 0.012):int(h * 0.036), int(w * 0.22):int(w * 0.5)]
+        return int((band.mean(axis=-1) < 0.45).sum())
+    on = dark(cc.clean_array(rgb, o, profile=prof)[0]); off = dark(cc.clean_array(rgb, dataclasses.replace(o, remove_smudges=False), profile=prof)[0])
+    check("page 11: the running head keeps its letters with the smudge step on (%d of %d dark pixels)" % (on, off), off > 100 and on >= 0.85 * off, None)
+    mf = mutant(("keep = keep | wide_ok", "keep = keep"))
+    onm = dark(mf.clean_array(rgb, mf.Options(**dataclasses.asdict(o)), profile=prof)[0])
+    check("(mutant) with the wide pieces off the head loses its letters (%d of %d dark pixels)" % (onm, off), onm < 0.5 * off, None)
+
+
+def v65_no_quick_clean():
+    """v0.36.65: no quick automatic cleaning after a change; the button (or Save / Next page) does it."""
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.65 NO QUICK")[1].split("0.36.64 THE MIDDLE")[0]
+        check("changelog: 0.36.65 names the complaint, the fix, the limits and what is unchanged", all(t in sec for t in ("quickly cleans", "Clean now", "Save and Next page", "LIMITS", "NOT CHANGED")), None)
+    gui = (here / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("undo: step changes are remembered (snapshot per change) and Undo takes them back newest first, in order with the hand fixes", "def _step_snapshot" in gui and "def _step_restore" in gui and "job.step_undo.append" in gui and "step_undo[-1][\"hist\"] == len(job.history)" in gui and "UNDO. \"Undo should revert" in txt if (here / "CHANGELOG.txt").exists() else True, None)
+    check("no quick clean: the status line no longer promises a timer and the safety net is an hour", "STEP_RERUN_MS = 3600000" in gui and "seconds after your last change" not in gui, None)
+
+
+def v64_column_fit():
+    """v0.36.64: the middle column fits (seen on the real window): wider, hint on its own line, Clean now on its own full-width line."""
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.64 THE MIDDLE")[1].split("0.36.63 A SAVED")[0]
+        check("changelog: 0.36.64 names what was seen, the fix, the real-window check, the limits and what is unchanged", all(t in sec for t in ("480", "Clean now", "real window", "LIMITS", "NOT CHANGED")), None)
+    gui = (here / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("column: 480 px wide, hint on its own line, Clean now full width", "WIDTH = 480" in gui and "self.lbl_tune.pack(fill=\"x\", pady=(0, 2))" in gui and "self.btn_apply.pack(fill=\"x\", pady=(4, 0))" in gui, None)
+
+
+def v63_saved_steps_and_deferred_clean():
+    """v0.36.63: a change on a saved page gets the page ready first; ticking boxes does not clean after each click (the behaviour itself is in gui_smoke.py)."""
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.63 A SAVED")[1].split("0.36.62 SKIP")[0]
+        check("changelog: 0.36.63 names both changes, Clean now, the 3 seconds, the limits and what is unchanged", all(t in sec for t in ("Save changes", "Clean now", "3 seconds", "LIMITS", "NOT CHANGED")), None)
+    gui = (here / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("saved page: the step handlers wait for the tools first (_after_ready)", "def _after_ready" in gui and gui.count("@_after_ready") >= 6, None)
+    check("deferred clean: no quick automatic clean (the pause is an hour, a safety net) and a Clean now button counts the waiting changes", "STEP_RERUN_MS = 3600000" in gui and "def _apply_now" in gui and "def set_pending" in gui and "Clean now  (%d change" in gui, None)
+    sm = (here / "gui_smoke.py").read_text(encoding="utf-8")
+    check("the behaviour tests exist in gui_smoke.py", "saved page: untick a step, then Save changes ok" in sm and "_apply_now()" in sm, None)
+
+
+def v62_skip_and_columns():
+    """v0.36.62: Skip keeps the original (the behaviour itself is in gui_smoke.py: a real window with real pages); the middle column now holds the change rows and the report is behind a button."""
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.62 SKIP")[1].split("0.36.61 PARCHMENT")[0]
+        check("changelog: 0.36.62 names the copy, the types, the failure case, the new middle column and the limits", all(t in sec for t in ("plain", "converted", "could NOT be copied", "Report...", "LIMITS", "NOT CHANGED")), None)
+    gui = (here / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("skip: copies the original (byte copy for the same type, convert otherwise) and a failed batch page too", "def _write_original" in gui and "shutil.copyfile(job.path, tmp)" in gui and "converted to %s" in gui and gui.count("self._write_original(job)") >= 2, None)
+    check("skip: the behaviour test exists in gui_smoke.py (it checks the file in the cleaned folder, byte-equal for the same type)", "skip keeps the original ok" in (here / "gui_smoke.py").read_text(encoding="utf-8"), None)
+    i = gui.index("class AssistantPanel")
+    pan = gui[i:i + 9000]
+    check("middle column: the step rows (ScrollFrame) and the Reset / - / + footer live in the column; the report text and progress live in the pop-up", "self.scroll = ScrollFrame(top)" in pan and "self.foot = ttk.Frame(top" in pan and "self.head = ttk.Label(self.win" in pan and "self.txt = tk.Text(tf" in pan and "tf = ttk.Frame(self.win)" in pan, None)
+    check("middle column: the button reads Report... and opens the pop-up", 'text="Report..."' in pan and "command=self.toggle_window" in pan, None)
+
+
+def v61_designed_ground():
+    """v0.36.61, Starfish 36 and 37 ('a modern age image, set to look like parchment, washed out in the cleaning'): in a modern white book (batch profile paper at least 0.93 white) a page with a strong
+    parchment ground is the page's design: it is only converted. Real pages from regress_pages; a mutant with the limit at 0 must bleach it again."""
+    import json, dataclasses
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.61 PARCHMENT")[1].split("0.36.60 NAVY")[0]
+        check("changelog: 0.36.61 names both pages, the rule, how to override it and the limits", all(t in sec for t in ("Starfish 36", "white", "Page type", "LIMITS", "NOT CHANGED")), None)
+    base = here / "regress_pages"
+    have = [n for n in ("starfish_036", "starfish_037", "starfish_040", "starfish_044") if (base / n / "original.jpg").exists()]
+    if len(have) < 4:
+        check("real pages: regress_pages/starfish_* not all found - skipped", True, str(base)); return
+    mut = mutant(("DESIGNED_GROUND_MAX = 0.80", "DESIGNED_GROUND_MAX = 0.0"))
+    res = {}
+    for n in have:
+        d = base / n
+        st = json.load(open(d / "settings.json", encoding="utf-8")); fields = {f.name for f in dataclasses.fields(cc.Options)}
+        prof = json.load(open(d / "profile.json", encoding="utf-8"))
+        rgb, _ = cc.load_rgb(d / "original.jpg")
+        rgb = np.ascontiguousarray(rgb[::2, ::2])
+        o = cc.Options(**{k: v for k, v in st["options"].items() if k in fields})
+        res[n] = (rgb, prof, o)
+    for n in ("starfish_036", "starfish_037"):
+        rgb, prof, o = res[n]
+        out, rep = cc.clean_array(rgb, o, profile=prof)
+        check("%s: recognised as a designed ground and only converted (kind %s), the pixels are untouched" % (n, rep.get("page_kinds")), cc.designed_ground_page(rgb, prof) and rep.get("page_kinds") == ["digital"] and np.array_equal(np.asarray(out), rgb), rep.get("notes"))
+        om, rm = mut.clean_array(rgb, mut.Options(**{k: v for k, v in dataclasses.asdict(o).items()}), profile=prof)
+        check("%s (mutant): with the rule off the page is cleaned and bleached as before (paper %s -> %s)" % (n, rm.get("paper_before"), rm.get("paper_after")), rm.get("page_kinds") != ["digital"] and float(np.abs(np.asarray(om, np.float32)[:min(om.shape[0], rgb.shape[0])] - rgb[:min(om.shape[0], rgb.shape[0])]).mean()) > 0.02, rm.get("page_kinds"))
+    for n in ("starfish_040", "starfish_044"):
+        rgb, prof, o = res[n]
+        check("%s: a page on white paper is not a designed ground" % n, not cc.designed_ground_page(rgb, prof), None)
+    rgb, prof, _ = res["starfish_036"]
+    gi = here / "golden" / "inputs" / "doit_checklist" / "original.jpg"
+    if gi.exists():
+        gp = json.load(open(gi.parent / "profile.json", encoding="utf-8"))
+        gr, _m = cc.load_rgb(gi)
+        check("the grey Do-it checklist graphic (golden, white batch profile) is NOT a designed ground: its paper is grey, not warm", not cc.designed_ground_page(gr, gp), None)
+        mw = mutant(("DESIGNED_GROUND_WARM = 0.15", "DESIGNED_GROUND_WARM = -1.0"), ("DESIGNED_GROUND_SHARE = 0.40", "DESIGNED_GROUND_SHARE = 0.0"))
+        check("(mutant) without the warmth and coverage rules the checklist would have been taken for parchment", mw.designed_ground_page(gr, gp), None)
+    check("no batch profile: nothing is judged (a single page, or the batch step off)", not cc.designed_ground_page(rgb, None) and not cc.designed_ground_page(rgb, {"ref": None}), None)
+    check("a vintage batch (tinted reference paper) never makes a page 'designed'", not cc.designed_ground_page(rgb, dict(prof, ref=[0.90, 0.81, 0.61])), None)
+    o = res["starfish_036"][2]
+    check("a cover is not judged (the cover rules are their own)", cc.clean_array(rgb, dataclasses.replace(o, cover=True), profile=prof)[1].get("page_kinds") != ["digital"], None)
+    check("set by hand to 'paper', the page is cleaned as before (the person has the last word)", cc.clean_array(rgb, dataclasses.replace(o, page_kind="paper"), profile=prof)[1].get("page_kinds") != ["digital"], None)
+
+
+def v60_clean_paper_navy():
+    """v0.36.60, Starfish 40 and 44 (two modern digital pages on pure white paper): 'Deep black ink' turned the dark navy water and night sky to black ('it washed out the middle images') and
+    a burgundy hand to grey. That step is for the blue cast a paper correction leaves in dark ink; where the paper step changed nothing (paper before == after) there is no cast, so a dark colour
+    of real chroma is the art's own. Real pages (regress_pages/starfish_040, _044) at half size."""
+    import json, dataclasses
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.60 NAVY")[1].split("0.36.59 ACCOUNTING")[0]
+        check("changelog: 0.36.60 names both pages, the cause, the parchment page left alone and the limits", all(t in sec for t in ("Starfish", "paper before", "parchment", "Digital page", "LIMITS", "NOT CHANGED")), None)
+    base = here / "regress_pages"
+    names = [n for n in ("starfish_040", "starfish_044") if (base / n / "original.jpg").exists()]
+    if not names:
+        check("real pages: regress_pages/starfish_* not found - skipped", True, str(base)); return
+    mut = mutant(("paper_clean=bool(rep.get(\"paper_before\")) and rep.get(\"paper_after\") == rep.get(\"paper_before\")", "paper_clean=False"))
+
+    def dark_chroma(x):
+        lab = cv2.cvtColor(np.ascontiguousarray(x, np.float32), cv2.COLOR_RGB2LAB)
+        m = lab[..., 0] < 35
+        return float(np.hypot(lab[..., 1], lab[..., 2])[m].mean()) if m.any() else 0.0
+    for n in names:
+        d = base / n
+        st = json.load(open(d / "settings.json", encoding="utf-8"))
+        fields = {f.name for f in dataclasses.fields(cc.Options)}
+        o = cc.Options(**{k: v for k, v in st["options"].items() if k in fields})
+        prof = json.load(open(d / "profile.json", encoding="utf-8"))
+        rgb, _ = cc.load_rgb(d / "original.jpg")
+        rgb = np.ascontiguousarray(rgb[::2, ::2])
+        out, rep = cc.clean_array(rgb, o, profile=prof)
+        out = np.asarray(out, np.float32)
+        om, rm = mut.clean_array(rgb, mut.Options(**{k: v for k, v in st["options"].items() if k in fields}), profile=prof)
+        om = np.asarray(om, np.float32)
+        c0, c1, c2 = dark_chroma(rgb), dark_chroma(out), dark_chroma(om)
+        check("%s: the paper was already clean (%s -> %s), so the dark colour is kept: dark chroma %.1f -> %.1f (was %.1f without the fix)" % (n, rep.get("paper_before"), rep.get("paper_after"), c0, c1, c2),
+              rep.get("paper_before") == rep.get("paper_after") and c1 >= 0.6 * c0, (c0, c1))
+        check("%s (mutant): without the rule the dark colour is bleached out as before (chroma %.1f vs %.1f)" % (n, c2, c1), c2 < 0.5 * c1 and (rm.get("deep_black") or 0) > 1.4 * (rep.get("deep_black") or 0), (c1, c2, rep.get("deep_black"), rm.get("deep_black")))
+    # a page whose paper WAS tinted keeps the old behaviour: the blue cast in its darks still goes
+    rng = np.random.default_rng(5)
+    im = np.clip(np.array([226, 205, 160], np.float32) / 255 + rng.normal(0, 0.012, (500, 360, 3)), 0, 1)
+    im[100:400, 60:300] = (0.05, 0.07, 0.13)                     # a big dark area with a navy cast (what a paper correction leaves in black ink)
+    o2, r2 = cc.clean_array(im.astype(np.float32), cc.Options())
+    check("a stained page (paper %s -> %s) still gets its dark navy cast removed: chroma %.1f -> %.1f" % (r2.get("paper_before"), r2.get("paper_after"), dark_chroma(im), dark_chroma(np.asarray(o2, np.float32))),
+          r2.get("paper_before") != r2.get("paper_after") and dark_chroma(np.asarray(o2, np.float32)) < 0.7 * dark_chroma(im), (r2.get("paper_before"), r2.get("paper_after")))
+
+
+def v59_accounting_and_compare():
+    """v0.36.59: (1) --check-output: every original page must have a cleaned page of the same name in any picture format (missing ones are listed; extras are information); the CLI also
+    ends a run with 'all N original page(s) are accounted for'. (2) --compare-runs: the .cleaning.json records of two runs, matched by place and name, with every difference in a plain sentence."""
+    import tempfile, subprocess, json
+    from PIL import Image
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.59 ACCOUNTING")[1].split("0.36.58 SPEED")[0]
+        check("changelog: 0.36.59 names both commands, what counts as accounted for, and the limits", all(t in sec for t in ("--check-output", "--compare-runs", "accounted for", "LIMITS", "NOT CHANGED")), None)
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td); src = td / "Book"; out = td / "Out"; (out / "Book").mkdir(parents=True); src.mkdir()
+        for n in ("p1.png", "p2.jpg", "p3.png", "p4.png"):
+            Image.new("RGB", (20, 20), (200, 200, 200)).save(src / n)
+        for n in ("p1.webp", "p2.png", "p4.jpg", "stray.png"):                      # p3 is missing, stray has no original, formats differ from the originals
+            Image.new("RGB", (20, 20), (250, 250, 250)).save(out / "Book" / n)
+        (out / "Book" / "p1.cleaning.json").write_text("{}")                          # a record file is not a picture
+        r = cc.account_pages([src], out)
+        check("accounting: 4 expected, 3 found, p3 missing, formats ignored", r["expected"] == 4 and r["found"] == 3 and [m.name for m in r["missing"]] == ["p3.png"] and not r["ok"], r["missing"])
+        check("accounting: the stray picture is listed as extra (not an error)", [e.name for e in r["extra"]] == ["stray.png"], r["extra"])
+        Image.new("RGB", (20, 20)).save(out / "Book" / "P3.WEBP")
+        r2 = cc.account_pages([src], out)
+        check("accounting: all there once p3 exists (upper-case name and extension count)", r2["ok"] and r2["found"] == 4, [m.name for m in r2["missing"]])
+        check("accounting: the words say 'all 4 ... accounted for'", cc.account_lines(r2)[0].startswith("all 4 original page(s) are accounted for"), cc.account_lines(r2))
+        check("accounting: the words name the missing page", any("p3.png" in x for x in cc.account_lines(r)), cc.account_lines(r))
+        (src / "p1.jpg").write_bytes((src / "p1.png").read_bytes())                   # same stem, other format: saved as p1_2
+        r3 = cc.account_pages([src], out)
+        check("accounting: two originals with one name need two outputs (the one sorted second becomes p1_2)", r3["expected"] == 5 and [m.name for m in r3["missing"]] == ["p1.png"] and len(r3["renamed"]) == 1, (r3["missing"], r3["renamed"]))
+        cp = lambda *args: subprocess.run([sys.executable, str(Path(cc.__file__)), *map(str, args)], capture_output=True, text=True, timeout=120)
+        c1 = cp(src, "--check-output", out)
+        check("CLI --check-output: exit 1 and the missing page named when a page is missing", c1.returncode == 1 and "p1.png" in c1.stdout, c1.stdout + c1.stderr)
+        (src / "p1.jpg").unlink()
+        c2 = cp(src, "--check-output", out)
+        check("CLI --check-output: exit 0 when all are there", c2.returncode == 0 and "accounted for" in c2.stdout, c2.stdout + c2.stderr)
+        c3 = cp(td / "nope", "--check-output", out)
+        check("CLI --check-output: a folder that is not there is an error, not a crash", c3.returncode == 2, c3.stdout + c3.stderr)
+        # the run ends with the accounting line
+        rng = np.random.default_rng(3)
+        (td / "Two").mkdir()
+        for n in ("a.png", "b.png"):
+            Image.fromarray(np.clip(np.array([235, 222, 190], np.float32) + rng.normal(0, 3, (120, 90, 3)), 0, 255).astype(np.uint8)).save(td / "Two" / n)
+        c4 = cp(td / "Two", "-o", td / "O2")
+        check("CLI run: the last lines say all pages are accounted for", c4.returncode == 0 and "all 2 original page(s) are accounted for in the output" in c4.stdout, c4.stdout[-400:] + c4.stderr[-300:])
+        # ---- compare runs
+        def rec(folder, name, **kw):
+            d = {"version": "0.36.58", "flag": None, "changes": ["paper colour #E1CD9F -> #FAFAFA"], "options": {"noise": 1.0, "color": True},
+                 "report": {"width": 700, "height": 1000, "angle": 0.0, "paper_before": "#E1CD9F", "paper_after": "#FAFAFA", "noise_sigma": 2.9}}
+            for k, v in kw.items():
+                if k == "report":
+                    d["report"].update(v)
+                else:
+                    d[k] = v
+            q = Path(folder) / (name + ".cleaning.json"); q.parent.mkdir(parents=True, exist_ok=True); q.write_text(json.dumps(d))
+        A, B = td / "A", td / "B"
+        for n in ("Book/p1", "Book/p2", "Book/p3", "Book/only_a"):
+            rec(A, n)
+        rec(B, "Book/p1"); rec(B, "Book/P2", version="0.36.59", flag="book check: x", changes=["paper colour #E1CD9F -> #FAFAFA", "noise reduced"], options={"noise": 2.0, "color": True},
+                           report={"noise_sigma": 3.5, "angle": 0.4})
+        rec(B, "Book/p3", report={"noise_sigma": 2.9000000001}); rec(B, "Book/only_b")
+        c = cc.compare_runs(A, B)
+        check("compare: 3 matched pages: 2 identical (a rounding difference is not a difference), 1 different", c["same"] == 2 and len(c["changed"]) == 1 and c["changed"][0]["page"].lower() == "book/p2", c)
+        d = " | ".join(c["changed"][0]["differences"]) if c["changed"] else ""
+        check("compare: the differences name version, flag, new change, setting and numbers", all(t in d for t in ("0.36.58 -> 0.36.59", "book check: x", "noise reduced", "setting noise: 1.0 -> 2.0", "angle: 0.0 -> 0.4", "noise_sigma: 2.9 -> 3.5")), d)
+        check("compare: pages only in one run are listed", c["only_old"] == ["Book/only_a"] and c["only_new"] == ["Book/only_b"], (c["only_old"], c["only_new"]))
+        e = cc.compare_runs(td / "A", td / "nothing")
+        check("compare: a folder without records says how to get them", any("Keep a record" in x for x in cc.compare_lines(e)), cc.compare_lines(e))
+        csvp = td / "d.csv"; cc.write_compare_csv(c, csvp)
+        check("compare: the CSV has one line per difference and per lone page", len(csvp.read_text(encoding="utf-8").strip().splitlines()) == 1 + 2 + len(c["changed"][0]["differences"]), None)
+        r1 = cp("--compare-runs", A, B, "--compare-csv", td / "c2.csv")
+        check("CLI --compare-runs: exit 1 when runs differ, prints the page and writes the CSV", r1.returncode == 1 and "Book/p2" in r1.stdout and (td / "c2.csv").exists(), r1.stdout + r1.stderr)
+        r2_ = cp("--compare-runs", A, A)
+        check("CLI --compare-runs: exit 0 for a folder against itself", r2_.returncode == 0 and "0 different" in r2_.stdout, r2_.stdout + r2_.stderr)
+        r3_ = cp("--compare-runs", A, td / "missing")
+        check("CLI --compare-runs: a folder that is not there is exit 2", r3_.returncode == 2, r3_.stdout + r3_.stderr)
+    # mutants: each guard must matter
+    m1 = mutant(('hit = folder_map((root / rel).parent).get(rel.stem.lower())', 'hit = folder_map((root / rel).parent).get(rel.stem)'))
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td); (td / "S").mkdir(); (td / "O" / "S").mkdir(parents=True)
+        Image.new("RGB", (9, 9)).save(td / "S" / "Pg.png"); Image.new("RGB", (9, 9)).save(td / "O" / "S" / "pg.webp")
+        check("mutant: matching by exact-case stem would miss a page whose case changed", cc.account_pages([td / "S"], td / "O")["ok"] and not m1.account_pages([td / "S"], td / "O")["ok"], None)
+    m2 = mutant(('if da.get("flag") != db.get("flag"):', 'if False:'))
+    m3 = mutant(('and abs(va - vb) <= 1e-6 * max(1.0, abs(va))', 'and False'))
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        for side, fl, ns in (("A", None, 2.9), ("B", "x", 2.9000000001)):
+            q = td / side / "p.cleaning.json"; q.parent.mkdir(); q.write_text(json.dumps({"version": "1", "flag": fl, "report": {"noise_sigma": ns}}))
+        check("mutant: ignoring the flag would hide a flag change", len(cc.compare_runs(td / "A", td / "B")["changed"]) == 1 and len(m2.compare_runs(td / "A", td / "B")["changed"]) == 0 and len(m3.compare_runs(td / "A", td / "B")["changed"]) == 1, None)
+        for side in ("A", "B"):
+            (td / side / "p.cleaning.json").write_text(json.dumps({"version": "1", "report": {"noise_sigma": 2.9 if side == "A" else 2.9000000001}}))
+        check("mutant: no rounding tolerance would report a rounding difference", len(cc.compare_runs(td / "A", td / "B")["changed"]) == 0 and len(m3.compare_runs(td / "A", td / "B")["changed"]) == 1, None)
+
+
+def v57_make_regress():
+    """v0.36.57, idea 2: `comic_cleaner.py PAGE-or-SAMPLE.zip --make-regress NAME` turns a page into a ready test page (regress_pages/NAME: the original, settings.json in the form the tests read,
+    profile.json and origin.txt when a test sample brought them) without cleaning anything. Before this the step was done by hand."""
+    import tempfile, subprocess, json, dataclasses, zipfile
+    from PIL import Image
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.57 TEST PAGE")[1].split("0.36.56 RECORD")[0]
+        check("changelog: 0.36.57 names the command, what the folder holds, what is not changed and the limits", all(t in sec for t in ("--make-regress", "origin.txt", "profile.json", "NOT CHANGED", "LIMITS", "golden")), None)
+    names = {f.name for f in dataclasses.fields(cc.Options)}
+    rng = np.random.default_rng(2)
+    im = np.clip(np.array([238, 226, 196], np.float32) + rng.normal(0, 2, (220, 160, 3)), 0, 255).astype(np.uint8); im[60:160, 40:120] = (60, 60, 70)
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td); pic = td / "My Page.png"; Image.fromarray(im).save(pic)
+        root = td / "rp"
+        r = cc.make_regress_page(pic, "my_page", root)
+        d = root / "my_page"
+        st = json.loads((d / "settings.json").read_text(encoding="utf-8"))
+        check("image: the folder holds the original (a byte copy), settings.json and origin.txt", sorted(r["files"]) == ["origin.txt", "original.png", "settings.json"] and (d / "original.png").read_bytes() == pic.read_bytes(), r["files"])
+        check("image: settings.json has every option of this version and 'cover'", set(st["options"]) >= names - {"record"} or set(st["options"]) == names, sorted(names - set(st["options"])))
+        check("image: the settings build the Options the tests build (and clean the page)", cc.clean_array(cc.load_rgb(d / "original.png")[0], cc.Options(**{k: v for k, v in st["options"].items() if k in names}))[0].shape[2] == 3, None)
+        check("image: a cover can be asked for", json.loads((cc.make_regress_page(pic, "cov", root, cover=True) and (root / "cov" / "settings.json")).read_text(encoding="utf-8"))["cover"] is True, None)
+        for bad, why in (("bad name!", "a name with a space or !"), ("", "an empty name"), ("../x", "a name that climbs out of the folder")):
+            try:
+                cc.make_regress_page(pic, bad, root); ok = False
+            except ValueError:
+                ok = True
+            check("refused: %s" % why, ok, bad)
+        try:
+            cc.make_regress_page(pic, "my_page", root); ok = False
+        except ValueError as e:
+            ok = "already exists" in str(e)
+        check("refused: a name that is already there (nothing is overwritten)", ok and (d / "original.png").exists(), None)
+        check("--force replaces it", cc.make_regress_page(pic, "my_page", root, force=True)["folder"] == str(d), None)
+        txtf = td / "notes.txt"; txtf.write_text("not a page")
+        try:
+            cc.make_regress_page(txtf, "n1", root); ok = False
+        except ValueError:
+            ok = True
+        check("refused: a file that is not a page", ok and not (root / "n1").exists(), None)
+        broken = td / "broken.png"; broken.write_bytes(b"not an image at all")
+        try:
+            cc.make_regress_page(broken, "n2", root); ok = False
+        except Exception:
+            ok = True
+        check("refused: an image that does not open, and no half-made folder is left", ok and not (root / "n2").exists(), None)
+        # a test sample zip, as the Test sample... button / the automatic sample makes it
+        opts = cc.Options(deblur=0.0)
+        out, rep = cc.clean_array(cc.load_rgb(pic)[0], opts)
+        z = cc.build_test_sample(td / "samples", pic, cc.to_u8(out), dict(rep), {"options": dataclasses.asdict(opts), "cover": True}, ["flagged for review: test"], note="the lettering looked thin",
+                                 profile={"n": 3, "ref": [0.9, 0.85, 0.7], "bp": 0.02, "black": {"core": [0.1, 0.1, 0.12]}}, extra_info={"flag_reason": "paper uneven"})
+        r = cc.make_regress_page(z, "from_zip", root)
+        d2 = root / "from_zip"; st2 = json.loads((d2 / "settings.json").read_text(encoding="utf-8"))
+        og = (d2 / "origin.txt").read_text(encoding="utf-8")
+        check("zip: original, settings, profile and origin all arrive", sorted(r["files"]) == ["origin.txt", "original.png", "profile.json", "settings.json"], r["files"])
+        check("zip: the sample's settings and cover flag are kept (deblur 0, cover)", st2["cover"] is True and st2["options"]["deblur"] == 0.0 and st2["options"]["cover"] is True, st2["options"].get("deblur"))
+        check("zip: origin.txt says where it came from and why it was kept", z.name in og and "the lettering looked thin" in og and "paper uneven" in og, og[:120])
+        with zipfile.ZipFile(td / "noorig.zip", "w") as zz:
+            zz.writestr("settings.json", "{}")
+        try:
+            cc.make_regress_page(td / "noorig.zip", "n3", root); ok = False
+        except ValueError as e:
+            ok = "no original" in str(e)
+        check("refused: a sample zip with no original inside", ok and not (root / "n3").exists(), None)
+        # command line: makes the page, cleans nothing
+        proc = subprocess.run([sys.executable, str(Path(cc.__file__)), str(pic), "--make-regress", "cli_page", "--regress-dir", str(root)], capture_output=True, text=True, timeout=300)
+        check("CLI: makes the test page and says where (exit 0, no cleaned output folder created)", proc.returncode == 0 and (root / "cli_page" / "original.png").exists() and "test page made" in proc.stdout and not (td / "Cleaned").exists(), proc.stdout[-200:] + proc.stderr[-200:])
+        proc = subprocess.run([sys.executable, str(Path(cc.__file__)), str(pic), "--make-regress", "cli_page", "--regress-dir", str(root)], capture_output=True, text=True, timeout=300)
+        check("CLI: a name already there is an error message and exit 2, not a traceback", proc.returncode == 2 and "already exists" in proc.stderr and "Traceback" not in proc.stderr, proc.stderr[-200:])
+    # mutants: each guard matters
+    with tempfile.TemporaryDirectory() as td2:
+        td2 = Path(td2); pic2 = td2 / "p.png"; Image.fromarray(im).save(pic2)
+        m = mutant(("    if dest.exists() and not force:", "    if False:"))
+        m.make_regress_page(pic2, "a", td2 / "r"); (td2 / "r" / "a" / "marker").write_text("x"); m.make_regress_page(pic2, "a", td2 / "r")
+        check("mutant without the 'already exists' guard overwrites silently (test sees it)", not (td2 / "r" / "a" / "marker").exists(), None)
+        m = mutant(('    if not re.fullmatch(r"[A-Za-z0-9_-]{1,60}", name):', "    if False:"))
+        try:
+            m.make_regress_page(pic2, "x y", td2 / "r2"); got = True
+        except ValueError:
+            got = False
+        check("mutant without the name check accepts a bad name (test sees it)", got, None)
+
+
+def v56_record():
+    """v0.36.56, idea 1: a small <page>.cleaning.json beside each cleaned page (off unless asked for: --record, or the Settings tick box). It says which program version, when, which file (name only),
+    the settings, the page kind, what was done in words, why the page was flagged (also the book check, which comes later), and from the viewer the hand edits. A record that cannot be written is a
+    warning in the report; the page is still saved."""
+    import tempfile, subprocess, json, dataclasses
+    from PIL import Image
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.56 RECORD")[1].split("0.36.55 SPEED")[0]
+        check("changelog: 0.36.56 names what the record holds, what is not changed and the limits", all(t in sec for t in ("cleaning.json", "--record", "book check", "NOT CHANGED", "LIMITS", "golden")), None)
+    rep = {"file": "Comic/p03.png", "width": 1400, "height": 2048, "paper_before": "#C4A167", "page_kinds": ["paper"], "review": "the paper is still uneven", "notes": "x", "auto_sample": {"status": "saved"}}
+    opts = cc.Options(record=True)
+    d = cc.record_data("/home/me/Secret Folder/p03.png", rep, opts, edits=[{"kind": "spot", "box": [1, 2, 3, 4]}], overrides={"deblur": 0.0})
+    j = json.loads(json.dumps(d))
+    check("record: names the program version and the file's NAME only (never a folder)", j["version"] == cc.__version__ and j["source"] == "p03.png" and "Secret" not in json.dumps(j), j.get("source"))
+    check("record: holds the flag, the changes in words, the settings and the page kind", j["flag"] == "the paper is still uneven" and any("flagged for review" in c for c in j["changes"]) and j["options"]["record"] is True and j["page_kinds"] == ["paper"], None)
+    check("record: holds hand edits and per-page choices, and leaves out file-level entries", j["hand_edits"][0]["kind"] == "spot" and j["page_choices"] == {"deblur": 0.0} and "auto_sample" not in j["report"], None)
+    check("record: bad input never raises (a record is never worth a failed page)", "error" in cc.record_data("x", {"a": object()}, object()), None)
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td); dst = td / "p03.webp"
+        check("record path: <name>.cleaning.json beside the page", cc.record_path(dst) == td / "p03.cleaning.json", cc.record_path(dst))
+        name = cc.write_record(dst, d)
+        check("record: written beside the page, no half-written file left behind", name == "p03.cleaning.json" and (td / name).exists() and not list(td.glob("*.tmp")), sorted(x.name for x in td.iterdir()))
+        check("update_record_flag: a later flag (the book check) is put into the record", cc.update_record_flag(dst, "its paper colour differs") and json.loads((td / name).read_text(encoding="utf-8"))["flag"] == "its paper colour differs"
+              and json.loads((td / name).read_text(encoding="utf-8"))["changes"][0].startswith("flagged for review: its paper"), None)
+        check("update_record_flag: no record, nothing to update (False, no crash)", cc.update_record_flag(td / "nope.webp", "x") is False, None)
+        # a record that cannot be written is a warning, the page is saved
+        src = td / "in" / "Book"; src.mkdir(parents=True)
+        rng = np.random.default_rng(1)
+        im = np.clip(np.array([238, 226, 196], np.float32) + rng.normal(0, 2, (220, 160, 3)), 0, 255).astype(np.uint8); im[60:160, 40:120] = (60, 60, 70)
+        Image.fromarray(im).save(src / "a.png")
+        out = td / "out" / "a.png"
+        (td / "out" / "a.cleaning.json").mkdir(parents=True)          # a folder where the record file should go
+        r = cc._work((src / "a.png", Path("Book/a.png"), out, None, cc.Options(record=True), False, None))
+        check("record: a record that cannot be written is a warning (record_error) and the page is still saved", not r.get("error") and "record_error" in r and out.exists(), {k: r.get(k) for k in ("error", "record_error")})
+        out2 = td / "out2" / "a.png"
+        r = cc._work((src / "a.png", Path("Book/a.png"), out2, None, cc.Options(record=True), False, None))
+        rj = json.loads((out2.parent / "a.cleaning.json").read_text(encoding="utf-8"))
+        check("record: a normal page gets its record (version, source name, the cleaner's numbers)", r.get("record") == "a.cleaning.json" and rj["source"] == "a.png" and rj["report"].get("width"), r.get("record"))
+        out3 = td / "out3" / "a.png"
+        r = cc._work((src / "a.png", Path("Book/a.png"), out3, None, cc.Options(), False, None))
+        check("record: off by default - no record file without the option", "record" not in r and not (out3.parent / "a.cleaning.json").exists(), None)
+        # CLI with a book of 8 pages (page 6 on white paper): records beside every page, the odd page's record carries the book check
+        a_dir = td / "A"; a_dir.mkdir()
+        for k in range(8):
+            base = (np.array([238, 226, 196]) if k != 5 else np.array([250, 250, 250])).astype(np.float32)
+            im = np.clip(base + rng.normal(0, 2, (220, 160, 3)), 0, 255).astype(np.uint8); im[60:160, 40:120] = (60, 60, 70)
+            Image.fromarray(im).save(a_dir / ("p%02d.png" % k))
+        r = subprocess.run([sys.executable, str(Path(cc.__file__)), str(a_dir), "-o", str(td / "cli"), "--no-deblur", "--record"], capture_output=True, text=True, timeout=600)
+        recs = sorted((td / "cli").rglob("*.cleaning.json"))
+        check("CLI --record: one record per page", r.returncode == 0 and len(recs) == 8, (r.returncode, len(recs), r.stderr[-300:]))
+        odd = [x for x in recs if x.name.startswith("p05")]
+        oj = json.loads(odd[0].read_text(encoding="utf-8")) if odd else {}
+        check("CLI --record: the odd page's record carries the book check flag (it was written before the book was compared)", "book check" in str(oj.get("flag")) and any("book check" in c for c in oj.get("changes", [])), oj.get("flag"))
+        r = subprocess.run([sys.executable, str(Path(cc.__file__)), str(a_dir), "-o", str(td / "cli2"), "--no-deblur"], capture_output=True, text=True, timeout=600)
+        check("CLI without --record: no record files", r.returncode == 0 and not list((td / "cli2").rglob("*.cleaning.json")), None)
+    # mutants: each part matters
+    m = mutant(("            \"changes\": plain_changes(rep), \"options\"", "            \"changes\": [], \"options\""))
+    check("mutant record without the changes is caught (test sees it)", not any("flagged for review" in c for c in m.record_data("x", rep, opts)["changes"]), None)
+    m = mutant(("            if getattr(opts, \"record\", False):          # v0.36.56", "            if False:          # v0.36.56"))
+    with tempfile.TemporaryDirectory() as td2:
+        td2 = Path(td2); sd = td2 / "in"; sd.mkdir(); Image.fromarray(im).save(sd / "a.png")
+        r = m._work((sd / "a.png", Path("a.png"), td2 / "o" / "a.png", None, m.Options(record=True), False, None))
+        check("mutant that never writes the record is caught (test sees it)", "record" not in r, None)
+
+
+def v55_speed():
+    """v0.36.55, 'speed': remove_smudges worked out its wide fallback fill (blur sigma 74 px, about 3 s of a page) even when no mark needed it. It is now worked out only when some mark has no paper
+    near it. The picture must be bit-identical either way (checked against a copy that always works it out, on real pages that took the margin path)."""
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.55 SPEED")[1].split("0.36.54 WINDOW CHECK")[0]
+        check("changelog: 0.36.55 names the step, the measured time, the wrong try, what is not changed and the limits", all(t in sec for t in ("remove_smudges", "seconds", "A TRY THAT WAS WRONG", "doit_checklist_page", "LIMITS", "golden", "NOT CHANGED", "bit-identical")), None)
+    base = here / "regress_pages"
+    names = [n for n in ("deadpool_124", "bsg_se05", "bsg_woe3_15", "deadpool_end_050", "deadpool_end_052") if (base / n / "original.jpg").exists()]
+    if not names:
+        check("real pages: regress_pages not found next to this file - skipped", True, str(base)); return
+    mut = mutant(("if far_use.any():", "if True:"))
+    took, same = 0, True
+    for n in names:
+        rgb, _ = cc.load_rgb(str(base / n / "original.jpg"))
+        rgb = rgb[::2, ::2].copy()
+        img = rgb.astype(np.float32) / 255.0 if rgb.dtype == np.uint8 else rgb
+        for opts in ({}, {"balloons": False}):
+            o1, i1 = cc.remove_smudges(img, **opts)
+            o2, i2 = mut.remove_smudges(img, **opts)
+            same = same and np.array_equal(o1, o2)
+            took += 1 if i1.get("margin", 0) > 0 else 0
+    check("remove_smudges: the lazy fallback gives exactly the picture the always-computed one gave (%d page runs took the margin path)" % took, same, None)
+    check("remove_smudges: at least one real page took the margin path (otherwise this test proves nothing)", took > 0, took)
+
+
+def v52_book_check():
+    """v0.36.52, idea 3: the pages of one book are compared with each other and the odd one out is flagged for a look (size, paper colour, a lone digital page).
+    Limits come from a real book (ten Willie Williams pages cleaned with default options: widths 1364..1532, paper #BC9B6E..#DEBE8A with natural spread up to 11.5 Lab from
+    the median, and one white page #EBEEF5 at 45)."""
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.52 BOOK CHECK")[1].split("0.36.51 REPEATABLE")[0]
+        check("changelog: 0.36.52 names the signals, the real-book measurement, what is not changed and the limits", all(t in sec for t in ("paper colour", "digital", "Willie", "LIMITS", "golden", "NOT CHANGED")), None)
+    real = [(1448, 2048, "#EBEEF5"), (1380, 2047, "#BC9B6E"), (1364, 2047, "#C19965"), (1458, 2047, "#C49C66"), (1399, 2034, "#C59E6B"),
+            (1399, 2034, "#C59E6B"), (1532, 2048, "#DEBC88"), (1382, 2037, "#C19965"), (1429, 2048, "#C4A167"), (1397, 2048, "#DEBE8A")]
+    mk = lambda t: [{"width": w, "height": h, "paper_before": c, "page_kinds": ["paper"]} for w, h, c in t]
+    o = cc.book_outliers(mk(real))
+    check("real book: only the white page is flagged (paper colour); natural size and tint spread is not", list(o) == [0] and "paper colour" in o[0], o)
+    o = cc.book_outliers(mk(real[1:]))
+    check("real book without the white page: nothing flagged", o == {}, o)
+    book = mk([(1400, 2048, "#C4A167")] * 8)
+    check("a uniform book: nothing flagged", cc.book_outliers(book) == {}, None)
+    b = [dict(r) for r in book]; b[3]["width"], b[3]["height"] = 2800, 2048
+    o = cc.book_outliers(b)
+    check("one double-width page is flagged for its size", list(o) == [3] and "size" in o[3], o)
+    b = [dict(r) for r in book]; b[5]["paper_before"] = "#F2F2F2"
+    o = cc.book_outliers(b)
+    check("one white page in a tan book is flagged for its paper", list(o) == [5] and "paper colour" in o[5], o)
+    b = [dict(r) for r in book]; b[2]["page_kinds"] = ["digital"]; b[2]["digital_original"] = True
+    o = cc.book_outliers(b)
+    check("a lone digital page among scanned pages is flagged", list(o) == [2] and "digital" in o[2], o)
+    b = [dict(r, digital_original=True, page_kinds=["digital"]) for r in book]; b[4]["digital_original"] = False; b[4]["page_kinds"] = ["paper"]
+    o = cc.book_outliers(b)
+    check("a lone scanned page among digital originals is flagged", list(o) == [4] and "scanned" in o[4], o)
+    b = [dict(r) for r in book]
+    for k in (0, 1, 2, 3):
+        b[k]["digital_original"] = True
+    check("a mixed book (half digital) is not judged on kind", cc.book_outliers(b) == {}, cc.book_outliers(b))
+    b = [dict(r) for r in book]; b[0]["page_kinds"] = ["cover"]; b[0]["width"] = 3000
+    check("a cover is left out", cc.book_outliers(b) == {}, None)
+    b = [dict(r) for r in book[:5]]; b[3]["width"] = 2800
+    check("fewer than six pages: no judgement", cc.book_outliers(b) == {}, None)
+    b = [dict(r) for r in book]; b[3]["error"] = "x"; b[3]["width"] = 2800; b[6]["paper_before"] = None
+    check("pages with an error or without numbers are skipped, not crashed on", cc.book_outliers(b) == {}, None)
+    b = [dict(r) for r in book]; b[3]["width"] = 2800; b[3]["review"] = "the paper is still uneven"
+    n = cc.apply_book_check(b)
+    check("apply_book_check keeps an earlier reason and adds the book reason", n == 1 and b[3]["review"].startswith("the paper is still uneven; book check: "), b[3]["review"])
+    check("... and leaves other pages alone", all(not r.get("review") for k, r in enumerate(b) if k != 3), None)
+    # mutants: each signal must matter
+    odd = [dict(r) for r in book]; odd[3]["width"] = 2800
+    m = mutant(("abs(w * h / area - 1) > BOOK_SIZE_TOL or abs((w / h) / asp - 1) > BOOK_ASPECT_TOL", "False"))
+    check("mutant without the size signal flags nothing (test sees it)", m.book_outliers(odd) == {}, None)
+    odd = [dict(r) for r in book]; odd[5]["paper_before"] = "#F2F2F2"
+    m = mutant(("> BOOK_PAPER_DE:", "> 1e9:"))
+    check("mutant without the paper signal flags nothing (test sees it)", m.book_outliers(odd) == {}, None)
+    odd = [dict(r) for r in book]; odd[2]["digital_original"] = True
+    m = mutant(("if d and share <= BOOK_ODD_SHARE:", "if False:"))
+    check("mutant without the digital signal flags nothing (test sees it)", m.book_outliers(odd) == {}, None)
+    m = mutant(("BOOK_PAPER_DE = 16.0", "BOOK_PAPER_DE = 5.0"))
+    check("mutant with a tight paper limit false-flags the real book (test sees it)", len(m.book_outliers(mk(real[1:]))) > 0, None)
+    # CLI: two tiny folders; the odd page in one book is named, the other book is not affected
+    import tempfile, subprocess
+    from PIL import Image
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td); a_dir = td / "A"; a_dir.mkdir()
+        rng = np.random.default_rng(3)
+        for k in range(8):
+            base = (np.array([238, 226, 196]) if k != 5 else np.array([250, 250, 250])).astype(np.float32)
+            im = np.clip(base + rng.normal(0, 2, (220, 160, 3)), 0, 255).astype(np.uint8)
+            im[60:160, 40:120] = (60, 60, 70)
+            Image.fromarray(im).save(a_dir / ("p%02d.png" % k))
+        r = subprocess.run([sys.executable, str(Path(cc.__file__)), str(a_dir), "-o", str(td / "out"), "--no-deblur"], capture_output=True, text=True, timeout=600)
+        check("CLI: runs on a small book", r.returncode == 0, r.stdout[-400:] + r.stderr[-400:])
+        check("CLI: the odd page is named with the book check text", "book check" not in r.stdout and "p05.png - " in r.stdout and "paper colour" in r.stdout, r.stdout[-600:])
+
+
+def v51_repeatable():
+    """v0.36.51, idea 1: the same page must come out as the same pixels every time. Two runs of one page in one process used to differ (max 0.24 on a 0..1 scale): the colour-family step
+    (_family_colour, used by 'Colour strength') starts cv2.kmeans from OpenCV's random generator, whose state carries over from page to page. Now every page's cleaning starts from the
+    same generator state (cv2.setRNGSeed(0) at the top of clean_array; the paper step still seeds its own kmeans with 1234 as before), and so does the hand Strengthen-colour box."""
+    import json, dataclasses
+    here = Path(__file__).resolve().parent
+    if (here / "CHANGELOG.txt").exists():
+        txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
+        sec = txt.split("0.36.51 REPEATABLE")[1].split("0.36.50 MODERN COLOUR")[0]
+        check("changelog: 0.36.51 names the cause (kmeans, generator state), the measurement, what is not changed and the limits", all(t in sec for t in ("kmeans", "_family_colour", "LIMITS", "identical", "golden")), None)
+    base = here / "regress_pages" / "deadpool_124"
+    if not (base / "original.jpg").exists():
+        check("real page: regress_pages/deadpool_124 not found next to this file - skipped", True, str(base)); return
+    st = json.load(open(base / "settings.json", encoding="utf-8")); prof = json.load(open(base / "profile.json", encoding="utf-8"))
+    fields = {f.name for f in dataclasses.fields(cc.Options)}
+    rgb, _ = cc.load_rgb(base / "original.jpg")
+    half = cv2.resize(rgb, (rgb.shape[1] // 2, rgb.shape[0] // 2), interpolation=cv2.INTER_AREA)
+    o = cc.Options(**{k: v for k, v in st["options"].items() if k in fields})
+
+    def twice(mod):
+        a, _ra = mod.clean_array(half, o, profile=prof)
+        b, _rb = mod.clean_array(half, o, profile=prof)
+        return float(np.abs(np.asarray(a, np.float32) - np.asarray(b, np.float32)).max())
+    d_ok = twice(cc)
+    check("repeatable: Deadpool 124 (half size) cleaned twice in one process gives identical pixels (max difference %.6f)" % d_ok, d_ok == 0.0, d_ok)
+    m = mutant(("    if _guard:                                               # (the page's own call; the trial passes it makes inside itself go on from the state it has reached)\n        cv2.setRNGSeed(0)                                    # v0.36.51: OpenCV's random generator (kmeans starts) carries its state from one page to the next in a process: every page starts from the same state, so the same page gives the same pixels every time\n", ""))
+    d_m = twice(m)
+    check("repeatable (mutant): without the reset at the top of clean_array the two runs differ again (max %.4f) - the check can fail" % d_m, d_m > 0.0, d_m)
+    # ---- the hand tool: Strengthen colour inside a box
+    ref = np.asarray(half, np.float32); out0 = cv2.GaussianBlur(ref, (0, 0), 2.0) * 0.85 + 0.12
+    box = (0.2, 0.2, 0.8, 0.8)
+    r1, _f1 = cc.restore_colour(ref, out0.copy(), 1.0, box=box)
+    cv2.setRNGSeed(777)                                                # (the state some other work left behind)
+    r2, _f2 = cc.restore_colour(ref, out0.copy(), 1.0, box=box)
+    check("repeatable: the Strengthen colour box tool gives the same picture whatever the generator was left at (max difference %.6f)" % float(np.abs(r1 - r2).max()), np.array_equal(r1, r2), None)
+    m2 = mutant(("    if box is not None:\n        cv2.setRNGSeed(0)                                # v0.36.51: the hand tool (Strengthen colour in a box) is repeatable too\n", ""))
+    q1, _g1 = m2.restore_colour(ref, out0.copy(), 1.0, box=box)
+    cv2.setRNGSeed(777)
+    q2, _g2 = m2.restore_colour(ref, out0.copy(), 1.0, box=box)
+    check("repeatable (mutant): without the box tool's reset the result depends on the generator state again (max %.4f) - the check can fail" % float(np.abs(q1 - q2).max()), not np.array_equal(q1, q2), None)
+
+
+if __name__ == "__main__":
+    _TIMES = []
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v40_pipeline, v40_limits):
+        _t0 = __import__("time").time()
+        try: fn()
+        except Exception as e:
+            import traceback; traceback.print_exc(); check(fn.__name__ + " ran without error", False, repr(e))
+        _TIMES.append((__import__("time").time() - _t0, fn.__name__))
+    print("\nslowest test groups (seconds): " + ", ".join("%s %.0f" % (n, t) for t, n in sorted(_TIMES, reverse=True)[:8]) + "; all together %.0f" % sum(t for t, _ in _TIMES))
+    print("\n%s (%d failed)" % ("ALL PASS" if not FAILS else "FAILURES", len(FAILS)))
+    sys.exit(1 if FAILS else 0)

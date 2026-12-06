@@ -1,0 +1,35 @@
+# ComicPageCleaner - working notes for Claude
+
+Python (OpenCV, Pillow, numpy, tkinter) tool that cleans scanned comic pages. Command line: `comic_cleaner.py`. Window: `comic_cleaner_gui.py`
+(batch + viewer). Hand-edit session: `restoration_session.py`. Windows exe is built by `.github/workflows` / `build_windows.bat` (pyinstaller).
+
+## Rules that always apply
+- Every iteration bumps `__version__` in `comic_cleaner.py` and adds an entry at the TOP of `CHANGELOG.txt` (ASCII, LF line endings) plus one
+  "Version x.y.z note:" line at the top of that list in `README.txt`. `build_windows.bat` stays CRLF.
+- Edit the existing files; do not add new source files unless asked.
+- The person wants short "what I am doing" status messages during long work, and short final messages. Tell them honestly what is not covered (limits).
+
+## Standing workflow for a change
+1. Reproduce the problem on a real page. 2. Find the root cause. 3. Fix it without breaking tests or the golden set (golden must show 0 pages changed beyond limits).
+4. Add tests, and prove each with a mutant check (`mutant(...)` in `edge_tools_tests.py` runs a broken copy of the code; a test that still passes on it tests nothing).
+5. CHANGELOG entry (what was wrong / fix / what is NOT changed / LIMITS / tests / results) and README note.
+6. Run all checks (below). 7. Build a zip of the folder and hand it over.
+
+## Checks
+- `python lint.py`-style syntax/lint check (not in repo; `python -m pyflakes` or `python -m py_compile` works).
+- `python session_tests.py`, `python edge_tools_tests.py` (run from this folder: real-page tests read `regress_pages/` next to the file), `python tools_tests.py`,
+  `python cover_tests.py`, `python fuzz_tools.py`, `python gui_smoke.py` (uses stand-in tkinter, no display needed; any new tk widget class needs a stand-in too).
+- Golden set: `python golden_tests.py --jobs 2` (about 9 minutes). Manifest `accepted_version` is 0.36.43 and has NOT been re-accepted; never run `--accept`
+  unless the person says so.
+
+## Test pages are NOT in git
+`golden/inputs/`, `golden/expected/` and `regress_pages/*/original.*` are scans of real comics (not ours to publish) and are git-ignored. They are in
+`ComicPageCleaner_test_pages_PRIVATE.zip` (unzip into the project folder). Without them the golden check prints SKIPPED and real-page tests print "skipped";
+that is not a pass. Never commit them or push them to a public repo.
+
+## Facts worth knowing
+- Results must be repeatable: `cv2.setRNGSeed(0)` at the top of `clean_array` (outer call only) - do not remove or move it (see CHANGELOG 0.36.51).
+- `Options.page_kind` overrides what the page is taken for (auto, paper, full_bleed, printed_ground, digital, modern); detections still run for auto and modern.
+- Review flags: `review_reason`, `book_outliers` (0.36.52, compares pages of one folder). A flag is a hint; it never changes a page.
+- The viewer overwrites output files on save; the command line skips existing outputs unless `--overwrite`.
+- Network access for installs may be off in a session; use what is installed.
