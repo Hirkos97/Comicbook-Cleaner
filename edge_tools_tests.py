@@ -4976,6 +4976,73 @@ def v58_speed2():
     check("the page cleaned with the memo is exactly the page cleaned without it (%d real pages)" % len(names), same, None)
 
 
+def v68_update_and_release():
+    """v0.36.68: the window says when a newer version is on GitHub, and a Release button on GitHub builds and publishes the program and its setup
+    program. Checked here: the update check (from the interface source, with a made-up GitHub answer, no network), and that the release only
+    publishes after the tests and the setup test pass. A broken copy of the check (one that also offers the same version) must fail."""
+    import ast, io, re, json as _json
+    root = Path(__file__).resolve().parent
+    src = root / "comic_cleaner_gui.py"
+    if not src.exists():
+        check("update: (skipped - the interface file is not here)", True)
+        return
+    text = src.read_text(encoding="utf-8")
+    tree = ast.parse(text)
+    want = ("UPDATE_REPO", "version_tuple", "latest_release")
+    parts = [ast.get_source_segment(text, n) for n in tree.body
+             if (isinstance(n, ast.FunctionDef) and n.name in want) or (isinstance(n, ast.Assign) and any(getattr(t, "id", "") in want for t in n.targets))]
+
+    def load(code):
+        ns = {"re": re, "json": _json}
+        exec(compile(code, "update_check", "exec"), ns)
+        return ns
+
+    class Answer(io.BytesIO):
+        def __enter__(s): return s
+        def __exit__(s, *a): pass
+
+    def opener(body, seen):
+        def op(req, timeout=0):
+            seen.append(req)
+            if body is None: raise OSError("offline")
+            return Answer(_json.dumps(body).encode())
+        return op
+
+    def behaves(ns):
+        lr, seen = ns["latest_release"], []
+        url = "https://github.com/Hirkos97/Comicbook-Cleaner/releases/tag/v0.36.70"
+        newer = lr("0.36.68", "tok", opener({"tag_name": "v0.36.70", "html_url": url}, seen)) == ("0.36.70", url)
+        token = bool(seen) and seen[0].get_header("Authorization") == "Bearer tok" and "Hirkos97/Comicbook-Cleaner/releases/latest" in seen[0].full_url
+        same = lr("0.36.68", "", opener({"tag_name": "v0.36.68", "html_url": url}, [])) is None
+        older = lr("0.36.68", "", opener({"tag_name": "v0.36.9", "html_url": url}, [])) is None
+        tenth = lr("0.36.9", "", opener({"tag_name": "v0.36.10", "html_url": url}, [])) is not None     # numbers, not text
+        offline = lr("0.36.68", "", opener(None, [])) is None
+        foreign = lr("0.36.68", "", opener({"tag_name": "v9.0.0", "html_url": "https://example.com/x"}, [])) is None
+        junk = lr("0.36.68", "", opener({"message": "Not Found"}, [])) is None
+        return dict(newer=newer, token=token, same=same, older=older, tenth=tenth, offline=offline, foreign=foreign, junk=junk)
+
+    code = "\n\n".join(parts)
+    got = behaves(load(code))
+    check("update: a newer release is offered with its page, using the token", got["newer"] and got["token"], got)
+    check("update: the same or an older version is not offered; 0.36.10 is newer than 0.36.9", got["same"] and got["older"] and got["tenth"], got)
+    check("update: offline, a bad answer or a page off GitHub give nothing (and no error)", got["offline"] and got["foreign"] and got["junk"], got)
+    assert code.count("new > have") == 1
+    bad = behaves(load(code.replace("new > have", "new >= have")))
+    check("update: mutant check - a copy that also offers the same version fails the test", not bad["same"], bad)
+    check("update: the window starts the check, can be switched off, and never waits for it", "self._start_update_check()" in text
+          and "COMICCLEANER_NO_UPDATE_CHECK" in text and "threading.Thread(target=lambda: box.append(latest_release(" in text, None)
+    rel = root / ".github" / "workflows" / "release.yml"
+    if not rel.exists():
+        check("release: (skipped - the workflow file is not here)", True)
+        return
+    r = rel.read_text(encoding="utf-8")
+    order = [r.find(k) for k in ("already released", "python edge_tools_tests.py", "pyinstaller", "makensis.exe", "installer/test_setup.py", "gh release create")]
+    check("release: refuses a version already out, then tests, builds, tests the setup program, and only then publishes", all(i >= 0 for i in order) and order == sorted(order)
+          and "continue-on-error" not in r, order)
+    nsi = (root / "installer" / "ComicPageCleaner.nsi").read_text(encoding="utf-8")
+    check("setup: per-user install that never touches the settings folder", "RequestExecutionLevel user" in nsi and "APPDATA" not in nsi.split("Section \"Uninstall\"")[1], None)
+
+
 def v67_crypt():
     """v0.36.67: Crypt of Dawn pages 5 to 7 ('washed out ... really didn't need anything changed'): a grey wash printed to the page edge on black, in a book on white stock, is only converted."""
     import json, dataclasses
@@ -5594,7 +5661,7 @@ def v51_repeatable():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

@@ -4,6 +4,30 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.68 UPDATE NOTICE, SETUP PROGRAM, AND A RELEASE BUTTON ON GITHUB (THE CLEANING IS NOT CHANGED).
+        1. WHAT WAS WANTED. The same as CBL Builder has: tests that run on GitHub after every push, a one-click Release, a notice in the window when a newer version is out,
+        and a proper Windows setup program instead of a bare exe.
+        2. UPDATE NOTICE (comic_cleaner_gui.py: latest_release, version_tuple, update_token, App._start_update_check). A few seconds after the window opens, a background thread asks
+        GitHub for the newest release of Hirkos97/Comicbook-Cleaner. If it is newer than this version, the top bar shows "New version x available - click to download", which opens
+        the release page. The repository is private, so the request uses the read-only token in %APPDATA%\Hirkos97\github_token.txt (one line; the same file serves the other apps).
+        Without the token, offline, or with any odd answer, nothing is shown and nothing fails. COMICCLEANER_NO_UPDATE_CHECK=1 switches it off.
+        3. SETUP PROGRAM (installer/ComicPageCleaner.nsi, NSIS). Installs for the current user (no administrator) to %LOCALAPPDATA%\Programs\Comic Page Cleaner as ComicPageCleaner.exe,
+        with a Start menu shortcut, an optional desktop shortcut, and an entry in Settings > Apps for uninstalling. Running a newer setup updates in place. Settings in
+        %APPDATA%\ComicPageCleaner are never touched (not even by uninstalling). installer/test_setup.py installs, updates and uninstalls it silently on GitHub's Windows computer.
+        4. GITHUB. .github/workflows/tests.yml runs the unit tests after every push. .github/workflows/release.yml (Actions > Release > Run workflow) refuses a version that is already
+        released, runs the tests (a failure stops it), builds the exe with pyinstaller, builds and tests the setup program, and publishes release v<version> with
+        ComicPageCleaner-Setup.exe, the plain exe, and this CHANGELOG entry as its notes. build-windows.yml is unchanged.
+        5. NOT CHANGED. The cleaning, the command line, the settings file, build_windows.bat.
+        6. LIMITS. The golden set, gui_smoke.py and the real-page tests need the private test pages, which are not on GitHub: there they print "skipped", so they still have to be
+        run on your own computer before a release. gui_smoke.py also still reads its pages from an old scratch folder (/tmp/claude-0/...), so it does not run on a fresh computer
+        (unchanged; it failed the same way before this version). The exe and setup are not code-signed, so Windows SmartScreen warns ("More info" > "Run anyway").
+        The update notice only shows once a release exists, and the token must have Contents read access to this repository.
+        7. TESTS. edge_tools_tests.py v68_update_and_release: a newer release is offered with the token sent; the same, an older version, offline, a junk answer or a link off
+        GitHub give nothing; 0.36.10 counts as newer than 0.36.9; mutant check: a copy that also offers the same version fails. It also checks the release order (already-released
+        check, tests, build, setup test, publish, no continue-on-error) and that the setup never touches the settings folder.
+        8. RESULTS. session_tests, edge_tools_tests, tools_tests, cover_tests, fuzz_tools: all pass (real-page tests skipped here: no private pages in this session). Golden set: not run
+        (no private pages in this session).
+
 0.36.67 CRYPT OF DAWN 5 TO 7: A GREY WASH PRINTED TO THE EDGE IS LEFT AS IT IS.
         1. WHAT WAS SEEN (five samples, Crypt of Dawn 1996 #001 pages 5 to 9). Pages 8 and 9 "came out right": they carry pure white balloons, so they are known as digital pages and only converted. Pages 5 to 7 are
         the same book, grey pencil-wash art printed to the page edge on a black ground, with black lettering and no pure white anywhere; they were cleaned like an old scan and "really didn't need anything changed":

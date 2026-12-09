@@ -78,6 +78,43 @@ FMT_LABELS = {"webp": "WebP (small files)", "webp-lossless": "WebP (lossless)", 
 FMT_VALUES = {v: k for k, v in FMT_LABELS.items()}
 FOLDER_WELCOME = "Choose a folder or images to begin"
 APP_TITLE = "%s v%s" % (APP_NAME, cc.__version__)
+UPDATE_REPO = "Hirkos97/Comicbook-Cleaner"     # where new versions are published (GitHub Releases)
+
+
+def update_token():
+    """The read-only GitHub token shared by Hirkos97's apps (the repository is private): one line in
+    %APPDATA%\\Hirkos97\\github_token.txt. Empty when there is none."""
+    try:
+        path = Path(os.environ.get("APPDATA") or Path.home()) / "Hirkos97" / "github_token.txt"
+        return path.read_text(encoding="utf-8-sig").strip().splitlines()[0].strip() if path.exists() else ""
+    except (OSError, IndexError, UnicodeError):
+        return ""
+
+
+def version_tuple(v):
+    """'v0.36.68' -> (0, 36, 68); anything that is not a version -> ()."""
+    m = re.fullmatch(r"[vV]?(\d+(?:\.\d+)*)", str(v).strip())
+    return tuple(int(x) for x in m[1].split(".")) if m else ()
+
+
+def latest_release(current, token, opener=None):
+    """Asks GitHub for the newest release. Returns (version, web page) when it is newer than `current`, else None.
+    Never raises: offline, no token, a private repository without a token, or a bad answer all give None."""
+    import urllib.request
+    try:
+        req = urllib.request.Request("https://api.github.com/repos/%s/releases/latest" % UPDATE_REPO,
+                                     headers={"Accept": "application/vnd.github+json", "User-Agent": "ComicPageCleaner"})
+        if token:
+            req.add_header("Authorization", "Bearer " + token)
+        with (opener or urllib.request.urlopen)(req, timeout=10) as r:
+            info = json.loads(r.read().decode("utf-8"))
+        tag, url = str(info.get("tag_name", "")), str(info.get("html_url", ""))
+        new, have = version_tuple(tag), version_tuple(current)
+        if new and have and new > have and url.startswith("https://github.com/"):
+            return tag.lstrip("vV"), url
+    except Exception:
+        pass
+    return None
 ACCEPT_ALL_TEXT, STOP_BATCH_TEXT = "Accept all remaining...", "Stop batch"
 BRUSH_W = 0.0035        # repair brush width, as a fraction of the page width
 FIX_OFF_TEXT, FIX_ON_TEXT = "Fix stain on art  (X)", "Fixing stain on art - click to stop  (X)"
@@ -3763,6 +3800,37 @@ class App(_TkBase):
         except Exception:
             pass
         self._set_controls(False)
+        self._start_update_check()
+
+    # -- update notice (a new version on GitHub)
+    def _start_update_check(self):
+        """Asks GitHub in the background whether a newer version is out; the answer is shown in the top bar. Never blocks or fails the window."""
+        if os.environ.get("COMICCLEANER_NO_UPDATE_CHECK"):
+            return
+        box = []
+        threading.Thread(target=lambda: box.append(latest_release(cc.__version__, update_token())), daemon=True).start()
+        self.after(2000, lambda: self._update_poll(box, 0))
+
+    def _update_poll(self, box, tries):
+        if not box:
+            if tries < 15:                       # 30 seconds at most, then give up quietly
+                self.after(2000, lambda: self._update_poll(box, tries + 1))
+            return
+        if box[0]:
+            self._show_update(*box[0])
+
+    def _show_update(self, version, url):
+        self._update = (version, url)
+        self.lbl_update.configure(text="New version %s available - click to download" % version)
+        self.lbl_update.pack(side="left", padx=(0, 14), before=self.lbl_folder)
+        self.lbl_update.bind("<Button-1>", lambda e: self._open_update())
+        hover_text(self.lbl_update, lambda s: self.status.configure(text=s),
+                   "Opens the download page for version %s. Run ComicPageCleaner-Setup.exe from there to update (your settings are kept)." % version, tip=True)
+
+    def _open_update(self):
+        import webbrowser
+        if self._update:
+            webbrowser.open(self._update[1])
 
     def report_callback_exception(self, exc, val, tb):
         """Any error inside a button / key handler: written to error.log and shown in the status line instead of vanishing."""
@@ -3779,6 +3847,8 @@ class App(_TkBase):
         top.pack(fill="x")
         ttk.Label(top, text="%s" % APP_NAME, font=("Segoe UI", 11, "bold")).pack(side="left")
         ttk.Label(top, text=" v%s" % cc.__version__, font=("Segoe UI", 9), foreground=MUTED).pack(side="left", padx=(0, 14))
+        self.lbl_update = ttk.Label(top, text="", foreground="#E8B923", cursor="hand2")   # shown only when a newer version is out
+        self._update = None
         self.lbl_folder = ttk.Label(top, text=FOLDER_WELCOME)
         self._folder_full = FOLDER_WELCOME
         self._icons = []

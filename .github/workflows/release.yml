@@ -1,0 +1,88 @@
+# Publishes a GitHub Release for the version in comic_cleaner.py (__version__).
+# Start it yourself: Actions tab > Release > Run workflow.
+# It runs the tests, builds the program and its setup program on Windows, tests the setup program
+# (install, update, uninstall), then creates the release (tag vX.Y.Z) with the newest CHANGELOG entry as notes.
+# Nothing is published if a test fails or that version is already released.
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      COMICCLEANER_NO_UPDATE_CHECK: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - run: python -m pip install -r requirements.txt
+      - name: Which version
+        id: ver
+        run: |
+          python - <<'PY'
+          import re, comic_cleaner as cc
+          v = cc.__version__
+          text = open("CHANGELOG.txt", encoding="utf-8").read().splitlines()
+          start = next((i for i, l in enumerate(text) if l.startswith(v + " ")), None)
+          if start is None:
+              raise SystemExit("CHANGELOG.txt has no entry for %s: add one at the top first." % v)
+          end = next((i for i in range(start + 1, len(text)) if re.match(r"\d+\.\d+\.\d+ ", text[i])), len(text))
+          body = [l.strip() for l in text[start:end]]
+          notes = ["## Download", "",
+                   "- **ComicPageCleaner-Setup.exe**: run it to install or update Comic Page Cleaner %s. Your settings are kept. "
+                   "If Windows says \"Windows protected your PC\", click **More info**, then **Run anyway**." % v,
+                   "- **ComicPageCleaner-v%s.exe**: the program on its own, if you prefer not to install it." % v,
+                   "", "## What changed", "", "```text"] + body + ["```"]
+          open("notes.md", "w", encoding="utf-8").write("\n".join(notes) + "\n")
+          open("version.txt", "w").write(v)
+          PY
+          v=$(cat version.txt)
+          echo "v=$v" >> "$GITHUB_OUTPUT"
+          echo "Comic Page Cleaner $v"
+          # A tag left behind by a deleted release is fine: the release reuses it.
+          if gh release view "v$v" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::v$v is already released. Raise __version__ in comic_cleaner.py and add a CHANGELOG entry first."
+            exit 1
+          fi
+      - name: Run the tests
+        run: |
+          set -e
+          python session_tests.py
+          python tools_tests.py
+          python cover_tests.py
+          python fuzz_tools.py
+          python edge_tools_tests.py
+      - name: Build the program
+        run: |
+          python make_version_file.py
+          pyinstaller --noconfirm --clean --onefile --windowed --collect-all tkinterdnd2 --name "ComicPageCleaner-v${{ steps.ver.outputs.v }}" \
+            --version-file version_info.txt --exclude-module matplotlib --exclude-module scipy --exclude-module skimage comic_cleaner_gui.py
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
+      - name: Build the setup program
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.v }}"
+          & "C:\Program Files (x86)\NSIS\makensis.exe" "-DVERSION=$v" "-DEXE=..\dist\ComicPageCleaner-v$v.exe" "-DOUT=..\dist\ComicPageCleaner-Setup.exe" installer\ComicPageCleaner.nsi
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Test the setup program
+        run: python installer/test_setup.py "${{ steps.ver.outputs.v }}"
+      - name: Publish the release
+        run: |
+          v="${{ steps.ver.outputs.v }}"
+          gh release create "v$v" "dist/ComicPageCleaner-Setup.exe" "dist/ComicPageCleaner-v$v.exe" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Comic Page Cleaner $v" --notes-file notes.md --latest
+          echo "Published: https://github.com/$GITHUB_REPOSITORY/releases/tag/v$v"

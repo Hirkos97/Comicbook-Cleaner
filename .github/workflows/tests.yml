@@ -1,0 +1,68 @@
+# Runs the automatic tests after every push (Actions tab: a green tick means they all passed).
+# The golden set and the real-page tests need the private test pages, which are not on GitHub:
+# those parts print "skipped" here and still have to be run on your own computer.
+name: Tests
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - run: python -m pip install -r requirements.txt
+      - name: Unit tests
+        run: |
+          set -e
+          python session_tests.py
+          python tools_tests.py
+          python cover_tests.py
+          python fuzz_tools.py
+          python edge_tools_tests.py
+
+  setup:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - run: python -m pip install -r requirements.txt
+      - name: Build the program
+        run: |
+          v=$(python make_version_file.py | tr -d '\r')
+          echo "V=$v" >> "$GITHUB_ENV"
+          pyinstaller --noconfirm --clean --onefile --windowed --collect-all tkinterdnd2 --name "ComicPageCleaner-v$v" \
+            --version-file version_info.txt --exclude-module matplotlib --exclude-module scipy --exclude-module skimage comic_cleaner_gui.py
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
+      - name: Build the setup program
+        shell: pwsh
+        run: |
+          & "C:\Program Files (x86)\NSIS\makensis.exe" "-DVERSION=$env:V" "-DEXE=..\dist\ComicPageCleaner-v$env:V.exe" "-DOUT=..\dist\ComicPageCleaner-Setup.exe" installer\ComicPageCleaner.nsi
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Install, update and uninstall it
+        run: python installer/test_setup.py "$V"
+      - name: Keep the setup program from this run
+        uses: actions/upload-artifact@v4
+        with:
+          name: ComicPageCleaner-Setup
+          path: dist/ComicPageCleaner-Setup.exe
