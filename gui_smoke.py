@@ -1,3 +1,5 @@
+# NOTE (v0.36.71): this script was written for the old way of working (a page is cleaned when it is opened, Enter saves it, Esc skips it) and needs pages from a session that is gone, so it
+# does not run. It is kept for the step list / fix tool checks in it. The new way (Process, then Finalize) is checked by `comic_cleaner_gui.py --window-check` and v71_* in edge_tools_tests.py.
 import sys, types, time, threading
 from unittest.mock import MagicMock
 

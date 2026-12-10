@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.36.70"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.36.71"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -355,6 +355,29 @@ def remove_old_copies(src, dst):
     except Exception:
         pass
     return gone, left
+
+
+def write_working(rgb_u8, dst) -> str:
+    """v0.36.71: a processed page as the window keeps it until Finalize: exact (PNG, lightly packed, so it is quick). It takes its name only when it is complete; a moment is
+    allowed for a reader that still has the older one open (Windows does not replace an open file)."""
+    dst = Path(dst)
+    tmp = dst.with_name(dst.name + ".tmp")
+    Image.fromarray(rgb_u8, "RGB").save(tmp, "PNG", compress_level=1)
+    for left in range(40, -1, -1):
+        try:
+            os.replace(tmp, dst)
+            break
+        except PermissionError:
+            if not left:
+                raise
+            time.sleep(0.05)
+    return "processed"
+
+
+def read_working(path):
+    """The page write_working kept, as an array (exactly the pixels that were written)."""
+    with Image.open(path) as im:
+        return np.asarray(im.convert("RGB"))
 
 
 def make_compare(before: np.ndarray, after: np.ndarray, dst: Path, max_h: int = 1100):
