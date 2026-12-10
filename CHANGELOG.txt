@@ -4,6 +4,27 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.70 A PAGE SAVED AGAIN REPLACES ITS OLDER COPY, WHATEVER THE FILE TYPE (THE CLEANING IS NOT CHANGED).
+        1. WHAT WAS WRONG. A folder cleaned before and processed again (for example with Convert only) as ANOTHER file type left both files in the output folder: page_01.webp from the first run beside
+        page_01.png from the second. Only a file of the same type was replaced, so it looked as if the second run had not worked.
+        2. THE FIX. Once the new page is written, the window takes away that page's older copies of another picture type (remove_old_copies): after Save, a batch, Save all again, Save original copy and
+        Skip - keep original. The question before a batch says how many pages already have a copy that will be replaced (now for cleaning too), and the summary says how many were.
+        On the command line --overwrite does the same; without it nothing is removed, and a line says how many older copies are there.
+        3. WHAT IS NEVER REMOVED. An original; anything when the new file is missing, empty or failed to save; files that are not pictures (records, .psd, .txt); other pages; anything when the originals'
+        folder holds two pages of one name (a.jpg and a.png), because the other file may be the other page.
+        4. START OVER left the "Convert only" tick box on, so the next folder would not have been cleaned. It is now unticked (also when nothing is loaded), and the question says so.
+        5. SEVERAL FOLDERS AT ONCE. Open folder / Add folders... now shows Windows' own folder window, where Ctrl + click or Shift + click takes several folders (tkinter's window took one at a time). It opens
+        beside the last comic, not inside it. If it cannot be used, the old one-folder window opens and the reason goes in the error log. "Add all sub-folders of..." and drag and drop work as before.
+        6. NOT CHANGED. The cleaning, the output folder, replacing a file of the same type.
+        7. LIMITS. The several-folder window is for Windows only (elsewhere one folder at a time, as before); choosing several was tried by hand on a Windows computer, the automatic test only opens and
+        cancels it. Windows keeps the "Date created" of a file that is replaced; only "Date modified" shows the new save. Removed copies do not go to the Recycle Bin. The program goes by name: a picture of your own in the output folder with a page's name is taken for an older copy. Skipping pages or stopping
+        a batch half way leaves the copies of pages not saved yet. A copy that is open in another program cannot be removed; the summary lists it. A .cbz made earlier is not updated by the window.
+        (Correction to 0.36.69: a.jpg and a.png in one folder do not get one name; the second is saved as a_2.)
+        8. TESTS. v70_pick_folders: several folders, the start folder, the fall-back, a mutant; on Windows the real window is opened and cancelled. edge_tools_tests.py v70_replace_old_copies: what goes and what stays, the window's saver run for real (a failed save, two types in a row) and the command line; mutant check: without the
+        step both files are left. --window-check: the Convert only step starts with an older .webp copy, which must be gone; a new last step presses Start over and looks at the tick box.
+        9. RESULTS. session_tests, edge_tools_tests, tools_tests, cover_tests, fuzz_tools: all pass; --window-check on a real (Linux) screen: 11 of 11. The real-page tests and the golden set were skipped
+        (no private pages in this session); gui_smoke.py does not run on a fresh computer (as before).
+
 0.36.69 CONVERT ONLY: A PASS THROUGH THAT CHANGES THE FILE TYPE AND NOTHING ELSE (THE CLEANING IS NOT CHANGED).
         1. WHAT WAS WANTED. An option that acts as a pass through: no cleaning, only file type conversion.
         2. THE WINDOW. A "Convert only" tick box in the top bar, beside "Save as". While it is on, no step runs, the right-hand picture is titled NOT CLEANED (CONVERT ONLY), the load question offers

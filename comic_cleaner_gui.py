@@ -1612,8 +1612,103 @@ class ColourMatchDialog(tk.Toplevel):
         self.on_apply(ks)
 
 
+def _win_pick_folders(owner, title, start):
+    """v0.36.70: Windows' own folder window with several folders allowed (IFileOpenDialog; tkinter's askdirectory takes one only). Returns the chosen paths, [] = cancelled; raises when
+    it cannot be used. Runs in a thread of its own (see pick_folders): `owner` is the window handle it belongs to, or None."""
+    import ctypes
+    from ctypes import wintypes as wt
+    ole, shell = ctypes.WinDLL("ole32"), ctypes.WinDLL("shell32")
+    HR, P, U = ctypes.c_long, ctypes.c_void_p, ctypes.c_ulong
+    ole.CoInitializeEx.argtypes, ole.CoInitializeEx.restype = [P, U], HR
+    ole.CoCreateInstance.argtypes, ole.CoCreateInstance.restype = [P, P, U, P, P], HR
+    ole.CoTaskMemFree.argtypes, ole.CoTaskMemFree.restype = [P], None
+    shell.SHCreateItemFromParsingName.argtypes, shell.SHCreateItemFromParsingName.restype = [ctypes.c_wchar_p, P, P, P], HR
+
+    def guid(text):
+        import uuid
+        return (ctypes.c_byte * 16).from_buffer_copy(uuid.UUID(text).bytes_le)
+
+    def call(obj, slot, types=(), *args):
+        """Method number `slot` of a COM object (the numbers are the order in Windows' shobjidl_core.h)."""
+        table = ctypes.cast(ctypes.cast(obj, ctypes.POINTER(P))[0], ctypes.POINTER(P))
+        return ctypes.WINFUNCTYPE(HR, P, *types)(table[slot])(obj, *args)
+
+    def ok(hr, what):
+        if hr < 0:
+            raise OSError("%s failed (0x%08X)" % (what, hr & 0xFFFFFFFF))
+
+    ok(ole.CoInitializeEx(None, 0x2 | 0x4), "CoInitializeEx")                       # apartment threaded, no OLE1
+    held = []                                                                       # every object got is let go again, last one first
+    try:
+        dlg = P()
+        ok(ole.CoCreateInstance(guid("DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7"), None, 1, guid("D57C7288-D4AD-4768-BE02-9D969532D960"), ctypes.byref(dlg)), "FileOpenDialog")
+        held.append(dlg)
+        flags = U()
+        ok(call(dlg, 10, [P], ctypes.byref(flags)), "GetOptions")
+        ok(call(dlg, 9, [U], flags.value | 0x20 | 0x40 | 0x200 | 0x800 | 0x8), "SetOptions")      # folders, real ones only, several, must exist, leave the current folder alone
+        call(dlg, 17, [ctypes.c_wchar_p], title)                                    # SetTitle
+        if start and os.path.isdir(start):
+            item = P()
+            if shell.SHCreateItemFromParsingName(os.path.normpath(start), None, guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), ctypes.byref(item)) >= 0 and item:
+                held.append(item)
+                call(dlg, 12, [P], item)                                            # SetFolder
+        hr = call(dlg, 3, [wt.HWND], owner)                                         # Show: waits until the window is closed
+        if hr & 0xFFFFFFFF == 0x800704C7:                                           # cancelled
+            return []
+        ok(hr, "Show")
+        items, n, out = P(), U(), []
+        ok(call(dlg, 27, [P], ctypes.byref(items)), "GetResults")
+        held.append(items)
+        ok(call(items, 7, [P], ctypes.byref(n)), "GetCount")
+        for i in range(n.value):
+            item, name = P(), P()
+            ok(call(items, 8, [U, P], i, ctypes.byref(item)), "GetItemAt")
+            held.append(item)
+            ok(call(item, 5, [U, P], 0x80058000, ctypes.byref(name)), "GetDisplayName")      # the full path
+            out.append(ctypes.wstring_at(name.value))
+            ole.CoTaskMemFree(name)
+        return out
+    finally:
+        for obj in reversed(held):
+            call(obj, 2)                                                            # Release
+        ole.CoUninitialize()
+
+
+def pick_folders(parent, title, start=None):
+    """Ask for one folder or several: a list of paths, [] = cancelled. On Windows its own folder window (Ctrl or Shift + click takes several); elsewhere, or if that window cannot be
+    used, tkinter's (one folder). The Windows one runs in its own thread while this one keeps the program's windows alive: shown from tkinter's thread, its message loop could call back
+    into tkinter at a moment Python does not expect, and end the program."""
+    if sys.platform == "win32":
+        box = {}
+        try:
+            import ctypes
+            u = ctypes.WinDLL("user32")
+            u.GetAncestor.argtypes, u.GetAncestor.restype = [ctypes.c_void_p, ctypes.c_uint], ctypes.c_void_p
+            owner = u.GetAncestor(parent.winfo_id(), 2)                             # the real window round tkinter's
+
+            def work():
+                try:
+                    box["got"] = _win_pick_folders(owner, title, start)
+                except BaseException as e:
+                    box["error"] = "%s: %s" % (type(e).__name__, e)
+            t = threading.Thread(target=work, daemon=True, name="folder-window")
+            t.start()
+            while t.is_alive():
+                parent.update()
+                time.sleep(0.01)
+        except tk.TclError:                                                         # the program was closed meanwhile
+            return []
+        except Exception as e:
+            box.setdefault("error", "%s: %s" % (type(e).__name__, e))
+        if "got" in box:
+            return box["got"]
+        log_error("folder window: %s (the one-folder window is used instead)" % box.get("error"))
+    d = filedialog.askdirectory(parent=parent, title=title, mustexist=True, initialdir=start)
+    return [d] if d else []
+
+
 class FoldersDialog(tk.Toplevel):
-    """'Open folders': pick one folder or several. Add them one at a time, or add all the sub-folders of a parent folder at once
+    """'Open folders': pick one folder or several. Add them one or several at a time (v0.36.70), or add all the sub-folders of a parent folder at once
     (a folder of comics). Each folder is cleaned as its own comic."""
 
     def __init__(self, app, on_open, start_dir=None, exclude=None):
@@ -1622,6 +1717,7 @@ class FoldersDialog(tk.Toplevel):
         self.configure(bg=BG)
         self.app, self.on_open, self.start_dir = app, on_open, start_dir
         self.picks = cc.FolderPicks(exclude)
+        self._picking = False
         try:
             self.transient(app)
         except Exception:
@@ -1629,6 +1725,7 @@ class FoldersDialog(tk.Toplevel):
         ttk.Label(self, text="Choose the folder(s) of comic pages to clean", font=FONT_B, padding=(14, 12, 14, 2)).pack(anchor="w")
         ttk.Label(self, foreground=MUTED, padding=(14, 0, 14, 8), wraplength=560, justify="left",
                   text="Each folder is cleaned as its own comic (its first page is the cover, and its pages are matched to each other). "
+                       + ("In the \"Add folders...\" window, hold Ctrl and click to choose several. " if sys.platform == "win32" else "") +
                        "Use \"Add all sub-folders of...\" to take every comic inside a folder at once.").pack(anchor="w")
         bar = ttk.Frame(self, padding=(14, 8, 14, 14))
         bar.pack(fill="x", side="bottom")
@@ -1646,7 +1743,7 @@ class FoldersDialog(tk.Toplevel):
         sb.pack(side="left", fill="y")
         side = ttk.Frame(body, padding=(10, 0, 0, 0))
         side.pack(side="left", fill="y")
-        for text, cmd in (("Add folder...", self._add_one), ("Add all sub-folders of...", self._add_children),
+        for text, cmd in (("Add folders..." if sys.platform == "win32" else "Add folder...", self._add_one), ("Add all sub-folders of...", self._add_children),
                           ("Remove selected", self._remove), ("Clear", self._clear)):
             ttk.Button(side, text=text, command=cmd).pack(fill="x", pady=2)
         self.bind("<Return>", lambda e: self._open())
@@ -1661,14 +1758,23 @@ class FoldersDialog(tk.Toplevel):
 
     def _where(self):
         last = self.picks.items[-1].parent if self.picks.items else None
+        if last is None and self.start_dir and self.picks.count_images(self.start_dir):
+            last = Path(self.start_dir).parent            # v0.36.70: the last comic opened: start beside it, where the other comics are, not inside it
         return str(last or self.start_dir or "") or None
 
     def _add_one(self):
-        d = filedialog.askdirectory(parent=self, title="Add a folder of comic pages", mustexist=True, initialdir=self._where())
-        if d:
-            if not self.picks.add(d):
-                messagebox.showinfo(APP_TITLE, "That folder is already in the list.", parent=self)
+        if self._picking:                                 # its window is open already
+            return
+        self._picking = True
+        try:
+            got = pick_folders(self, "Add folders of comic pages (Ctrl + click takes several)" if sys.platform == "win32" else "Add a folder of comic pages", self._where())
+        finally:
+            self._picking = False
+        if got and self.winfo_exists():
+            new = [d for d in sorted(got, key=lambda p: cc.natural_key(Path(p))) if self.picks.add(d)]
             self._refresh()
+            if not new:
+                messagebox.showinfo(APP_TITLE, "That folder is already in the list." if len(got) == 1 else "Those folders are already in the list.", parent=self)
 
     def _add_children(self):
         d = filedialog.askdirectory(parent=self, title="Choose a folder that holds the comic folders", mustexist=True, initialdir=self._where())
@@ -2625,8 +2731,10 @@ class Saver(threading.Thread):
         self.n_workers = workers if workers is not None else (2 if (os.cpu_count() or 1) >= 4 else 1)
         self._lock = threading.Lock()
         self._seq = 0
+        self.old_gone, self.old_left = [], []      # v0.36.70: older copies of another file type that were taken away / could not be
+        self._page_latest = {}       # page (the file without its ending) -> number of the newest request for it, whatever the type
         self._latest = {}            # file -> number of the newest request for it
-        self._file_locks = {}        # file -> lock held while it is written
+        self._file_locks = {}        # page (the file without its ending) -> lock held while it is written
         self._busy = {}              # file -> writes of it that are queued or running (v0.36.43)
         self._eras = {}              # folder key -> the era its sample pages vote for (v0.36.44: the 300 DPI canvas of 'Auto')
         self.result = {}             # v0.36.53: file -> ("ok" | "error", "HH:MM:SS", text) of the newest write that finished (what the page shows as its save status)
@@ -2644,14 +2752,20 @@ class Saver(threading.Thread):
                 self._eras[key] = have
         return have
 
-    def submit(self, dst, arr, meta, quality, label, canvas=None, record=None, copy_from=None):
-        """`copy_from` (v0.36.69): write a byte copy of this file instead of encoding `arr` (a page that is only converted and already has the wanted type)."""
+    def submit(self, dst, arr, meta, quality, label, canvas=None, record=None, copy_from=None, src=None):
+        """`src` (v0.36.70): the original page; given, its older copies of another file type are taken away once this one is written. `copy_from` (v0.36.69): write a byte copy of this file instead of encoding `arr` (a page that is only converted and already has the wanted type)."""
         with self._lock:
             self._seq += 1
             seq = self._seq
-            self._latest[str(dst)] = seq
+            self._latest[str(dst)] = self._page_latest[os.path.splitext(str(dst))[0]] = seq
             self._busy[str(dst)] = self._busy.get(str(dst), 0) + 1
-        self.q.put((dst, arr, meta, quality, label, seq, canvas, record, copy_from))
+        self.q.put((dst, arr, meta, quality, label, seq, canvas, record, copy_from, src))
+
+    def drop_old(self, src, dst):
+        """Take away the page's older copies of another file type (v0.36.70), and keep count for the summary."""
+        gone, left = cc.remove_old_copies(src, dst)
+        self.old_gone += gone
+        self.old_left += [str(Path(dst).with_name(n)) for n in left]
 
     def _note(self, dst, kind, text):
         """Remember the result of the newest write of a file (v0.36.53). Never raises: a status note must not stop the saver."""
@@ -2678,10 +2792,10 @@ class Saver(threading.Thread):
 
     def run(self):
         while True:
-            dst, arr, meta, quality, label, seq, canvas, record, copy_from = self.q.get()
+            dst, arr, meta, quality, label, seq, canvas, record, copy_from, src = self.q.get()
             try:
                 with self._lock:
-                    flock = self._file_locks.setdefault(str(dst), threading.Lock())
+                    flock = self._file_locks.setdefault(os.path.splitext(str(dst))[0], threading.Lock())
                 with flock:
                     if self._latest.get(str(dst)) != seq:
                         self.done.append((label, "replaced by a newer save"))       # a later request for the same file will write it
@@ -2700,6 +2814,8 @@ class Saver(threading.Thread):
                     _msg = (cc.copy_page(copy_from, dst) if copy_from is not None else cc.save_image(arr, dst, meta or {}, quality)) + extra
                     self.done.append((label, _msg))
                     self._note(dst, "ok", _msg)
+                    if src is not None and self._page_latest.get(os.path.splitext(str(dst))[0]) == seq:      # (an older request must not remove what a newer one wrote)
+                        self.drop_old(src, dst)
                     if record is not None:                          # v0.36.56: the page's record, beside it; a failure here is a warning, never a failed page
                         try:
                             cc.write_record(dst, record)
@@ -4071,9 +4187,14 @@ class App(_TkBase):
         return True
 
     def _replace_note(self):
-        """For the questions asked before pages are converted: how many files of that name are already there (perhaps cleaned copies)."""
-        n = sum(1 for j in self.jobs if j.state == "pending" and self._dst(j).exists())
-        return "\n\nNOTE: %d page(s) already have a file of the same name there (it may be a cleaned copy). It will be REPLACED." % n if n else ""
+        """For the questions asked before a batch: how many of its pages already have a copy in the output folder."""
+        return self._there_note([(j.path, self._dst(j)) for j in self.jobs if j.state == "pending"])
+
+    @staticmethod
+    def _there_note(pages):
+        """`pages`: [(original, output file)]. v0.36.70: a copy of any file type counts, because saving the page replaces it."""
+        n = sum(1 for src, dst in pages if dst.exists() or cc.old_copies(src, dst))
+        return "\n\nNOTE: %d page(s) already have a saved copy there. It will be REPLACED, whatever its file type." % n if n else ""
 
     def toggle_convert(self):
         """The 'Convert only' tick box. Pages not saved yet follow it; pages already saved keep the file they have."""
@@ -4276,15 +4397,14 @@ class App(_TkBase):
             folders = sorted({rel.parts[0] for _, rel in pairs}, key=cc.natural_key)
             where = "\n".join(str(out / f) for f in folders[:4]) + ("\n..." if len(folders) > 4 else "")
             conv = self._converting()
-            there = sum(1 for _, rel in pairs if cc._out_path(rel, out, self.fmt.get()).exists()) if conv else 0
+            there = self._there_note([(p, cc._out_path(rel, out, self.fmt.get())) for p, rel in pairs])
             r = ask_choice(
                 self, APP_TITLE,
                 ("%d page(s) ready to convert (Convert only is on: nothing is cleaned).\n\nThey are saved as: %s. Saved pages go in:\n%s\n\n"
-                 "Your original files are never changed.%s" % (len(pairs), self.fmt_label.get(), where, (
-                     "\n\nNOTE: %d page(s) already have a file of the same name there (it may be a cleaned copy). It will be REPLACED." % there) if there else "")) if conv else
+                 "Your original files are never changed.%s" % (len(pairs), self.fmt_label.get(), where, there)) if conv else
                 "%d page(s) ready to clean.\n\n\"Start cleaning\" cleans and saves every page of the folder(s) now, with the automatic settings; "
                 "pages the cleaner is unsure about are saved too and marked for you to check. \"Review page by page\" shows each page for your "
-                "check before it is saved. Saved pages go in:\n%s\n\nYour original files are never changed." % (len(pairs), where),
+                "check before it is saved. Saved pages go in:\n%s\n\nYour original files are never changed.%s" % (len(pairs), where, there),
                 [("Start converting" if conv else "Start cleaning", "all"), ("Review page by page", "start"), ("Change save location...", "where"), ("Cancel", "cancel")], default=0, cancel="cancel")
             if r == "cancel":
                 return
@@ -4328,6 +4448,7 @@ class App(_TkBase):
         self.idx, self.saved, self.skipped = -1, 0, 0
         self._set_batch(False)
         self._done0, self._err0 = len(self.saver.done), len(self.saver.errors)
+        self._old0 = (len(self.saver.old_gone), len(self.saver.old_left))
         self._sample0 = self.sampler.count()               # this run's automatic test samples are counted from here
         self._set_folder("%s   ->   %s" % (desc, out))
         self.progress.configure(maximum=len(self.jobs), value=0)
@@ -4349,6 +4470,7 @@ class App(_TkBase):
         """Master reset: forget the loaded pages and everything done to them in this session and go back to the opening screen
         (for a wrong folder). Saved pages stay saved, originals are never touched, Settings are kept."""
         if not self.jobs:
+            self._convert_off()
             self.status.configure(text="Nothing is loaded yet. Open a folder or add images to begin.")
             return
         n = len(self.jobs)
@@ -4356,12 +4478,19 @@ class App(_TkBase):
         n_edit = sum(1 for j in self.jobs if j.edits)
         wait = self.saver.pending()
         msg = ("Start over?\n\nThis clears the %d loaded page(s) and everything done to them in this session: hand edits (%d page(s)), "
-               "strengths, tick boxes and colour choices. You will be back at the opening screen to choose a folder again.\n\n"
+               "strengths, tick boxes (Convert only too) and colour choices. You will be back at the opening screen to choose a folder again.\n\n"
                "Pages already saved (%d) stay saved, your original files are never changed, and your Settings are kept.%s"
                % (n, n_edit, n_saved, ("\n\n%d page(s) still being saved will finish saving first." % wait) if wait else ""))
         if ask_choice(self, APP_TITLE, msg, [("Start over", "yes"), ("Keep working", "no")], default=1, cancel="no") != "yes":
             return
         self._reset_everything()
+
+    def _convert_off(self):
+        """Start over unticks 'Convert only' (v0.36.70): it is a choice for the pages at hand, not a setting."""
+        if self._converting():
+            self.var_convert.set(False)
+            self.opts = replace(self.opts, convert_only=False)
+            self.cleaner.set_options(self._default_opts())
 
     def _reset_everything(self):
         """The work of start_over (no question asked): back to the state of a freshly opened program, Settings and saved files untouched."""
@@ -4405,8 +4534,10 @@ class App(_TkBase):
         self._sheet_due = False
         self.review_only = False
         self.preset_name = "normal"
+        self._convert_off()
         self._shown_stages = -1
         self._done0, self._err0 = len(self.saver.done), len(self.saver.errors)
+        self._old0 = (len(self.saver.old_gone), len(self.saver.old_left))
         self._sample0 = self.sampler.count()               # this run's automatic test samples are counted from here
         try:
             self.assistant.show_report("No page open", [], message="Open a folder or add images to begin.", status="")
@@ -6388,7 +6519,7 @@ class App(_TkBase):
                                      note=None if canvas_ok else "saved as the untouched original scan (Replace with original)")
             except Exception:
                 rec = None
-        self.saver.submit(dst, arr, job.meta, cc.quality_for(self.fmt.get()), str(job.rel), job.canvas_ref, record=rec,
+        self.saver.submit(dst, arr, job.meta, cc.quality_for(self.fmt.get()), str(job.rel), job.canvas_ref, record=rec, src=job.path,
                           **({"copy_from": job.path} if conv and cc.same_file_type(job.path, dst) else {}))
         if job.state != "saved":
             self.saved += 1
@@ -6471,9 +6602,10 @@ class App(_TkBase):
             dst.parent.mkdir(parents=True, exist_ok=True)
             if cc.same_file_type(job.path, dst):
                 how = cc.copy_page(job.path, dst)
+                self.saver.drop_old(job.path, dst)
             else:
                 rgb, meta = cc.load_rgb(job.path)
-                self.saver.submit(dst, cc.to_u8(rgb), meta, cc.quality_for(self.fmt.get()), str(job.rel), None)
+                self.saver.submit(dst, cc.to_u8(rgb), meta, cc.quality_for(self.fmt.get()), str(job.rel), None, src=job.path)
                 how = "converted to %s" % dst.suffix.lstrip(".").upper()
             if getattr(self, "record_pages", False):
                 try:
@@ -6632,6 +6764,12 @@ class App(_TkBase):
                 sections.append(_ss)
         except Exception:
             pass
+        _g0, _l0 = getattr(self, "_old0", (0, 0))
+        _gone_old, _left_old = len(self.saver.old_gone) - _g0, self.saver.old_left[_l0:]
+        if _gone_old:
+            head += "\n\n%d older copies of another file type were replaced." % _gone_old
+        if _left_old:
+            sections.append(("%d older copies could NOT be removed (open in another program?). The new pages are saved beside them:" % len(_left_old), list(_left_old)))
         if errs:
             sections.append(("%d page(s) could not be saved:" % len(errs), ["%s: %s" % e for e in errs]))
         failed = getattr(self, "_batch_failed", [])
@@ -7010,15 +7148,26 @@ class WindowCheck:
                 app.btn_convert.invoke()
                 app.jobs, app.output_root = [], str(self.root / "converted")
                 self._press = "Start converting"
+                old = self.root / "converted" / "Book" / paths[0].with_suffix(".webp").name      # v0.36.70: a copy an earlier run left, of another type
+                old.parent.mkdir(parents=True, exist_ok=True)
+                old.write_bytes(b"old")
                 app._begin([str(folder)])
                 self.pump(lambda: app.jobs and all(j.state != "pending" for j in app.jobs) and not app.saver.pending())
                 same = [p.read_bytes() == (self.root / "converted" / "Book" / p.name).read_bytes() for p in paths]
                 self.pump(lambda: app._summary_shown, 30)
-                return all(same) and not app.flagged_pending(), "%d of %d pages are exact copies of the originals" % (sum(same), len(paths))
+                return all(same) and not app.flagged_pending() and not old.exists(), "%d of %d pages are exact copies of the originals; the older .webp copy was %s" % (
+                    sum(same), len(paths), "NOT replaced" if old.exists() else "replaced")
             finally:
                 app.fmt.set(fmt)
                 messagebox.showinfo = box
         self.step("Convert only changes nothing", convert)
+
+        def over():
+            was = app._converting()
+            app._reset_everything()
+            return was and not app._converting() and not app.var_convert.get() and not app.cleaner.opts.convert_only, "Convert only was %s, then %s" % (
+                "on" if was else "off", "on" if app._converting() else "off")
+        self.step("Start over unticks Convert only", over)
         return self.finish()
 
     def finish(self):
