@@ -1274,7 +1274,7 @@ def split_and_sheet():
     check("split: on a saved copy it reads the original from the scan, or gets the page ready first", "_tools_lazy" in sp and "_quick_original" in sp and "_when_tools_ready(self.toggle_split)" in sp, sp[:60])
     check("split: it is switched off when another page is opened", "self.pane_c.split = None" in seg("show"), None)
     ms = seg("_maybe_sheet")
-    check("sheet: it opens after any finished run, not only 'Accept all remaining'", "_sheet_due" in ms and "_batch_ran" in ms, ms[:60])
+    check("sheet: (v0.36.71) it opens after Finalize, once no flagged page is left", "_sheet_due" in ms and "flagged_pending()" in ms and "self._sheet_due = True" in text[text.index("def _finish_when_saved"):text.index("def _summary_dialog")], ms[:60])
     check("sheet: a failure to open it is logged and said in the status line", "log_error" in ms and "could not be opened" in ms, ms[:60])
     check("sheet: the end of a run marks it due", "_sheet_due = True" in seg("_finish_when_saved"), None)
     cs = next((n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "ContactSheet"), None)
@@ -1303,7 +1303,7 @@ def show_all_button():
     check("show all pages: the A key brings the sheet back", '("a", self.open_contact_sheet)' in text, None)
     pick = seg("_sheet_pick")
     check("show all pages: after a page is picked on the sheet the status line says how to get it back", "self._goto(k)" in pick and "SHEET_BUTTON_TEXT" in pick and "press A" in pick, pick[:60])
-    check("show all pages: with no saved page yet it says so instead of opening an empty sheet", "No saved pages to show yet." in seg("open_contact_sheet"), None)
+    check("show all pages: with no saved page yet it says so instead of opening an empty sheet", "No processed pages to show yet." in seg("open_contact_sheet"), None)
 
 
 def done_question():
@@ -2646,9 +2646,9 @@ def v43_navigation():
     sw = seg("    def _saved_wait(", "    def _when_tools_ready(")
     check("navigation: the wait for a page's own save ends when another page is opened, is bounded (400 looks), and then falls back to the ordinary path",
           "tok != self._sw_tok" in sw and "tries < 400" in sw and "job._save_wait_over = True" in sw and "self._sw_tok += 1" in show and "self._sw_tok = 0" in gui, None)
-    acc = seg("    def accept(self):", "    def _save_cleaned(")
-    check("navigation: Save on a page that is shown as it was saved is not blocked by a newer settings generation",
-          'gen_ok = job.generation == self.cleaner.generation or job.state == "saved"' in acc and "and gen_ok)" in acc, None)
+    sta = seg("    def _stash(", "    def process_one(")
+    check("navigation: (v0.36.71, Enter no longer saves) a change on a page shown as it was kept is not blocked by a newer settings generation",
+          "job.done_sig == job_sig(job)" in sta and "cleaner.generation" not in sta, None)
     st = seg("    def _after_steps(", "    def step_toggled(")
     check("navigation: (v0.36.46, the strength slide is gone) a row put back to its default leaves no override on the page: the list writes the page's overrides, so a saved page that is back to its own settings has nothing to clean again and no 'Save changes'",
           "def apply_strength_all" not in gui and "job.overrides = sess.overrides(self.opts)" in st and "engine = job.overrides != before_overrides" in st, None)
@@ -3416,9 +3416,9 @@ def v44_canvas_saver():
         i = gui_src.index("def " + fn)
         body = gui_src[i:i + 2500].split("\n    def ")[0]
         check("canvas window: %s works on the cleaned page and does not mention the canvas" % fn, key not in body, None)
-    need = ["self.canvas_era = cc.canvas_choice(cfg.get(\"canvas_era\"))", "cc.save_config({\"canvas_era\": choice})", "def set_canvas_era", "CANVAS_LABELS", "def canvas_row", "canvas_ok=False", "Standard 300 DPI canvas", "self.canvas_cb(CANVAS_VALUES.get("]
+    need = ["self.canvas_era = cc.canvas_choice(cfg.get(\"canvas_era\"))", "cc.save_config({\"canvas_era\": choice})", "def set_canvas_era", "CANVAS_LABELS", "def canvas_row", "job.canvas_ref = None if conv else self._canvas_for(job)", "Standard 300 DPI canvas", "self.canvas_cb(CANVAS_VALUES.get("]
     miss = [n for n in need if n not in gui_src]
-    check("canvas window: the Settings choice, its saved key, the saver hook, the Changes row and 'save unmodified copy' without a canvas are all in the window%s" % (" (missing: %s)" % miss if miss else ""), not miss, miss)
+    check("canvas window: the Settings choice, its saved key, the saver hook, the Changes row and a converted page without a canvas are all in the window%s" % (" (missing: %s)" % miss if miss else ""), not miss, miss)
     i = gui_src.index("def _edit_sig")
     check("canvas window: the canvas is not part of the page's edit signature (switching it never marks saved pages changed or cleans them again)", "canvas" not in gui_src[i:i + 400])
     k = gui_src.index("def _submit(self")
@@ -4418,7 +4418,7 @@ def v46_window():
     rd = here / "README.txt"
     if rd.exists():
         t = rd.read_text(encoding="utf-8", errors="replace")
-        check("readme: the Changes list is described and the slide is not offered any more", "CHANGES LIST" in t and "Use this strength for all pages\"" not in t.split("Accept all remaining")[0].split("Page assistant")[-1])
+        check("readme: the Changes list is described and the slide is not offered any more", "CHANGES LIST" in t and "Use this strength for all pages\"" not in t.split("Process images, then Finalize images (v0.36.71)")[0].split("Page assistant")[-1])
 
 
 def _v47_strokes(img, y0, x0, x1, rng, lines=3, h=20, pitch=34, val=0.92):
@@ -4976,6 +4976,114 @@ def v58_speed2():
     check("the page cleaned with the memo is exactly the page cleaned without it (%d real pages)" % len(names), same, None)
 
 
+def v71_process_then_finalize():
+    """v0.36.71: opening runs nothing, Process keeps the cleaned pages in a temporary folder, only Finalize writes to the output folder. The saver and the window's own rules are taken out of the
+    program text and run for real (no screen needed; --window-check does the same steps in the real window). Broken copies must fail."""
+    import ast, os, queue, tempfile, threading, time, traceback, types
+    from PIL import Image
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    rng = np.random.default_rng(5)
+    px = rng.integers(0, 256, (90, 60, 3), np.uint8)
+    ls = lambda d: sorted(p.name for p in Path(d).iterdir()) if Path(d).exists() else []
+
+    def ns_of(text):
+        tree = ast.parse(text)
+        ns = {"threading": threading, "queue": queue, "traceback": traceback, "os": os, "Path": Path, "cc": cc, "time": time, "log_error": lambda *_a: None, "shutil": __import__("shutil"),
+              "tempfile": tempfile, "WORK_PREFIX": "ComicPageCleaner_work_", "WORK_LOCK": "in_use.lock", "json": __import__("json"), "job_sig": lambda j: j.sig}
+        want = {"Saver", "needs_check", "drop_work", "clear_old_work"}
+        app = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "App")
+        keep = {"_final_key", "_due", "_unready", "_unfinal", "_mark", "_out", "_dst", "_prefetch", "_settled", "_saved_on_demand", "_saved_in_memory", "_changed_since_save", "_edit_sig",
+                "flagged_pending", "_submit_final", "_there_note"}
+        cls = ast.ClassDef(name="Rules", bases=[], keywords=[], body=[m for m in app.body if isinstance(m, ast.FunctionDef) and m.name in keep], decorator_list=[], type_params=[])
+        mod = ast.Module([n for n in tree.body if getattr(n, "name", None) in want] + [cls], [])
+        ast.fix_missing_locations(mod)
+        exec(compile("from __future__ import annotations", "f", "exec"), ns)
+        exec(compile(mod, "gui_rules", "exec"), ns)
+        return ns
+
+    def page(path, k, **kw):
+        d = dict(path=Path(path), rel=Path("Book") / Path(path).name, work="%05d" % k, state="pending", conv=False, resave=False, error=None, review=None, reviewed=False, final=None, stage_ver=0, edits=[],
+                 saved_sig=None, sig="s", clean=None, orig=None, generation=-1, done_sig=None, want_sig="s", meta={}, report={}, opts=None, overrides={}, done=threading.Event())
+        d.update(kw)
+        return types.SimpleNamespace(**d)
+
+    def window(ns, td, names):
+        w = ns["Rules"]()
+        (td / "in").mkdir(parents=True); (td / "work").mkdir()
+        for n in names: Image.fromarray(px).save(td / "in" / n)
+        w.jobs = [page(td / "in" / n, k) for k, n in enumerate(names)]
+        w.fmt = types.SimpleNamespace(get=lambda: w.f); w.f = "png"
+        w.out_dir, w._work, w.canvas_era, w.record_pages, w.opts, w.idx, w.auto_accept = td / "out", td / "work", "off", False, None, 0, False
+        w._canvas_for = lambda j: None
+        w.saver = ns["Saver"](workers=1); w.asked = []
+        w.cleaner = types.SimpleNamespace(generation=0, request=lambda j, p: w.asked.append(j))
+        return w
+
+    def drain(w):
+        if not w.saver.is_alive(): w.saver.start()
+        t0 = time.time()
+        while w.saver.pending() and time.time() - t0 < 30: time.sleep(0.01)
+    ns = ns_of(gui)
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        w = window(ns, td / "a", ["p1.png", "p2.jpg", "p3.png", "p4.png"])
+        a, b, c, d = w.jobs
+        w._prefetch(0, 4)
+        check("flow: opening pages asks for no cleaning", not w.asked and {w._mark(j) for j in w.jobs} == {"Waiting"} and len(w._unready()) == 4, w.asked)
+        bad = ns_of(gui.replace("if j.conv or (j.state != \"saved\" and not j.resave and not (self.auto_accept and j.state == \"pending\")):", "if False:"))
+        wb = window(bad, td / "b", ["p1.png"]); wb._prefetch(0, 1)
+        check("flow (mutant): without that rule an opened page is cleaned - the check can fail", len(wb.asked) == 1)
+        b.conv = True; w.auto_accept = True; w._prefetch(0, 4)
+        check("flow: Process asks for the pages that wait, not for one ticked Convert only", w.asked == [a, c, d])
+        w.auto_accept = False
+        done = 255 - px
+        for j in (a, c):
+            w.saver.submit(w._dst(j), done, {}, 100, "x", None, stage=True); j.state = "saved"; j.stage_ver = 1; j.saved_sig = w._edit_sig(j)
+        drain(w)
+        check("flow: a processed page is kept exactly, and nothing is in the output folder", np.array_equal(cc.read_working(w._dst(a)), done) and not ls(td / "a" / "out") and not w.saver.done and not list((td / "a" / "work").glob("*.tmp")))
+        c.review = "look"
+        check("flow: the words under the pages", [w._mark(j) for j in w.jobs] == ["Cleaned", "Convert", "Check", "Waiting"] and w._unready() == [d] and w._unfinal() == [a, c], [w._mark(j) for j in w.jobs])
+        c.conv = True
+        check("flow: a flagged page that is only converted is not flagged any more; its cleaned version is still there", w.flagged_pending() == [] and w._mark(c) == "Convert" and w._dst(c).exists())
+        c.conv = False
+
+        def write():
+            for j in w.jobs:
+                if w._due(j): w._submit_final(j); j.key = w._final_key(j)
+            drain(w)
+            for j in w.jobs:
+                if getattr(j, "key", None): j.final = j.key
+        write()
+        o = td / "a" / "out" / "Book"; rd = lambda n: np.asarray(Image.open(o / n).convert("RGB"))
+        check("flow: Finalize writes the cleaned pages and the ticked original, not the page that waits", ls(o) == ["p1.png", "p2.png", "p3.png"] and np.array_equal(rd("p1.png"), done) and np.array_equal(rd("p2.png"), np.asarray(Image.open(b.path).convert("RGB"))) and not w.saver.errors, (ls(o), w.saver.errors))
+        check("flow: saved pages are not due again", [w._mark(j) for j in w.jobs] == ["Saved", "Saved", "Saved", "Waiting"] and not w._unfinal())
+        a.edits = [{"kind": "fix"}]
+        check("flow: a hand fix after that makes the page due again", w._mark(a) == "Cleaned" and w._unfinal() == [a])
+        a.edits = []; a.conv = True; write()
+        check("flow: ticked afterwards: the saved file becomes a byte copy of the original", (o / "p1.png").read_bytes() == a.path.read_bytes() and w._mark(a) == "Saved")
+        w.f = "webp-lossless"
+        check("flow: another file type makes every ready page due", sum(w._due(j) for j in w.jobs) == 3)
+        write()
+        check("flow: ... and the older type is replaced", ls(o) == ["p1.webp", "p2.webp", "p3.webp"], ls(o))
+        bad = ns_of(gui.replace("                    if stage:\n", "                    if False:\n"))
+        wb = window(bad, td / "c", ["p1.png"]); wb.saver.submit(td / "c" / "out" / "p1.png", done, {}, 100, "x", None, stage=True); drain(wb)
+        check("flow (mutant): a saver that ignores 'keep only' counts the page as saved - the check can fail", len(wb.saver.done) == 1)
+        # failures
+        w = window(ns, td / "d", ["p1.png"]); j = w.jobs[0]; j.path.write_bytes(b"not a picture"); j.conv = True
+        ns["traceback"] = types.SimpleNamespace(print_exc=lambda: None)
+        w._submit_final(j); drain(w)
+        check("flow: an original that cannot be read is an error, not a copy", len(w.saver.errors) == 1 and not ls(td / "d" / "out" / "Book"), (w.saver.errors, ls(td / "d" / "out" / "Book")))
+        (td / "d" / "file").write_bytes(b"x")
+        w.saver.submit(td / "d" / "file" / "x.png", done, {}, 100, "x", None, stage=True); drain(w)
+        check("flow: a page that cannot be kept is noted apart from the save errors", len(w.saver.stage_errors) == 1 and len(w.saver.errors) == 1)
+        # what a crash leaves behind
+        base = td / "tmp"; base.mkdir(); old = time.time() - 3 * 86400
+        for n, t in (("ComicPageCleaner_work_old", old), ("ComicPageCleaner_work_new", None), ("Somebody_else", old)):
+            (base / n).mkdir(); (base / n / "00001.png").write_bytes(b"x")
+            if t: os.utime(base / n / "00001.png", (t, t)); os.utime(base / n, (t, t))
+        check("flow: only this program's old temporary folders are cleared at start-up", ns["clear_old_work"](base) == 1 and ls(base) == ["ComicPageCleaner_work_new", "Somebody_else"], ls(base))
+
+
 def v70_pick_folders():
     """v0.36.70: Open folder takes several folders at once (Windows' own folder window). Here: what happens with the answer, the start folder and the fall-back; on Windows also the
     real window, opened and closed again."""
@@ -5364,8 +5472,8 @@ def v62_skip_and_columns():
         sec = txt.split("0.36.62 SKIP")[1].split("0.36.61 PARCHMENT")[0]
         check("changelog: 0.36.62 names the copy, the types, the failure case, the new middle column and the limits", all(t in sec for t in ("plain", "converted", "could NOT be copied", "Report...", "LIMITS", "NOT CHANGED")), None)
     gui = (here / "comic_cleaner_gui.py").read_text(encoding="utf-8")
-    check("skip: copies the original (byte copy for the same type, convert otherwise) and a failed batch page too", "def _write_original" in gui and "cc.copy_page(job.path, dst)" in gui and "converted to %s" in gui and gui.count("self._write_original(job)") >= 2, None)
-    check("skip: the behaviour test exists in gui_smoke.py (it checks the file in the cleaned folder, byte-equal for the same type)", "skip keeps the original ok" in (here / "gui_smoke.py").read_text(encoding="utf-8"), None)
+    check("skip (v0.36.71): the Skip button is gone; Convert only does its job (byte copy for the same type, converted otherwise)",
+          "def skip(" not in gui and "def _write_original" not in gui and '"copy_from": job.path} if conv and cc.same_file_type(job.path, out)' in gui and 'load="original" if conv' in gui, None)
     i = gui.index("class AssistantPanel")
     pan = gui[i:i + 9000]
     check("middle column: the step rows (ScrollFrame) and the Reset / - / + footer live in the column; the report text and progress live in the pop-up", "self.scroll = ScrollFrame(top)" in pan and "self.foot = ttk.Frame(top" in pan and "self.head = ttk.Label(self.win" in pan and "self.txt = tk.Text(tf" in pan and "tf = ttk.Frame(self.win)" in pan, None)
@@ -5850,7 +5958,7 @@ def v51_repeatable():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

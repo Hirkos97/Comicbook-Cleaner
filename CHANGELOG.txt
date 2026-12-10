@@ -4,6 +4,27 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.71 PROCESS, CHECK, FINALIZE: NOTHING RUNS WHEN YOU OPEN PAGES, AND ONLY ONE BUTTON SAVES (THE CLEANING IS NOT CHANGED).
+        1. WHAT WAS WANTED. The Convert only box in the top bar was all or nothing, and pages were cleaned as soon as they were opened. Wanted: open without cleaning; Convert only for each page, with a
+        Convert all; and "Accept all remaining" split in two, Process images and Finalize images.
+        2. OPENING shows the originals and starts nothing (the question "Start cleaning / Review page by page" is gone; the save location is in Settings).
+        3. CONVERT ONLY is a tick box under the pictures, for the page on screen. "Convert all (n of N)" ticks or unticks every page. A cleaned version is kept, so unticking brings it back.
+        4. PROCESS IMAGES cleans the pages that wait and are not ticked, with each page's own settings. The results are exact copies in a temporary folder (cc.write_working), not in the output folder, and not
+        in memory. "Process this page" / "Process again" does one page, also while you look at another.
+        5. FINALIZE IMAGES writes the cleaned pages and the originals of the ticked ones. It asks first when pages were neither processed nor ticked (they are then converted without cleaning), when flagged pages
+        were not looked at, or when files are replaced. Later it writes only what changed (a fix, a tick, another file type). "Finalize when done" does it by itself after Process images; it asks before it starts.
+        6. ENTER is "Looks good, next": it never saves. Hand fixes and step changes are kept when the page is left. Skip, Save original copy and Replace with original are gone: Convert only does that.
+        7. WARNINGS before cleaned pages that are not finalized are lost: closing, Start over, opening other pages, "done with these images". New settings ask whether pages already cleaned are cleaned again.
+        8. Each thumbnail has a word: Waiting, Cleaned, Check, Convert, Failed, Saved. Test sample, Enrich colour and Match colour moved to the line above the fix tools.
+        9. NOT CHANGED. The cleaning, the fix tools, the command line (--convert-only is as it was), replacing older copies (0.36.70).
+        10. LIMITS. Processed pages do not survive closing the program (hand fixes do); carrying on later is a possible next step. They take disk space in the Windows temporary folder until then, very roughly 5 to
+        25 MB a page; a page that cannot be kept (a full disk) is listed as not cleaned. A crash leaves the folder behind; it is cleared at a start more than a day later. With "Finalize when done", a page
+        that could not be cleaned is converted instead and named in the summary. gui_smoke.py tests the old way of working and does not run (a note at its top says so).
+        11. TESTS. edge_tools_tests.py v71_process_then_finalize runs the saver and the window's rules without a screen, with two mutant checks. --window-check was rewritten for the new steps: opening runs
+        nothing, the Finalize question, Process saves nothing, Finalize saves cleaned and converted pages, Start over clears the temporary folder; it now also finds buttons that are squeezed.
+        12. RESULTS. session_tests, edge_tools_tests, tools_tests, cover_tests, fuzz_tools: all pass; --window-check on a real (Linux) screen: 11 of 11; tried by hand by the owner. The real-page tests and the golden set were skipped
+        (no private pages in this session).
+
 0.36.70 A PAGE SAVED AGAIN REPLACES ITS OLDER COPY, WHATEVER THE FILE TYPE (THE CLEANING IS NOT CHANGED).
         1. WHAT WAS WRONG. A folder cleaned before and processed again (for example with Convert only) as ANOTHER file type left both files in the output folder: page_01.webp from the first run beside
         page_01.png from the second. Only a file of the same type was replaced, so it looked as if the second run had not worked.

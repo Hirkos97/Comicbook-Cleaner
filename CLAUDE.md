@@ -18,7 +18,8 @@ Python (OpenCV, Pillow, numpy, tkinter) tool that cleans scanned comic pages. Co
 ## Checks
 - `python lint.py`-style syntax/lint check (not in repo; `python -m pyflakes` or `python -m py_compile` works).
 - `python session_tests.py`, `python edge_tools_tests.py` (run from this folder: real-page tests read `regress_pages/` next to the file), `python tools_tests.py`,
-  `python cover_tests.py`, `python fuzz_tools.py`, `python gui_smoke.py` (uses stand-in tkinter, no display needed; any new tk widget class needs a stand-in too).
+  `python cover_tests.py`, `python fuzz_tools.py`, `python comic_cleaner_gui.py --window-check` (real window, needs a display).
+  `gui_smoke.py` tests the flow from before 0.36.71 and no longer runs (see the note at its top).
 - Golden set: `python golden_tests.py --jobs 2` (about 9 minutes). Manifest `accepted_version` is 0.36.43 and has NOT been re-accepted; never run `--accept`
   unless the person says so.
 
@@ -31,5 +32,6 @@ that is not a pass. Never commit them or push them to a public repo.
 - Results must be repeatable: `cv2.setRNGSeed(0)` at the top of `clean_array` (outer call only) - do not remove or move it (see CHANGELOG 0.36.51).
 - `Options.page_kind` overrides what the page is taken for (auto, paper, full_bleed, printed_ground, digital, modern); detections still run for auto and modern.
 - Review flags: `review_reason`, `book_outliers` (0.36.52, compares pages of one folder). A flag is a hint; it never changes a page.
-- The viewer overwrites output files on save; the command line skips existing outputs unless `--overwrite`.
+- Window flow (0.36.71): opening runs nothing; Process keeps cleaned pages in a temporary folder (`job.state == "saved"` means processed, `_dst` is that working copy); only Finalize writes to the
+  output folder (`_out`, `job.final`) and it overwrites files there. The command line skips existing outputs unless `--overwrite`.
 - Network access for installs may be off in a session; use what is installed.

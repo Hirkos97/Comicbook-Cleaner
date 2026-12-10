@@ -17,12 +17,16 @@ USING IT
   - The app opens empty: choose Open folder... or Add images... when you are ready.
   - Open folder(s)...  loads one folder of pages, or several at once (Ctrl + click them, or add all the sub-folders of a parent
     folder; each folder is cleaned as its own comic).   Add images...  lets you pick any files (Ctrl/Shift).
-  - Pages are cleaned one at a time; you see ORIGINAL and CLEANED side by side before anything is saved.
-  - Enter = save cleaned, Esc = skip.  Every page opens fitted to the window. Zoom: click a spot on the picture to zoom in on it
+  - Opening pages runs nothing. Tick "Convert only" on the pages that should only change their file type ("Convert all" ticks every page).
+  - Process images  cleans the pages that wait and are not ticked ("Process this page" does one). Nothing is saved: you see ORIGINAL and
+    CLEANED side by side, and can check and fix the pages. The word under each thumbnail says where a page stands: Waiting, Cleaned, Check, Convert, Saved.
+  - Finalize images  saves: the cleaned pages, and the originals of the ticked pages, in the "Save as" file type. It is the only button that saves.
+    Pages that were neither processed nor ticked are converted without cleaning, after a question. "Finalize when done" saves by itself after Process images.
+  - Enter = looks good, next page (it does not save).  Every page opens fitted to the window. Zoom: click a spot on the picture to zoom in on it
     (click again to go closer), right-click to zoom out, mouse wheel zooms about the cursor, + / - step in and out, F or
     zooming all the way out returns to the whole page. Drag pans. (There are no Fit / 100% buttons any more.)
-  - Left / Right arrows (or the Back / Next buttons) step through the pages to preview them; nothing is saved or
-    skipped until you press Save or Skip. You can go back to a page you already handled and save it again.
+  - Left / Right arrows (or the Back / Next buttons) step through the pages. Fixes you make on a page are kept
+    when you leave it; after Finalize you can still change a page and click Finalize again (only changed pages are written).
   - The Page assistant (Changes button) lists what was changed on the page you are viewing, with tick boxes to leave changes out.
   The program opens maximised; F11 toggles full screen.
   - Auto lighting (Settings): evens out shadows and scanner fall-off, restores faded blacks, and lifts or lowers
@@ -41,10 +45,10 @@ USING IT
     colour next to it and fixes the stain at once. If the colour comes out wrong, click a spot that has the correct
     colour and it redoes the fix with that. Drag more boxes for more stains; press X again to stop (dragging pans
     the view again; the right mouse button pans at any time). Z undoes the fix, V shows the page as it was before
-    the fix. Nothing is saved until you press Save.
+    the fix. Nothing is saved until you click Finalize images.
   - Your originals are never changed. Cleaned pages are saved as WebP in a sub-folder named after the
     original folder:   <output location>\<original folder name>\page.webp
-  - Output location: choose it when you load pages (answer 'No' to the location question) or any time in
+  - Output location: choose it any time in
     Settings > 'Save cleaned pages in'. It is remembered. If left empty, a 'Cleaned' folder is created
     next to your originals (e.g.  D:\Comics\Issue 01  ->  D:\Comics\Cleaned\Issue 01).
 
@@ -108,13 +112,13 @@ follows the page on screen. The old Gentle / Normal / Strong slide is gone: ever
   W Redraw = Ink & Lettering; C Strengthen and E Recover = Color & Fade; N Keep colour and P Set true black = Shadow Depth; H White dots = Halftone
   Dots; M Trim = Crop / Trim.
 
-Accept all remaining
---------------------
-Starts a batch: every remaining page is cleaned with ITS OWN settings (the ticked changes and tuned values you set
-for that page in the Changes list; pages you have not looked at use the automatic recommendation) and saved without a preview. The button turns into "Stop batch" while it runs. Pages the
-cleaner flagged for a check are saved too, but stay outlined in red in the thumbnail strip until you have looked at them
-("Looks fine - next", or change them and "Save changes"). The summary at the end lists every flagged page with its reason. The
-before / after sheet of all pages opens by itself only once no flagged page is left waiting; the "Show all pages (A)" button (beside Back / Next) or the A key brings it back any time, also after you have clicked a page on it.
+Process images, then Finalize images (v0.36.71)
+-----------------------------------------------
+Process images cleans every waiting page with ITS OWN settings (the ticked changes and tuned values you set for that page; other pages use the automatic
+recommendation). The button turns into "Stop processing" while it runs. Processed pages are kept as exact copies in a temporary folder until you click
+Finalize images. If you close the program, click Start over or open other pages before that, it warns you: cleaned pages that are not finalized are lost
+(hand fixes are remembered). Pages the cleaner flagged for a check are outlined in red, with "Check" under them, until you have looked at them (Enter).
+After Finalize a summary says what was saved, and the before / after sheet of all pages opens once no flagged page is left; the "Show all pages (A)" button or the A key brings it back any time.
 At the bottom of that sheet it asks "Are you done with these images?" (v0.36.31). "Yes, I'm done - clear them" clears the deck (the loaded pages,
 the strip and the hand edits made to them) so you can open the next folder or add new images; your cleaned pages stay saved, your originals are
 never touched and your Settings are kept. If a page still has changes that were never saved you are asked once more before anything is cleared.
@@ -125,7 +129,7 @@ Look: the interface is black with white text; the original / cleaned views sit o
 
 Window helpers (v0.30.0)
 Thumbnail strip (bottom): click any page. Split (S): original | cleaned with a draggable handle. Show all pages (A): before/after
-sheet of saved pages. Hand edits are kept between sessions until the page is saved or skipped.
+sheet of the processed pages. Hand edits are kept between sessions until the page is finalized.
 
 Newsstand colour (v0.34.0)
 A cleaning step, on by default: printed colour close to one of the 125 Golden / Silver Age comic inks (yellow / red / blue at 0, 25,
@@ -225,7 +229,7 @@ on the CLEANED view:
   Fix stain on art (X)  drag a box round the stain; the clean colour is found automatically (click a correct spot to
                         change it).
   Keep as is (K)        drag a box round art that cleaning lightened or changed; the original shows again inside it.
-Z undoes the last mark, V compares before/after, Enter saves.
+Z undoes the last mark, V compares before/after.
 
 Colour strength (v0.17.0)
 -------------------------
@@ -275,7 +279,7 @@ ZOOM: no Fit / 100% buttons. Pages open fitted. Click = zoom in on that spot, ri
 + / - = one step, F = whole page. Zooming in past the maximum, or out to the page size, goes back to the whole page, so you cannot get stuck.
 (With a fix tool on, a click or drag belongs to the tool, as before.)
 FULL RESET (beside Undo): takes every hand fix, step tick-box choice and tuned value off this page and puts it back as first cleaned.
-Undo (Z) brings it all back. A page that was already saved shows "Save changes" after a reset. If you had changed settings, the page is cleaned
+Undo (Z) brings it all back. If you had changed settings, the page is cleaned
 once more with its defaults (a few seconds).
 MATCH COLOUR: "Only the page I'm reviewing" now always previews the page on screen (ORIGINAL / NOW / MATCHED), follows Back / Next and your fixes, and
 works even when the page is not in the list of weak pages.
@@ -318,6 +322,7 @@ Version 0.36.15 note: a damaged cover loses the straightened corner wedges and a
 Version 0.36.16 note: skin tones and other printed colour that run off the page edge are no longer mistaken for stained paper (they were whitened).
 Version 0.36.17 note: Test sample now includes a step-by-step debug log, the batch profile, problem tags and a "came out right" flag.
 Version 0.36.33 note: CLEAN, VIVID COVERS ARE LEFT ALONE. A yellow cover with no stains and strong colour came out lemon-yellow, blotchy and too dark, with a brown horse crushed to black. Fixed in three places: a page with no paper is no longer stretched until its yellow reaches white (that clipped the red and turned gold into lemon); with no paper and no black read from the lettering, a dark brown is no longer taken for black ink; and a page that is already richly coloured and has no stain or fading to put right gets only a little colour enrichment (10%). Stained, faded or dull pages are cleaned as before. The cover is a new golden page and the 14 earlier ones come out the same. If you still want a clean page richer, pick a higher "Enrich colour" level; to leave colour alone, set it to 0.
+Version 0.36.71 note: PROCESS, CHECK, FINALIZE. Opening a folder no longer cleans anything. "Process images" cleans, "Finalize images" saves, and "Convert only" is now a tick box for each page (with "Convert all"). Enter no longer saves, and the Skip and Save original buttons are gone (Convert only does that). See "Process images, then Finalize images".
 Version 0.36.70 note: A page that is cleaned or converted again now replaces its older copy in the output folder even when the file type is different (page_01.webp goes once page_01.png is saved). The question before a batch says how many pages this concerns. Originals are never touched. On the command line this needs --overwrite. Start over now also unticks Convert only. Open folder now takes several folders at once on Windows: hold Ctrl and click each one.
 Version 0.36.69 note: CONVERT ONLY. Tick "Convert only" in the top bar (or use --convert-only on the command line) to change the file type and nothing else: no cleaning, no straightening, no cropping. Pages are written as the "Save as" type; a page already of that type is copied byte for byte. It is off each time the program starts. Pages go to the usual output folder, where they replace files of the same name.
 Version 0.36.68 note: UPDATES AND A SETUP PROGRAM. The window says in the top bar when a newer version is on GitHub (click it for the download page); it needs the shared read-only token in %APPDATA%\Hirkos97\github_token.txt while the repository is private, and stays quiet without it or offline. ComicPageCleaner-Setup.exe installs or updates the program with a Start menu (and optional desktop) shortcut and an uninstall entry, and keeps your settings. The cleaning is not changed.
