@@ -19,7 +19,6 @@ import multiprocessing
 import os
 import sys
 import queue
-import shutil
 import time
 import re
 import threading
@@ -783,6 +782,8 @@ def review_help(reason):
 
 def describe_changes(r, opts=None):
     """Plain-language list of (applied?, step, detail) for one cleaning report."""
+    if r.get("convert_only"):
+        return [(False, "Convert only", "nothing is cleaned or changed; the page is only saved as the chosen file type")]
     notes = [n.strip() for n in (r.get("notes") or "").split(";") if n.strip()]
     rows = []
     if r.get("review"):
@@ -2363,7 +2364,7 @@ class Cleaner(threading.Thread):
         """Measure a few evenly spaced pages so every page is matched to the same paper/black point (those of its own folder when the
         batch has several). Returns the profile (None when matching is off or failed)."""
         paths = self._group_paths.get(key, self.paths) if key is not None else self.paths
-        if not (self.opts.consistency and len(paths) > 1):
+        if self.opts.convert_only or not (self.opts.consistency and len(paths) > 1):
             self.profile, self.profile_failed = None, False
             self.profile_gen, self.profile_batch = gen, self.batch
             if key is not None:
@@ -2530,7 +2531,10 @@ class Cleaner(threading.Thread):
                 job.base_report = dict(rep)
                 job.review, job.history, job.spot_box, job.spot_ref, job.peek = rep.get("review"), [], None, None, False
                 job.pre_geom = None                            # the pictures above are fresh: no hand trim / rotate has been made on them
-                self._replay(job)
+                if rep.get("convert_only"):                    # v0.36.69: pass through: hand edits made earlier are kept for later, but not put on the page
+                    job.replay_msg = ""
+                else:
+                    self._replay(job)
                 job.generation = gen
                 job.done_sig = want
                 if self.on_flagged is not None and job.review and job.clean is not None:
@@ -2640,13 +2644,14 @@ class Saver(threading.Thread):
                 self._eras[key] = have
         return have
 
-    def submit(self, dst, arr, meta, quality, label, canvas=None, record=None):
+    def submit(self, dst, arr, meta, quality, label, canvas=None, record=None, copy_from=None):
+        """`copy_from` (v0.36.69): write a byte copy of this file instead of encoding `arr` (a page that is only converted and already has the wanted type)."""
         with self._lock:
             self._seq += 1
             seq = self._seq
             self._latest[str(dst)] = seq
             self._busy[str(dst)] = self._busy.get(str(dst), 0) + 1
-        self.q.put((dst, arr, meta, quality, label, seq, canvas, record))
+        self.q.put((dst, arr, meta, quality, label, seq, canvas, record, copy_from))
 
     def _note(self, dst, kind, text):
         """Remember the result of the newest write of a file (v0.36.53). Never raises: a status note must not stop the saver."""
@@ -2673,7 +2678,7 @@ class Saver(threading.Thread):
 
     def run(self):
         while True:
-            dst, arr, meta, quality, label, seq, canvas, record = self.q.get()
+            dst, arr, meta, quality, label, seq, canvas, record, copy_from = self.q.get()
             try:
                 with self._lock:
                     flock = self._file_locks.setdefault(str(dst), threading.Lock())
@@ -2692,7 +2697,7 @@ class Saver(threading.Thread):
                         if ci and not ci.get("skipped"):
                             meta = cc.canvas_meta(meta)
                             extra = ", %s canvas %dx%d" % (ci["era"], ci["canvas"][0], ci["canvas"][1])
-                    _msg = cc.save_image(arr, dst, meta or {}, quality) + extra
+                    _msg = (cc.copy_page(copy_from, dst) if copy_from is not None else cc.save_image(arr, dst, meta or {}, quality)) + extra
                     self.done.append((label, _msg))
                     self._note(dst, "ok", _msg)
                     if record is not None:                          # v0.36.56: the page's record, beside it; a failure here is a warning, never a failed page
@@ -3661,6 +3666,8 @@ def _after_ready(method):
     used to do nothing there except say 'wait until the page has finished cleaning', so there was no way to change and save such a page again. Now the page is got ready first and the change is
     made by itself when it is (the page then offers 'Save changes')."""
     def wrapper(self, *a, **k):
+        if self._convert_blocks():
+            return None
         if self._when_tools_ready(lambda: wrapper(self, *a, **k)):
             return None
         job = self._cur()
@@ -3861,6 +3868,9 @@ class App(_TkBase):
         cb_fmt.bind("<<ComboboxSelected>>", lambda e: self.fmt.set(FMT_VALUES.get(self.fmt_label.get(), "webp")))
         cb_fmt.pack(side="right", padx=(0, 14))
         ttk.Label(top, text="Save as:").pack(side="right", padx=(0, 4))
+        self.var_convert = tk.BooleanVar(value=False)                    # v0.36.69: off at every start (never remembered), so pages are not left uncleaned by surprise
+        self.btn_convert = ttk.Checkbutton(top, text="Convert only", variable=self.var_convert, command=self.toggle_convert)
+        self.btn_convert.pack(side="right", padx=(0, 14))
         b_folder.pack(side="right", padx=(6, 18))
         b_add.pack(side="right")
         self.btn_startover = ttk.Button(top, text="Start over", command=self.start_over, padding=(8, 4))
@@ -3871,6 +3881,7 @@ class App(_TkBase):
         self.lbl_folder.bind("<Leave>", lambda e: self.status.configure(text=""), add="+")
         for b, t in ((b_folder, "Open folder(s)...: choose a folder of comic pages, or several folders (each is cleaned as its own comic)"),
                      (b_add, "Add images...: pick individual page images"),
+                     (self.btn_convert, "Convert only: no cleaning at all; each page is only written as the \"Save as\" file type"),
                      (b_set, "Settings...: cleaning options, and where cleaned pages are saved"),
                      (self.btn_startover, "Start over: clear the loaded pages and everything done to them, back to the opening screen")):
             hover_text(b, lambda s, t=t: self.status.configure(text=s), t, tip=True)
@@ -4047,6 +4058,55 @@ class App(_TkBase):
                                 anchor="w", padding=(8, 2), foreground=MUTED)
         self.status.pack(fill="x", side="bottom")
 
+    # -- convert only (v0.36.69): pass through, nothing is cleaned
+    def _converting(self):
+        return bool(getattr(self.__dict__.get("opts"), "convert_only", False))
+
+    def _convert_blocks(self, quiet=False):
+        """True while 'Convert only' is on: nothing that changes a page may run (the reason goes in the status line)."""
+        if not self._converting():
+            return False
+        if not quiet:
+            self.status.configure(text="Convert only is on: pages are not changed. Untick it (top bar) to clean or fix pages.")
+        return True
+
+    def _replace_note(self):
+        """For the questions asked before pages are converted: how many files of that name are already there (perhaps cleaned copies)."""
+        n = sum(1 for j in self.jobs if j.state == "pending" and self._dst(j).exists())
+        return "\n\nNOTE: %d page(s) already have a file of the same name there (it may be a cleaned copy). It will be REPLACED." % n if n else ""
+
+    def toggle_convert(self):
+        """The 'Convert only' tick box. Pages not saved yet follow it; pages already saved keep the file they have."""
+        on = bool(self.var_convert.get())
+        if on == self._converting():
+            return
+        if self.auto_accept or any(j.resave for j in self.jobs):
+            self.var_convert.set(not on)
+            self.status.configure(text="Pages are being saved right now. Wait until that is done (or press Stop batch), then change Convert only.")
+            return
+        if self._rerun_id is not None:                         # a step change still waiting is part of the page's settings from here on
+            self.after_cancel(self._rerun_id)
+            self._rerun_id, self._pending_n = None, 0
+            self.assistant.set_pending(0)
+        for t in self.TOOL_HINTS:
+            setattr(self, t + "_mode", False)
+        self._sync_tools()
+        self.opts = replace(self.opts, convert_only=on)
+        for j in self.jobs:
+            j.opts = self._job_opts(j)
+            j.want_sig = job_sig(j)
+        self.cleaner.set_options(self._default_opts())
+        for j in self.jobs:
+            if self._settled(j):                               # its pictures in memory were made the other way: the fix tools must not work on them
+                self._release(j)
+        if 0 <= self.idx < len(self.jobs) and not self._finished:
+            self.show(self.idx)
+        else:
+            self._set_fix_buttons()
+        kept = " Pages already saved keep the file they have." if any(j.state == "saved" for j in self.jobs) else ""
+        self.status.configure(text=("Convert only is ON: nothing is cleaned, pages are only saved as: %s." % self.fmt_label.get() if on
+                                    else "Convert only is off: pages are cleaned again as usual.") + kept)
+
     def _set_controls(self, on):
         st = "normal" if on else "disabled"
         for b in (self.btn_accept, self.btn_skip, self.btn_orig):
@@ -4125,17 +4185,19 @@ class App(_TkBase):
                 self.btn_accept.configure(text="Next page  (Enter)")
                 self.btn_accept.pack(side="left", **anchor)
             return
-        self.btn_accept.configure(text="Save cleaned  (Enter)")
+        self.btn_accept.configure(text="Save converted  (Enter)" if self._converting() else "Save cleaned  (Enter)")
         self.btn_orig.configure(text="Save original copy")
         self.btn_accept.pack(side="left", **anchor)
         self.btn_skip.pack(side="left", padx=6, **anchor)
+        if self._converting():                                 # (saving IS saving the original here)
+            return
         self.btn_orig.pack(side="left", **anchor)
 
     def _set_fix_buttons(self):
         job = self.jobs[self.idx] if 0 <= self.idx < len(self.jobs) else None
         self._set_decision_buttons()
-        ready = bool(job and job.clean is not None and job.error is None)
-        tools = ready or (bool(job) and bool(getattr(self, "_tools_lazy", False)))     # (a saved page shown from its saved copy: clicking a tool gets them ready)
+        ready = bool(job and job.clean is not None and job.error is None) and not self._converting()
+        tools = ready or (bool(job) and not self._converting() and bool(getattr(self, "_tools_lazy", False)))     # (a saved page shown from its saved copy: clicking a tool gets them ready)
         self.btn_fix.configure(state="normal" if tools or self.fix_mode else "disabled")
         self.btn_keep.configure(state="normal" if tools or self.keep_mode else "disabled")
         self.btn_text.configure(state="normal" if tools or self.text_mode else "disabled")
@@ -4213,12 +4275,17 @@ class App(_TkBase):
                 return
             folders = sorted({rel.parts[0] for _, rel in pairs}, key=cc.natural_key)
             where = "\n".join(str(out / f) for f in folders[:4]) + ("\n..." if len(folders) > 4 else "")
+            conv = self._converting()
+            there = sum(1 for _, rel in pairs if cc._out_path(rel, out, self.fmt.get()).exists()) if conv else 0
             r = ask_choice(
                 self, APP_TITLE,
+                ("%d page(s) ready to convert (Convert only is on: nothing is cleaned).\n\nThey are saved as: %s. Saved pages go in:\n%s\n\n"
+                 "Your original files are never changed.%s" % (len(pairs), self.fmt_label.get(), where, (
+                     "\n\nNOTE: %d page(s) already have a file of the same name there (it may be a cleaned copy). It will be REPLACED." % there) if there else "")) if conv else
                 "%d page(s) ready to clean.\n\n\"Start cleaning\" cleans and saves every page of the folder(s) now, with the automatic settings; "
                 "pages the cleaner is unsure about are saved too and marked for you to check. \"Review page by page\" shows each page for your "
                 "check before it is saved. Saved pages go in:\n%s\n\nYour original files are never changed." % (len(pairs), where),
-                [("Start cleaning", "all"), ("Review page by page", "start"), ("Change save location...", "where"), ("Cancel", "cancel")], default=0, cancel="cancel")
+                [("Start converting" if conv else "Start cleaning", "all"), ("Review page by page", "start"), ("Change save location...", "where"), ("Cancel", "cancel")], default=0, cancel="cancel")
             if r == "cancel":
                 return
             if r == "where":
@@ -4584,6 +4651,10 @@ class App(_TkBase):
             if _ci:
                 rows.append(canvas_row(_ci))
             n = sum(1 for r in rows if r[0] is True and r[1] != "Safety check")
+            if self._converting():
+                w.show_report(title, rows, status="Convert only: this page is not changed")
+                w.show_steps([], [], (0, 0), enabled=False, note="Convert only is on: no steps run.")
+                return
             w.show_report(title, rows, status="Finished - %d change(s) applied" % n, edits=[edit_label(e) for e in job.edits])
             rows_, group_, counts_, target_ = self._steps_view(job)
             w.show_steps(rows_, group_, counts_, enabled=True, target=target_)
@@ -4665,6 +4736,8 @@ class App(_TkBase):
 
     def _step_job(self, quiet=False):
         """The page on screen when its list may be changed (it has finished cleaning); otherwise None, with the reason in the status line."""
+        if self._convert_blocks(quiet):
+            return None
         job = self._cur()
         if job is None or not job.done.is_set() or job.error is not None:
             if not quiet:
@@ -4795,6 +4868,8 @@ class App(_TkBase):
         self._after_steps(job, b_e, b_o, "%s %s." % (rs.AUTO_LABEL.get(key) or rs.OPT_LABEL.get(key, key), "is on" if on else "is off for this page"))
 
     def box_action(self, what, edit_id):
+        if self._convert_blocks():
+            return
         if what != "select" and self._when_tools_ready(lambda: self.box_action(what, edit_id)):
             return
         job = self._step_job()
@@ -5078,7 +5153,7 @@ class App(_TkBase):
             self.after(80, lambda: self._wait(job, i, tok))
             return
         self._blank = False
-        self.pane_c.title = "CLEANED"
+        self.pane_c.title = "NOT CLEANED (CONVERT ONLY)" if (job.report or {}).get("convert_only") else "CLEANED"
         self.lbl_busy.place_forget()
         if job.error:
             self._set_info("Could not process: %s" % job.error)
@@ -5157,6 +5232,8 @@ class App(_TkBase):
     def _toggle_tool(self, name):
         """Switch one hand-fix tool on / off (only one can be on at a time)."""
         attr = name + "_mode"
+        if not getattr(self, attr) and self._convert_blocks():
+            return
         if getattr(self, "_tools_lazy", False) and self._cur() is None and not getattr(self, attr):
             self._prepare_tools(name)                               # the saved copy is on screen: get the tools ready, then switch this one on
             return
@@ -5634,6 +5711,8 @@ class App(_TkBase):
         """Put the page back to how it was first cleaned: every hand fix, step tick-box choice and page strength is taken off and any tool
         in use is switched off. Nothing is lost for good: Undo (Z) brings it all back (a settings change needs the page cleaned once more).
         Hand edits and save tracking stay consistent: the edits file is updated, and a saved page shows 'Save changes'."""
+        if self._convert_blocks():
+            return
         job = self._cur()
         if job is None or job.base is None:
             return
@@ -5736,6 +5815,8 @@ class App(_TkBase):
         return m if m in ("pad", "same", "crop") else "pad"
 
     def open_trim_rotate(self):
+        if self._convert_blocks():
+            return
         if self._when_tools_ready(self.open_trim_rotate):
             return
         job = self._cur()
@@ -5793,6 +5874,8 @@ class App(_TkBase):
         return True
 
     def undo_fix(self):
+        if self._convert_blocks():
+            return
         job = self._cur()
         if job is None:
             return
@@ -5939,6 +6022,8 @@ class App(_TkBase):
         self.status.configure(text="Done. The images are cleared and your cleaned pages are saved. Open a folder or add images for the next batch.")
 
     def open_test_sample(self):
+        if self._convert_blocks():
+            return
         if self._when_tools_ready(self.open_test_sample):
             return
         if self._cur() is None:
@@ -6037,6 +6122,8 @@ class App(_TkBase):
         return None
 
     def open_colour_enrich(self):
+        if self._convert_blocks():
+            return
         pages = [(k, j) for k, j in enumerate(self.jobs) if j.clean is not None]
         if not pages:
             self.status.configure(text="Open a page first; the colour can be compared on a cleaned page.")
@@ -6065,7 +6152,7 @@ class App(_TkBase):
         """One click: tell the program what kind of page this is (this page only, kept in its Changes list); Automatic takes the choice back.
         The page is cleaned again with it, and saved again if it was already saved."""
         page = self.idx if page is None else page
-        if not (0 <= page < len(self.jobs)):
+        if not (0 <= page < len(self.jobs)) or self._convert_blocks():
             return
         j = self.jobs[page]
         kind = cc.normalise_page_kind(kind)
@@ -6135,6 +6222,8 @@ class App(_TkBase):
             self.show(self.idx)
 
     def open_colour_match(self):
+        if self._convert_blocks():
+            return
         if self._when_tools_ready(self.open_colour_match):
             return
         pages = [(k, j) for k, j in enumerate(self.jobs) if j.clean is not None and j.ref is not None]
@@ -6251,6 +6340,8 @@ class App(_TkBase):
 
     def remove_edit(self, i):
         """Take one hand edit off the page (any one, not only the latest): the page is rebuilt without it."""
+        if self._convert_blocks():
+            return
         job = self._cur()
         if job is None or not (0 <= i < len(job.edits)) or job.base is None:
             return
@@ -6288,22 +6379,25 @@ class App(_TkBase):
         except Exception:
             pass
         job.held = False
-        job.canvas_ref = self._canvas_for(job) if canvas_ok else None
+        conv = bool(canvas_ok and (job.report or {}).get("convert_only") and not job.history)      # v0.36.69: this picture is the untouched original (asked of the page's own report, not of the tick box)
+        job.canvas_ref = self._canvas_for(job) if canvas_ok and not conv else None
         rec = None
         if getattr(self, "record_pages", False):                  # v0.36.56: the record of this page (settings, what was done, hand edits), written beside it by the saver
             try:
-                rec = cc.record_data(job.path, job.report, getattr(job, "opts", None) or self.opts, edits=job.edits, overrides=job.overrides,
+                rec = cc.record_data(job.path, job.report, getattr(job, "opts", None) or self.opts, edits=None if conv else job.edits, overrides=None if conv else job.overrides,
                                      note=None if canvas_ok else "saved as the untouched original scan (Replace with original)")
             except Exception:
                 rec = None
-        self.saver.submit(dst, arr, job.meta, cc.quality_for(self.fmt.get()), str(job.rel), job.canvas_ref, record=rec)
+        self.saver.submit(dst, arr, job.meta, cc.quality_for(self.fmt.get()), str(job.rel), job.canvas_ref, record=rec,
+                          **({"copy_from": job.path} if conv and cc.same_file_type(job.path, dst) else {}))
         if job.state != "saved":
             self.saved += 1
             if job.state == "skipped":
                 self.skipped -= 1
         job.state = "saved"
         job.saved_sig = self._edit_sig(job)
-        self._persist_edits(job)
+        if not conv:                                               # (hand edits kept from an earlier session are not in this file: they stay kept)
+            self._persist_edits(job)
         self.status.configure(text="%s %s" % (what, dst.name))
 
     def accept(self):
@@ -6375,12 +6469,8 @@ class App(_TkBase):
         try:
             dst = self._dst(job)
             dst.parent.mkdir(parents=True, exist_ok=True)
-            same = lambda a, b: a.lower() == b.lower() or {a.lower(), b.lower()} <= {".jpg", ".jpeg"}
-            if same(job.path.suffix, dst.suffix):
-                tmp = dst.with_name(dst.name + ".tmp")
-                shutil.copyfile(job.path, tmp)
-                os.replace(tmp, dst)
-                how = "copied as it is"
+            if cc.same_file_type(job.path, dst):
+                how = cc.copy_page(job.path, dst)
             else:
                 rgb, meta = cc.load_rgb(job.path)
                 self.saver.submit(dst, cc.to_u8(rgb), meta, cc.quality_for(self.fmt.get()), str(job.rel), None)
@@ -6428,12 +6518,15 @@ class App(_TkBase):
             self._set_batch(False, "Batch stopped. Pages already saved stay saved.")
             return
         self._batch_ran = True
+        conv = self._converting()
         if not self.jobs or (ask and ask_choice(
-                self, APP_TITLE, "Clean and save every remaining page without previewing them?\n\n"
+                self, APP_TITLE, "Convert and save every remaining page without previewing them?\n\nNothing is cleaned; the pages are saved as: %s.%s" % (
+                    self.fmt_label.get(), self._replace_note()) if conv else
+                                 "Clean and save every remaining page without previewing them?\n\n"
                                  "Each page uses its own settings: pages you have adjusted keep their strength and ticked changes. "
                                  "Pages the cleaner flags for a check are saved too, but stay outlined in red until you review them; "
                                  "a change you make to one is saved over its copy.",
-                [("Clean all remaining pages", "yes"), ("Cancel", "no")], default=1, cancel="no") != "yes"):
+                [("Convert all remaining pages" if conv else "Clean all remaining pages", "yes"), ("Cancel", "no")], default=1, cancel="no") != "yes"):
             return
         if self._rerun_id is not None:                         # a tick box change is waiting: apply it to this page first
             self.after_cancel(self._rerun_id)
@@ -6905,6 +6998,27 @@ class WindowCheck:
             self.pump(lambda: not any(j.resave for j in app.jobs) and not app.saver.pending(), 240)
             return f0.stat().st_mtime_ns > m0, "file written again" if f0.stat().st_mtime_ns > m0 else "the file was not written again"
         self.step("Save all again", again)
+
+        def convert():
+            fmt, box = app.fmt.get(), messagebox.showinfo
+            messagebox.showinfo = lambda *a, **k: None        # (with nothing flagged the run ends in a plain message box, which would wait for a click)
+            for d in app.winfo_children():
+                if isinstance(d, ContactSheet):
+                    d.destroy()
+            try:
+                app.fmt.set("png")
+                app.btn_convert.invoke()
+                app.jobs, app.output_root = [], str(self.root / "converted")
+                self._press = "Start converting"
+                app._begin([str(folder)])
+                self.pump(lambda: app.jobs and all(j.state != "pending" for j in app.jobs) and not app.saver.pending())
+                same = [p.read_bytes() == (self.root / "converted" / "Book" / p.name).read_bytes() for p in paths]
+                self.pump(lambda: app._summary_shown, 30)
+                return all(same) and not app.flagged_pending(), "%d of %d pages are exact copies of the originals" % (sum(same), len(paths))
+            finally:
+                app.fmt.set(fmt)
+                messagebox.showinfo = box
+        self.step("Convert only changes nothing", convert)
         return self.finish()
 
     def finish(self):

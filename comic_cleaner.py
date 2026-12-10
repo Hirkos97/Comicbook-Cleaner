@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.36.68"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.36.69"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -43,6 +43,7 @@ import multiprocessing
 import os
 import queue
 import re
+import shutil
 import sys
 import threading
 import time
@@ -125,6 +126,7 @@ class Options:
     blend_colour: float = 1.0     # v0.36.40: older inside pages: even out the colour inside each outlined area (ageing blotches, a face paler on one side); 0 = off, 1 = full
     color_strength: float = 1.0  # 0 = keep paper tint, 1 = fully neutral
     saturation: float = 1.0
+    convert_only: bool = False    # v0.36.69: pass through: nothing is cleaned, the page is only written as the chosen file type (--convert-only / the 'Convert only' tick box)
     # output
     fmt: str = "webp"
     quality: int = 0
@@ -296,6 +298,22 @@ def save_image(rgb_u8: np.ndarray, dst: Path, meta: dict, quality: int) -> str:
         im.save(dst, **kw)
         return ext.lstrip(".")
     return ""
+
+
+def same_file_type(a, b) -> bool:
+    """True when two file names are of the same picture type (.jpg and .jpeg are one type)."""
+    norm = {".jpeg": ".jpg", ".tiff": ".tif"}
+    a, b = Path(a).suffix.lower(), Path(b).suffix.lower()
+    return norm.get(a, a) == norm.get(b, b)
+
+
+def copy_page(src, dst) -> str:
+    """Copy a page's file byte for byte (nothing is encoded again); the copy only takes its name once it is complete."""
+    dst = Path(dst)
+    tmp = dst.with_name(dst.name + ".tmp")
+    shutil.copyfile(src, tmp)
+    os.replace(tmp, dst)
+    return "copied as it is"
 
 
 def make_compare(before: np.ndarray, after: np.ndarray, dst: Path, max_h: int = 1100):
@@ -3503,11 +3521,11 @@ def _paper_lab(h):
 def book_outliers(reps) -> dict:
     """v0.36.52: pages of one book (reports in reading order) that differ from their neighbours: {index: reason}. Only a look-again hint, never a change:
     a size or shape unlike the book's, a paper colour unlike the book's, or a lone digital (or lone scanned) page. Needs BOOK_MIN_PAGES ordinary pages;
-    covers, errors and pages without the numbers are left out, and a book with a mixed kind (about half digital) is not judged on kind at all."""
+    covers, errors, pages that were only converted and pages without the numbers are left out, and a book with a mixed kind (about half digital) is not judged on kind at all."""
     use = []
     for i, r in enumerate(reps or []):
         try:
-            if not r or r.get("error") or "cover" in (r.get("page_kinds") or []) or "full_bleed" in (r.get("page_kinds") or []):
+            if not r or r.get("error") or r.get("convert_only") or "cover" in (r.get("page_kinds") or []) or "full_bleed" in (r.get("page_kinds") or []):
                 continue
             w, h = float(r.get("width") or 0), float(r.get("height") or 0)
             if w > 0 and h > 0:
@@ -7499,6 +7517,12 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
     H, W = rgb.shape[:2]
     rgb_as_received = rgb                                    # (the safety check's "left UNCHANGED" returns THIS, not the trimmed / rebuilt page)
     rep["width"], rep["height"] = W, H
+    if opts.convert_only and not analyze_only and not _profile_only:      # v0.36.69: pass through: the page goes out as it came in
+        rep["convert_only"], rep["review"] = True, None
+        rep["notes"] = "convert only: nothing cleaned"
+        if ref_out is not None:
+            ref_out["ref"] = ref_out["plain"] = ref_out["keepcol"] = rgb
+        return rgb, rep
     if min(H, W) < 96:
         rep["notes"] = "image too small, left unchanged"
         return rgb, rep
@@ -8772,13 +8796,16 @@ def _work(job):
             dst.parent.mkdir(parents=True, exist_ok=True)
             out_u8 = to_u8(out)
             save_u8, save_meta = out_u8, meta
-            if canvas and canvas_choice(canvas.get("choice")) != "off":
+            if canvas and not opts.convert_only and canvas_choice(canvas.get("choice")) != "off":
                 save_u8, _ci = apply_canvas(out_u8, canvas.get("choice"), rep, canvas.get("consensus"), cover=bool(opts.cover))
                 rep["canvas"] = _ci
                 if _ci and not _ci.get("skipped"):
                     save_meta = canvas_meta(meta)
                     rep["canvas_era"] = _ci["era"]
-            rep["saved_as"] = save_image(save_u8, dst, save_meta, opts.quality)
+            if opts.convert_only and same_file_type(src, dst):       # v0.36.69: already the wanted type: the file itself, not a second encoding of it
+                rep["saved_as"] = copy_page(src, dst)
+            else:
+                rep["saved_as"] = save_image(save_u8, dst, save_meta, opts.quality)
             if getattr(opts, "record", False):          # v0.36.56: a failure to write the record is a warning in the report, never a failed page
                 try:
                     rep["record"] = write_record(dst, record_data(src, rep, opts))
@@ -9743,6 +9770,8 @@ def build_parser():
     o = p.add_argument_group("output / workflow")
     o.add_argument("--format", choices=["webp", "webp-lossless", "png", "jpg", "same"], default="webp",
                    help="webp = smallest WebP that looks identical (default); webp-lossless = exact; same = keep each file's format")
+    o.add_argument("--convert-only", dest="convert_only", action="store_true",
+                   help="pass through: clean nothing, only write each page as the --format file type (a page already of that type is copied byte for byte)")
     o.add_argument("--quality", type=int, default=None,
                    help="fixed JPEG/WebP quality 1-99 (default: jpg 95; webp is chosen automatically per page)")
     o.add_argument("-j", "--jobs", type=int, default=0, help="pages processed at the same time (default 1: strictly one page at a time)")
@@ -9808,6 +9837,8 @@ def make_options(a) -> Options:
         opts = replace(opts, page_kind=normalise_page_kind(a.page_kind))
     if getattr(a, "record", False):
         opts = replace(opts, record=True)
+    if getattr(a, "convert_only", False):
+        opts = replace(opts, convert_only=True)
     if getattr(a, "no_centre", False):
         opts = replace(opts, centre_art=False)
     if getattr(a, "no_smudges", False):
@@ -9893,12 +9924,16 @@ def main(argv=None) -> int:
             print("  settings not known to this version were left out: %s" % ", ".join(res["unknown_options_dropped"]))
         print("  next: write a test that reads it (see v45_real_pages in edge_tools_tests.py), and keep the original scan out of public git (it is ignored by .gitignore).")
         return 0
+    if a.convert_only and a.analyze:
+        parser.error("--convert-only and --analyze cannot be used together")
+    if a.convert_only and canvas_choice(a.canvas_era) != "off":
+        parser.error("--convert-only and --canvas-era cannot be used together (the canvas changes the page)")
     opts = make_options(a)
     auto_on = bool(a.auto_sample) if getattr(a, "auto_sample", None) is not None else bool(load_config().get("auto_sample"))
     auto_on = auto_on and not a.analyze                  # an analysis cleans nothing: there is no cleaned page to bundle
     canvas_pick = canvas_choice(a.canvas_era if getattr(a, "canvas_era", None) is not None else load_config().get("canvas_era"))
-    if a.analyze:
-        canvas_pick = "off"                              # an analysis writes no page
+    if a.analyze or a.convert_only:
+        canvas_pick = "off"                              # an analysis writes no page; a page that is only converted keeps its size
 
     out_root = a.output or load_config().get("output_root") or None
     try:
@@ -9929,7 +9964,7 @@ def main(argv=None) -> int:
 
     folders = sorted({rel.parts[0] for _, rel in pairs}, key=natural_key)
     target = out_dir / folders[0] if len(folders) == 1 else "%s  (one sub-folder per original folder)" % out_dir
-    print("%s %d page(s) from %s%s" % ("Analysing" if a.analyze else "Cleaning", len(jobs), desc,
+    print("%s %d page(s) from %s%s" % ("Analysing" if a.analyze else "Converting (nothing is cleaned)" if a.convert_only else "Cleaning", len(jobs), desc,
                                         "" if a.analyze else "  ->  %s" % target))
     if skipped:
         print("skipping %d page(s) already present in the output folder (use --overwrite to redo)" % skipped)
@@ -9947,7 +9982,7 @@ def main(argv=None) -> int:
                 v = votes[folder]
                 print("  era of %s: %s (%d sample page(s) agree %.0f%%)" % (folder, v["era"] or "not told", v["n"], 100 * v["share"]), flush=True)
         jobs = [j[:8] + (dict(j[8], consensus=votes.get(j[1].parts[0])),) for j in jobs]
-    if opts.consistency and not a.analyze and len(pairs) > 1:
+    if opts.consistency and not a.analyze and not a.convert_only and len(pairs) > 1:
         # pages are matched to the others of THEIR OWN folder: two folders are two comics, with their own paper and black
         by_folder = {}
         for f, rel in pairs:

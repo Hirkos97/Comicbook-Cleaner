@@ -4,6 +4,23 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.69 CONVERT ONLY: A PASS THROUGH THAT CHANGES THE FILE TYPE AND NOTHING ELSE (THE CLEANING IS NOT CHANGED).
+        1. WHAT WAS WANTED. An option that acts as a pass through: no cleaning, only file type conversion.
+        2. THE WINDOW. A "Convert only" tick box in the top bar, beside "Save as". While it is on, no step runs, the right-hand picture is titled NOT CLEANED (CONVERT ONLY), the load question offers
+        "Start converting", and the fix tools, steps, Page type, colour windows and the 300 DPI canvas are out of use. It is off at every start (not remembered), so pages are not left uncleaned by surprise.
+        3. THE COMMAND LINE. --convert-only, with --format (webp, webp-lossless, png, jpg, same), --cbz, --overwrite and the rest as before. With --analyze or --canvas-era it is refused.
+        4. HOW (Options.convert_only). clean_array hands the page back at once. A page that already has the wanted type is copied byte for byte (copy_page), as Skip - keep original does, so a JPG is never
+        encoded a second time. Sample pages are not measured and the book check leaves converted pages alone. Hand edits kept from an earlier session are not put on the page, and stay kept.
+        5. NOT CHANGED. The cleaning, Skip - keep original, the saved settings.
+        6. LIMITS. Converted pages go to the same output folder as cleaned ones: the window says how many files it will replace in the question before a batch, but saving a single page replaces its file
+        as it always did (the command line skips files that exist unless --overwrite). JPG (quality 95) and "WebP (small files)" are lossy types; PNG and WebP (lossless) are exact for ordinary 8-bit pages.
+        A transparent page gets a white ground, 16-bit is saved as 8-bit and only the first picture of a multi-page TIFF is converted. A WebP is copied whichever WebP type is chosen. Two pages that
+        differ only in type (a.jpg and a.png) get one name, as before. Images only: a .cbz or .pdf cannot be opened.
+        7. TESTS. edge_tools_tests.py v69_convert_only: untouched pixels, byte copies, exact PNG and lossless WebP, greyscale, dpi, the book check, the canvas, the refused combinations; mutant check: a copy
+        that ignores the option changes the page. --window-check has a new last step that converts the made-up book and compares the files.
+        8. RESULTS. session_tests, edge_tools_tests, tools_tests, cover_tests, fuzz_tools: all pass; --window-check on a real (Linux) screen: 10 of 10. The real-page tests and the golden set were skipped (no private
+        pages in this session); gui_smoke.py does not run on a fresh computer (as in 0.36.68).
+
 0.36.68 UPDATE NOTICE, SETUP PROGRAM, AND A RELEASE BUTTON ON GITHUB (THE CLEANING IS NOT CHANGED).
         1. WHAT WAS WANTED. The same as CBL Builder has: tests that run on GitHub after every push, a one-click Release, a notice in the window when a newer version is out,
         and a proper Windows setup program instead of a bare exe.
