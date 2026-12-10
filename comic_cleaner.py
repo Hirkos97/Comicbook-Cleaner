@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.36.69"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.36.70"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -314,6 +314,47 @@ def copy_page(src, dst) -> str:
     shutil.copyfile(src, tmp)
     os.replace(tmp, dst)
     return "copied as it is"
+
+
+def _same_name(path):
+    """The files beside `path` (itself not included) with the same name and another picture ending: page_01.png -> page_01.webp, page_01.JPG ..."""
+    path, out = Path(path), []
+    for ext in sorted(IMAGE_EXTS):
+        for e in (ext, ext.upper()):
+            q = path.with_suffix(e)
+            if q.name == path.name or not q.is_file():
+                continue
+            if any(os.path.samefile(q, o) for o in [path] + out if o.exists()):      # Windows: page_01.PNG and page_01.png are one file
+                continue
+            out.append(q)
+    return out
+
+
+def old_copies(src, dst):
+    """v0.36.70: the copies of this page an earlier run left in the output folder under another file type. None when the originals' folder holds two pages of this name (a.jpg and
+    a.png: the other file may be the other page's) or when `dst` is in the originals' folder."""
+    src, dst = Path(src), Path(dst)
+    if src.resolve().parent == dst.resolve().parent or _same_name(src):
+        return []
+    return [q for q in _same_name(dst) if not os.path.samefile(q, src)]
+
+
+def remove_old_copies(src, dst):
+    """v0.36.70: once the page is safely written as `dst`, take away its older copies of another file type, so a page is in the output folder once. Returns (names removed, names that
+    could not be removed). Never raises, and removes nothing when `dst` is not there."""
+    gone, left = [], []
+    try:
+        dst = Path(dst)
+        if dst.is_file() and dst.stat().st_size > 0:
+            for q in old_copies(src, dst):
+                try:
+                    q.unlink()
+                    gone.append(q.name)
+                except OSError:                          # open in another program, read-only
+                    left.append(q.name)
+    except Exception:
+        pass
+    return gone, left
 
 
 def make_compare(before: np.ndarray, after: np.ndarray, dst: Path, max_h: int = 1100):
@@ -9789,7 +9830,7 @@ def build_parser():
                         "300 x 300 DPI metadata): golden 2325x3150, silver 2063x3150, bronze 1988x3075, modern 1988x3056; 'auto' tells the era from the pages' proportions and "
                         "paper (one era for the whole folder when its pages agree). Landscape pages (spreads) are left as they are. Default: the choice saved in the Settings window (off if never set)")
     o.add_argument("--cbz", action="store_true", help="also pack the result into <output>.cbz")
-    o.add_argument("--overwrite", action="store_true", help="replace existing output files")
+    o.add_argument("--overwrite", action="store_true", help="replace existing output files (also a page's older copy of another file type)")
     p.add_argument("--make-regress", dest="make_regress", metavar="NAME", default=None,
                    help="v0.36.57: do not clean anything: turn the ONE test sample (.zip) or page image given as input into the test page regress_pages/NAME "
                         "(the original, settings.json, profile.json and origin.txt), ready for the tests. Use --regress-dir for another place, --as-cover if it is a cover, --force to replace")
@@ -10050,6 +10091,21 @@ def main(argv=None) -> int:
             w.writeheader()
             w.writerows(results)
         print("report: %s" % rpt)
+
+    if not a.analyze:                              # v0.36.70: a page is in the output once: its older copies of another file type go when the new one is there
+        src_of = {str(rel): f for f, rel in pairs}
+        made = [(src_of[r["file"]], _out_path(Path(r["file"]), out_dir, opts.fmt)) for r in results if not r.get("error") and r["file"] in src_of]
+        if a.overwrite:
+            res = [remove_old_copies(f, d) for f, d in made]
+            n_gone, left = sum(len(g) for g, _ in res), [n for _, ns in res for n in ns]
+            if n_gone:
+                print("replaced %d older copies of another file type" % n_gone)
+            if left:
+                print("WARNING: %d older copies could not be removed (open in another program?): %s%s" % (len(left), ", ".join(left[:8]), " ..." if len(left) > 8 else ""))
+        else:
+            n_old = sum(1 for f, d in made if old_copies(f, d))
+            if n_old:
+                print("%d page(s) also have an older copy of another file type in the output folder (--overwrite replaces it)" % n_old)
 
     if a.cbz and not a.analyze:
         for label in folders:                      # one .cbz per original folder

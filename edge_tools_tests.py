@@ -4976,6 +4976,143 @@ def v58_speed2():
     check("the page cleaned with the memo is exactly the page cleaned without it (%d real pages)" % len(names), same, None)
 
 
+def v70_pick_folders():
+    """v0.36.70: Open folder takes several folders at once (Windows' own folder window). Here: what happens with the answer, the start folder and the fall-back; on Windows also the
+    real window, opened and closed again."""
+    import tempfile, threading, time, os, types
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+
+    def part(text, a, b):
+        i = text.index(a)
+        return "from __future__ import annotations\n" + text[i:text.index(b, i)]
+
+    def build(text, platform, shown, asked):
+        ns = dict(sys=types.SimpleNamespace(platform=platform), os=os, time=time, threading=threading, Path=Path, cc=cc, APP_TITLE="t", log_error=lambda m: asked.append("log"),
+                  tk=types.SimpleNamespace(Toplevel=object, TclError=RuntimeError), messagebox=types.SimpleNamespace(showinfo=lambda _t, m, **_k: asked.append(m)),
+                  filedialog=types.SimpleNamespace(askdirectory=lambda **k: (asked.append("one-folder window"), shown)[1]))
+        exec(compile(part(text, "def _win_pick_folders", "class TrimRotateDialog"), "gui_folders", "exec"), ns)
+        return ns
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td).resolve()
+        names = ["Comic 10", "Comic 2", "Comic 1"]
+        for n in names:
+            (td / n).mkdir(); (td / n / "p1.jpg").write_bytes(b"x")
+
+        def dialog(ns, start=None):
+            d = ns["FoldersDialog"].__new__(ns["FoldersDialog"])
+            d.picks, d.start_dir, d._picking = cc.FolderPicks(), start, False
+            d._refresh = lambda: None; d.winfo_exists = lambda: True
+            return d
+
+        def several(text):
+            asked = []; ns = build(text, "win32", "", asked); d = dialog(ns)
+            ns["pick_folders"] = lambda *_a: [str(td / n) for n in names]
+            d._add_one(); first = [p.name for p in d.picks.items]
+            d._add_one()
+            return first, len(d.picks.items), asked
+        got = several(gui)
+        check("folders: several chosen at once are all added, in natural order; chosen again, they are not added twice and it says so", got[0] == ["Comic 1", "Comic 2", "Comic 10"] and got[1] == 3 and got[2] == ["Those folders are already in the list."], got)
+        line = "for d in sorted(got, key=lambda p: cc.natural_key(Path(p))) if self.picks.add(d)]"
+        bad = several(gui.replace(line, line.replace("sorted(got,", "sorted(got[:1],")))
+        check("folders (mutant): a copy that takes only the first folder is caught", gui.count(line) == 1 and bad[0] != got[0], bad[0])
+        ns = build(gui, "win32", "", [])
+        check("folders: the window opens beside the last comic, not inside it", dialog(ns, str(td / "Comic 2"))._where() == str(td) and dialog(ns, str(td))._where() == str(td))
+        asked = []; ns = build(gui, "linux", str(td / "Comic 1"), asked)
+        check("folders: not on Windows: the one-folder window, as before", ns["pick_folders"](None, "t", None) == [str(td / "Comic 1")] and asked == ["one-folder window"], asked)
+        asked = []; ns = build(gui, "win32", str(td / "Comic 1"), asked)
+        ns["_win_pick_folders"] = lambda *_a: 1 / 0
+        par = types.SimpleNamespace(update=lambda: None, winfo_id=lambda: 0)
+        check("folders: Windows' window cannot be used: the one-folder window instead, and a line in the error log", ns["pick_folders"](par, "t", None) == [str(td / "Comic 1")] and asked == ["log", "one-folder window"], asked)
+        if sys.platform != "win32":
+            print("skipped: the real Windows folder window (not on Windows)")
+            return
+        import ctypes
+        u = ctypes.WinDLL("user32")
+        u.FindWindowW.argtypes, u.FindWindowW.restype = [ctypes.c_wchar_p, ctypes.c_wchar_p], ctypes.c_void_p
+        u.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+        title, box = "ComicPageCleaner folder test %d" % os.getpid(), {}
+
+        def work():
+            try:
+                box["got"] = ns["real"](None, title, str(td))
+            except BaseException as e:
+                box["error"] = repr(e)
+        ns = build(gui, "win32", "", []); ns["real"] = ns["_win_pick_folders"]
+        t = threading.Thread(target=work, daemon=True); t.start()
+        t0, seen = time.time(), False
+        while t.is_alive() and time.time() - t0 < 60:
+            w = u.FindWindowW(None, title)
+            if w:
+                seen = True; time.sleep(1.0); u.PostMessageW(w, 0x0111, 2, 0)          # press its Cancel button
+            time.sleep(0.2)
+        check("folders (Windows): the real folder window opens, and Cancel gives no folder", seen and box.get("got") == [], (seen, box))
+
+
+def v70_replace_old_copies():
+    """v0.36.70: a page saved again as another file type replaces the copy an earlier run left (page.webp goes when page.png is written), in the window's saver and with --overwrite; never an
+    original, never when the new file is not there, never when two originals share the name, and an older save never removes a newer one. Broken copies must fail."""
+    import subprocess, tempfile, threading, queue, traceback, time, os
+    from PIL import Image
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    ls = lambda d: sorted(p.name for p in Path(d).iterdir())
+
+    def fresh(td, name, originals=("p1.jpg",), outs=("p1.webp", "p1.png")):
+        b, o = Path(td) / name / "Book", Path(td) / name / "Cleaned" / "Book"
+        b.mkdir(parents=True); o.mkdir(parents=True)
+        for n in originals: Image.new("RGB", (120, 160), (220, 200, 150)).save(b / n)
+        for n in outs: (o / n).write_bytes(b"x")
+        return b, o
+    with tempfile.TemporaryDirectory() as td:
+        b, o = fresh(td, "a", outs=("p1.webp", "p1.png", "p1.tif", "p10.webp", "p1.cleaning.json", "p1.txt", "p1.psd"))
+        r = cc.remove_old_copies(b / "p1.jpg", o / "p1.png")
+        check("old copies: the page's other picture types go; other pages, its record and other files stay", sorted(r[0]) == ["p1.tif", "p1.webp"] and not r[1] and ls(o) == ["p1.cleaning.json", "p1.png", "p1.psd", "p1.txt", "p10.webp"], (r, ls(o)))
+        check("old copies: the original is not touched", ls(b) == ["p1.jpg"])
+        b, o = fresh(td, "b", outs=("p1.webp",))
+        check("old copies: nothing goes when the new file is not there", cc.remove_old_copies(b / "p1.jpg", o / "p1.png") == ([], []) and ls(o) == ["p1.webp"])
+        (o / "p1.png").write_bytes(b"")
+        check("old copies: ... or is empty", cc.remove_old_copies(b / "p1.jpg", o / "p1.png") == ([], []) and "p1.webp" in ls(o))
+        b, o = fresh(td, "c", originals=("p1.jpg", "p1.png"))
+        check("old copies: two originals of one name (p1.jpg, p1.png): nothing goes, the other file may be the other page", cc.remove_old_copies(b / "p1.jpg", o / "p1.png") == ([], []) and len(ls(o)) == 2)
+        b, o = fresh(td, "d")
+        (b / "p2.webp").write_bytes(b"x")
+        check("old copies: never in the originals' own folder", cc.old_copies(b / "p1.jpg", b / "p2.png") == [])
+
+        # -- the window's saver, run for real
+        def saver(text):
+            i = text.index("class Saver(threading.Thread):"); j = text.index("\n# ----", i)
+            ns = {"threading": threading, "queue": queue, "traceback": traceback, "os": os, "Path": Path, "cc": cc, "log_error": lambda *_a: None}
+            exec(compile(text[i:j], "gui_saver", "exec"), ns)
+            return ns["Saver"](workers=1)
+        px = np.full((40, 30, 3), 200, np.uint8)
+
+        def run(text, name, first=None, broken_save=False):
+            b, o = fresh(td, name, outs=("p1.webp",))
+            sv = saver(text)
+            if first:
+                sv.submit(o / first, px, {}, 80, "old request", src=b / "p1.jpg")
+            sv.submit(o / "p1.png", None if broken_save else px, {}, 80, "p1", src=b / "p1.jpg")
+            sv.start(); t0 = time.time()
+            while sv.pending() and time.time() - t0 < 20: time.sleep(0.02)
+            return ls(o), sv
+        got, sv = run(gui, "e")
+        check("old copies (saver): page.webp is replaced by page.png, and counted", got == ["p1.png"] and sv.old_gone == ["p1.webp"] and not sv.errors, (got, sv.errors))
+        bad, _ = run(gui.replace("                        self.drop_old(src, dst)\n", "                        pass\n"), "f")
+        check("old copies (saver, mutant): without the step both files are left - the check can fail", bad == ["p1.png", "p1.webp"], bad)
+        got, sv = run(gui.replace("traceback.print_exc()", "pass"), "g", broken_save=True)
+        check("old copies (saver): a save that fails leaves the old copy alone", "p1.webp" in got and sv.errors and not sv.old_gone, got)
+        got, sv = run(gui, "h", first="p1.tif")
+        check("old copies (saver): saved twice with two types: only the newest is left", got == ["p1.png"], got)
+
+        # -- the command line
+        def cli(b, o, *args):
+            return subprocess.run([sys.executable, str(Path(cc.__file__)), str(b), "-o", str(o.parent), "--convert-only", "--format", "png", *args], capture_output=True, text=True, timeout=300)
+        pics = lambda o: [n for n in ls(o) if n.startswith("p1.")]
+        b, o = fresh(td, "i", outs=("p1.webp",)); r = cli(b, o)
+        check("old copies (command line): without --overwrite nothing is removed, and it says so", r.returncode == 0 and pics(o) == ["p1.png", "p1.webp"] and "older copy" in r.stdout, r.stdout[-300:] + r.stderr[-300:])
+        b, o = fresh(td, "j", outs=("p1.webp",)); r = cli(b, o, "--overwrite")
+        check("old copies (command line): --overwrite replaces it", r.returncode == 0 and pics(o) == ["p1.png"] and "replaced 1 older" in r.stdout and ls(b) == ["p1.jpg"], r.stdout[-300:] + r.stderr[-300:])
+
+
 def v69_convert_only():
     """v0.36.69: 'Convert only' is a pass through: the cleaner hands the page back untouched, a page already of the wanted type is copied byte for byte, another type has the same
     pixels (exactly, in a lossless type), and no batch matching, book check, canvas or flag gets in. A broken copy that ignores the option must fail."""
@@ -5713,7 +5850,7 @@ def v51_repeatable():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
