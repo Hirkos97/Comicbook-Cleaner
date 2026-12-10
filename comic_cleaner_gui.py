@@ -1069,12 +1069,28 @@ def geometry_text(e):
 
 THUMB_H = 72
 STATE_COLOURS = {"saved": "#34c759", "skipped": "#8e8e93", "flag": "#ff3b30", "pending": "#3a3a3c", "now": "#ffd60a"}
-MARK_COLOURS = {"Saved": "#34c759", "Convert": "#6cb0ff", "Check": "#ff6961", "Failed": "#ff6961", "Cleaned": "#ffffff", "Waiting": "#a0a0a0"}      # the word under a thumbnail (v0.36.71)
+MARK_COLOURS = {"Saved": "#34c759", "Convert": "#6cb0ff", "Check": "#ff6961", "Failed": "#ff6961", "Cleaned": "#ffffff", "Waiting": "#a0a0a0", "Processing": "#ffcc66"}      # the word under a thumbnail (v0.36.71)
 
 
 def needs_check(j):
     """A page the cleaner flagged that has not been looked at (one that is only converted is not cleaned, so there is nothing to check)."""
     return bool(j.review and not j.reviewed and not j.conv)
+
+
+def strip_select(sel, anchor, cur, k, mode):
+    """v0.36.72: picking pages in the thumbnail strip. `mode`: "plain" (a click: only that page), "toggle" (Ctrl + click: add or take off one page), "range" (Shift + click: every page from the
+    anchor to this one). Returns (selected pages, new anchor, page to show). The page shown is always one of the selected; the last selected page cannot be taken off."""
+    sel = set(sel) or ({cur} if cur >= 0 else set())
+    if mode == "range":
+        a = anchor if anchor is not None else (cur if cur >= 0 else k)
+        return set(range(min(a, k), max(a, k) + 1)), a, k
+    if mode == "toggle":
+        if k in sel and len(sel) > 1:
+            sel.discard(k)
+            return sel, k, cur if cur in sel else min(sel)
+        sel.add(k)
+        return sel, k, k
+    return {k}, k, k
 
 
 def after_thumb(j):
@@ -1119,9 +1135,10 @@ class ThumbMaker(threading.Thread):
 class ThumbStrip(tk.Frame):
     """A row of page thumbnails along the bottom. Border colour = state; click a page to go to it."""
 
-    def __init__(self, master, on_pick, on_hover=None):
+    def __init__(self, master, on_pick, on_hover=None, on_select=None):
         super().__init__(master, bg=BG)
-        self.on_pick, self.on_hover = on_pick, on_hover
+        self.on_pick, self.on_hover, self.on_select = on_pick, on_hover, on_select
+        self.sel = set()                                 # v0.36.72: pages picked with Ctrl / Shift + click (empty = only the page on screen)
         top = tk.Frame(self, bg=BG)
         top.pack(fill="x")
         self.lbl = tk.Label(top, text="", bg=BG, fg=STATE_COLOURS["flag"], font=("Segoe UI", 9, "bold"), anchor="w")
@@ -1220,6 +1237,10 @@ class ThumbStrip(tk.Frame):
             c.create_rectangle(x - 1, 3, x + w + 1, THUMB_H + 5, outline=col, width=wd, tags=tag)
             if needs and k == idx:                           # the page you are on still needs attention: red inside the yellow
                 c.create_rectangle(x + 3, 7, x + w - 3, THUMB_H + 1, outline=STATE_COLOURS["flag"], width=3, tags=tag)
+            if k in self.sel:                                # picked: a blue frame and a blue band along the bottom
+                if k != idx:
+                    c.create_rectangle(x - 1, 3, x + w + 1, THUMB_H + 5, outline=ACCENT, width=3, tags=tag)
+                c.create_rectangle(x + 1, THUMB_H - 3, x + w - 1, THUMB_H + 3, fill=ACCENT, outline="", tags=tag)
             if j.edits:
                 c.create_oval(x + 3, 7, x + 11, 15, fill="#0a84ff", outline="", tags=tag)         # hand-edited
             if needs:
@@ -1227,13 +1248,19 @@ class ThumbStrip(tk.Frame):
             c.create_text(x + w // 2, THUMB_H + 15, text=str(k + 1), fill=FG if k == idx else MUTED, font=("Segoe UI", 8), tags=tag)
             c.create_text(x + w // 2, THUMB_H + 28, text=j.mark, fill=MARK_COLOURS.get(j.mark, MUTED), font=("Segoe UI", 8), tags=tag)
             c.tag_bind(tag, "<Button-1>", lambda e, k=k: (self._hide_tip(), self.on_pick(k)))
+            if self.on_select:
+                c.tag_bind(tag, "<Control-Button-1>", lambda e, k=k: (self._hide_tip(), self.on_select(k, "toggle")))
+                c.tag_bind(tag, "<Shift-Button-1>", lambda e, k=k: (self._hide_tip(), self.on_select(k, "range")))
             if self.on_hover:
                 c.tag_bind(tag, "<Enter>", lambda e, k=k: (self.on_hover(k), self._show_tip(k, e)))
                 c.tag_bind(tag, "<Leave>", lambda e: (self.on_hover(None), self._hide_tip()))
             x += w + 8
         n_need = sum(1 for j in jobs if needs_check(j))
         n_other = sum(1 for k, j in enumerate(jobs) if needs_check(j) and k != idx)
-        if n_other:                                          # (other pages to go to: say how many; the page you are ON needs no 'click to open')
+        self.lbl.configure(fg=STATE_COLOURS["flag"])
+        if len(self.sel) > 1:
+            self.lbl.configure(fg=ACCENT, text="%d pages selected: Convert only and Process selected act on all of them. Ctrl + click adds or takes off a page, Shift + click a range, Esc clears." % len(self.sel))
+        elif n_other:                                          # (other pages to go to: say how many; the page you are ON needs no 'click to open')
             self.lbl.configure(text="%d %spage(s) need attention - outlined in red; click one to open it" % (n_other, "other " if n_need > n_other else ""))
         elif n_need:
             self.lbl.configure(text="This page needs a check - see the note in the middle panel")
@@ -3915,6 +3942,7 @@ class App(_TkBase):
         self._final_tok = 0                # a Finalize (or the end of a Process run) that belongs to pages no longer loaded stops
         self._finalizing = False
         self._shown = None                 # the page on screen (its hand changes are kept when another one is opened)
+        self.sel, self._anchor = set(), None     # v0.36.72: pages picked in the strip (Ctrl / Shift + click); empty = only the page on screen
         clear_old_work()
         self.fix_mode = False              # 'Fix stain on art' tool on?
         self.keep_mode = False             # 'Keep as is' tool on?
@@ -3969,6 +3997,8 @@ class App(_TkBase):
                         ("m", self.open_trim_rotate), ("s", self.toggle_split), ("a", self.open_contact_sheet)):
             self.bind(key, hk(fn))
         self.bind("<F11>", lambda e: self.toggle_fullscreen())
+        self.bind("<Control-a>", hk(self.select_all))
+        self.bind("<Control-A>", hk(self.select_all))
         pop = self.assistant.win                # keys keep working while the changes window has the focus
         for key, fn in (("z", self.undo_fix), ("v", self.peek_before), ("l", self.assistant.toggle_window)):
             for win in (self, pop):             # the same three keys in both windows
@@ -4191,7 +4221,7 @@ class App(_TkBase):
         self.lbl_tool_hint = ttk.Label(bar2, foreground=MUTED,
                                        text="Pick a tool, then drag a box on the CLEANED view. Hover a tool to read what it does; Esc turns it off.")
         self.lbl_tool_hint.pack(side="left", padx=12)
-        self.strip = ThumbStrip(self, self._goto_page, self._strip_hover)
+        self.strip = ThumbStrip(self, self._goto_page, self._strip_hover, on_select=self._strip_select)
         self.strip.pack(fill="x", padx=8, pady=(4, 0))
         self.thumbs = ThumbMaker()
         self.thumbs.start()
@@ -4214,7 +4244,7 @@ class App(_TkBase):
         self.btn_one = ttk.Button(zoom, text="Process this page", command=self.process_one, padding=(8, 2))
         self.btn_one.pack(side="left", padx=(0, 6))
         hover_text(self.btn_conv, lambda s: self.status.configure(text=s), "Finalize saves this page's original in the \"Save as\" file type. It is not cleaned; a cleaned version is kept in case you untick it.", tip=True)
-        hover_text(self.btn_one, lambda s: self.status.configure(text=s), "Clean this page only, with the present settings. Nothing is saved until you click Finalize images.", tip=True)
+        hover_text(self.btn_one, lambda s: self.status.configure(text=s), "Clean this page, or the pages picked in the strip (Ctrl / Shift + click), with the present settings. Nothing is saved until you click Finalize images.", tip=True)
         self.btn_split = ttk.Button(zoom, text="Split  (S)", command=self.toggle_split, padding=(8, 2))
         self.btn_split.pack(side="left")
         self._kind_var = tk.StringVar(value="auto")                              # v0.36.49: what kind of page this is (the program's guess, or the person's word)
@@ -4327,6 +4357,8 @@ class App(_TkBase):
             return "Saved"
         if job.conv:
             return "Convert"
+        if job.resave:
+            return "Processing"
         if job.state == "saved":
             return "Check" if needs_check(job) else "Cleaned"
         return "Failed" if job.state == "skipped" else "Waiting"
@@ -4349,13 +4381,55 @@ class App(_TkBase):
         self.var_conv_all.set(bool(n) and conv == n)
         self.btn_conv_all.configure(text="%s (%d of %d)" % (CONV_ALL_TEXT, conv, n) if n else CONV_ALL_TEXT, state="normal" if n and not self._busy_now() else "disabled")
 
+    def _targets(self):
+        """The pages the row under the pictures acts on: the pages picked in the strip, or the page on screen."""
+        if len(self.sel) > 1:
+            return [self.jobs[k] for k in sorted(self.sel) if 0 <= k < len(self.jobs)]
+        job = self._page()
+        return [job] if job is not None else []
+
     def _sync_page(self, job):
-        """The row under the pictures: this page's Convert only box and its Process button."""
-        self.var_conv.set(bool(job and job.conv))
-        self.btn_conv.configure(state="normal" if job and not self._busy_now() else "disabled")
-        text = "Process this page" if not job or job.state != "saved" else "Process again"
-        self.btn_one.configure(text="Processing..." if job and job.resave else text,
-                               state="normal" if job and not job.conv and not job.resave and not self._busy_now() else "disabled")
+        """The row under the pictures: the Convert only box and the Process button, for the picked pages or the page on screen."""
+        ts = self._targets()
+        multi = len(ts) > 1
+        self.var_conv.set(bool(ts) and all(j.conv for j in ts))
+        self.btn_conv.configure(text="%s (%d selected)" % (CONV_TEXT.split(" (")[0], len(ts)) if multi else CONV_TEXT,
+                                state="normal" if ts and not self._busy_now() else "disabled")
+        go = [j for j in ts if not j.conv and not j.resave]
+        if multi:
+            text = "Process selected (%d)" % len(go)
+        elif job is not None and job.resave:
+            text = "Processing..."
+        else:
+            text = "Process this page" if not job or job.state != "saved" else "Process again"
+        self.btn_one.configure(text=text, state="normal" if go and not self._busy_now() else "disabled")
+
+    def _strip_select(self, k, mode):
+        """Ctrl / Shift + click in the thumbnail strip (v0.36.72): pick pages for Convert only and Process selected."""
+        if not (0 <= k < len(self.jobs)) or self.auto_accept:
+            return
+        sel, anchor, show = strip_select(self.sel, self._anchor, self.idx, k, mode)
+        if show != self.idx:
+            self._goto(show)
+        self.sel, self._anchor = (sel if len(sel) > 1 else set()), anchor
+        self._sync_page(self._page())
+        self.refresh_strip()
+        self.status.configure(text="%d pages selected." % len(sel) if len(sel) > 1 else "One page selected.")
+
+    def select_all(self):
+        """Ctrl + A: every page."""
+        if self.jobs and not self.auto_accept:
+            self.sel, self._anchor = set(range(len(self.jobs))) if len(self.jobs) > 1 else set(), 0
+            self._sync_page(self._page())
+            self.refresh_strip()
+            self.status.configure(text="All %d pages selected." % len(self.jobs))
+
+    def clear_selection(self):
+        if self.sel:
+            self.sel = set()
+            self._sync_page(self._page())
+            self.refresh_strip()
+            self.status.configure(text="Selection cleared: the buttons act on the page on screen.")
 
     def _tools_off(self):
         for t in self.TOOL_HINTS:
@@ -4363,17 +4437,25 @@ class App(_TkBase):
         self._sync_tools()
 
     def toggle_conv(self):
-        """'Convert only' for the page on screen. A cleaned version is kept, so unticking brings it back."""
-        job = self._page()
-        if job is None or self._busy_now():
-            self.var_conv.set(bool(job and job.conv))
+        """'Convert only' for the picked pages, or the page on screen. A cleaned version is kept, so unticking brings it back."""
+        ts = self._targets()
+        if not ts or self._busy_now():
+            self._sync_page(self._page())
             return
-        self._stash(job)                                       # your fixes first: they come back with the cleaned version
+        self._stash(self._page())                              # your fixes first: they come back with the cleaned version
         self._tools_off()
-        job.conv = bool(self.var_conv.get())
+        on = bool(self.var_conv.get())
+        for j in ts:
+            j.conv = on
         self.show(self.idx)
-        self.status.configure(text=("Page %d: Finalize saves the original as %s, not cleaned." % (self.idx + 1, self.fmt_label.get())) if job.conv else
-                              "Page %d: %s" % (self.idx + 1, "the cleaned version is used again." if job.state == "saved" else "waiting to be processed."))
+        self.refresh_strip()
+        what = "Page %d" % (self.jobs.index(ts[0]) + 1) if len(ts) == 1 else "%d pages" % len(ts)
+        if on:
+            self.status.configure(text="%s: Finalize saves the original as %s, not cleaned." % (what, self.fmt_label.get()))
+        elif len(ts) == 1:
+            self.status.configure(text="%s: %s" % (what, "the cleaned version is used again." if ts[0].state == "saved" else "waiting to be processed."))
+        else:
+            self.status.configure(text="%s: Convert only is off. Cleaned pages use their cleaned version again; the others wait to be processed." % what)
 
     def toggle_conv_all(self):
         """'Convert all': tick every page, or untick every page when all are ticked."""
@@ -4413,21 +4495,28 @@ class App(_TkBase):
         self._start_resave()
 
     def process_one(self):
-        """Clean the page on screen (again), with the present settings. The same watcher that updates pages behind the scenes keeps the result, also if you go to another page meanwhile."""
-        job = self._page()
-        if job is None or job.conv or job.resave or self._busy_now():
+        """Clean the picked pages, or the page on screen (again), with the present settings. The watcher that updates pages behind the scenes keeps the results, also if you go to another page
+        meanwhile. Pages ticked Convert only are left out."""
+        go = [j for j in self._targets() if not j.conv and not j.resave]
+        if not go or self._busy_now():
             return
         if self._rerun_id is not None:
             self.after_cancel(self._rerun_id)
             self._rerun_id, self._pending_n = None, 0
             self.assistant.set_pending(0)
         self._tools_off()
-        job.error, job.state = None, "pending" if job.state == "skipped" else job.state
-        job.opts, job.want_sig, job.generation = self._job_opts(job), job_sig(job), -1
-        job.resave = job.resave_asked = True
-        self.cleaner.request(job, -1)
+        cur = self._page()
+        for job in go:
+            job.error, job.state = None, "pending" if job.state == "skipped" else job.state
+            job.opts, job.want_sig, job.generation = self._job_opts(job), job_sig(job), -1
+            job.resave, job.resave_asked = True, job is cur
+        if cur in go:
+            self.cleaner.request(cur, -1)                      # the page on screen first
         self._start_resave()
         self.show(self.idx)
+        self.refresh_strip()
+        if len(go) > 1:
+            self.status.configure(text="Processing %d page(s). Nothing is saved until you click %s." % (len(go), FINAL_TEXT))
 
     def _ask_final(self, unready, ahead=False):
         """The question before Finalize: asked when pages would be converted without cleaning, when flagged pages were not looked at, or when files are replaced. True = go on.
@@ -4665,6 +4754,7 @@ class App(_TkBase):
         self._where = [str(out / f) for f in folders]
         self._tok += 1                         # whatever was going on with the pages loaded before has nothing to do with these
         self._final_tok += 1
+        self.sel, self._anchor = set(), None
         self._finalizing, self._final, self._shown = False, [], None
         self._stop_timers()
         self.review_only = False
@@ -4757,6 +4847,7 @@ class App(_TkBase):
         self._set_batch(False)
         self._tok += 1                                       # any wait-for-page loop that is running stops
         self._final_tok += 1
+        self.sel, self._anchor = set(), None
         self._finalizing, self._final, self._shown = False, [], None
         self._stop_timers()
         for t in self.TOOL_HINTS:                            # every hand-fix tool off
@@ -4947,6 +5038,7 @@ class App(_TkBase):
 
     def _goto(self, k):
         self._set_batch(False)
+        self.sel, self._anchor = set(), k                 # (Ctrl / Shift + click put the picked pages back after this)
         self.idx = k
         self.show(k)
 
@@ -6399,6 +6491,9 @@ class App(_TkBase):
     def _goto_page(self, k):
         if 0 <= k < len(self.jobs) and k != self.idx and not self.auto_accept:
             self._goto(k)
+        elif k == self.idx:                               # a plain click on the page on screen: only that page is picked
+            self._anchor = k
+            self.clear_selection()
 
     def refresh_strip(self):
         """Redraw the thumbnail strip (page states change often); thumbnails arrive from a background thread."""
@@ -6410,6 +6505,7 @@ class App(_TkBase):
             for j in self.jobs:
                 if j.thumb is None and self.thumbs.done.get(j.path) is not None:
                     j.thumb = self.thumbs.done[j.path]
+            self.strip.sel = set(self.sel)
             self.strip.redraw(self.jobs, -1 if self._finished else self.idx, self.thumbs.done)
             if any(j.path not in self.thumbs.done for j in self.jobs):          # more thumbnails still coming
                 self._strip_after = self.after(700, lambda: (setattr(self, "_strip_after", None), self.refresh_strip()))
@@ -6715,7 +6811,7 @@ class App(_TkBase):
                 fresh = (j.done.is_set() and j.done_sig == j.want_sig and j.generation == gen
                          and j.clean is not None and j.orig is not None)    # e.g. the page on screen: already cleaned again
                 if not fresh:
-                    if flying >= 2:
+                    if flying >= max(2, int(getattr(self.cleaner, "n_workers", 1) or 1)):
                         continue
                     flying += 1
                     self.cleaner.request(j, 5)
@@ -7093,11 +7189,12 @@ class App(_TkBase):
         return handler
 
     def _escape(self):
-        """Esc: leave the hand-fix tool that is on (with no tool on it does nothing: there is no Skip any more, v0.36.71)."""
+        """Esc: leave the hand-fix tool that is on; with no tool on, clear the pages picked in the strip (there is no Skip any more, v0.36.71)."""
         for name in self.TOOL_HINTS:
             if getattr(self, name + "_mode", False):
                 self._toggle_tool(name)
                 return
+        self.clear_selection()
 
     def _set_folder(self, text):
         self._folder_full = text

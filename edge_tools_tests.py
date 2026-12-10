@@ -4976,6 +4976,31 @@ def v58_speed2():
     check("the page cleaned with the memo is exactly the page cleaned without it (%d real pages)" % len(names), same, None)
 
 
+def v72_pick_pages():
+    """v0.36.72: Ctrl + click and Shift + click in the thumbnail strip pick pages, as in Windows Explorer. The picking rule is taken out of the program text and run; a broken copy must fail."""
+    import ast
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+
+    def rule(text):
+        node = next(n for n in ast.parse(text).body if isinstance(n, ast.FunctionDef) and n.name == "strip_select")
+        ns = {}
+        exec(compile(ast.Module([node], []), "strip_select", "exec"), ns)
+        return ns["strip_select"]
+
+    def walk(sel_fn):
+        sel, anchor, cur, seen = set(), None, 2, []
+        for k, mode in ((5, "range"), (7, "toggle"), (3, "toggle"), (0, "plain"), (3, "range"), (1, "range"), (6, "toggle"), (6, "toggle"), (6, "plain"), (6, "toggle")):
+            sel, anchor, cur = sel_fn(sel, anchor, cur, k, mode)
+            seen.append((sorted(sel), cur))
+        return seen
+    want = [([2, 3, 4, 5], 5), ([2, 3, 4, 5, 7], 7), ([2, 4, 5, 7], 7), ([0], 0), ([0, 1, 2, 3], 3), ([0, 1], 1), ([0, 1, 6], 6), ([0, 1], 0), ([6], 6), ([6], 6)]
+    got = walk(rule(gui))
+    check("pick pages: Shift + click picks from the last plain / Ctrl click, Ctrl + click adds or takes off one, a click picks one; the last page stays picked", got == want, got)
+    bad = rule(gui.replace("        a = anchor if anchor is not None else (cur if cur >= 0 else k)\n", "        a = cur\n"))
+    check("pick pages (mutant): a Shift + click that starts from the page on screen is caught", walk(bad) != want)
+    check("pick pages: the strip has both clicks, and the page row acts on the picked pages", '"<Control-Button-1>"' in gui and '"<Shift-Button-1>"' in gui and "def _targets(self)" in gui and "Process selected (%d)" in gui and "for j in ts:\n            j.conv = on" in gui)
+
+
 def v71_process_then_finalize():
     """v0.36.71: opening runs nothing, Process keeps the cleaned pages in a temporary folder, only Finalize writes to the output folder. The saver and the window's own rules are taken out of the
     program text and run for real (no screen needed; --window-check does the same steps in the real window). Broken copies must fail."""
@@ -5958,7 +5983,7 @@ def v51_repeatable():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

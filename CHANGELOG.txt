@@ -4,6 +4,20 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.72 PICK SEVERAL PAGES IN THE THUMBNAIL STRIP (THE CLEANING IS NOT CHANGED).
+        1. WHAT WAS WANTED. Shift + click for pages in a row and Ctrl + click for pages apart, in the strip, to clean or convert them together.
+        2. THE STRIP. A click picks one page and opens it, as before. Ctrl + click adds or takes off a page; Shift + click picks every page from the last plain or Ctrl click (as in Windows Explorer).
+        Ctrl + A picks all pages, Esc picks none (after a fix tool is turned off). Picked pages have a blue frame and a blue band, and the line above the strip says how many.
+        3. THE ROW UNDER THE PICTURES acts on the picked pages: "Convert only (n selected)" ticks or unticks them all; "Process selected (n)" cleans them, leaving out pages ticked Convert only. The
+        page on screen goes first and the others follow behind the scenes (as many at a time as there are cleaning threads, at least two); their thumbnails say "Processing" meanwhile.
+        4. NOT CHANGED. The cleaning, Process images (every waiting page), Convert all, Finalize images.
+        5. LIMITS. Going to another page by Back / Next, the arrow keys or a plain click ends the picking. Picking is in the strip only, not on the before / after sheet. Command + click on a Mac is not
+        handled. The fix tools work on the page on screen only.
+        6. TESTS. edge_tools_tests.py v72_pick_pages runs the picking rule (mutant check: a Shift + click from the wrong page is caught). In the real window, real Ctrl / Shift clicks on the strip
+        were tried: ranges, adding, taking off, Esc, Ctrl + A, Convert only and Process selected on the picked pages.
+        7. RESULTS. session_tests, edge_tools_tests, tools_tests, cover_tests, fuzz_tools: all pass; --window-check on a real (Linux) screen: 11 of 11. The real-page tests and the golden set were skipped
+        (no private pages in this session).
+
 0.36.71 PROCESS, CHECK, FINALIZE: NOTHING RUNS WHEN YOU OPEN PAGES, AND ONLY ONE BUTTON SAVES (THE CLEANING IS NOT CHANGED).
         1. WHAT WAS WANTED. The Convert only box in the top bar was all or nothing, and pages were cleaned as soon as they were opened. Wanted: open without cleaning; Convert only for each page, with a
         Convert all; and "Accept all remaining" split in two, Process images and Finalize images.
