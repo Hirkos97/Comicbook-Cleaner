@@ -4976,6 +4976,58 @@ def v58_speed2():
     check("the page cleaned with the memo is exactly the page cleaned without it (%d real pages)" % len(names), same, None)
 
 
+def v69_convert_only():
+    """v0.36.69: 'Convert only' is a pass through: the cleaner hands the page back untouched, a page already of the wanted type is copied byte for byte, another type has the same
+    pixels (exactly, in a lossless type), and no batch matching, book check, canvas or flag gets in. A broken copy that ignores the option must fail."""
+    import hashlib, subprocess, tempfile
+    from PIL import Image
+    from dataclasses import replace
+    rng = np.random.default_rng(3)
+    page = np.clip(np.array([214, 190, 140], np.float32) + rng.normal(0, 6, (900, 620, 3)), 0, 255)      # yellowed, noisy: a page the cleaner would certainly change
+    page[100:400, 60:560] = (170, 60, 50); page[500:800, 60:560] = (70, 90, 150); page[140:150, 90:500] = (20, 20, 20)
+    page = page.astype(np.uint8)
+    f = page.astype(np.float32) / 255.0
+    o = cc.Options(convert_only=True, vibrance=1.0)
+    ref = {}
+    out, rep = cc.clean_array(f, o, ref_out=ref)
+    check("convert only: the page comes back untouched, not flagged, and says so", np.array_equal(out, f) and rep.get("convert_only") and rep.get("review") is None and "nothing cleaned" in rep["notes"], rep)
+    check("convert only: off by default, and the same page is then cleaned", not cc.Options().convert_only and not np.array_equal(cc.to_u8(cc.clean_array(f, cc.Options())[0]), page))
+    broken = mutant(("if opts.convert_only and not analyze_only and not _profile_only:", "if False:"))
+    check("convert only (mutant): a copy that ignores the option changes the page - the check can fail", not np.array_equal(broken.to_u8(broken.clean_array(f, broken.Options(convert_only=True))[0]), page))
+    reps = [dict(width=600, height=900, convert_only=True) for _ in range(7)] + [dict(width=1200, height=500, convert_only=True)]
+    check("convert only: the book check leaves converted pages alone (and flags the same page when it was cleaned)",
+          cc.book_outliers(reps) == {} and 7 in cc.book_outliers([{k: v for k, v in r.items() if k != "convert_only"} for r in reps]))
+    check("convert only: .jpg and .jpeg are one type, .png and .webp are not", cc.same_file_type("a.JPEG", "b.jpg") and not cc.same_file_type("a.png", "b.webp"))
+    md5 = lambda p: hashlib.md5(Path(p).read_bytes()).hexdigest()
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td); book = td / "Book"; book.mkdir()
+        Image.fromarray(page).save(book / "p1.png")
+        Image.fromarray(page).save(book / "p2.jpg", quality=80, dpi=(300, 300))
+        Image.fromarray(page[..., 0]).save(book / "p3.png")                                             # a greyscale page stays greyscale
+        Image.fromarray(page[:60, :60]).save(book / "p4.png")
+        before = {p.name: md5(p) for p in book.iterdir()}
+
+        def run(out_, *args):
+            return subprocess.run([sys.executable, str(Path(cc.__file__)), str(book), "-o", str(td / out_), *args], capture_output=True, text=True, timeout=600)
+        r = run("png", "--convert-only", "--format", "png", "--cbz")
+        d = td / "png" / "Book"
+        px = lambda p: np.asarray(Image.open(p).convert("RGB"))
+        check("convert only, command line: runs, says nothing is cleaned, measures no sample pages", r.returncode == 0 and "nothing is cleaned" in r.stdout and "Measuring" not in r.stdout, r.stdout[-500:] + r.stderr[-500:])
+        check("convert only: a page already of the wanted type is the same file, byte for byte", all(md5(d / n) == before[n] for n in ("p1.png", "p3.png", "p4.png")))
+        check("convert only: a JPG written as PNG has exactly the JPG's pixels and keeps its 300 dpi", np.array_equal(px(d / "p2.png"), px(book / "p2.jpg")) and round(Image.open(d / "p2.png").info["dpi"][0]) == 300)
+        check("convert only: --cbz packs the converted pages", (td / "png" / "Book.cbz").exists())
+        r = run("wl", "--convert-only", "--format", "webp-lossless")
+        check("convert only: lossless WebP has exactly the original's pixels, greyscale page included", r.returncode == 0 and all(np.array_equal(px(td / "wl" / "Book" / (Path(n).stem + ".webp")), px(book / n)) for n in before), r.stdout[-400:])
+        r = run("same", "--convert-only", "--format", "same")
+        check("convert only: 'same' copies every file", r.returncode == 0 and all(md5(td / "same" / "Book" / n) == h for n, h in before.items()))
+        check("convert only: the originals are not touched, no .tmp file is left", {p.name: md5(p) for p in book.iterdir()} == before and not list(td.rglob("*.tmp")))
+        check("convert only: --analyze or --canvas-era with it is refused, with the reason", all(x.returncode == 2 and "cannot be used together" in x.stderr for x in (
+            run("x", "--convert-only", "--analyze"), run("x", "--convert-only", "--canvas-era", "golden"))))
+        o2 = replace(o, fmt="png", quality=95)
+        rep2 = cc._work((book / "p2.jpg", Path("Book/p2.jpg"), td / "c" / "p2.png", None, o2, False, None, None, {"choice": "golden", "consensus": None}))
+        check("convert only: a canvas chosen in Settings does not change the page's size", not rep2.get("error") and Image.open(td / "c" / "p2.png").size == (620, 900), rep2)
+
+
 def v68_update_and_release():
     """v0.36.68: the window says when a newer version is on GitHub, and a Release button on GitHub builds and publishes the program and its setup
     program. Checked here: the update check (from the interface source, with a made-up GitHub answer, no network), and that the release only
@@ -5175,7 +5227,7 @@ def v62_skip_and_columns():
         sec = txt.split("0.36.62 SKIP")[1].split("0.36.61 PARCHMENT")[0]
         check("changelog: 0.36.62 names the copy, the types, the failure case, the new middle column and the limits", all(t in sec for t in ("plain", "converted", "could NOT be copied", "Report...", "LIMITS", "NOT CHANGED")), None)
     gui = (here / "comic_cleaner_gui.py").read_text(encoding="utf-8")
-    check("skip: copies the original (byte copy for the same type, convert otherwise) and a failed batch page too", "def _write_original" in gui and "shutil.copyfile(job.path, tmp)" in gui and "converted to %s" in gui and gui.count("self._write_original(job)") >= 2, None)
+    check("skip: copies the original (byte copy for the same type, convert otherwise) and a failed batch page too", "def _write_original" in gui and "cc.copy_page(job.path, dst)" in gui and "converted to %s" in gui and gui.count("self._write_original(job)") >= 2, None)
     check("skip: the behaviour test exists in gui_smoke.py (it checks the file in the cleaned folder, byte-equal for the same type)", "skip keeps the original ok" in (here / "gui_smoke.py").read_text(encoding="utf-8"), None)
     i = gui.index("class AssistantPanel")
     pan = gui[i:i + 9000]
@@ -5661,7 +5713,7 @@ def v51_repeatable():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
