@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.36.73"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.36.74"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -3194,6 +3194,144 @@ def repair_strokes(out: np.ndarray, strokes, width: float):
     soft = cv2.GaussianBlur((mask > 0).astype(np.float32), (0, 0), 1.0)[..., None]
     res = out + (res8.astype(np.float32) / 255.0 - out) * soft
     return res.astype(out.dtype), area
+
+
+_LUMW = np.array([0.299, 0.587, 0.114], np.float32)
+BRUSH_MAX_SHARE = 0.25          # one pencil / eraser stroke may cover at most this share of the page
+
+
+def stroke_mask(shape, strokes, width: float):
+    """The pixels under brush strokes (polylines of (x, y) page fractions, `width` = brush width as a fraction of the page width).
+    Returns (uint8 mask 0 / 255, brush width in px)."""
+    H, W = shape[:2]
+    mask = np.zeros((H, W), np.uint8)
+    wpx = max(3, int(round(width * W)))
+    for pts in strokes:
+        p = np.array([[x * W, y * H] for x, y in pts], np.float32)
+        if len(p) == 0:
+            continue
+        if len(p) == 1:
+            cv2.circle(mask, (int(p[0][0]), int(p[0][1])), wpx // 2, 255, -1, cv2.LINE_AA)
+        else:
+            cv2.polylines(mask, [p.astype(np.int32).reshape(-1, 1, 2)], False, 255, wpx, cv2.LINE_AA)
+    return mask, wpx
+
+
+def _mask_box(mask, pad):
+    """The box round the marked pixels, widened by `pad` px (None when nothing is marked)."""
+    ys, xs = np.nonzero(mask)
+    if not len(ys):
+        return None
+    H, W = mask.shape
+    return max(int(ys.min()) - pad, 0), min(int(ys.max()) + pad + 1, H), max(int(xs.min()) - pad, 0), min(int(xs.max()) + pad + 1, W)
+
+
+def ink_weight(f: np.ndarray) -> np.ndarray:
+    """1 on black linework (very dark pixels), fading to 0 by a mid-dark grey: what 'Leave black lines alone' keeps."""
+    lum = f[..., :3] @ _LUMW
+    return np.clip((0.32 - lum) / 0.12, 0.0, 1.0)
+
+
+def colour_weight(f: np.ndarray) -> np.ndarray:
+    """1 on printed colour (clearly saturated), 0 on paper, grey smudges and black: what the eraser leaves alone."""
+    mx, mn = f[..., :3].max(axis=-1), f[..., :3].min(axis=-1)
+    sat = (mx - mn) / np.maximum(mx, 1e-4)
+    return np.clip((sat - 0.30) / 0.15, 0.0, 1.0) * np.clip((mx - 0.18) / 0.12, 0.0, 1.0)
+
+
+def pick_colour(img: np.ndarray, pt, radius=None):
+    """The colour a person sees at `pt` (x, y page fractions): the mean of a small patch, so the dots of the printing average out the
+    way the eye mixes them. Very dark pixels (ink lines) in the patch are left out unless they are most of it. `img` uint8 or 0..1.
+    Returns (r, g, b) 0..255."""
+    H, W = img.shape[:2]
+    r = int(radius) if radius else max(3, int(round(0.004 * W)))
+    x, y = min(max(int(pt[0] * W), 0), W - 1), min(max(int(pt[1] * H), 0), H - 1)
+    patch = img[max(y - r, 0):y + r + 1, max(x - r, 0):x + r + 1, :3].reshape(-1, 3).astype(np.float32)
+    if img.dtype == np.uint8:
+        patch = patch / 255.0
+    light = (patch @ _LUMW) > 0.22
+    if light.sum() >= 0.4 * len(patch):
+        patch = patch[light]
+    m = patch.mean(axis=0)
+    return tuple(int(round(float(v) * 255)) for v in np.clip(m, 0, 1))
+
+
+def pencil_strokes(out: np.ndarray, strokes, width: float, rgb=None, src=None, guard: bool = True):
+    """Pencil: paint the marked pixels. Flat (`rgb`, 0..255): one colour. Texture (`src` = (dx, dy) page fractions): each pixel takes the
+    pixel that far away, as the page was before the stroke (a clone stamp: the dots of the printing come along, so the fill blends in).
+    `guard`: black linework under the stroke is kept. Returns (image, painted pixel count)."""
+    H, W = out.shape[:2]
+    mask, wpx = stroke_mask(out.shape, strokes, width)
+    area = int((mask > 0).sum())
+    if area == 0 or area > BRUSH_MAX_SHARE * H * W or (rgb is None and src is None):
+        return out, 0
+    scale = 255.0 if out.dtype == np.uint8 else 1.0
+    y0, y1, x0, x1 = _mask_box(mask, 2)
+    soft = cv2.GaussianBlur(mask[y0:y1, x0:x1], (0, 0), 0.7)
+    ys, xs = np.nonzero(soft)
+    m = soft[ys, xs].astype(np.float32) / 255.0                        # only the pixels the brush touches are worked on
+    reg = out[y0:y1, x0:x1][ys, xs].astype(np.float32) / scale
+    if src is not None:
+        dx, dy = int(round(src[0] * W)), int(round(src[1] * H))
+        fill = out[np.clip(ys + y0 + dy, 0, H - 1), np.clip(xs + x0 + dx, 0, W - 1)].astype(np.float32) / scale
+    else:
+        fill = np.broadcast_to(np.array(rgb[:3], np.float32) / 255.0, reg.shape)
+    if guard:
+        m = m * (1.0 - ink_weight(reg))
+    new = reg + (fill - reg) * m[:, None]
+    res = out.copy()
+    res[y0:y1, x0:x1][ys, xs] = (new * 255.0 + 0.5).astype(np.uint8) if out.dtype == np.uint8 else new.astype(out.dtype)
+    return res, area
+
+
+def paper_near(f: np.ndarray, mask: np.ndarray, wpx: int, page=None):
+    """The paper colour right round a stroke: the median of the light, unsaturated pixels of `f` (0..1) away from the marked ones;
+    the paper of `page` (a small 0..1 copy of the page) when too little paper is near; white when there is none. Returns (r, g, b) 0..255."""
+    def paper_of(img, keep=None):
+        px = img.reshape(-1, 3).astype(np.float32)
+        if keep is not None:
+            px = px[keep.reshape(-1)]
+        if not len(px):
+            return None
+        lum = px @ _LUMW
+        mx, mn = px.max(axis=1), px.min(axis=1)
+        ok = (lum > 0.6) & ((mx - mn) / np.maximum(mx, 1e-4) < 0.25)
+        return np.median(px[ok], axis=0) if ok.sum() >= 50 else None
+    got = paper_of(f[..., :3], cv2.dilate(mask, np.ones((5, 5), np.uint8)) == 0)
+    if got is None and page is not None:
+        got = paper_of(page[..., :3])
+    if got is None:
+        got = np.array([1.0, 1.0, 1.0], np.float32)
+    return tuple(int(round(float(v) * 255)) for v in np.clip(got, 0, 1))
+
+
+def erase_strokes(out: np.ndarray, strokes, width: float, paper=None, guard: bool = True):
+    """Eraser: the marked pixels go back to the paper colour (`paper` (r, g, b) 0..255; worked out from round the stroke when None).
+    `guard`: black linework and printed colour under the stroke are kept, so only smudges and marks on the paper go.
+    Returns (image, erased pixel count, the paper colour used). Only the area round the stroke is read or changed."""
+    H, W = out.shape[:2]
+    mask, wpx = stroke_mask(out.shape, strokes, width)
+    box = _mask_box(mask, 6 * wpx)
+    if box is None or int((mask > 0).sum()) > BRUSH_MAX_SHARE * H * W:
+        return out, 0, paper
+    Y0, Y1, X0, X1 = box
+    scale = 255.0 if out.dtype == np.uint8 else 1.0
+    if paper is None:
+        k = max(1, int(np.sqrt((Y1 - Y0) * (X1 - X0) / 400000.0)))        # (a long stroke: its surroundings are sampled, not all read)
+        near = out[Y0:Y1:k, X0:X1:k].astype(np.float32) / scale
+        paper = paper_near(near, mask[Y0:Y1:k, X0:X1:k], max(1, wpx // k), page=out[::8, ::8].astype(np.float32) / scale)
+    y0, y1, x0, x1 = _mask_box(mask, 2)
+    soft = cv2.GaussianBlur(mask[y0:y1, x0:x1], (0, 0), 0.7)
+    ys, xs = np.nonzero(soft)
+    m = soft[ys, xs].astype(np.float32) / 255.0                        # only the pixels the brush touches are worked on
+    reg = out[y0:y1, x0:x1][ys, xs].astype(np.float32) / scale
+    if guard:
+        m = m * (1.0 - ink_weight(reg)) * (1.0 - colour_weight(reg))
+    tgt = np.array(paper[:3], np.float32) / 255.0
+    new = reg + (tgt - reg) * m[:, None]
+    res = out.copy()
+    res[y0:y1, x0:x1][ys, xs] = (new * 255.0 + 0.5).astype(np.uint8) if out.dtype == np.uint8 else new.astype(out.dtype)
+    return res, int((m > 0.02).sum()), paper
 
 
 def keep_region(ref: np.ndarray, out: np.ndarray, box, feather: float = 8.0):
