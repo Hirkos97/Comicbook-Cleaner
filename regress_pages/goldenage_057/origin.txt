@@ -1,0 +1,48 @@
+kept from the test sample 125f9132-sample_057_20261211-151553.zip on 2026-12-11 by comic_cleaner 0.36.78
+--- note.txt ---
+The numbering in the lower right got partially removed rather than strengthened.
+--- changes.txt ---
+[x] Check this page: the paper is still uneven (36% darker in places)
+[x] Suggested fix: Stain or shading is still on the paper: raise the cleaning strength (slide), or drag a box round it with Fix stain on art (X). If it is pale artwork, not stain, just save it.
+[ ] Straighten: not needed
+[ ] Page edge: no black scan edge found
+[x] Paper colour: #C9A179  ->  #FAFAFA
+[x] Stain on colour: brown tint removed from printed colour, matched to the same ink elsewhere (19% of the page)
+[x] Match to batch: this page's paper differs from the rest, corrected on its own
+[ ] Lighting: not needed
+[ ] Noise reduction: not needed (noise 1.1)
+[x] Sharpen / deblur: sharpened (estimated blur 1.2 px), halos limited
+[x] Edge stain on paper: brown/yellow/pink stain cleaned from the page margin and edges (6.9% of the page)
+[x] Newsstand colour: printed colour moved toward the Golden Age comic inks (67% of the page; halftone, paper, black ink and linework unchanged)
+[x] Black from lettering: tones set from the page's own black (balloon outlines; black point 66/66/66): printed colour deepened by the amount this scan lifted its blacks; paper white, shapes and lettering unchanged
+[x] Deep black ink: large black areas made a deep neutral black (26.3% of the page; thin lines and lettering keep their weight); the blue cast the paper correction leaves in dark ink taken out on 1.5% of the page (blue, green and purple inks, and a brown horse, are not touched)
+[x] Colour enrichment: printed colour given more strength in its own hue (49% of the page; paper, black ink and lettering unchanged)
+[x] Colour highlights: pale highlights inside printed colour (a light cheek, a gleam) kept near the colour around them, as light as they were in the original and no lighter (0.7% of the page; their texture is kept)
+[x] Face tone: 1 of 7 faces redder than the others on the page brought back toward the page's typical flesh tone (chroma -1, at most 12; shading, linework and lightness kept; a face lit differently is left alone)
+[x] Colour strength: faded printed colour strengthened back toward the original (20.2% of the page; lightness and linework unchanged)
+[x] Lettering: blurred letters sharpened, bled letters thinned, faint letters darkened 78% (only inside the lettering; words unchanged)
+[x] Smudges: grey smudges and dotted streaks outside the art (1.2% of the page) and smears in word balloons (0.0%) painted as paper / balloon white; black ink, lettering and printed colour untouched
+[x] Colour blend: colour evened inside 61 outlined area(s) (2.5% of the page moved, 3.7 Lab units on average); halftone, linework and black ink kept
+[x] Centre art: art centred by trimming 8 px left / right and 60 px top / bottom of empty paper (nothing added; the page is not larger)
+[ ] Note: stain on the page margin / edges cleaned (6.9% of the page)
+[ ] Note: faded printed colour strengthened (20.2% of the page)
+[ ] Note: lettering: blurred letters sharpened, bled letters thinned, faint letters darkened 78%
+[ ] Note: printed colour moved toward the Golden Age comic inks (67% of the page)
+[ ] Note: tones set from the page's own black (balloon outlines
+[ ] Note: black point 66/66/66)
+[ ] Note: black ink made a deep neutral black (26.3% of the page)
+[ ] Note: blue cast taken out of black ink (1.5% of the page)
+[ ] Note: colour enriched (level 1.0, 49% of the page)
+[ ] Note: pale highlights inside printed colour kept close to the colour around them (0.7% of the page)
+[ ] Note: 1 face(s) redder than the others on the page brought back toward the page's typical flesh tone (chroma -1
+[ ] Note: lightness, shading and linework kept)
+[ ] Note: paper toned to cream newsprint (#F2EBD9) as on a vintage page (27% of the page)
+[ ] Note: smudges painted out: smudges and 12 dirt speck(s) outside the art (1.2% of the page) (black ink, lettering and colour untouched)
+[ ] Note: colour blended inside 61 outlined area(s) (2.5% of the page moved, by 3.7 on average
+[ ] Note: linework, halftone and black ink kept)
+[ ] Note: art centred on the page (empty paper trimmed: right 8 px, bottom 60 px
+[ ] Note: nothing was added, the page is not larger than in 0.36.39)
+[x] Safety check: lines and lettering match the original 97%
+flagged for review: the paper is still uneven (36% darker in places)
+original_file: 057.jpg
+original_pixels: 1920x2670

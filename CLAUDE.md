@@ -25,7 +25,7 @@ Python (OpenCV, Pillow, numpy, tkinter) tool that cleans scanned comic pages. Co
 
 ## Test pages are NOT in git
 `golden/inputs/`, `golden/expected/` and `regress_pages/*/original.*` are scans of real comics (not ours to publish) and are git-ignored. They are in
-ComicPageCleaner_test_pages_PRIVATE.zip (rebuilt in 0.36.76; the person keeps it, unzip into the project folder). Without them the golden check prints SKIPPED and real-page tests print "skipped";
+ComicPageCleaner_test_pages_PRIVATE.zip (rebuilt in 0.36.78 with the three goldenage_ regress pages; the person keeps it, unzip into the project folder). Without them the golden check prints SKIPPED and real-page tests print "skipped";
 that is not a pass. Never commit them or push them to a public repo.
 
 ## Facts worth knowing

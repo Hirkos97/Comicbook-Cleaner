@@ -2836,10 +2836,11 @@ def v43_print_lines():
     gone = float(np.mean([lab_o[y - 3:y + 4, 756:768].min() > 86 for _x, y in streak]))
     check("print: the smudge step keeps the grey line of print below the frame (%.0f%% of its ink)" % (100 * kept), kept > 0.95, kept)
     check("print: ... and still removes the dotted streak beside the frame (%.0f%% of the dots)" % (100 * gone), gone > 0.9, gone)
-    m = mutant(("        pl = _print_lines(de, outside)\n", "        pl = None\n"))
+    # (v0.36.78: the letters of such a line are also kept by the page-number rule, glyph_keep; the broken copy takes out both)
+    m = mutant(("        pl = _print_lines(de, outside)\n", "        pl = None\n"), ("    if gk is not None and gk.any():\n        prot |= gk\n", "    if False:\n        prot |= gk\n"))
     out_m, _mi = m.remove_smudges(img.copy())
     keptm = float((to_lab(out_m)[..., 0][1230:1250, 130:720] < 80).sum()) / max(1.0, float((lab_i[1230:1250, 130:720] < 80).sum()))
-    check("print (mutant): without the print-line protection the grey print is erased (%.0f%% kept)" % (100 * keptm), keptm < 0.5, keptm)
+    check("print (mutant): without the print-line and page-number protection the grey print is erased (%.0f%% kept)" % (100 * keptm), keptm < 0.5, keptm)
 
 
 def v43_neutral_darks():
@@ -5161,6 +5162,120 @@ def v74_pencil_eraser():
           and '"bracketleft"' in gui and '"<Alt-Button-1>"' in gui)
 
 
+def v78_goldenage():
+    """v0.36.78: three Golden Age pages on yellowed paper (samples 47, 50, 57). 'The faces lost their skin tone hues', 'the item inside the circle ... was turned yellow whereas the original
+    had more of a bluish white hue', 'The numbering in the lower right got partially removed'. Four rules: a digit or letter outside the art is kept whole (glyph_keep, Smudges and Edge residue);
+    Lighting does not brighten a pixel that is off the paper's colour toward skin (LIGHT_PAPER_AB, LIGHT_SKIN_HUE); the local paper colour never strays into another colour (PAPER_AB_DEV); a pixel as light as its paper
+    clearly lighter than its paper keeps none of the paper's tint as 'ink' (PAL_LIGHTER). Synthetic pages and broken copies for each, then the three real pages (regress_pages/goldenage_047, _050, _057)."""
+    import json, dataclasses
+    def lab2rgb(L, a, b):
+        return np.clip(cv2.cvtColor(np.array([[[L, a, b]]], np.float32), cv2.COLOR_LAB2RGB)[0, 0], 0, 1)
+
+    # 1. a page number below a framed panel: a dark core and a grey edge, with dirt specks beside it
+    def num_page():
+        h, w = 1400, 1000
+        f = np.ones((h, w, 3), np.float32) * np.array([0.97, 0.96, 0.94], np.float32)
+        f[100:1250, 80:920] = [0.85, 0.25, 0.2]
+        cv2.rectangle(f, (80, 100), (920, 1250), (0.03, 0.03, 0.03), 6)
+        n8 = np.zeros((h, w), np.uint8)
+        cv2.putText(n8, "57", (840, 1320), cv2.FONT_HERSHEY_SIMPLEX, 1.3, 255, 4, cv2.LINE_AA)
+        num = cv2.GaussianBlur(n8.astype(np.float32) / 255.0, (0, 0), 1.6)
+        f = f * (1 - 0.85 * num[..., None])
+        for (x, y) in ((300, 1330), (520, 1310), (150, 60)):
+            cv2.circle(f, (x, y), 2, (0.45, 0.43, 0.40), -1)
+        return f
+
+    def num_run(m):
+        f = num_page()
+        out, _info = m.remove_smudges(f)
+        L0 = cv2.cvtColor(f, cv2.COLOR_RGB2LAB)[..., 0]
+        L1 = cv2.cvtColor(np.asarray(out, np.float32), cv2.COLOR_RGB2LAB)[..., 0]
+        box = (slice(1280, 1340), slice(830, 920))
+        kept = float((97 - L1[box]).clip(0).sum() / max(1e-6, (97 - L0[box]).clip(0).sum()))
+        return kept, float(L1[1328:1333, 298:303].min())
+    kept, speck = num_run(cc)
+    check("page number: a digit with a grey edge below the art keeps its ink (%.0f%%, need 85%%); a dirt speck beside it still goes (L %.0f)" % (100 * kept, speck), kept >= 0.85 and speck > 90, (kept, speck))
+    kb, _s = num_run(mutant(("    if gk is not None and gk.any():\n        prot |= gk\n", "    if False:\n        prot |= gk\n")))
+    check("page number (mutant): smudges without the glyph rule thin the digit (%.0f%% kept)" % (100 * kb), kb < 0.75, kb)
+
+    # 2. Lighting: a big pale face (light pink on whitened paper) is not paper in shadow
+    def face_page():
+        f = np.ones((1200, 900, 3), np.float32) * lab2rgb(98, 0.3, 1.0)
+        f[150:1050, 150:750] = lab2rgb(92.5, 5.5, 5.5)
+        cv2.rectangle(f, (150, 150), (750, 1050), (0.04, 0.04, 0.04), 5)
+        f[200:300, 200:700] = 0.05
+        return f
+
+    def face_run(m):
+        f = face_page()
+        o = m.flatten_uneven_light(f.copy(), 1.0, [])
+        face = (slice(400, 900), slice(250, 650))
+        return float(np.median(cv2.cvtColor(np.asarray(o, np.float32), cv2.COLOR_RGB2LAB)[face][..., 0]) - np.median(cv2.cvtColor(f, cv2.COLOR_RGB2LAB)[face][..., 0]))
+    dl = face_run(cc)
+    check("lighting: a big pale pink face is not brightened as shadowed paper (dL %.2f, need under 1.5; the 0.36.77 rule: 4.3)" % dl, abs(dl) < 1.5, dl)
+    dlb = face_run(mutant(("    G = 1.0 + (G - 1.0) * (1.0 - skin.astype(np.float32))\n", "")))
+    check("lighting (mutant): with the 0.36.77 paper test the face is brightened (dL %.2f)" % dlb, dlb > 2.0, dlb)
+
+    d = Path(__file__).resolve().parent / "regress_pages"
+    if not all((d / ("goldenage_%s" % n) / "original.jpg").exists() for n in ("047", "050", "057")):
+        check("golden age: real pages (regress_pages/goldenage_047 / _050 / _057) not found - skipped", True)
+        return
+
+    # 3. page 50: the paper's colour at the comet, and what Newsstand colour reads there (no full clean: quick)
+    rgb50, _ = cc.load_rgb(d / "goldenage_050" / "original.jpg")
+    cloud = (slice(480, 530), slice(1380, 1430))
+
+    def paper_dev(m):
+        ab = m._paper_ab(rgb50)
+        return float(np.linalg.norm(np.median(ab[cloud].reshape(-1, 2), 0) - np.median(ab.reshape(-1, 2), 0)))
+    pd = paper_dev(cc)
+    check("comet: the paper's colour at the comet is read from the paper round it (%.1f from the page's paper, need under 10)" % pd, pd < 10.0, pd)
+    pdb = paper_dev(mutant(("    bad = ok & (np.linalg.norm(ab - med, axis=-1) > PAPER_AB_DEV) & (float(np.hypot(*med)) >= PAPER_AGED_C)\n", "    bad = ok & False\n")))
+    check("comet (mutant): without the colour check the blue-grey sky is its 'paper' (%.1f)" % pdb, pdb > 20.0, pdb)
+
+    def evidence(m):
+        ev = cv2.cvtColor(m.whiten_like_chart(rgb50), cv2.COLOR_RGB2LAB)
+        return float(np.hypot(*np.median(ev[cloud].reshape(-1, 3), 0)[1:]))
+    ec = evidence(cc)
+    check("comet: whitened, the cream comet (lighter than its paper) reads near white, not pale yellow ink (chroma %.1f, need under 12)" % ec, ec < 12.0, ec)
+    ecb = evidence(mutant(("if aged else np.ones_like(yr))", "if False else np.ones_like(yr))")))
+    check("comet (mutant): keeping the paper's tint on it reads it as yellow (chroma %.1f)" % ecb, ecb > 16.0, ecb)
+
+    # 4. the three pages cleaned in full: measured just before Centre art (it trims the page and moves everything)
+    def clean_steps(name, steps):
+        dd = d / name
+        st = json.load(open(dd / "settings.json", encoding="utf-8"))
+        names = {f.name for f in dataclasses.fields(cc.Options)}
+        o = cc.Options(**{k: v for k, v in st["options"].items() if k in names})
+        rgb, _ = cc.load_rgb(dd / "original.jpg")
+        got, orig = {}, cc.trace_step
+
+        def hook(trace, step, detail, cur, t0):
+            if step in steps:
+                got[step] = np.clip(np.asarray(cur, np.float32), 0, 1).copy()
+            return orig(trace, step, detail, cur, t0)
+        cc.trace_step = hook
+        try:
+            cc.clean_array(rgb, o, profile=json.load(open(dd / "profile.json", encoding="utf-8")), trace=[])
+        finally:
+            cc.trace_step = orig
+        return rgb, {k: cv2.cvtColor(v, cv2.COLOR_RGB2LAB) for k, v in got.items()}
+
+    def dark(lab, box):
+        x0, y0, x1, y1 = box
+        return int((lab[y0:y1, x0:x1, 0] < 50).sum())
+    for n, box in (("047", (1795, 2580, 1885, 2660)), ("050", (60, 2630, 130, 2685)), ("057", (1790, 2535, 1850, 2585))):
+        _rgb, st_ = clean_steps("goldenage_%s" % n, ("Edge residue", "Blend colour"))
+        if n == "047":
+            ck = np.median(st_["Blend colour"][600:660, 350:400].reshape(-1, 3), 0)
+            check("page 47: the face keeps a skin tone (cheek a %.1f, chroma %.1f; 0.36.77: a 1.4, chroma 11)" % (ck[1], np.hypot(ck[1], ck[2])), ck[1] >= 8.0 and np.hypot(ck[1], ck[2]) >= 15.0, ck)
+        if n == "050":
+            cl = np.median(st_["Blend colour"][cloud].reshape(-1, 3), 0)
+            check("page 50: the comet's cloud stays pale (chroma %.1f, need under 18; 0.36.77: 74)" % np.hypot(cl[1], cl[2]), np.hypot(cl[1], cl[2]) < 18.0 and cl[0] > 85.0, cl)
+        a_, b_ = dark(st_["Edge residue"], box), dark(st_["Blend colour"], box)
+        check("page %s: the page number keeps its ink through Smudges (%d of %d dark pixels; 0.36.77 kept almost none)" % (n.lstrip("0"), b_, a_), a_ > 30 and b_ >= 0.65 * a_, (a_, b_))
+
+
 def v77_finalize_box():
     """v0.36.77: a box counts the pages while Finalize saves them ("Saving cleaned page 3 of 20", "Converting page 1 of 10"). The wording rule is taken out
     of the program text and run; broken copies must fail. (--window-check clicks Finalize on 7 cleaned and 1 converted page and reads the box.)"""
@@ -6245,7 +6360,7 @@ def v51_repeatable():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
