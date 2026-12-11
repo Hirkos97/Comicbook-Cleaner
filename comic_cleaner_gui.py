@@ -3647,16 +3647,23 @@ class AssistantPanel(ttk.Frame):
         except Exception:
             pass
 
-    def set_wide(self, on):
-        """v0.36.73: the report beside the steps (True), or behind the 'Report...' button as before."""
-        on = bool(on)
+    def set_wide(self, on, extra=0):
+        """v0.36.73: the report beside the steps (True), or behind the 'Report...' button as before. v0.36.75: `extra` px more room for the panel
+        (the slider view gives it a quarter of the picture's width): the report gets it when it is beside the steps, else the steps do."""
+        on, extra = bool(on), max(0, int(extra))
+        if on == self.wide and extra == getattr(self, "extra", 0):
+            return
+        self.extra = extra
+        self.head2.configure(wraplength=self.REPORT_W + extra - 20)
+        self.status2.configure(wraplength=self.REPORT_W + extra - 20)
         if on == self.wide:
+            self.configure(width=self.WIDTH + (self.REPORT_W if on else 0) + extra)
             return
         self.wide = on
         self._top.pack_forget()
         self._side.pack_forget()
         if on:
-            self.configure(width=self.WIDTH + self.REPORT_W)
+            self.configure(width=self.WIDTH + self.REPORT_W + extra)
             self._top.configure(width=self.WIDTH)
             self._top.pack_propagate(False)
             self._top.pack(side="left", fill="y")
@@ -3664,7 +3671,7 @@ class AssistantPanel(ttk.Frame):
             self.btn_changes.pack_forget()
             self.win.withdraw()
         else:
-            self.configure(width=self.WIDTH)
+            self.configure(width=self.WIDTH + extra)
             self._top.pack_propagate(True)
             self._top.pack(fill="both", expand=True)
             self.btn_changes.pack(side="bottom", fill="x", padx=10, pady=(4, 8), before=self.win_title)
@@ -7180,13 +7187,20 @@ class App(_TkBase):
         if self.jobs and 0 <= self.idx < len(self.jobs) and not self._finished and not (self.fix_mode or self._other_tool()):
             self.show(self.idx)                                      # (titles and the slider for this view; not while a tool is drawing)
 
+    PICTURE_SHARE = 0.75         # v0.36.75: in the slider view the picture is a quarter narrower than the room left beside the panel; the panel (report, steps) gets that quarter
+
     def _fit_report(self):
-        """The report goes beside the steps in the slider view when the window has room for it (a picture of at least 520 px is left)."""
+        """The report goes beside the steps in the slider view when the window has room for it (a picture of at least 520 px is left).
+        v0.36.75: the slider view's picture is PICTURE_SHARE of the room it had, and the panel gets the rest."""
         try:
             w = self._panes.winfo_width()
         except Exception:
             return
-        self.assistant.set_wide(self.view_mode == "slider" and w - AssistantPanel.WIDTH - AssistantPanel.REPORT_W >= 520)
+        slider = self.view_mode == "slider"
+        wide = slider and w - AssistantPanel.WIDTH - AssistantPanel.REPORT_W >= 520
+        room = w - AssistantPanel.WIDTH - (AssistantPanel.REPORT_W if wide else 0)
+        extra = int(round((1.0 - self.PICTURE_SHARE) * room)) if slider and room > 300 else 0
+        self.assistant.set_wide(wide, extra)
 
     def _stack(self):
         """Slider view: the cleaned picture is on top when there is one, else the original."""
