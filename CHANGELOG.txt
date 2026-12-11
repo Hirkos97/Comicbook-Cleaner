@@ -4,6 +4,27 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.73 SLIDER VIEW: ONE PICTURE, THE ORIGINAL ON ONE SIDE OF A HANDLE AND THE CLEANED PAGE ON THE OTHER (THE CLEANING IS NOT CHANGED).
+        1. WHAT WAS WANTED. One picture with a slider between original and cleaned, starting in the middle, to give the settings more room. (The extra slider bar under the picture of the
+        first mockup was left out, as asked: the handle on the picture is the slider.)
+        2. THE SLIDER VIEW (the new default). One large picture. Left of the yellow handle is the original, right of it the cleaned page; drag the handle anywhere. It starts in the middle and
+        stays where you put it from page to page. A page that is not processed (or a Convert only page) shows its original with a title that says so, and no handle.
+        3. MORE ROOM. The middle panel takes the place of the second picture: when the window is wide enough (a picture of at least 520 px is left), the report ("What was done") is shown beside
+        the steps all the time; in a narrower window it stays behind the "Report..." button as before.
+        4. VIEW SWITCH in the top bar: Slider / Side by side. S switches too. The choice is remembered for the next start. Side by side is the window as in 0.36.72.
+        5. FIX TOOLS. While a fix tool is on, the handle moves out of the way (you draw on the whole cleaned page), and comes back where it was when the tool is turned off.
+        6. HOW IT WORKS. Process now also keeps the original, turned and cropped like the cleaned page, beside each cleaned page in the temporary folder, so a processed page opens with its
+        slider at once, without cleaning again.
+        7. NOT CHANGED. The cleaning and its times, Process images, Convert only, Finalize images (only the cleaned pages and converted originals are written to the output folder).
+        8. LIMITS. The temporary folder needs about twice the space it did (one more exact picture per processed page), and Process writes a little more. The "Split (S)" button is gone (the
+        View switch replaces it, and S switches the view). A page whose original cannot be lined up with its cleaned picture (a hand crop that changed its size) shows the cleaned page without a
+        handle. The handle is on the picture only, not on the before / after sheet. Only tried on a Linux screen here, not on Windows.
+        9. TESTS. edge_tools_tests.py v73_slider_view runs the window's rules for what lies under the slider and where it is (mutant checks: a Convert only page with an original under the slider,
+        a slider that stays on while a tool draws, a slider that forgets its place are all caught); split_and_sheet updated. --window-check has a new step "slider view". In the real window:
+        dragging the handle, a fix tool on and off, Convert only, a page shown from its kept copy after Process, S / the View buttons, a narrow and a wide window, Back / Next.
+        10. RESULTS. session_tests, edge_tools_tests, tools_tests, cover_tests, fuzz_tools: all pass; --window-check on a real (Linux) screen: 12 of 12. The real-page tests and the golden set were skipped
+        (no private pages in this session).
+
 0.36.72 PICK SEVERAL PAGES IN THE THUMBNAIL STRIP (THE CLEANING IS NOT CHANGED).
         1. WHAT WAS WANTED. Shift + click for pages in a row and Ctrl + click for pages apart, in the strip, to clean or convert them together.
         2. THE STRIP. A click picks one page and opens it, as before. Ctrl + click adds or takes off a page; Shift + click picks every page from the last plain or Ctrl click (as in Windows Explorer).

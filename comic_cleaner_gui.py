@@ -2952,6 +2952,8 @@ class ImagePane(tk.Canvas):
         self.split = None                 # split compare: x position of the divider as a fraction of the width (None = off)
         self.other_getter = None          # returns the original in the same geometry (PIL) for the split view, or None
         self._split_drag = False
+        self._split_drawn = False         # the divider is on screen (only then can it be grabbed)
+        self.on_image = None              # called after set_image (v0.36.73)
         self.empty_text = ""              # shown while no picture is loaded
         self.banner_reserve = 0           # width kept free at the right of the banner (for buttons placed over the image)
         self.banner = ""                  # tool name + instruction shown at the bottom of the image while a tool is on
@@ -2975,6 +2977,8 @@ class ImagePane(tk.Canvas):
     def set_image(self, pil):
         self.img = pil
         self.redraw()
+        if self.on_image:
+            self.on_image()                                          # v0.36.73: the slider view puts the pane with a picture on top
 
     # -- geometry
     def fit_zoom(self):
@@ -3011,6 +3015,7 @@ class ImagePane(tk.Canvas):
         resample = Image.LANCZOS if z < 1 else (Image.NEAREST if z >= 3 else Image.BICUBIC)
         crop = crop.resize((tw, th), resample)
         split_x = None
+        self._split_drawn = False
         if self.split is not None and self.other_getter:
             other = self.other_getter()
             if other is not None and other.size == self.img.size:
@@ -3025,12 +3030,14 @@ class ImagePane(tk.Canvas):
         self.create_image((box[0] - x0) * z, (box[1] - y0) * z, image=self.photo, anchor="nw")
         self._draw_marks()
         if split_x is not None:
+            self._split_drawn = True
             self.create_line(split_x, 0, split_x, ch, fill="#ffd60a", width=2, tags="split")
             self.create_oval(split_x - 14, ch // 2 - 14, split_x + 14, ch // 2 + 14, fill="#262626", outline="#ffd60a", width=2, tags="split")
             self.create_text(split_x, ch // 2, text="\u25c0\u25b6", fill="#ffd60a", font=("Segoe UI", 8, "bold"), tags="split")
             self.create_text(split_x - 8, 44, text="ORIGINAL", fill="#ffd60a", anchor="e", font=("Segoe UI", 9, "bold"), tags="split")
             self.create_text(split_x + 8, 44, text="CLEANED", fill="#ffd60a", anchor="w", font=("Segoe UI", 9, "bold"), tags="split")
-        self._draw_title()
+        else:
+            self._draw_title()                                       # (with the divider, its own ORIGINAL / CLEANED labels say it)
         if self.banner:                                              # a plate exactly as wide as the text (measured, not guessed)
             avail = max(cw - self.banner_reserve, 200) - 6
             txt = self.create_text(16, ch - 18, text=self.banner, fill="#ffd60a", anchor="w", font=("Segoe UI", 10, "bold"),
@@ -3099,7 +3106,7 @@ class ImagePane(tk.Canvas):
         self.configure(cursor="pencil" if self.brush else ("crosshair" if on else "fleur"))
 
     def _press(self, e):
-        if self.split is not None and abs(e.x - self.split * max(self.winfo_width(), 1)) <= 14:
+        if self.split is not None and self._split_drawn and abs(e.x - self.split * max(self.winfo_width(), 1)) <= 14:
             self._split_drag = True                          # grab the divider (works whatever tool is on)
             return
         if self.img is not None and self.fix_mode and self.brush and self.on_stroke:
@@ -3482,6 +3489,7 @@ class AssistantPanel(ttk.Frame):
     keeps every one of the 20 automatic on / off steps (and the 4 optional extras); noise, sharpen and lighting also have a value."""
     WIDTH = 480                                                      # the middle column (v0.36.62: it holds the change rows, which were in the pop-up; 400 -> 480 in v0.36.64: on a real screen the rows were cut off)
     POP_WIDTH = 440                                                  # the pop-up (the report)
+    REPORT_W = 400                                                   # v0.36.73: the report beside the steps (slider view, wide window)
 
     def __init__(self, master, on_toggle, on_reset, on_select, on_tune, on_default, on_switch, on_box):
         super().__init__(master, width=self.WIDTH)
@@ -3498,6 +3506,21 @@ class AssistantPanel(ttk.Frame):
         self.btn_changes = ttk.Button(top, text="Report...", command=self.toggle_window)   # opens the pop-up report
         self.btn_changes.pack(side="bottom", fill="x", padx=10, pady=(4, 8))
         top.pack(fill="both", expand=True)
+        self._top, self.wide = top, False
+        side = ttk.Frame(self)                                       # v0.36.73: the same report, in the panel (shown by set_wide)
+        self._side = side
+        self.head2 = ttk.Label(side, text="", font=FONT_B, padding=(4, 8, 6, 0), wraplength=self.REPORT_W - 20)
+        self.head2.pack(fill="x")
+        self.status2 = ttk.Label(side, text="", foreground=MUTED, padding=(4, 2, 6, 4), wraplength=self.REPORT_W - 20)
+        self.status2.pack(fill="x")
+        tf2 = ttk.Frame(side)
+        tf2.pack(fill="both", expand=True)
+        sb2 = ttk.Scrollbar(tf2, orient="vertical")
+        sb2.pack(side="right", fill="y")
+        self.txt2 = tk.Text(tf2, wrap="word", relief="flat", padx=6, pady=2, font=FONT, cursor="arrow", height=5,
+                            bg=BG, fg=FG, insertbackground=FG, highlightthickness=0, width=1, yscrollcommand=sb2.set)
+        self.txt2.pack(side="left", fill="both", expand=True)
+        sb2.configure(command=self.txt2.yview)
         self.win = tk.Toplevel(self.winfo_toplevel())
         self.win.title("Report for this page")
         self.win.geometry("%dx%d" % (self.POP_WIDTH, 560))
@@ -3526,6 +3549,10 @@ class AssistantPanel(ttk.Frame):
             self.txt.tag_configure(tag, foreground=col)
         self.txt.tag_configure("name", font=FONT_B, foreground=FG)
         self.txt.configure(state="disabled")
+        for tag, col in TAGS.items():
+            self.txt2.tag_configure(tag, foreground=col)
+        self.txt2.tag_configure("name", font=FONT_B, foreground=FG)
+        self.txt2.configure(state="disabled")
 
         # ---- the change rows, in the middle column
         self.win_title = ttk.Label(top, text="Changes made to this page", font=FONT_B, padding=(10, 8, 10, 0), wraplength=self.WIDTH - 20)
@@ -3571,6 +3598,28 @@ class AssistantPanel(ttk.Frame):
         except Exception:
             pass
 
+    def set_wide(self, on):
+        """v0.36.73: the report beside the steps (True), or behind the 'Report...' button as before."""
+        on = bool(on)
+        if on == self.wide:
+            return
+        self.wide = on
+        self._top.pack_forget()
+        self._side.pack_forget()
+        if on:
+            self.configure(width=self.WIDTH + self.REPORT_W)
+            self._top.configure(width=self.WIDTH)
+            self._top.pack_propagate(False)
+            self._top.pack(side="left", fill="y")
+            self._side.pack(side="left", fill="both", expand=True)
+            self.btn_changes.pack_forget()
+            self.win.withdraw()
+        else:
+            self.configure(width=self.WIDTH)
+            self._top.pack_propagate(True)
+            self._top.pack(fill="both", expand=True)
+            self.btn_changes.pack(side="bottom", fill="x", padx=10, pady=(4, 8), before=self.win_title)
+
     # -- pop-up window
     def toggle_window(self):
         if self.win.state() == "withdrawn":
@@ -3590,16 +3639,19 @@ class AssistantPanel(ttk.Frame):
 
     # -- top
     def _set_text(self, pieces):
-        self.txt.configure(state="normal")
-        self.txt.delete("1.0", "end")
-        for text, tag in pieces:
-            self.txt.insert("end", text, tag)
-        self.txt.configure(state="disabled")
+        for t in (self.txt, self.txt2):
+            t.configure(state="normal")
+            t.delete("1.0", "end")
+            for text, tag in pieces:
+                t.insert("end", text, tag)
+            t.configure(state="disabled")
 
     def show_live(self, title, status, stages):
         """Steps of the page being cleaned right now, each marked as it starts and finishes."""
         self.head.configure(text=title)
         self.status.configure(text=status)
+        self.head2.configure(text=title)
+        self.status2.configure(text=status)
         if not self.bar.winfo_manager():
             self.bar.pack(side="left", before=self.status)
         self.bar.start(15)
@@ -3622,6 +3674,8 @@ class AssistantPanel(ttk.Frame):
         self.head.configure(text=title)
         self.win_title.configure(text=title)
         self.status.configure(text=status)
+        self.head2.configure(text="What was done")
+        self.status2.configure(text=status)
         pieces = [(message + "\n", "off")] if message else []
         for on, name, detail in rows:
             tag = "warn" if on == "warn" else ("on" if on else "off")
@@ -3634,13 +3688,14 @@ class AssistantPanel(ttk.Frame):
         self._set_text(pieces)
         for i in range(len(edits or [])):
             tag = "x%d" % i
-            try:
-                self.txt.tag_configure(tag, foreground="#ff6b6b", font=("Segoe UI", 10, "bold"))
-                self.txt.tag_bind(tag, "<Button-1>", lambda e, i=i: self.on_remove_edit and self.on_remove_edit(i))
-                self.txt.tag_bind(tag, "<Enter>", lambda e: self.txt.configure(cursor="hand2"))
-                self.txt.tag_bind(tag, "<Leave>", lambda e: self.txt.configure(cursor=""))
-            except Exception:
-                pass
+            for t in (self.txt, self.txt2):
+                try:
+                    t.tag_configure(tag, foreground="#ff6b6b", font=("Segoe UI", 10, "bold"))
+                    t.tag_bind(tag, "<Button-1>", lambda e, i=i: self.on_remove_edit and self.on_remove_edit(i))
+                    t.tag_bind(tag, "<Enter>", lambda e, t=t: t.configure(cursor="hand2"))
+                    t.tag_bind(tag, "<Leave>", lambda e, t=t: t.configure(cursor=""))
+                except Exception:
+                    pass
 
     # -- the step list
     def _row_flag(self, r):
@@ -3942,6 +3997,10 @@ class App(_TkBase):
         self._final_tok = 0                # a Finalize (or the end of a Process run) that belongs to pages no longer loaded stops
         self._finalizing = False
         self._shown = None                 # the page on screen (its hand changes are kept when another one is opened)
+        self.view_mode = cc.load_config().get("view", "slider")      # v0.36.73: one picture with a slider, or the two side by side (remembered)
+        if self.view_mode not in ("slider", "side"):
+            self.view_mode = "slider"
+        self._split_pos = 0.5              # where the slider is (it starts in the middle and stays put from page to page)
         self.sel, self._anchor = set(), None     # v0.36.72: pages picked in the strip (Ctrl / Shift + click); empty = only the page on screen
         clear_old_work()
         self.fix_mode = False              # 'Fix stain on art' tool on?
@@ -3994,7 +4053,7 @@ class App(_TkBase):
                         ("c", self.toggle_colour_mode), ("e", self.toggle_recover_mode), ("n", self.toggle_keepcol_mode),
                         ("d", self.toggle_specks_mode), ("b", self.toggle_repair_mode), ("w", self.toggle_redraw_mode),
                         ("g", self.toggle_tape_mode), ("h", self.toggle_dots_mode), ("p", self.toggle_black_mode),
-                        ("m", self.open_trim_rotate), ("s", self.toggle_split), ("a", self.open_contact_sheet)):
+                        ("m", self.open_trim_rotate), ("s", self.toggle_view), ("a", self.open_contact_sheet)):
             self.bind(key, hk(fn))
         self.bind("<F11>", lambda e: self.toggle_fullscreen())
         self.bind("<Control-a>", hk(self.select_all))
@@ -4084,6 +4143,11 @@ class App(_TkBase):
         cb_fmt.bind("<<ComboboxSelected>>", lambda e: self.fmt.set(FMT_VALUES.get(self.fmt_label.get(), "webp")))
         cb_fmt.pack(side="right", padx=(0, 14))
         ttk.Label(top, text="Save as:").pack(side="right", padx=(0, 4))
+        self.btn_view_side = ttk.Button(top, text="Side by side", command=lambda: self.set_view("side"), padding=(8, 4))
+        self.btn_view_slider = ttk.Button(top, text="Slider", command=lambda: self.set_view("slider"), padding=(8, 4))
+        self.btn_view_side.pack(side="right", padx=(0, 14))
+        self.btn_view_slider.pack(side="right")
+        ttk.Label(top, text="View:").pack(side="right", padx=(0, 4))
         b_folder.pack(side="right", padx=(6, 18))
         b_add.pack(side="right")
         self.btn_startover = ttk.Button(top, text="Start over", command=self.start_over, padding=(8, 4))
@@ -4100,9 +4164,8 @@ class App(_TkBase):
 
         panes = ttk.Frame(self)
         panes.pack(fill="both", expand=True, padx=8)
-        panes.columnconfigure((0, 2), weight=1, uniform="p")
-        panes.columnconfigure(1, weight=0, minsize=AssistantPanel.WIDTH)
         panes.rowconfigure(0, weight=1)
+        self._panes = panes
         self.pane_o = ImagePane(panes, "ORIGINAL", self.view, self._redraw_both)
         self.pane_c = ImagePane(panes, "CLEANED", self.view, self._redraw_both)
         self.assistant = AssistantPanel(panes, self.step_toggled, self.reset_steps, self.step_selected, self.step_tuned, self.step_default,
@@ -4118,9 +4181,10 @@ class App(_TkBase):
                     w_.dnd_bind("<<Drop>>", self._on_drop)
                 except Exception:
                     pass
-        self.pane_o.grid(row=0, column=0, sticky="nsew")
-        self.assistant.grid(row=0, column=1, sticky="ns", padx=3)
-        self.pane_c.grid(row=0, column=2, sticky="nsew")
+        self.pane_c.other_getter = self._aligned                 # v0.36.73: the original under the slider, in the cleaned page's geometry
+        self.pane_o.on_image = self.pane_c.on_image = self._stack
+        self.apply_view()
+        panes.bind("<Configure>", lambda e: self._fit_report())
         self.pane_c.on_box, self.pane_c.on_ref = self._set_box, self._set_ref
         self.pane_c.on_stroke = self.repair_stroke
         self.assistant.on_remove_edit = self.remove_edit
@@ -4245,8 +4309,6 @@ class App(_TkBase):
         self.btn_one.pack(side="left", padx=(0, 6))
         hover_text(self.btn_conv, lambda s: self.status.configure(text=s), "Finalize saves this page's original in the \"Save as\" file type. It is not cleaned; a cleaned version is kept in case you untick it.", tip=True)
         hover_text(self.btn_one, lambda s: self.status.configure(text=s), "Clean this page, or the pages picked in the strip (Ctrl / Shift + click), with the present settings. Nothing is saved until you click Finalize images.", tip=True)
-        self.btn_split = ttk.Button(zoom, text="Split  (S)", command=self.toggle_split, padding=(8, 2))
-        self.btn_split.pack(side="left")
         self._kind_var = tk.StringVar(value="auto")                              # v0.36.49: what kind of page this is (the program's guess, or the person's word)
         self.btn_kind = ttk.Menubutton(zoom, text="Page type: Automatic", padding=(8, 2))
         self._kind_menu = tk.Menu(self.btn_kind, tearoff=0)
@@ -5425,7 +5487,8 @@ class App(_TkBase):
         self._set_controls(False)
         self.pane_c.set_marks(job.spot_box, job.spot_ref)
         self.pane_c.title = "CLEANED"
-        self.pane_c.split = None                          # split compare belongs to one page: S starts it again on this one (v0.36.36)
+        self.pane_o.title = "ORIGINAL"
+        self._slider_place()                              # (v0.36.73: the slider stays where it was; it is drawn only over a cleaned page)
         self.lbl_page.configure(text="Page %d of %d:  %s   [%s]" % (i + 1, len(self.jobs), job.rel, self.save_status(job)))
         self.after(30, self._fit_info)
         self._set_info("")
@@ -5498,6 +5561,8 @@ class App(_TkBase):
         self._tok += 1                                  # (a wait for another page's cleaning ends)
         quick = self._quick_original(job, big=True)
         self.pane_o.empty_text = "This page could not be read." if quick is None else ""
+        self.pane_o.title = "ORIGINAL" if self.view_mode != "slider" else (
+            "ORIGINAL - NOT PROCESSED YET" if job.state == "pending" else "ORIGINAL - COULD NOT BE CLEANED: %s" % job.error)
         self.pane_o.set_image(quick)
         if job.conv:
             self.pane_c.title = "CONVERTED (SAVED)" if not self._due(job) else "WILL BE CONVERTED, NOT CLEANED"
@@ -6061,6 +6126,7 @@ class App(_TkBase):
         self.var_dots.set(self.dots_mode)
         self.var_black.set(self.black_mode)
         anyon = self.fix_mode or self._other_tool()
+        self._slider_place(anyon)
         for name, (hint, label) in self.TOOL_HINTS.items():
             if getattr(self, name + "_mode"):
                 self.pane_c.set_banner("%s: %s" % (label, TOOL_BANNER[name]))
@@ -6843,36 +6909,99 @@ class App(_TkBase):
                 self._set_controls(self._cur() is not None)
                 self.status.configure(text="Pages cleaned. Nothing is saved until you click %s." % FINAL_TEXT)
 
-    def toggle_split(self):
-        """Split compare: the original on the left of a draggable divider, the cleaned page on the right.
-        v0.36.36: it also works on a page that was saved and is shown from its saved copy (after a batch every page is): the original is read
-        from the scan when it is the same size as the saved copy, and otherwise (the page was cropped or straightened) the page is
-        got ready first (a few seconds) and the split opens by itself."""
-        job = self._cur()
-        if self.pane_c.split is not None:
-            self.pane_c.split = None
-            self.pane_c.redraw()
-            self.status.configure(text="Split compare off.")
+    def toggle_view(self):
+        """S: switch between the slider view and the two pictures side by side (v0.36.73; this was Split compare)."""
+        self.set_view("side" if self.view_mode == "slider" else "slider")
+
+    def set_view(self, mode):
+        """The View buttons: one picture with a slider, or the two side by side. Remembered for the next start."""
+        if mode not in ("slider", "side") or mode == self.view_mode:
             return
-        if job is None and getattr(self, "_tools_lazy", False) and getattr(self, "_saved_shown", False) and 0 <= self.idx < len(self.jobs):
-            shown = getattr(self.pane_c, "img", None)
-            quick = self._quick_original(self.jobs[self.idx]) if shown is not None else None
-            if quick is not None and quick.size == shown.size:
-                self.pane_c.other_getter = lambda q=quick: q
-                self.pane_c.split = 0.5
-                self.pane_c.redraw()
-                self.status.configure(text="Split compare: original on the left, saved copy on the right. Drag the yellow handle. S turns it off.")
-                return
-            self.status.configure(text="Getting the original ready for split compare (a few seconds)...")
-            self._when_tools_ready(self.toggle_split)
+        self.view_mode = mode
+        cc.save_config({"view": mode})
+        self.apply_view()
+        self.status.configure(text="Slider view: drag the yellow handle to compare. S switches to side by side." if mode == "slider" else
+                              "Side by side: the original on the left, the cleaned page on the right. S switches to the slider.")
+
+    def apply_view(self):
+        """Lay the pictures and the middle panel out for the present view."""
+        p, slider = self._panes, self.view_mode == "slider"
+        for w in (self.pane_o, self.pane_c, self.assistant):
+            w.grid_forget()
+        if slider:
+            p.columnconfigure(0, weight=1, uniform="")
+            p.columnconfigure(1, weight=0, minsize=AssistantPanel.WIDTH, uniform="")
+            p.columnconfigure(2, weight=0, minsize=0, uniform="")
+            self.pane_o.grid(row=0, column=0, sticky="nsew")
+            self.pane_c.grid(row=0, column=0, sticky="nsew")         # the same place: the one with a picture is on top
+            self.assistant.grid(row=0, column=1, sticky="ns", padx=(6, 0))
+        else:
+            p.columnconfigure(0, weight=1, uniform="p")
+            p.columnconfigure(1, weight=0, minsize=AssistantPanel.WIDTH, uniform="")
+            p.columnconfigure(2, weight=1, minsize=0, uniform="p")
+            self.pane_o.grid(row=0, column=0, sticky="nsew")
+            self.assistant.grid(row=0, column=1, sticky="ns", padx=3)
+            self.pane_c.grid(row=0, column=2, sticky="nsew")
+            self.pane_o.title = "ORIGINAL"
+        try:
+            self.btn_view_slider.configure(style="Main.TButton" if slider else "TButton")
+            self.btn_view_side.configure(style="TButton" if slider else "Main.TButton")
+        except Exception:
+            pass
+        self._fit_report()
+        self._slider_place()
+        self._stack()
+        if self.jobs and 0 <= self.idx < len(self.jobs) and not self._finished and not (self.fix_mode or self._other_tool()):
+            self.show(self.idx)                                      # (titles and the slider for this view; not while a tool is drawing)
+
+    def _fit_report(self):
+        """The report goes beside the steps in the slider view when the window has room for it (a picture of at least 520 px is left)."""
+        try:
+            w = self._panes.winfo_width()
+        except Exception:
             return
-        if job is None or job.ref is None or job.clean is None or job.ref.shape != job.clean.shape:
-            self.status.configure(text="Split compare is not available for this page.")
-            return
-        self.pane_c.other_getter = self._ref_image
-        self.pane_c.split = 0.5
-        self.pane_c.redraw()
-        self.status.configure(text="Split compare: original on the left, cleaned on the right. Drag the yellow handle. S turns it off.")
+        self.assistant.set_wide(self.view_mode == "slider" and w - AssistantPanel.WIDTH - AssistantPanel.REPORT_W >= 520)
+
+    def _stack(self):
+        """Slider view: the cleaned picture is on top when there is one, else the original."""
+        if self.view_mode == "slider":
+            tk.Misc.tkraise(self.pane_c if self.pane_c.img is not None else self.pane_o)
+
+    def _slider_place(self, tool_on=None):
+        """Where the divider is: in the slider view at its place (it moves aside while a fix tool is on, so you draw on the whole cleaned page), side by side not at all."""
+        if tool_on is None:
+            tool_on = bool(getattr(self, "fix_mode", False) or self._other_tool())
+        pc = self.pane_c
+        if pc.split is not None:
+            self._split_pos = pc.split
+        new = self._split_pos if self.view_mode == "slider" and not tool_on else None
+        if new != pc.split:
+            pc.split = new
+            pc.redraw()
+
+    def _aligned(self):
+        """The original of the page on screen, turned and cropped like its cleaned picture (for the slider). None when the cleaned picture is not on screen or there is none."""
+        job = self._page()
+        if job is None or job.conv:
+            return None
+        if job.clean is not None and job.ref is not None and job.ref.shape == job.clean.shape:
+            if getattr(job, "_ref_img", None) is None or job._ref_img.size != (job.ref.shape[1], job.ref.shape[0]):
+                job._ref_img = Image.fromarray(job.ref)
+            return job._ref_img
+        if job.state == "saved" and getattr(self, "_saved_shown", False) and getattr(job, "_ref_img", None) is None:
+            p = self._dst_o(job)
+            try:
+                if p.exists() and not self.saver.busy_for(p):
+                    job._ref_img = Image.fromarray(cc.read_working(p))
+            except Exception:
+                job._ref_img = None
+        return getattr(job, "_ref_img", None) if job.state == "saved" else None
+
+    def _dst_o(self, job):
+        """Beside the working copy: the original in the same geometry, kept for the slider (v0.36.73)."""
+        if self._work is None:
+            self._fresh_work()
+        return self._work / (job.work + "_o.png")
 
     def _ref_image(self):
         job = self._cur()
@@ -6922,6 +7051,14 @@ class App(_TkBase):
             pass
         job.held = job.resave = job.resave_asked = False
         self.saver.submit(dst, arr, job.meta, 100, str(job.rel), None, stage=True)
+        if job.ref is not None and job.ref.shape == arr.shape:          # v0.36.73: the original lined up with it, for the slider
+            self.saver.submit(self._dst_o(job), job.ref, job.meta, 100, str(job.rel) + " (original)", None, stage=True)
+        else:                                                           # (no lined-up original: an older one must not stay)
+            try:
+                self._dst_o(job).unlink()
+            except OSError:
+                pass
+        job._ref_img = None
         job.state = "saved"
         job.saved_sig = self._edit_sig(job)
         job.stage_ver += 1
@@ -7394,10 +7531,34 @@ class WindowCheck:
             return w[0] == "Convert" and set(w[1:]) <= {"Cleaned", "Check"} and app.jobs[0].clean is None and not files(self.out), "%s; %d files in the output folder" % (w, len(files(self.out)))
         self.step("Process cleans the rest and saves nothing", process)
 
+        def slider():                                      # v0.36.73: one picture, the original under a slider that starts in the middle
+            app.set_view("slider")
+            app._goto(1)
+            t0 = time.time()
+            self.pump(lambda: app.pane_c._split_drawn or time.time() - t0 > 20)
+            pc, ok = app.pane_c, True
+            ok = ok and pc._split_drawn and app._aligned() is not None and app._aligned().size == pc.img.size
+            mid = pc.split
+            app.toggle_fix_mode()                          # (on a page shown from its kept copy the tool comes on once the page is ready to edit)
+            t0 = time.time()
+            self.pump(lambda: app.fix_mode or time.time() - t0 > 30)
+            self.pump((lambda t: lambda: time.time() - t > 0.4)(time.time()))
+            aside = app.fix_mode and pc.split is None
+            app.toggle_fix_mode()
+            self.pump((lambda t: lambda: time.time() - t > 0.4)(time.time()))
+            back = pc.split == mid
+            app.toggle_view()                              # S: side by side
+            self.pump((lambda t: lambda: time.time() - t > 0.4)(time.time()))
+            side = app.view_mode == "side" and app.pane_o.winfo_ismapped() and not pc._split_drawn
+            app.toggle_view()
+            self.pump((lambda t: lambda: time.time() - t > 0.4)(time.time()))
+            return ok and mid == 0.5 and aside and back and side and app.view_mode == "slider", "slider drawn %s at %s, aside while a tool is on %s, back after %s, side by side %s" % (ok, mid, aside, back, side) 
+        self.step("slider view", slider)
+
         def toolbar():
             bad = []
             right = app.winfo_rootx() + app.winfo_width()
-            for nm in ("btn_back", "btn_next", "btn_accept", "btn_all", "btn_final", "btn_auto", "btn_conv_all", "btn_conv", "btn_one", "btn_split", "btn_sheet", "btn_kind", "btn_review", "btn_match", "btn_enrich", "btn_sample"):
+            for nm in ("btn_back", "btn_next", "btn_accept", "btn_all", "btn_final", "btn_auto", "btn_conv_all", "btn_conv", "btn_one", "btn_view_slider", "btn_view_side", "btn_sheet", "btn_kind", "btn_review", "btn_match", "btn_enrich", "btn_sample"):
                 w = getattr(app, nm, None)
                 if w is None:
                     continue
