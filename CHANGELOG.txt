@@ -29,8 +29,8 @@ in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Prop
         8. ALSO. golden_tests.py kept the full-size original and result of every page until the end (several GB for 80 big pages): it ran out of memory. It now
         keeps 760 px 8-bit copies for the report pictures. Every inside page of the new set has a size ceiling (its accepted size).
         9. RESULTS. Golden set (80 pages, accepted at 0.36.75): 72 unchanged; the 8 that changed are all The Shadow and Doc Savage inside pages (shadow1_009,
-        _013, _018, shadow2_004, _009, _013, _018, _022), closer to the scan than the accepted results (colour only; detail and size unchanged). NOT re-accepted:
-        that waits for the owner's OK. session_tests, edge_tools_tests (all pass), tools_tests, cover_tests, fuzz_tools: all pass; --window-check 13 of 13.
+        _013, _018, shadow2_004, _009, _013, _018, _022), closer to the scan than the accepted results (colour only; detail and size unchanged). Re-accepted
+        at 0.36.76 with the owner's OK; checked again: 0 of 8 changed. session_tests, edge_tools_tests (all pass), tools_tests, cover_tests, fuzz_tools: all pass; --window-check 13 of 13.
 
 0.36.75 MUTED PALETTE: A PALE FACE NO LONGER TURNS WHITE, DARK MUTED COLOURS KEEP THEIR COLOUR; THE SLIDER VIEW'S PICTURE IS A QUARTER NARROWER.
         1. WHAT WAS WRONG (The Shadow and Doc Savage 2 p.11, a 1990s page in a muted palette; "Lower right image of the face turned white. The character is a golden

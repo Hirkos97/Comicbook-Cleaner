@@ -21,11 +21,11 @@ Python (OpenCV, Pillow, numpy, tkinter) tool that cleans scanned comic pages. Co
   `python cover_tests.py`, `python fuzz_tools.py`, `python comic_cleaner_gui.py --window-check` (real window, needs a display).
   `gui_smoke.py` tests the flow from before 0.36.71 and no longer runs (see the note at its top).
 - Golden set: `python golden_tests.py --jobs 1` (80 pages, about 35 minutes; --jobs 2 can run out of memory on the big scans). Rebuilt in 0.36.76 from 80 of the person's own pages
-  (H:\Processing) and accepted at 0.36.75 with their OK; never run `--accept` unless the person says so.
+  (H:\Processing) and accepted at 0.36.75 with their OK (the 8 Shadow inside pages re-accepted at 0.36.76); never run `--accept` unless the person says so.
 
 ## Test pages are NOT in git
-`golden/inputs/`, `golden/expected/` and `regress_pages/*/original.*` are scans of real comics (not ours to publish) and are git-ignored. Copies are kept in
-H:\My Apps\ComicPageCleaner on the person's computer (the old ComicPageCleaner_test_pages_PRIVATE.zip is lost). Without them the golden check prints SKIPPED and real-page tests print "skipped";
+`golden/inputs/`, `golden/expected/` and `regress_pages/*/original.*` are scans of real comics (not ours to publish) and are git-ignored. They are in
+ComicPageCleaner_test_pages_PRIVATE.zip (rebuilt in 0.36.76; the person keeps it, unzip into the project folder). Without them the golden check prints SKIPPED and real-page tests print "skipped";
 that is not a pass. Never commit them or push them to a public repo.
 
 ## Facts worth knowing
