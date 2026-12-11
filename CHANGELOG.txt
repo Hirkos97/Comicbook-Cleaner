@@ -4,6 +4,29 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.77 A BOX COUNTS THE PAGES WHILE FINALIZE SAVES THEM.
+        1. WHAT WAS MISSING. After clicking Finalize images, the only sign of progress was the small bar and "Saving: N page(s) left." at the bottom of the
+        window, easy to miss on a long book (the WebP quality search takes several seconds a page).
+        2. CHANGE. Finalize opens a small box (FinalizeBox) over the window: "Saving the pages to the output folder", then one line for the cleaned pages
+        ("Saving cleaned page 3 of 20", "All 20 cleaned pages saved") and one for the pages ticked Convert only ("Converting page 1 of 10", "All 10 pages
+        converted"), a bar for all of them, and the page(s) being written ("Writing: Book/005.jpg"). A kind with no pages has no line. While the last
+        changes are still being kept, it says "Finishing the last changes...". The wording is one function, finalize_lines; the page being written is
+        counted, so the count starts at 1. The saver now notes which finished page each of its threads is writing (Saver.now / writing()). The box closes by
+        itself when the saving is done, before the summary; Hide (or Esc, or the close box) hides it and the saving goes on; opening other pages or Start
+        over closes it with the Finalize it belongs to. It does not hold the window: the pages can still be looked at.
+        3. WHAT IS NOT CHANGED. The cleaning (comic_cleaner.py: only the version number), what Finalize writes, the line and bar at the bottom of the window,
+        the question before Finalize and the summary after it. Process images still shows its progress as before (no box).
+        4. LIMITS. Finalize does not clean: the pages were cleaned by Process, so the box says "Saving cleaned page", not "Cleaning". There is no Stop button in
+        the box (there was none for Finalize before either). With two writer threads two pages are written at once; the count is of pages finished, plus one.
+        "Finalize when done" opens the same box when Process has finished.
+        5. TESTS. edge_tools_tests v77_finalize_box: the wording rule taken out of the program and run on 8 cases; 3 broken copies are caught (a count starting
+        at 0, '21 of 20' at the end, a line for a kind with no pages); the box is opened, filled, closed and the saver's note is in place. --window-check
+        "Finalize saves cleaned and converted pages" now also reads the box on 7 cleaned and 1 converted page ("Saving cleaned page 1 of 7", "All 7 cleaned
+        pages saved", "Converting page 1 of 1" or "All 1 pages converted") and checks it closed when done.
+        6. RESULTS. Golden check (80 of the owner's pages, --jobs 1): 0 of 80 changed. edge_tools_tests ALL PASS (1171 checks), session_tests,
+        tools_tests ALL PASS, cover_tests 18 passed, fuzz_tools 1722 runs 0 failures, --window-check 13 of 13 (with a fresh settings folder; a settings
+        folder left by an earlier test script, with the Changes panel saved at 1x1, made 'toolbar fits the window' fail before and after this change).
+
 0.36.76 PRINT ON CLEAN NEUTRAL PAPER: COLOURS AS PRINTED, NOT DARKENED OR BOOSTED; A NEW GOLDEN SET OF 80 OF THE OWNER'S PAGES.
         1. WHAT WAS WRONG (The Shadow and Doc Savage 1 and 2, a 1989 book printed in a muted palette on clean white paper). After 0.36.75 kept their colours,
         they came out stronger and darker than the scan: Colour enrichment lifted the muted colours as if they were faded (x1.5) and the black point from the

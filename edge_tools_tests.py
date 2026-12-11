@@ -5161,6 +5161,35 @@ def v74_pencil_eraser():
           and '"bracketleft"' in gui and '"<Alt-Button-1>"' in gui)
 
 
+def v77_finalize_box():
+    """v0.36.77: a box counts the pages while Finalize saves them ("Saving cleaned page 3 of 20", "Converting page 1 of 10"). The wording rule is taken out
+    of the program text and run; broken copies must fail. (--window-check clicks Finalize on 7 cleaned and 1 converted page and reads the box.)"""
+    import ast
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+
+    def rule(text):
+        node = next(n for n in ast.parse(text).body if isinstance(n, ast.FunctionDef) and n.name == "finalize_lines")
+        ns = {}
+        exec(compile(ast.Module([node], []), "finalize_lines", "exec"), ns)
+        return ns["finalize_lines"]
+
+    def walk(f):
+        return [f(0, 20, 0, 10), f(2, 20, 0, 10), f(20, 20, 9, 10), f(20, 20, 10, 10), f(0, 5, 0, 0), f(0, 0, 0, 3), f(0, 0, 0, 0), f(7, 5, -1, 2)]
+    want = [["Saving cleaned page 1 of 20", "Converting page 1 of 10"], ["Saving cleaned page 3 of 20", "Converting page 1 of 10"],
+            ["All 20 cleaned pages saved", "Converting page 10 of 10"], ["All 20 cleaned pages saved", "All 10 pages converted"],
+            ["Saving cleaned page 1 of 5"], ["Converting page 1 of 3"], [], ["All 5 cleaned pages saved", "Converting page 1 of 2"]]
+    got = walk(rule(gui))
+    check("Finalize box: 'Saving cleaned page 3 of 20' / 'Converting page 1 of 10', 'All ...' when a kind is done, no line for a kind with no pages", got == want, got)
+    for name, old, new in (("a count that starts at 0", '"%s %d of %d" % (doing, done + 1, n)', '"%s %d of %d" % (doing, done, n)'),
+                           ("'21 of 20' at the end", "if done < n else", "if done <= n else"),
+                           ("a line for a kind with no pages", "        if n <= 0:\n            continue\n", "")):
+        assert gui.count(old) == 1, name
+        check("Finalize box (mutant): %s is caught" % name, walk(rule(gui.replace(old, new))) != want)
+    check("Finalize box: opened by Finalize, filled as pages are written, closed when done or called off; the saver says which page it is writing",
+          "self._finalizing = True\n        self._final_box_open()" in gui and "self._final_box_show(left)" in gui and gui.count("self._final_box_close()\n") >= 4
+          and "self.now[threading.get_ident()] = label" in gui and "self.now.pop(threading.get_ident(), None)" in gui)
+
+
 def v73_slider_view():
     """v0.36.73: one picture with a slider (original left of the yellow handle, cleaned right). The window's own rules for what lies under the slider and where the slider is are taken out
     of the program text and run on a stand-in window; broken copies must fail. (--window-check and a real-window script drag it for real.)"""
@@ -6216,7 +6245,7 @@ def v51_repeatable():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
