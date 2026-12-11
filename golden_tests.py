@@ -71,6 +71,7 @@ FINE_FRAC = 0.0015      # ... and no more than this share of the tiles may chang
 # a changed colour across a large part of the page (a yellow panel gone blue, a washed-out page) is still far beyond the limits.
 OTHER_COMPUTER = dict(MEAN_DE=1.5, FRAC_MOVED=0.08, WORST_DE=20.0, FINE_WORST=45.0, FINE_FRAC=0.08, FRAC_LOST=0.08, FRAC_GAINED=0.08)
 LEVEL = "same"
+REPORT_KEEP_W = 760     # width of the copies of each page kept for the report pictures (8-bit)
 
 
 def lim(name):
@@ -177,7 +178,16 @@ def run_one(cc, man, sid):
     out, _rep = cc.clean_array(rgb, opts, profile=profile)
     secs = time.perf_counter() - t0
     out = np.clip(np.asarray(out, np.float32), 0, 1)
-    return fingerprint(out), secs, rgb, out
+    fp = fingerprint(out)
+    # v0.36.76: only small 8-bit copies are kept for the report pictures: with 80 big pages, keeping every full-size original and result (float) until the
+    # end ran an 8 GB computer out of memory
+    def small(img, width=REPORT_KEEP_W):
+        h, w = img.shape[:2]
+        img = np.ascontiguousarray(img, np.float32)
+        if w > width:
+            img = cv2.resize(img, (width, max(1, round(h * width / float(w)))), interpolation=cv2.INTER_AREA)
+        return (np.clip(img, 0, 1) * 255 + 0.5).astype(np.uint8)
+    return fp, secs, small(np.asarray(rgb, np.float32)), small(out)
 
 
 def thumb(img01, width=360):
@@ -277,7 +287,7 @@ def main(argv=None):
                 continue
             fp, secs, rgb, out = r
             np.savez_compressed(exp_dir / (s + ".npz"), version=np.array(ver), seconds=np.array(round(secs, 1)), **fp)
-            cv2.imwrite(str(exp_dir / (s + ".jpg")), thumb(out)[..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, 85])
+            cv2.imwrite(str(exp_dir / (s + ".jpg")), thumb(out.astype(np.float32) / 255.0)[..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, 85])
             print("  %-20s accepted  %dx%d  %.0fs" % (s, int(fp["size"][0]), int(fp["size"][1]), secs))
         man["accepted_version"] = ver
         with open(GOLD / "manifest.json", "w", encoding="utf-8") as f:
@@ -310,7 +320,7 @@ def main(argv=None):
         if rep_dir and (problems or a.all_reports):
             tp = exp_dir / (s + ".jpg")
             et = cv2.imread(str(tp))[..., ::-1] if tp.exists() else None
-            write_report(rep_dir / (s + "_compare.jpg"), s, rgb, out, et, m, problems)
+            write_report(rep_dir / (s + "_compare.jpg"), s, rgb.astype(np.float32) / 255.0, out.astype(np.float32) / 255.0, et, m, problems)
     print("%d of %d page(s) changed too much, %.0fs" % (len(failed), len(ids), time.perf_counter() - t0))
     if failed:
         print("If the change is deliberate and the pictures look better, accept it:  python golden_tests.py --accept %s" % " ".join(failed))

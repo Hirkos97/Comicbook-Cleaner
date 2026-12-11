@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.36.75"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.36.76"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -5550,12 +5550,33 @@ def paper_tint_kept(before, after) -> bool:
     return float(g.max() / max(float(g.min()), 1e-3)) - 1.0 <= PAPER_TINT_KEPT
 
 
+NEUTRAL_PRINT_ENRICH = 0.15    # v0.36.76: a page printed on clean, neutral white paper (neutral_print_page) keeps this share of the colour enrichment ...
+NEUTRAL_PRINT_BLACK = 0.50     # ... and of the black point taken from its lettering
+NEUTRAL_PRINT_PAPER_Y = 0.85   # (its paper read at least this light before cleaning: it was only a little dim)
+
+
+def neutral_print_page(rep: dict) -> bool:
+    """v0.36.76 (The Shadow and Doc Savage 1 and 2: 'the colours come out stronger and darker than the scan'): the paper was near-white and neutral before cleaning
+    and the paper step only brightened it a little (paper_tint_kept). Such a page is not faded newsprint: its colours are as printed (muted by design, a 1989
+    prestige-format book), so lifting them as faded colour made them half again as strong (x1.5), and the black point from its lettering made it 11-14 L darker.
+    A page whose paper colour did not change at all is left to the rules that already cover clean pages (vivid_clean_scale)."""
+    pb, pa = rep.get("paper_before"), rep.get("paper_after")
+    if not pb or not pa or pb == pa or not paper_tint_kept(pb, pa):
+        return False
+    try:
+        y = float(np.array([int(pb[i:i + 2], 16) for i in (1, 3, 5)], np.float32) @ LUMA) / 255.0
+    except (ValueError, TypeError):
+        return False
+    return y >= NEUTRAL_PRINT_PAPER_Y
+
+
 DEEP_DETAIL_KEEP = 0.90     # (v0.36.39) share of the contrast above a black area's floor that deepening leaves (0 = flat black as before, 1 = none squashed)
 DEEP_CLEAN_FULL, DEEP_CLEAN_NONE = 4.0, 9.0   # (v0.36.60) paper already clean (the paper step changed nothing): only a really neutral dark counts as black ink; a dark navy of chroma 10 or more is the art's colour
+DEEP_PRINT_FULL, DEEP_PRINT_NONE = 2.0, 4.5   # (v0.36.76) a page printed on clean neutral paper (neutral_print_page): its black ink reads neutral, so only a dark of chroma under ~4 is black ink; a muted brown (6) is the art's
 DEEP_COLOURED_FULL, DEEP_COLOURED_NONE = 7.0, 14.0   # a page whose dark outlines are coloured print: chroma where a dark pixel still counts as black / stops counting (v0.36.30)
 
 
-def deepen_black(rgb: np.ndarray, strength: float = 1.0, black=None, paper_found: bool = True, coloured_print: bool = False, paper_clean: bool = False):
+def deepen_black(rgb: np.ndarray, strength: float = 1.0, black=None, paper_found: bool = True, coloured_print: bool = False, paper_clean: bool = False, neutral_print: bool = False):
     """Black ink as it looked on the newsstand: a deep, neutral black. After the paper's tint is divided out, black ink is
     often a dark navy or brown (the correction multiplies noise and a slight tint in the darkest tones), and aged ink is
     greyer than fresh ink. Dark, nearly neutral pixels lose their tint; those inside LARGE black areas (a musical note, a
@@ -5592,6 +5613,8 @@ def deepen_black(rgb: np.ndarray, strength: float = 1.0, black=None, paper_found
         neutral = np.clip((DEEP_BLACK_TINT_NONE - ex) / (DEEP_BLACK_TINT_NONE - DEEP_BLACK_TINT_FULL), 0, 1)
     elif coloured_print or (not paper_found and black is None):            # v0.36.33: no paper was measured AND no black ink could be read from lettering or balloon outlines (a full-bleed cover): nothing on the page is known to be black ink, so a dark brown horse is not crushed to black. v0.36.30: the page's dark outlines are coloured print (a blue cover), so no dark colour on it is known to be black ink: only a dark that is really neutral counts. A brown fur or hat (chroma ~19) is print.
         neutral = np.clip((DEEP_COLOURED_NONE - C) / (DEEP_COLOURED_NONE - DEEP_COLOURED_FULL), 0, 1)
+    elif neutral_print:                                                    # v0.36.76: printed on clean neutral paper (The Shadow and Doc Savage): a muted brown jacket or a warm face in shadow is not black ink
+        neutral = np.clip((DEEP_PRINT_NONE - C) / (DEEP_PRINT_NONE - DEEP_PRINT_FULL), 0, 1)
     elif paper_clean:                                                      # v0.36.60: the paper was measured and was already clean: no correction tinted the darks, so a dark colour with any real chroma is the art's own (a navy night sky, a burgundy hand)
         neutral = np.clip((DEEP_CLEAN_NONE - C) / (DEEP_CLEAN_NONE - DEEP_CLEAN_FULL), 0, 1)
     elif not paper_found:                                                  # no paper was measured, so no paper correction tinted the darks: a dark BLUE of real chroma (a frame, a night sky) or a dark BROWN (fur, a hat) is print, not black ink
@@ -8339,7 +8362,8 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
             if black_info is None:
                 ba = {"skipped": BLACK_COLOURED_SKIP if black_coloured else "no lettering or balloon outline dark enough to read the page's black from"}
             else:
-                out, ba = apply_black_anchor(out, black_info, opts.black_anchor, noise_relax(rep.get("noise_sigma")))
+                _bs = opts.black_anchor * (NEUTRAL_PRINT_BLACK if neutral_print_page(rep) else 1.0)      # v0.36.76
+                out, ba = apply_black_anchor(out, black_info, _bs, noise_relax(rep.get("noise_sigma")))
         except Exception:
             ba = None
         rep["black_anchor"] = ba
@@ -8355,12 +8379,12 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
             if not _dg_ground:                              # (v0.36.47: not on a printed shaded ground: its dark floor is the picture, it is not black ink)
                 # v0.36.60: paper_clean = the paper step changed nothing (before == after): nothing tinted the darks navy, so a dark colour of real chroma is print (Starfish 40 / 44).
                 # v0.36.75: also when it only brightened the paper without changing its tint (paper_tint_kept)
-                out, bf = deepen_black(out, opts.deep_black, black=(rep.get("black_anchor") or {}).get("black"), paper_found=bool(rep.get("paper_before")), coloured_print=black_coloured, paper_clean=bool(rep.get("paper_before")) and (rep.get("paper_after") == rep.get("paper_before") or paper_tint_kept(rep.get("paper_before"), rep.get("paper_after"))))
+                out, bf = deepen_black(out, opts.deep_black, black=(rep.get("black_anchor") or {}).get("black"), paper_found=bool(rep.get("paper_before")), coloured_print=black_coloured, paper_clean=bool(rep.get("paper_before")) and (rep.get("paper_after") == rep.get("paper_before") or paper_tint_kept(rep.get("paper_before"), rep.get("paper_after"))), neutral_print=neutral_print_page(rep))
         except Exception:
             bf = 0.0
         rep["deep_black"] = round(bf, 4)
         nf = 0.0
-        if not opts.cover and not _dg_ground:
+        if not opts.cover and not _dg_ground and not neutral_print_page(rep):     # (v0.36.76: on clean neutral paper the paper step left no cast in the darks to take out)
             try:                                           # v0.36.43: what is left of the paper step's blue cast in dark, warm-neutral ink goes (see neutralise_darks)
                 _pc = None
                 _pbh = _hex_to_rgb01(rep.get("paper_before"))
@@ -8380,6 +8404,10 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
     vib_scale = vivid_clean_scale(rgb, rep, cover=bool(opts.cover)) if opts.vibrance > 0 else 1.0     # a clean page that is already richly coloured needs little (v0.36.33)
     if rep.get("modern_release") and opts.vibrance > 0:
         vib_scale *= MODERN_VIBRANCE_SCALE                 # v0.36.50: a modern release is already a new copy's inks: its colour is lifted only gently
+    if opts.vibrance > 0 and neutral_print_page(rep):
+        vib_scale *= NEUTRAL_PRINT_ENRICH                  # v0.36.76: printed on clean neutral paper: the colours are as printed, not faded
+        rep["neutral_print"] = True
+        notes.append("printed on clean, neutral white paper: its colours are as printed, so they are lifted only gently and the black point is taken at half strength")
     vib = opts.vibrance * vib_scale
     rep["vivid_scale"] = round(vib_scale, 3)
     if clean_page and ref_out is not None:

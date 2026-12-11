@@ -4976,6 +4976,59 @@ def v58_speed2():
     check("the page cleaned with the memo is exactly the page cleaned without it (%d real pages)" % len(names), same, None)
 
 
+def v76_neutral_print():
+    """v0.36.76 (The Shadow and Doc Savage 1 and 2: 'the colours come out stronger and darker than the scan'): a page printed on clean, neutral white paper that only needed
+    a little brightening is not faded newsprint. Colour enrichment lifted its muted colours x1.5 and the black point from its lettering made it 11-14 L darker; now it keeps
+    NEUTRAL_PRINT_ENRICH of the enrichment and NEUTRAL_PRINT_BLACK of the black point. Yellowed paper, a page whose paper did not change, a dim grey scan are not touched."""
+    import json, dataclasses
+
+    def run(m):
+        got = []
+        got.append(m.neutral_print_page({"paper_before": "#F3F4F3", "paper_after": "#F9FAFA"}))            # Shadow: neutral, near-white, only brightened
+        got.append(not m.neutral_print_page({"paper_before": "#E8DCC0", "paper_after": "#FAFAFA"}))        # yellowed newsprint: still faded print
+        got.append(not m.neutral_print_page({"paper_before": "#FAFAFA", "paper_after": "#FAFAFA"}))        # paper did not change: vivid_clean_scale's job
+        got.append(not m.neutral_print_page({"paper_before": "#B4B4B4", "paper_after": "#FAFAFA"}))        # a dim grey scan: not only a little dim
+        got.append(not m.neutral_print_page({}))
+        return got
+    want = [True] * 5
+    got = run(cc)
+    check("neutral print: clean neutral paper only brightened counts; yellowed, unchanged and dim grey paper do not", got == want, got)
+    for name, old, new in (("any brightened page counts", "    return y >= NEUTRAL_PRINT_PAPER_Y", "    return True"),
+                           ("unchanged paper counts too", "    if not pb or not pa or pb == pa or not paper_tint_kept(pb, pa):", "    if not pb or not pa or not paper_tint_kept(pb, pa):")):
+        check("neutral print (mutant): %s is caught" % name, run(mutant((old, new))) != want)
+    src = Path(cc.__file__).read_text(encoding="utf-8")
+    check("neutral print: the rule scales both the enrichment and the black point", "vib_scale *= NEUTRAL_PRINT_ENRICH" in src and "NEUTRAL_PRINT_BLACK if neutral_print_page(rep)" in src)
+    d = Path(__file__).resolve().parent / "regress_pages" / "shadow_docsavage_011"
+    if not (d / "original.jpg").exists():
+        check("neutral print: real page (regress_pages/shadow_docsavage_011) not found - skipped", True); return
+    st = json.load(open(d / "settings.json", encoding="utf-8"))
+    names = {f.name for f in dataclasses.fields(cc.Options)}
+    o = cc.Options(**{k: v for k, v in st["options"].items() if k in names})
+    rgb, _ = cc.load_rgb(d / "original.jpg")
+    out, rep = cc.clean_array(rgb, o, profile=json.load(open(d / "profile.json", encoding="utf-8")))
+    out = np.clip(np.asarray(out, np.float32), 0, 1)
+    lo, ln = cv2.cvtColor(rgb.astype(np.float32), cv2.COLOR_RGB2LAB), cv2.cvtColor(out, cv2.COLOR_RGB2LAB)
+    art = (lo[..., 0] < 85) & (lo[..., 0] > 15)
+    dL = float((ln[..., 0] - lo[..., 0])[art].mean())
+    cr = float(np.hypot(ln[..., 1], ln[..., 2])[art].mean() / np.hypot(lo[..., 1], lo[..., 2])[art].mean())
+    check("Shadow / Doc Savage p.11: recognised as print on neutral paper; the art is not much darker (L %+.1f, was -13.6) nor much stronger (x%.2f, was x1.56)" % (dL, cr),
+          bool(rep.get("neutral_print")) and dL > -6.0 and cr < 1.35, (rep.get("neutral_print"), dL, cr))
+    H, W = rgb.shape[:2]
+    j = (slice(int(.52 * H), int(.60 * H)), slice(int(.80 * W), int(.88 * W)))
+
+    def jacket(m):
+        o2 = m.Options(**{k: v for k, v in st["options"].items() if k in names})
+        r2, _ = m.load_rgb(d / "original.jpg")
+        x, _r = m.clean_array(r2, o2, profile=json.load(open(d / "profile.json", encoding="utf-8")))
+        l2 = cv2.cvtColor(np.clip(np.asarray(x, np.float32), 0, 1), cv2.COLOR_RGB2LAB)
+        return float(np.hypot(l2[..., 1][j].mean(), l2[..., 2][j].mean()))
+    cj = jacket(cc)
+    check("Shadow / Doc Savage p.11: the muted brown jacket keeps its colour through Deep black ink (chroma %.1f; the scan 6.2)" % cj, cj > 5.0, cj)
+    for name, old, new in (("dark-cast removal still run on neutral paper", "        if not opts.cover and not _dg_ground and not neutral_print_page(rep):", "        if not opts.cover and not _dg_ground:"),):
+        cm = jacket(mutant((old, new)))
+        check("Shadow / Doc Savage p.11 (mutant): %s is caught (jacket chroma %.1f)" % (name, cm), cm < 4.0, cm)
+
+
 def v75_muted_palette():
     """v0.36.75 (The Shadow and Doc Savage 2 p.11: 'Lower right image of the face turned white. The character is a golden color.'): (1) the paper network flowed from the margin through a
     faint panel border into a big pale face of a muted palette, which was then 'levelled' as stained paper and turned white; (2) Deep black ink took every dark muted colour (purple, brown)
@@ -6163,7 +6216,7 @@ def v51_repeatable():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

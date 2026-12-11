@@ -4,6 +4,34 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.76 PRINT ON CLEAN NEUTRAL PAPER: COLOURS AS PRINTED, NOT DARKENED OR BOOSTED; A NEW GOLDEN SET OF 80 OF THE OWNER'S PAGES.
+        1. WHAT WAS WRONG (The Shadow and Doc Savage 1 and 2, a 1989 book printed in a muted palette on clean white paper). After 0.36.75 kept their colours,
+        they came out stronger and darker than the scan: Colour enrichment lifted the muted colours as if they were faded (x1.5) and the black point from the
+        lettering made the art 11-14 L darker. The muted brown jacket and the warm shadowed faces still lost their colour in Deep black ink (jacket chroma 7.3 ->
+        2.4), to its removal of 'the blue cast the paper step leaves in dark ink' (neutralise_darks), although on that paper the paper step left none.
+        2. FIX. A page whose paper read near-white (luma 0.85 or more) and neutral before cleaning and was only brightened (paper_tint_kept, 0.36.75) is print on
+        clean neutral paper (neutral_print_page). On it: Colour enrichment keeps NEUTRAL_PRINT_ENRICH (15%) of its level, the black point from the lettering is
+        taken at NEUTRAL_PRINT_BLACK (half) strength, Deep black ink counts only a dark of chroma under 2-4.5 as black ink (DEEP_PRINT_*), and the dark-cast removal
+        is skipped. A note in the report says so.
+        3. RESULT on 4 Shadow pages (art only, against the scan): lightness -11..-14 -> -2.5..-3.8; colour x1.47..1.62 -> x1.19..1.28; the jacket keeps its brown
+        (scan 6.2, now 8.4), the faces their warmth.
+        4. NOT CHANGED. Pages whose paper is yellowed or stained (Golden / Silver Age newsprint), pages whose paper did not change at all (modern digital pages,
+        covered by vivid_clean_scale), and dim grey scans.
+        5. NEW GOLDEN SET. The old golden pages (accepted at 0.36.43) were not on any computer any more, so the golden check had been printing SKIPPED. golden/ now
+        holds 80 of the owner's pages (H:\Processing: 1942-1955 newsprint, an 1890 engraving book, 1989 muted palette, 2010-2026 digital, 23 covers), their
+        results accepted at 0.36.75 (with the owner's OK). They stay out of git like the old ones. With 80 pages, run it with --jobs 1 (two big pages at
+        once can run out of memory on an 8 GB computer): about 35 minutes.
+        6. LIMITS. Golden pages are cleaned one at a time without the folder's batch profile. The rule depends on the paper step's reading of the paper; a page
+        with almost no paper (a full-bleed splash) is not recognised and is cleaned as before.
+        7. TESTS. edge_tools_tests.py v76_neutral_print: the rule (neutral brightened paper counts; yellowed, unchanged and dim grey paper do not) with mutant
+        checks, and the real page: recognised, art L and colour close to the scan, the jacket keeps its colour (mutant: dark-cast removal on neutral paper -
+        caught). Golden set: see RESULTS.
+        8. ALSO. golden_tests.py kept the full-size original and result of every page until the end (several GB for 80 big pages): it ran out of memory. It now
+        keeps 760 px 8-bit copies for the report pictures. Every inside page of the new set has a size ceiling (its accepted size).
+        9. RESULTS. Golden set (80 pages, accepted at 0.36.75): 72 unchanged; the 8 that changed are all The Shadow and Doc Savage inside pages (shadow1_009,
+        _013, _018, shadow2_004, _009, _013, _018, _022), closer to the scan than the accepted results (colour only; detail and size unchanged). Re-accepted
+        at 0.36.76 with the owner's OK; checked again: 0 of 8 changed. session_tests, edge_tools_tests (all pass), tools_tests, cover_tests, fuzz_tools: all pass; --window-check 13 of 13.
+
 0.36.75 MUTED PALETTE: A PALE FACE NO LONGER TURNS WHITE, DARK MUTED COLOURS KEEP THEIR COLOUR; THE SLIDER VIEW'S PICTURE IS A QUARTER NARROWER.
         1. WHAT WAS WRONG (The Shadow and Doc Savage 2 p.11, a 1990s page in a muted palette; "Lower right image of the face turned white. The character is a golden
         color."). (a) The paper network (unprinted paper connected to the page edge) flowed through a faint panel border into the big pale face in the lower right

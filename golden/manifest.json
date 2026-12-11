@@ -2,220 +2,634 @@
  "format": 1,
  "tile": 64,
  "samples": {
-  "s01_cover_leg": {
-   "why": "Cover. Her leg must keep its colour (note: 'Look at her leg. It took off the coloring').",
-   "from": "sample_01-ha"
+  "avengers_sw_001": {
+   "why": "Cover, 2011 digital (Avengers Origins - Scarlet Witch & Quicksilver (2011) (Digit).",
+   "from": "Avengers Origins - Scarlet Witch & Quicksilver (2011) (Digital) (Mohawk)/Avengers Origins - Scarlet Witch & Quicksilver 001 (2011) (Digital).jpg",
+   "cover": true
   },
-  "s01_cover_damaged": {
-   "why": "Badly damaged cover. Heavier repair is allowed, but nothing may be invented (no new art).",
-   "from": "sample_01-Willie_Williams"
-  },
-  "s02_blue_black": {
-   "why": "Page with blue-toned black ink: the black must not be crushed or tinted; the noisy scan must not come out grainier than 0.36.39 (v0.36.41).",
-   "from": "sample_02-d-Willie_Williams",
+  "avengers_sw_011": {
+   "why": "Page, 2011 digital (Avengers Origins - Scarlet Witch & Quicksilver (2011) (Digit).",
+   "from": "Avengers Origins - Scarlet Witch & Quicksilver (2011) (Digital) (Mohawk)/Avengers Origins - Scarlet Witch & Quicksilver 011 (2011) (Digital).jpg",
+   "cover": false,
    "max_size": [
-    1354,
-    2011
+    1988,
+    3056
    ]
   },
-  "s04_page": {
-   "why": "Ordinary interior page.",
-   "from": "sample_04-d-Willie_Williams",
+  "avengers_sw_022": {
+   "why": "Page, 2011 digital (Avengers Origins - Scarlet Witch & Quicksilver (2011) (Digit).",
+   "from": "Avengers Origins - Scarlet Witch & Quicksilver (2011) (Digital) (Mohawk)/Avengers Origins - Scarlet Witch & Quicksilver 022 (2011) (Digital).jpg",
+   "cover": false,
    "max_size": [
-    1364,
-    2006
+    1988,
+    3056
    ]
   },
-  "s05_page": {
-   "why": "Ordinary interior page.",
-   "from": "sample_05-Willie_Williams",
+  "cag006_001": {
+   "why": "Cover, 1942 newsprint (Calling_All_Girls_006__Parents___1942_05__PSP_edited).",
+   "from": "Calling_All_Girls_006__Parents___1942_05__PSP_edited/001 HA.jpg",
+   "cover": true
+  },
+  "cag006_020": {
+   "why": "Page, 1942 newsprint (Calling_All_Girls_006__Parents___1942_05__PSP_edited).",
+   "from": "Calling_All_Girls_006__Parents___1942_05__PSP_edited/020.jpg",
+   "cover": false,
    "max_size": [
-    1433,
-    1961
+    1920,
+    2727
    ]
   },
-  "s07_page_a": {
-   "why": "Ordinary interior page (scan edges, shadows).",
-   "from": "sample_07-Willie_Williams",
+  "cag006_041": {
+   "why": "Page, 1942 newsprint (Calling_All_Girls_006__Parents___1942_05__PSP_edited).",
+   "from": "Calling_All_Girls_006__Parents___1942_05__PSP_edited/041.jpg",
+   "cover": false,
    "max_size": [
-    1386,
-    1914
+    1920,
+    2750
    ]
   },
-  "s07_page_b": {
-   "why": "Second scan of page 7 (different original).",
-   "from": "sample_07-Willie_Williams",
+  "cag008_001": {
+   "why": "Cover, 1942 newsprint (Calling_All_Girls_008__Parents___1942_07__PSP_edited).",
+   "from": "Calling_All_Girls_008__Parents___1942_07__PSP_edited/001 Worthpoint.jpg",
+   "cover": true
+  },
+  "cag008_021": {
+   "why": "Page, 1942 newsprint (Calling_All_Girls_008__Parents___1942_07__PSP_edited).",
+   "from": "Calling_All_Girls_008__Parents___1942_07__PSP_edited/021.jpg",
+   "cover": false,
    "max_size": [
-    1506,
-    1987
+    1920,
+    2660
    ]
   },
-  "s08_page": {
-   "why": "Ordinary interior page.",
-   "from": "sample_08-Willie_Williams",
+  "cag008_041": {
+   "why": "Page, 1942 newsprint (Calling_All_Girls_008__Parents___1942_07__PSP_edited).",
+   "from": "Calling_All_Girls_008__Parents___1942_07__PSP_edited/041.jpg",
+   "cover": false,
    "max_size": [
-    1358,
+    1853,
+    2675
+   ]
+  },
+  "lukecage1_000": {
+   "why": "Cover, 2010 digital (New Avengers - Luke Cage 001 (2010) (Digital) (UberSoldier-D).",
+   "from": "New Avengers - Luke Cage 001 (2010) (Digital) (UberSoldier-DCP)/New Avengers - Luke Cage 001-000.jpg",
+   "cover": true
+  },
+  "lukecage1_008": {
+   "why": "Page, 2010 digital (New Avengers - Luke Cage 001 (2010) (Digital) (UberSoldier-D).",
+   "from": "New Avengers - Luke Cage 001 (2010) (Digital) (UberSoldier-DCP)/New Avengers - Luke Cage 001-008.jpg",
+   "cover": false,
+   "max_size": [
+    1988,
+    3056
+   ]
+  },
+  "lukecage1_016": {
+   "why": "Page, 2010 digital (New Avengers - Luke Cage 001 (2010) (Digital) (UberSoldier-D).",
+   "from": "New Avengers - Luke Cage 001 (2010) (Digital) (UberSoldier-DCP)/New Avengers - Luke Cage 001-016.jpg",
+   "cover": false,
+   "max_size": [
+    1988,
+    3056
+   ]
+  },
+  "lukecage3_000": {
+   "why": "Cover, 2010 digital (New Avengers - Luke Cage 003 (2010) (Digital) (Shadowcat-Emp).",
+   "from": "New Avengers - Luke Cage 003 (2010) (Digital) (Shadowcat-Empire)/New Avengers - Luke Cage 03 (of 03)-000.jpg",
+   "cover": true
+  },
+  "lukecage3_004": {
+   "why": "Page, 2010 digital (New Avengers - Luke Cage 003 (2010) (Digital) (Shadowcat-Emp).",
+   "from": "New Avengers - Luke Cage 003 (2010) (Digital) (Shadowcat-Empire)/New Avengers - Luke Cage 03 (of 03)-004.jpg",
+   "cover": false,
+   "max_size": [
+    1988,
+    3056
+   ]
+  },
+  "lukecage3_008": {
+   "why": "Page, 2010 digital (New Avengers - Luke Cage 003 (2010) (Digital) (Shadowcat-Emp).",
+   "from": "New Avengers - Luke Cage 003 (2010) (Digital) (Shadowcat-Empire)/New Avengers - Luke Cage 03 (of 03)-008.jpg",
+   "cover": false,
+   "max_size": [
+    1988,
+    3056
+   ]
+  },
+  "lukecage3_012": {
+   "why": "Page, 2010 digital (New Avengers - Luke Cage 003 (2010) (Digital) (Shadowcat-Emp).",
+   "from": "New Avengers - Luke Cage 003 (2010) (Digital) (Shadowcat-Empire)/New Avengers - Luke Cage 03 (of 03)-012.jpg",
+   "cover": false,
+   "max_size": [
+    1988,
+    3056
+   ]
+  },
+  "lukecage3_016": {
+   "why": "Page, 2010 digital (New Avengers - Luke Cage 003 (2010) (Digital) (Shadowcat-Emp).",
+   "from": "New Avengers - Luke Cage 003 (2010) (Digital) (Shadowcat-Empire)/New Avengers - Luke Cage 03 (of 03)-016.jpg",
+   "cover": false,
+   "max_size": [
+    1988,
+    3056
+   ]
+  },
+  "lukecage3_020": {
+   "why": "Page, 2010 digital (New Avengers - Luke Cage 003 (2010) (Digital) (Shadowcat-Emp).",
+   "from": "New Avengers - Luke Cage 003 (2010) (Digital) (Shadowcat-Empire)/New Avengers - Luke Cage 03 (of 03)-020.jpg",
+   "cover": false,
+   "max_size": [
+    1988,
+    3056
+   ]
+  },
+  "lukecage2_000": {
+   "why": "Cover, 2010 digital (New Avengers - Luke Cage 02 (of 03) (2010) (Digital) (Zone-E).",
+   "from": "New Avengers - Luke Cage 02 (of 03) (2010) (Digital) (Zone-Empire)/New Avengers - Luke Cage 002-000.jpg",
+   "cover": true
+  },
+  "lukecage2_008": {
+   "why": "Page, 2010 digital (New Avengers - Luke Cage 02 (of 03) (2010) (Digital) (Zone-E).",
+   "from": "New Avengers - Luke Cage 02 (of 03) (2010) (Digital) (Zone-Empire)/New Avengers - Luke Cage 002-008.jpg",
+   "cover": false,
+   "max_size": [
+    1988,
+    3056
+   ]
+  },
+  "lukecage2_016": {
+   "why": "Page, 2010 digital (New Avengers - Luke Cage 02 (of 03) (2010) (Digital) (Zone-E).",
+   "from": "New Avengers - Luke Cage 02 (of 03) (2010) (Digital) (Zone-Empire)/New Avengers - Luke Cage 002-016.jpg",
+   "cover": false,
+   "max_size": [
+    1988,
+    3056
+   ]
+  },
+  "secrom020_001": {
+   "why": "Cover, 1954 newsprint (Superior) (Secret_Romances_020__Superior_1954.06__c2c___WillieWilliams).",
+   "from": "Secret_Romances_020__Superior_1954.06__c2c___WillieWilliams/01-Willie Williams.jpg",
+   "cover": true
+  },
+  "secrom020_013": {
+   "why": "Page, 1954 newsprint (Superior) (Secret_Romances_020__Superior_1954.06__c2c___WillieWilliams).",
+   "from": "Secret_Romances_020__Superior_1954.06__c2c___WillieWilliams/13-Willie Williams.jpg",
+   "cover": false,
+   "max_size": [
+    1342,
+    2019
+   ]
+  },
+  "secrom020_025": {
+   "why": "Page, 1954 newsprint (Superior) (Secret_Romances_020__Superior_1954.06__c2c___WillieWilliams).",
+   "from": "Secret_Romances_020__Superior_1954.06__c2c___WillieWilliams/25-Willie Williams.jpg",
+   "cover": false,
+   "max_size": [
+    1332,
+    1988
+   ]
+  },
+  "secrom021_001": {
+   "why": "Cover, 1954 newsprint (Superior) (Secret_Romances_021__Superior_1954.08__c2c___WillieWilliams).",
+   "from": "Secret_Romances_021__Superior_1954.08__c2c___WillieWilliams/01-Willie Williams.jpg",
+   "cover": true
+  },
+  "secrom021_007": {
+   "why": "Page, 1954 newsprint (Superior) (Secret_Romances_021__Superior_1954.08__c2c___WillieWilliams).",
+   "from": "Secret_Romances_021__Superior_1954.08__c2c___WillieWilliams/13-OurSecret7 fill-Willie Williams.jpg",
+   "cover": false,
+   "max_size": [
+    1419,
+    2048
+   ]
+  },
+  "secrom021_024": {
+   "why": "Page, 1954 newsprint (Superior) (Secret_Romances_021__Superior_1954.08__c2c___WillieWilliams).",
+   "from": "Secret_Romances_021__Superior_1954.08__c2c___WillieWilliams/24-Willie Williams.jpg",
+   "cover": false,
+   "max_size": [
+    1350,
+    1991
+   ]
+  },
+  "secrom022_001": {
+   "why": "Cover, 1954 newsprint (Superior) (Secret_Romances_022__Superior_1954.10__c2c___WillieWilliams).",
+   "from": "Secret_Romances_022__Superior_1954.10__c2c___WillieWilliams/01-ha.jpg",
+   "cover": true
+  },
+  "secrom022_013": {
+   "why": "Page, 1954 newsprint (Superior) (Secret_Romances_022__Superior_1954.10__c2c___WillieWilliams).",
+   "from": "Secret_Romances_022__Superior_1954.10__c2c___WillieWilliams/13-Willie Williams.jpg",
+   "cover": false,
+   "max_size": [
+    1367,
+    1964
+   ]
+  },
+  "secrom022_025": {
+   "why": "Page, 1954 newsprint (Superior) (Secret_Romances_022__Superior_1954.10__c2c___WillieWilliams).",
+   "from": "Secret_Romances_022__Superior_1954.10__c2c___WillieWilliams/25-Willie Williams.jpg",
+   "cover": false,
+   "max_size": [
+    1294,
+    1970
+   ]
+  },
+  "shadow1_000": {
+   "why": "Cover, 1989 muted palette (DC) (The Shadow and Doc Savage #01). Muted palette: purples, browns and greens must keep their colour (v0.36.75).",
+   "from": "The Shadow and Doc Savage #01/The Shadow and Doc Savage 1 000.jpg",
+   "cover": true
+  },
+  "shadow1_004": {
+   "why": "Page, 1989 muted palette (DC) (The Shadow and Doc Savage #01). Muted palette: purples, browns and greens must keep their colour (v0.36.75).",
+   "from": "The Shadow and Doc Savage #01/The Shadow and Doc Savage 1 004.jpg",
+   "cover": false,
+   "max_size": [
+    1018,
+    1563
+   ]
+  },
+  "shadow1_009": {
+   "why": "Page, 1989 muted palette (DC) (The Shadow and Doc Savage #01). Muted palette: purples, browns and greens must keep their colour (v0.36.75).",
+   "from": "The Shadow and Doc Savage #01/The Shadow and Doc Savage 1 009.jpg",
+   "cover": false,
+   "max_size": [
+    1024,
+    1613
+   ]
+  },
+  "shadow1_013": {
+   "why": "Page, 1989 muted palette (DC) (The Shadow and Doc Savage #01). Muted palette: purples, browns and greens must keep their colour (v0.36.75).",
+   "from": "The Shadow and Doc Savage #01/The Shadow and Doc Savage 1 013.jpg",
+   "cover": false,
+   "max_size": [
+    1024,
+    1623
+   ]
+  },
+  "shadow1_018": {
+   "why": "Page, 1989 muted palette (DC) (The Shadow and Doc Savage #01). Muted palette: purples, browns and greens must keep their colour (v0.36.75).",
+   "from": "The Shadow and Doc Savage #01/The Shadow and Doc Savage 1 018.jpg",
+   "cover": false,
+   "max_size": [
+    1011,
+    1552
+   ]
+  },
+  "shadow1_022": {
+   "why": "Page, 1989 muted palette (DC) (The Shadow and Doc Savage #01). Muted palette: purples, browns and greens must keep their colour (v0.36.75).",
+   "from": "The Shadow and Doc Savage #01/The Shadow and Doc Savage 1 022.jpg",
+   "cover": false,
+   "max_size": [
+    1021,
+    1547
+   ]
+  },
+  "shadow2_000": {
+   "why": "Cover, 1989 muted palette (DC) (The Shadow and Doc Savage #02). Muted palette: purples, browns and greens must keep their colour (v0.36.75).",
+   "from": "The Shadow and Doc Savage #02/The Shadow and Doc Savage 2 000.jpg",
+   "cover": true
+  },
+  "shadow2_004": {
+   "why": "Page, 1989 muted palette (DC) (The Shadow and Doc Savage #02). Muted palette: purples, browns and greens must keep their colour (v0.36.75).",
+   "from": "The Shadow and Doc Savage #02/The Shadow and Doc Savage 2 004.jpg",
+   "cover": false,
+   "max_size": [
+    1024,
+    1633
+   ]
+  },
+  "shadow2_009": {
+   "why": "Page, 1989 muted palette (DC) (The Shadow and Doc Savage #02). Muted palette: purples, browns and greens must keep their colour (v0.36.75).",
+   "from": "The Shadow and Doc Savage #02/The Shadow and Doc Savage 2 009.jpg",
+   "cover": false,
+   "max_size": [
+    1024,
+    1601
+   ]
+  },
+  "shadow2_013": {
+   "why": "Page, 1989 muted palette (DC) (The Shadow and Doc Savage #02). Muted palette: purples, browns and greens must keep their colour (v0.36.75).",
+   "from": "The Shadow and Doc Savage #02/The Shadow and Doc Savage 2 013.jpg",
+   "cover": false,
+   "max_size": [
+    1024,
+    1599
+   ]
+  },
+  "shadow2_018": {
+   "why": "Page, 1989 muted palette (DC) (The Shadow and Doc Savage #02). Muted palette: purples, browns and greens must keep their colour (v0.36.75).",
+   "from": "The Shadow and Doc Savage #02/The Shadow and Doc Savage 2 018.jpg",
+   "cover": false,
+   "max_size": [
+    1024,
+    1595
+   ]
+  },
+  "shadow2_022": {
+   "why": "Page, 1989 muted palette (DC) (The Shadow and Doc Savage #02). Muted palette: purples, browns and greens must keep their colour (v0.36.75).",
+   "from": "The Shadow and Doc Savage #02/The Shadow and Doc Savage 2 022.jpg",
+   "cover": false,
+   "max_size": [
+    1024,
+    1594
+   ]
+  },
+  "firstxmas_001": {
+   "why": "Cover, 1953 newsprint (Fiction House) (The_First_Christmas__Fiction_House___1953___c2c___Pyramid_).",
+   "from": "The_First_Christmas__Fiction_House___1953___c2c___Pyramid_/The First Christmas/01.jpg",
+   "cover": true
+  },
+  "firstxmas_013": {
+   "why": "Page, 1953 newsprint (Fiction House) (The_First_Christmas__Fiction_House___1953___c2c___Pyramid_).",
+   "from": "The_First_Christmas__Fiction_House___1953___c2c___Pyramid_/The First Christmas/13.jpg",
+   "cover": false,
+   "max_size": [
+    2282,
+    2882
+   ]
+  },
+  "firstxmas_025": {
+   "why": "Page, 1953 newsprint (Fiction House) (The_First_Christmas__Fiction_House___1953___c2c___Pyramid_).",
+   "from": "The_First_Christmas__Fiction_House___1953___c2c___Pyramid_/The First Christmas/25.jpg",
+   "cover": false,
+   "max_size": [
+    2312,
+    2868
+   ]
+  },
+  "nast1890_0001": {
+   "why": "Cover, 1890 engraving (Thomas_Nasts_Christmas_drawings_for_the_human_race__1890_).",
+   "from": "Thomas_Nasts_Christmas_drawings_for_the_human_race__1890_/Nast-0001.jpg",
+   "cover": true
+  },
+  "nast1890_0039": {
+   "why": "Page, 1890 engraving (Thomas_Nasts_Christmas_drawings_for_the_human_race__1890_).",
+   "from": "Thomas_Nasts_Christmas_drawings_for_the_human_race__1890_/Nast-0039.jpg",
+   "cover": false,
+   "max_size": [
+    2216,
+    3428
+   ]
+  },
+  "nast1890_0087": {
+   "why": "Page, 1890 engraving (Thomas_Nasts_Christmas_drawings_for_the_human_race__1890_).",
+   "from": "Thomas_Nasts_Christmas_drawings_for_the_human_race__1890_/Nast-0087.jpg",
+   "cover": false,
+   "max_size": [
+    2162,
+    3314
+   ]
+  },
+  "ad2000_001": {
+   "why": "Cover, 2017 digital reprint collection (Thrill-Power Overload - 2000 AD - The First Forty Years (201).",
+   "from": "Thrill-Power Overload - 2000 AD - The First Forty Years (2017) (Digital-Empire)/001.jpg",
+   "cover": true
+  },
+  "ad2000_065": {
+   "why": "Page, 2017 digital reprint collection (Thrill-Power Overload - 2000 AD - The First Forty Years (201).",
+   "from": "Thrill-Power Overload - 2000 AD - The First Forty Years (2017) (Digital-Empire)/065.jpg",
+   "cover": false,
+   "max_size": [
+    1654,
+    2173
+   ]
+  },
+  "ad2000_129": {
+   "why": "Page, 2017 digital reprint collection (Thrill-Power Overload - 2000 AD - The First Forty Years (201).",
+   "from": "Thrill-Power Overload - 2000 AD - The First Forty Years (2017) (Digital-Empire)/129.jpg",
+   "cover": false,
+   "max_size": [
+    1654,
+    2173
+   ]
+  },
+  "ad2000_194": {
+   "why": "Page, 2017 digital reprint collection (Thrill-Power Overload - 2000 AD - The First Forty Years (201).",
+   "from": "Thrill-Power Overload - 2000 AD - The First Forty Years (2017) (Digital-Empire)/194.jpg",
+   "cover": false,
+   "max_size": [
+    1654,
+    2173
+   ]
+  },
+  "ad2000_258": {
+   "why": "Page, 2017 digital reprint collection (Thrill-Power Overload - 2000 AD - The First Forty Years (201).",
+   "from": "Thrill-Power Overload - 2000 AD - The First Forty Years (2017) (Digital-Empire)/258.jpg",
+   "cover": false,
+   "max_size": [
+    1654,
+    2173
+   ]
+  },
+  "usfaf010_001": {
+   "why": "Cover, 1954-55 newsprint (Superior) (U.S._Fighting_Air_Force_010__Superior_1954.09__c2c___WillieW).",
+   "from": "U.S._Fighting_Air_Force_010__Superior_1954.09__c2c___WillieWilliams/01-Willie Williams.jpg",
+   "cover": true
+  },
+  "usfaf010_013": {
+   "why": "Page, 1954-55 newsprint (Superior) (U.S._Fighting_Air_Force_010__Superior_1954.09__c2c___WillieW).",
+   "from": "U.S._Fighting_Air_Force_010__Superior_1954.09__c2c___WillieWilliams/13-Willie Williams.jpg",
+   "cover": false,
+   "max_size": [
+    1317,
+    1990
+   ]
+  },
+  "usfaf010_025": {
+   "why": "Page, 1954-55 newsprint (Superior) (U.S._Fighting_Air_Force_010__Superior_1954.09__c2c___WillieW).",
+   "from": "U.S._Fighting_Air_Force_010__Superior_1954.09__c2c___WillieWilliams/25-Willie Williams.jpg",
+   "cover": false,
+   "max_size": [
+    1318,
     1957
    ]
   },
-  "s20_page": {
-   "why": "Ordinary interior page.",
-   "from": "sample_20-Willie_Williams",
-   "max_size": [
-    1424,
-    2004
-   ]
-  },
-  "s22_face_hair": {
-   "why": "Hair at the bottom must stay coloured (not washed out); face at the top must not look blotchy.",
-   "from": "sample_22-Willie_Williams",
-   "max_size": [
-    1397,
-    2048
-   ]
-  },
-  "doit_banner_cover": {
-   "why": "Yellow printed panel is NOT stained paper: it must stay yellow and the people must not turn blue or purple.",
-   "from": "sample_the_do-it_family_in_when_things_go_wrong"
-  },
-  "doit_checklist": {
-   "why": "Graphic loaded alone (a cover): must not be trimmed on any side, title must not be smeared, must be cleaned (not returned unchanged).",
-   "from": "sample_z_the_do-it_family_checklist",
+  "usfaf011_001": {
+   "why": "Cover, 1954-55 newsprint (Superior) (U.S._Fighting_Air_Force_011__Superior_1954.11__c2c___WillieW).",
+   "from": "U.S._Fighting_Air_Force_011__Superior_1954.11__c2c___WillieWilliams/01-Willie Williams.jpg",
    "cover": true
   },
-  "doit_checklist_page": {
-   "input": "doit_checklist",
-   "cover": false,
-   "from": "the_do-it_family_checklist",
-   "why": "The same graphic loaded as an ordinary page (not a cover): cleaned, not returned unchanged, title not smeared.",
-   "max_size": [
-    2400,
-    1126
-   ]
-  },
-  "s01_blue_cover": {
-   "why": "Blue cover (Animal Comics #18) with a stale batch profile from 0.36.29: the blue is printed colour, not black ink or paper. It must stay blue and NOT go black, keep its lightness (not darker), keep the Dell logo in the corner (nothing cut off), and the white clouds must not turn into green / pink speckle.",
-   "from": "sample_01_20261124-095701",
-   "cover": true
-  },
-  "roundup_yellow_cover": {
-   "why": "Round-Up cover: clean, vivid, full-bleed yellow ground with a dark brown horse (note: 'made the cover splotchy and it looks worse'). The yellow must stay gold (not lemon, not darker, no orange blotches), the horse must stay brown (not black, no red speckle), and a page with no stain and no dull colour is left almost as it was.",
-   "from": "sample_RoundUp01fc_20261124-141950",
-   "cover": true
-  },
-  "secret_romances_cover": {
-   "why": "Secret Romances cover (worn, yellowed, full-bleed, in a batch with interior pages; note: 'looks old and not refreshed at all'). It must be freshened - the full colour enrichment, a bright yellow ground that is not muddied - and must NOT be darkened by the batch's lifted black (this cover's own blacks are already deep). A clean vivid cover (roundup_yellow_cover) is the opposite case: left almost alone.",
-   "from": "sample_01-Willie_Williams_20261124-151256",
-   "cover": true
-  },
-  "ha_cover": {
-   "why": "My Secret Marriage #19, a cover that is printed to the edge (no paper margin), in a batch (note: 'white tear in upper-right corner. White spot over staple. Colors are dull.'). Its cream caption box is NOT paper, so no paper white balance may be taken from it (it turned the yellow lime and the skin green); the staple chip and the bed wedge in the top-right corner are filled with the colour around them; the worn tan strip along the bottom is trimmed; the colour stays near the scan's, not garish.",
-   "from": "sample_01-ha_20261125-085641",
-   "cover": true
-  },
-  "secret_romances_cover_b": {
-   "why": "The same Secret Romances original as secret_romances_cover, in a batch of 6 with a different profile (note: 'The image is darker and the yellow makes it look muddy. There is staining in some of the yellowing between the title rows.'). It must come out lighter and cleaner than the scan's average, with the stain blotches in the yellow ground levelled and not deepened.",
-   "from": "sample_01-Willie_Williams_20261125-085808",
-   "cover": true
-  },
-  "doit_uses_space": {
-   "why": "Do-It Family 'Uses Up Space' strip printed on a YELLOW border (note: 'The top and bottom were cropped and were actually part of the image. The image has a yellow border.'). The border is printed colour (it is yellow where the unprinted whites inside the picture are not), so it must stay yellow - not whitened as paper and not trimmed as a blank strip - while the page is still cleaned and its colour freshened.",
-   "from": "sample_the_do-it_family_uses_up_space_001_20261125-102811",
-   "cover": true
-  },
-  "ad_night_zoom": {
-   "why": "A full-bleed, digitally published page (2000 AD 'Night Zoom'): white paper, black ink and colour already right. Nothing may be trimmed from its dark green left / bottom edges, no white painted over its art ('lower left corner wiped out'), and it must come out as scanned: no enhancement of a page that needs none.",
-   "from": "sample_2000AD-Sci-Fi-Special",
-   "cover": false
-  },
-  "ad_modern_cover": {
-   "why": "A modern digital cover (2000 AD Sci-Fi Special, 'These are modern era comics and only need to be converted to WebP'): pure white balloon and title lettering inside the picture. Nothing may be changed: its white 'AD' logo and 'SPECIAL' lettering were being erased by the chip fill, and its colour was saturated.",
-   "from": "sample_2000AD-Sci-Fi-Special (cover)",
-   "cover": true
-  },
-  "parade_cover": {
-   "why": "Parade of Heroes-style vintage cover (the 'Parade book'): approved as good. A pale printed sky must keep its cool blue tint (not be whitened), the olive blotches along its right edge must stay cleaned to paper, blues must be deep (not electric), its flat pale sky must NOT be trimmed or taken for an unprinted band, and nothing else may change.",
-   "from": "sample zip: 001.jpg (Parade cover)",
-   "cover": true
-  },
-  "airforce_cover": {
-   "why": "Air Force cover: 'when it is cleaned the left side becomes solid white touching up to the image. This is not part of the image and should be trimmed.' The unprinted pale band along the left (right inside the cover's edge line) is trimmed by a bounded straight cut that never takes more than 4 px of real ink (the plane's wing tip / nose were chopped by a deeper trim), and the sky's yellow / green colour patches are levelled.",
-   "from": "sample zip: 01-Willie Williams.jpg (Air Force cover)",
-   "cover": true
-  },
-  "page4_deskew": {
-   "why": "Inside page that scans tilted: 'you fixed the skew and there is a thin white section down the left side that is not part of the page. This is the part I want to trim.' After straightening the empty corner wedges and empty paper are trimmed again (the page is never larger than 0.36.39 made it), the art is centred with equal white space left/right and top/bottom, no art is cut, and no smudge of edge ink is smeared into the wedges. Approved: 'Inside pages look great!'",
-   "from": "sample zip: 06-Willie Williams.jpg (page 4, tilted scan)",
+  "usfaf011_013": {
+   "why": "Page, 1954-55 newsprint (Superior) (U.S._Fighting_Air_Force_011__Superior_1954.11__c2c___WillieW).",
+   "from": "U.S._Fighting_Air_Force_011__Superior_1954.11__c2c___WillieWilliams/13-Willie Williams.jpg",
    "cover": false,
    "max_size": [
-    1399,
-    1997
+    1341,
+    1974
    ]
   },
-  "n8_s07_balloon": {
-   "why": "Inside page: 'Upper-left the word balloon is stained. Lower-left face has staining around chin. The white space on the left is much shorter than in the right.' The grey dotted streak beside the right frame and the smear in the balloon are painted out (black ink, lettering and colour untouched), the art is centred. The chin stain is only partly reduced (known limit: use Tape smudge). Must not be flagged as art-changed.",
-   "from": "attachment s07 (19:29 batch of eight samples)",
+  "usfaf011_025": {
+   "why": "Page, 1954-55 newsprint (Superior) (U.S._Fighting_Air_Force_011__Superior_1954.11__c2c___WillieW).",
+   "from": "U.S._Fighting_Air_Force_011__Superior_1954.11__c2c___WillieWilliams/25-Willie Williams.jpg",
+   "cover": false,
    "max_size": [
-    1374,
-    2048
+    1295,
+    1943
    ]
   },
-  "n8_s08_centre": {
-   "why": "Inside page: 'The art is not centered. It is too far right.' Equal empty paper left / right and top / bottom by TRIMMING the wider side (v0.36.41: the page is never padded or larger than 0.36.39 made it), no art cut.",
-   "from": "attachment s08 (19:29 batch of eight samples)",
+  "usfaf015_001": {
+   "why": "Cover, 1954-55 newsprint (Superior) (U.S._Fighting_Air_Force_015__Superior_1955.07__c2c___WillieW).",
+   "from": "U.S._Fighting_Air_Force_015__Superior_1955.07__c2c___WillieWilliams/01-Willie Williams.jpg",
+   "cover": true
+  },
+  "usfaf015_013": {
+   "why": "Page, 1954-55 newsprint (Superior) (U.S._Fighting_Air_Force_015__Superior_1955.07__c2c___WillieW).",
+   "from": "U.S._Fighting_Air_Force_015__Superior_1955.07__c2c___WillieWilliams/13-Willie Williams.jpg",
+   "cover": false,
+   "max_size": [
+    1350,
+    1987
+   ]
+  },
+  "usfaf015_025": {
+   "why": "Page, 1954-55 newsprint (Superior) (U.S._Fighting_Air_Force_015__Superior_1955.07__c2c___WillieW).",
+   "from": "U.S._Fighting_Air_Force_015__Superior_1955.07__c2c___WillieWilliams/25-Willie Williams.jpg",
+   "cover": false,
+   "max_size": [
+    1406,
+    2000
+   ]
+  },
+  "usfaf016_001": {
+   "why": "Cover, 1954-55 newsprint (Superior) (U.S._Fighting_Air_Force_016__Superior_1955.09__c2c___WillieW).",
+   "from": "U.S._Fighting_Air_Force_016__Superior_1955.09__c2c___WillieWilliams/01-Willie Williams.jpg",
+   "cover": true
+  },
+  "usfaf016_013": {
+   "why": "Page, 1954-55 newsprint (Superior) (U.S._Fighting_Air_Force_016__Superior_1955.09__c2c___WillieW).",
+   "from": "U.S._Fighting_Air_Force_016__Superior_1955.09__c2c___WillieWilliams/13-Willie Williams.jpg",
+   "cover": false,
    "max_size": [
     1332,
-    2047
+    2029
    ]
   },
-  "n8_s12": {
-   "why": "Inside page (no note): must keep its look: smudge / blend / centring steps may only touch what is dirt or ageing; black dirt specks in the margins are removed (v0.36.41).",
-   "from": "attachment s12 (19:29 batch of eight samples)",
+  "usfaf016_025": {
+   "why": "Page, 1954-55 newsprint (Superior) (U.S._Fighting_Air_Force_016__Superior_1955.09__c2c___WillieW).",
+   "from": "U.S._Fighting_Air_Force_016__Superior_1955.09__c2c___WillieWilliams/25-Willie Williams.jpg",
+   "cover": false,
    "max_size": [
-    1378,
-    2038
+    1319,
+    2010
    ]
   },
-  "n8_s13_face": {
-   "why": "Inside page: 'The art is too far left' and 'The face in the lower-left is a little inconsistent: the upper-right has color and the left half is more washed out. The coloring should be consistent.' Centred (trim only); the face colour is evened by Blend colour but its soft shading, linework and halftone are kept (v0.36.41 keep-band).",
-   "from": "attachment s13 (19:29 batch of eight samples)",
+  "usfaf017_001": {
+   "why": "Cover, 1954-55 newsprint (Superior) (U.S._Fighting_Air_Force_017__Superior_1955.11__c2c___WillieW).",
+   "from": "U.S._Fighting_Air_Force_017__Superior_1955.11__c2c___WillieWilliams/01-HA.jpg",
+   "cover": true
+  },
+  "usfaf017_013": {
+   "why": "Page, 1954-55 newsprint (Superior) (U.S._Fighting_Air_Force_017__Superior_1955.11__c2c___WillieW).",
+   "from": "U.S._Fighting_Air_Force_017__Superior_1955.11__c2c___WillieWilliams/13-Willie Williams.jpg",
+   "cover": false,
    "max_size": [
-    1389,
-    2048
+    1309,
+    1987
    ]
   },
-  "n8_s17_centre": {
-   "why": "Inside page: 'the art is shifted more to the left.' Centred with equal white space by trimming only (v0.36.41: never larger than 0.36.39).",
-   "from": "attachment s17 (19:29 batch of eight samples)",
+  "usfaf017_025": {
+   "why": "Page, 1954-55 newsprint (Superior) (U.S._Fighting_Air_Force_017__Superior_1955.11__c2c___WillieW).",
+   "from": "U.S._Fighting_Air_Force_017__Superior_1955.11__c2c___WillieWilliams/25-Willie Williams.jpg",
+   "cover": false,
    "max_size": [
-    1439,
-    2048
+    1300,
+    1999
    ]
   },
-  "n8_s18_tint": {
-   "why": "Inside page: 'The yellow is partially removed with the aging stains.' The yellow tint block behind the lettering comes out as one even tint (not lime patches and cream patches).",
-   "from": "attachment s18 (19:29 batch of eight samples)",
+  "valhallaw2_000": {
+   "why": "Cover, 2026 digital (Valhallaw 02 (of 05) (2026) (Limited Series) (Ablaze Publish).",
+   "from": "Valhallaw 02 (of 05) (2026) (Limited Series) (Ablaze Publishing) (Digital) (LeDuch-DCP)/Valhallaw 02 (of 05) (2026)-000.jpg",
+   "cover": true
+  },
+  "valhallaw2_012": {
+   "why": "Page, 2026 digital (Valhallaw 02 (of 05) (2026) (Limited Series) (Ablaze Publish).",
+   "from": "Valhallaw 02 (of 05) (2026) (Limited Series) (Ablaze Publishing) (Digital) (LeDuch-DCP)/Valhallaw 02 (of 05) (2026)-012.jpg",
+   "cover": false,
    "max_size": [
-    1418,
-    1938
+    2732,
+    4200
    ]
   },
-  "n8_s24_red_face": {
-   "why": "Inside page: 'The woman standing has too much red in her face.' Flesh tone areas (halftone faces) are not pushed to red by the colour lift; inside pages only (covers keep their approved colour).",
-   "from": "attachment s24 (19:29 batch of eight samples)",
+  "valhallaw2_024": {
+   "why": "Page, 2026 digital (Valhallaw 02 (of 05) (2026) (Limited Series) (Ablaze Publish).",
+   "from": "Valhallaw 02 (of 05) (2026) (Limited Series) (Ablaze Publishing) (Digital) (LeDuch-DCP)/Valhallaw 02 (of 05) (2026)-024.jpg",
+   "cover": false,
    "max_size": [
-    1416,
-    2048
+    2732,
+    4200
    ]
   },
-  "n8_s35_aged": {
-   "why": "Inside page: 'The original is heavily aged. The cleaned version left much of this as yellow tint around the letters.' Black ink on aged paper (no printed colour) is not pulled to yellow by the palette step; the hatching tips beside the art are kept by the smudge step.",
-   "from": "attachment s35 (19:29 batch of eight samples)",
+  "valhallaw3_000": {
+   "why": "Cover, 2026 digital (Valhallaw 03 (of 05) (2026) (Limited Series) (Ablaze Publish).",
+   "from": "Valhallaw 03 (of 05) (2026) (Limited Series) (Ablaze Publishing) (Digital) (LeDuch-DCP)/Valhallaw 03 (of 05) (2026)-000.jpg",
+   "cover": true
+  },
+  "valhallaw3_012": {
+   "why": "Page, 2026 digital (Valhallaw 03 (of 05) (2026) (Limited Series) (Ablaze Publish).",
+   "from": "Valhallaw 03 (of 05) (2026) (Limited Series) (Ablaze Publishing) (Digital) (LeDuch-DCP)/Valhallaw 03 (of 05) (2026)-012.jpg",
+   "cover": false,
    "max_size": [
-    1481,
-    2066
+    2732,
+    4200
+   ]
+  },
+  "valhallaw3_024": {
+   "why": "Page, 2026 digital (Valhallaw 03 (of 05) (2026) (Limited Series) (Ablaze Publish).",
+   "from": "Valhallaw 03 (of 05) (2026) (Limited Series) (Ablaze Publishing) (Digital) (LeDuch-DCP)/Valhallaw 03 (of 05) (2026)-024.jpg",
+   "cover": false,
+   "max_size": [
+    2732,
+    4200
+   ]
+  },
+  "valkyrie1_000": {
+   "why": "Cover, 2010 digital (Valkyrie 001 (2010) (Digital) (Cypher-Empire)).",
+   "from": "Valkyrie 001 (2010) (Digital) (Cypher-Empire)/Valkyrie 001-000.jpg",
+   "cover": true
+  },
+  "valkyrie1_008": {
+   "why": "Page, 2010 digital (Valkyrie 001 (2010) (Digital) (Cypher-Empire)).",
+   "from": "Valkyrie 001 (2010) (Digital) (Cypher-Empire)/Valkyrie 001-008.jpg",
+   "cover": false,
+   "max_size": [
+    1280,
+    1966
+   ]
+  },
+  "valkyrie1_016": {
+   "why": "Page, 2010 digital (Valkyrie 001 (2010) (Digital) (Cypher-Empire)).",
+   "from": "Valkyrie 001 (2010) (Digital) (Cypher-Empire)/Valkyrie 001-016.jpg",
+   "cover": false,
+   "max_size": [
+    2000,
+    1537
+   ]
+  },
+  "youngbrides4_001": {
+   "why": "Cover, 1953 newsprint (Prize) (Young_Brides_004__v1n04___Prize___1953.04___c2c___Mark_Bowen).",
+   "from": "Young_Brides_004__v1n04___Prize___1953.04___c2c___Mark_Bowen___preferred_version_/Young Brides v1#4 [004] 01.jpg",
+   "cover": true
+  },
+  "youngbrides4_013": {
+   "why": "Page, 1953 newsprint (Prize) (Young_Brides_004__v1n04___Prize___1953.04___c2c___Mark_Bowen).",
+   "from": "Young_Brides_004__v1n04___Prize___1953.04___c2c___Mark_Bowen___preferred_version_/Young Brides v1#4 [004] 13.jpg",
+   "cover": false,
+   "max_size": [
+    2262,
+    3229
+   ]
+  },
+  "youngbrides4_025": {
+   "why": "Page, 1953 newsprint (Prize) (Young_Brides_004__v1n04___Prize___1953.04___c2c___Mark_Bowen).",
+   "from": "Young_Brides_004__v1n04___Prize___1953.04___c2c___Mark_Bowen___preferred_version_/Young Brides v1#4 [004] 25.jpg",
+   "cover": false,
+   "max_size": [
+    2300,
+    3246
    ]
   }
  },
- "accepted_version": "0.36.43"
+ "accepted_version": "0.36.76"
 }
