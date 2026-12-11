@@ -32,6 +32,6 @@ that is not a pass. Never commit them or push them to a public repo.
 - Results must be repeatable: `cv2.setRNGSeed(0)` at the top of `clean_array` (outer call only) - do not remove or move it (see CHANGELOG 0.36.51).
 - `Options.page_kind` overrides what the page is taken for (auto, paper, full_bleed, printed_ground, digital, modern); detections still run for auto and modern.
 - Review flags: `review_reason`, `book_outliers` (0.36.52, compares pages of one folder). A flag is a hint; it never changes a page.
-- Window flow (0.36.71): opening runs nothing; Process keeps cleaned pages in a temporary folder (`job.state == "saved"` means processed, `_dst` is that working copy); only Finalize writes to the
+- Window flow (0.36.71): opening runs nothing; Process keeps cleaned pages in a temporary folder (`job.state == "saved"` means processed, `_dst` is that working copy, `_dst_o` the original lined up with it for the 0.36.73 slider); only Finalize writes to the
   output folder (`_out`, `job.final`) and it overwrites files there. The command line skips existing outputs unless `--overwrite`.
 - Network access for installs may be off in a session; use what is installed.

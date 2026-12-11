@@ -146,7 +146,15 @@ SPECKS_HINT = ("Remove specks: drag a box. Dust dots in flat colour or on blank 
 REPAIR_OFF_TEXT, REPAIR_ON_TEXT = "Repair tear / crease  (B)", "Repairing - click to stop  (B)"
 REPAIR_HINT = ("Repair tear / crease: paint along the crease, scratch or tear line. Only the painted pixels are replaced, filled in "
                "from the colours and lines right around them - nothing new is drawn. Z undoes. Right-drag pans.")
-TOOL_BANNER = {"fix": "drag a box round the stain (click a clean spot to pick the colour)",
+PENCIL_OFF_TEXT, PENCIL_ON_TEXT = "Pencil  (I)", "Pencil on - click to stop  (I)"
+PENCIL_HINT = ("Pencil: Alt + click a spot on the cleaned page to take its colour (or use Pick colour), then paint. Flat colour paints that colour; "
+               "Texture (U) copies the page from the picked spot as you paint, printing dots and all, so bigger fills blend in. "
+               "'Leave black lines alone' keeps the linework under your paint. [ and ] change the brush size. Z undoes. Right-drag pans.")
+ERASER_OFF_TEXT, ERASER_ON_TEXT = "Eraser  (O)", "Eraser on - click to stop  (O)"
+ERASER_HINT = ("Eraser: rub out smudges and marks on the paper. The rubbed pixels take the cleaned paper colour from right around them. "
+               "With 'Leave black lines alone' on, black linework and printed colour are kept, so only the smudge goes. "
+               "[ and ] change the brush size. Z undoes. Right-drag pans.")
+TOOL_BANNER = {"pencil": "Alt + click to pick a colour, then paint", "eraser": "rub over smudges on the paper", "fix": "drag a box round the stain (click a clean spot to pick the colour)",
                "text": "drag a box round the caption", "keep": "drag a box to undo a hand fix / show the original",
                "colour": "drag a box round pale colour", "recover": "drag a box round the washed-out area", "keepcol": "drag a box round the dark colour that turned black", "specks": "drag a box round the dust",
                "repair": "paint along the tear or crease", "redraw": "drag a box round the caption, then type its words",
@@ -373,6 +381,21 @@ def draw_icon(kind, px=ICON_PX, color=(255, 255, 255, 255)):
         alpha.paste(0, mask=halo)
         im.putalpha(alpha)
         im.paste(Image.new("RGBA", (n, n), color), (0, 0), pen)
+    elif kind == "pencil":                                    # a pencil, point down to the left
+        lay = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+        ld = ImageDraw.Draw(lay)
+        ld.polygon([P(1.5, 12), P(7, 8.6), P(7, 15.4)], fill=color)
+        ld.rectangle([P(8.2, 8.6), P(19, 15.4)], fill=color)
+        ld.rounded_rectangle([P(20.2, 8.6), P(23, 15.4)], radius=1.2 * u, fill=color)
+        lay = lay.rotate(-40, resample=Image.BICUBIC)
+        im.alpha_composite(lay)
+    elif kind == "eraser":                                    # an eraser block with its band, slanted
+        lay = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+        ld = ImageDraw.Draw(lay)
+        ld.rounded_rectangle([P(2, 7.5), P(22, 16.5)], radius=2.2 * u, outline=color, width=w)
+        ld.rounded_rectangle([P(2, 7.5), P(10.5, 16.5)], radius=2.2 * u, fill=color)
+        lay = lay.rotate(30, resample=Image.BICUBIC)
+        im.alpha_composite(lay)
     elif kind == "repair":                                    # a bandage
         lay = Image.new("RGBA", (n, n), (0, 0, 0, 0))
         ld = ImageDraw.Draw(lay)
@@ -813,6 +836,10 @@ def describe_changes(r, opts=None):
         rows.append((True, "Faded colour recovered", "%d marked area(s): washed-out colour raised toward the same colour elsewhere on the page (colour only; lightness, paper and linework unchanged)" % r["recovered_boxes"]))
     if r.get("specks_removed"):
         rows.append((True, "Specks removed", "%d dust speck(s) filled in from the flat colour around them" % r["specks_removed"]))
+    if r.get("pencil_strokes"):
+        rows.append((True, "Painted with the pencil", "%d stroke(s) painted by hand with a colour (or the texture) taken from the page" % r["pencil_strokes"]))
+    if r.get("eraser_strokes"):
+        rows.append((True, "Erased to paper", "%d stroke(s): smudges and marks under the eraser turned to the paper colour around them" % r["eraser_strokes"]))
     if r.get("repairs"):
         rows.append((True, "Tear / crease repaired", "%d stroke(s) filled in from the surrounding colours and lines (nothing new drawn)" % r["repairs"]))
     if r.get("redraws"):
@@ -997,6 +1024,12 @@ def apply_edit(clean, ref, base, e, aux=None):
     if k == "repair":
         out, n = cc.repair_strokes(f, [e["pts"]], e["width"])
         return (cc.to_u8(out), {"repairs": 1}) if n else None
+    if k == "pencil":                                         # v0.36.74
+        out, n = cc.pencil_strokes(f, [e["pts"]], e["width"], rgb=e.get("rgb"), src=e.get("src"), guard=e.get("guard", True))
+        return (cc.to_u8(out), {"pencil_strokes": 1}) if n else None
+    if k == "eraser":
+        out, n, _p = cc.erase_strokes(f, [e["pts"]], e["width"], paper=e.get("paper"), guard=e.get("guard", True))
+        return (cc.to_u8(out), {"eraser_strokes": 1}) if n else None
     if k == "redraw":
         out, done = cc.redraw_lettering(f, e["box"], e["text"], {})
         lines = e["text"].strip().splitlines()
@@ -1409,7 +1442,7 @@ def _edit_label(e):
         return ("Page %s" % geometry_text(e))[:70]
     if k == "setblack" and e.get("pt"):
         e = dict(e, box=(e["pt"][0], e["pt"][1], e["pt"][0], e["pt"][1]))
-    if k == "repair" and e.get("pts"):
+    if k in ("repair", "pencil", "eraser") and e.get("pts"):
         cx, cy = e["pts"][0]
     else:
         b = e.get("box") or (0.5, 0.5, 0.5, 0.5)
@@ -1417,7 +1450,8 @@ def _edit_label(e):
     where = "%s %s" % ("top" if cy < 0.34 else ("bottom" if cy > 0.66 else "middle"),
                        "left" if cx < 0.34 else ("right" if cx > 0.66 else "centre"))
     what = {"fix": "Stain fixed", "text": "Text box cleaned", "colour": "Colour strengthened", "recover": "Faded colour recovered", "keepcol": "Colour kept", "specks": "Specks removed",
-            "repair": "Tear / crease repaired", "redraw": "Lettering redrawn", "keep": "Reverted",
+            "repair": "Tear / crease repaired", "redraw": "Lettering redrawn", "keep": "Reverted", "eraser": "Erased to paper",
+            "pencil": "Pencil, texture" if e.get("src") else "Pencil, %s" % ("#%02X%02X%02X" % tuple(e["rgb"][:3]) if e.get("rgb") else "colour"),
             "tape": "Tape smudge removed", "whitedots": "White dots filled", "setblack": "True black set"}.get(k, k)
     if k == "redraw":
         first = (e.get("text") or "").strip().splitlines()[:1]
@@ -2947,11 +2981,15 @@ class ImagePane(tk.Canvas):
         self._drag = None
         self._click = self._rclick = None    # where a left / right press started while it can still turn out to be a click (zoom in / out)
         self._map = (0.0, 0.0, 1.0)      # canvas -> image mapping of the last draw: x0, y0, zoom
-        self.on_stroke, self.brush, self.brush_w = None, False, BRUSH_W     # freehand brush (Repair tool)
+        self.on_stroke, self.brush, self.brush_w = None, False, BRUSH_W     # freehand brush (Repair, Pencil, Eraser)
+        self.brush_fill, self.brush_ring = "#ff3b30", "#ff3b30"     # the stroke being painted / the brush circle (v0.36.74: the pencil shows its colour)
+        self.on_pick, self.pick_next = None, False                  # Alt + click (or the next click after Pick colour) takes a colour
         self._stroke, self._stroke_xy = None, []
         self.split = None                 # split compare: x position of the divider as a fraction of the width (None = off)
         self.other_getter = None          # returns the original in the same geometry (PIL) for the split view, or None
         self._split_drag = False
+        self._split_drawn = False         # the divider is on screen (only then can it be grabbed)
+        self.on_image = None              # called after set_image (v0.36.73)
         self.empty_text = ""              # shown while no picture is loaded
         self.banner_reserve = 0           # width kept free at the right of the banner (for buttons placed over the image)
         self.banner = ""                  # tool name + instruction shown at the bottom of the image while a tool is on
@@ -2963,6 +3001,7 @@ class ImagePane(tk.Canvas):
         self.bind("<ButtonPress-1>", self._press)
         self.bind("<B1-Motion>", self._move)
         self.bind("<ButtonRelease-1>", self._release)
+        self.bind("<Alt-Button-1>", self._alt_pick)                 # v0.36.74: the pencil's colour
         self.bind("<ButtonPress-3>", self._press_pan)               # right button always pans (even while fixing a stain)
         self.bind("<B3-Motion>", self._move)
         self.bind("<ButtonRelease-3>", self._release_pan)
@@ -2975,6 +3014,8 @@ class ImagePane(tk.Canvas):
     def set_image(self, pil):
         self.img = pil
         self.redraw()
+        if self.on_image:
+            self.on_image()                                          # v0.36.73: the slider view puts the pane with a picture on top
 
     # -- geometry
     def fit_zoom(self):
@@ -3011,6 +3052,7 @@ class ImagePane(tk.Canvas):
         resample = Image.LANCZOS if z < 1 else (Image.NEAREST if z >= 3 else Image.BICUBIC)
         crop = crop.resize((tw, th), resample)
         split_x = None
+        self._split_drawn = False
         if self.split is not None and self.other_getter:
             other = self.other_getter()
             if other is not None and other.size == self.img.size:
@@ -3025,12 +3067,14 @@ class ImagePane(tk.Canvas):
         self.create_image((box[0] - x0) * z, (box[1] - y0) * z, image=self.photo, anchor="nw")
         self._draw_marks()
         if split_x is not None:
+            self._split_drawn = True
             self.create_line(split_x, 0, split_x, ch, fill="#ffd60a", width=2, tags="split")
             self.create_oval(split_x - 14, ch // 2 - 14, split_x + 14, ch // 2 + 14, fill="#262626", outline="#ffd60a", width=2, tags="split")
             self.create_text(split_x, ch // 2, text="\u25c0\u25b6", fill="#ffd60a", font=("Segoe UI", 8, "bold"), tags="split")
             self.create_text(split_x - 8, 44, text="ORIGINAL", fill="#ffd60a", anchor="e", font=("Segoe UI", 9, "bold"), tags="split")
             self.create_text(split_x + 8, 44, text="CLEANED", fill="#ffd60a", anchor="w", font=("Segoe UI", 9, "bold"), tags="split")
-        self._draw_title()
+        else:
+            self._draw_title()                                       # (with the divider, its own ORIGINAL / CLEANED labels say it)
         if self.banner:                                              # a plate exactly as wide as the text (measured, not guessed)
             avail = max(cw - self.banner_reserve, 200) - 6
             txt = self.create_text(16, ch - 18, text=self.banner, fill="#ffd60a", anchor="w", font=("Segoe UI", 10, "bold"),
@@ -3091,15 +3135,27 @@ class ImagePane(tk.Canvas):
         self.delete("brushcur")
         if self.brush and self.img is not None:
             r = max(2.0, self.brush_w * self.img.size[0] * self._map[2] / 2.0)
-            self.create_oval(e.x - r, e.y - r, e.x + r, e.y + r, outline="#ff3b30", width=1, tags="brushcur")
+            self.create_oval(e.x - r, e.y - r, e.x + r, e.y + r, outline=self.brush_ring, width=1, tags="brushcur")
 
     def set_fix_mode(self, on, brush=False):
         self.fix_mode = on
         self.brush = bool(on and brush)                              # brush: paint a stroke instead of dragging a box
         self.configure(cursor="pencil" if self.brush else ("crosshair" if on else "fleur"))
+        if not on:
+            self.pick_next = False
+
+    def _alt_pick(self, e):
+        if self.img is not None and self.on_pick:
+            self.pick_next = False
+            self.on_pick(*self._to_img(e.x, e.y))
+        return "break"
 
     def _press(self, e):
-        if self.split is not None and abs(e.x - self.split * max(self.winfo_width(), 1)) <= 14:
+        if self.pick_next and self.img is not None and self.on_pick:
+            self.pick_next = False                           # Pick colour: this click takes the colour
+            self.on_pick(*self._to_img(e.x, e.y))
+            return
+        if self.split is not None and self._split_drawn and abs(e.x - self.split * max(self.winfo_width(), 1)) <= 14:
             self._split_drag = True                          # grab the divider (works whatever tool is on)
             return
         if self.img is not None and self.fix_mode and self.brush and self.on_stroke:
@@ -3157,7 +3213,7 @@ class ImagePane(tk.Canvas):
             self._hover(e)
             if len(self._stroke_xy) > 1 and self.img is not None:
                 wpx = max(3, int(self.brush_w * self.img.size[0] * self._map[2]))
-                self.create_line(*[c for p in self._stroke_xy for c in p], fill="#ff3b30", width=wpx, capstyle="round",
+                self.create_line(*[c for p in self._stroke_xy for c in p], fill=self.brush_fill, width=wpx, capstyle="round",
                                  joinstyle="round", tags="rubber", stipple="gray50")
             return
         if self._rubber is not None:
@@ -3482,6 +3538,7 @@ class AssistantPanel(ttk.Frame):
     keeps every one of the 20 automatic on / off steps (and the 4 optional extras); noise, sharpen and lighting also have a value."""
     WIDTH = 480                                                      # the middle column (v0.36.62: it holds the change rows, which were in the pop-up; 400 -> 480 in v0.36.64: on a real screen the rows were cut off)
     POP_WIDTH = 440                                                  # the pop-up (the report)
+    REPORT_W = 400                                                   # v0.36.73: the report beside the steps (slider view, wide window)
 
     def __init__(self, master, on_toggle, on_reset, on_select, on_tune, on_default, on_switch, on_box):
         super().__init__(master, width=self.WIDTH)
@@ -3498,6 +3555,21 @@ class AssistantPanel(ttk.Frame):
         self.btn_changes = ttk.Button(top, text="Report...", command=self.toggle_window)   # opens the pop-up report
         self.btn_changes.pack(side="bottom", fill="x", padx=10, pady=(4, 8))
         top.pack(fill="both", expand=True)
+        self._top, self.wide = top, False
+        side = ttk.Frame(self)                                       # v0.36.73: the same report, in the panel (shown by set_wide)
+        self._side = side
+        self.head2 = ttk.Label(side, text="", font=FONT_B, padding=(4, 8, 6, 0), wraplength=self.REPORT_W - 20)
+        self.head2.pack(fill="x")
+        self.status2 = ttk.Label(side, text="", foreground=MUTED, padding=(4, 2, 6, 4), wraplength=self.REPORT_W - 20)
+        self.status2.pack(fill="x")
+        tf2 = ttk.Frame(side)
+        tf2.pack(fill="both", expand=True)
+        sb2 = ttk.Scrollbar(tf2, orient="vertical")
+        sb2.pack(side="right", fill="y")
+        self.txt2 = tk.Text(tf2, wrap="word", relief="flat", padx=6, pady=2, font=FONT, cursor="arrow", height=5,
+                            bg=BG, fg=FG, insertbackground=FG, highlightthickness=0, width=1, yscrollcommand=sb2.set)
+        self.txt2.pack(side="left", fill="both", expand=True)
+        sb2.configure(command=self.txt2.yview)
         self.win = tk.Toplevel(self.winfo_toplevel())
         self.win.title("Report for this page")
         self.win.geometry("%dx%d" % (self.POP_WIDTH, 560))
@@ -3526,6 +3598,10 @@ class AssistantPanel(ttk.Frame):
             self.txt.tag_configure(tag, foreground=col)
         self.txt.tag_configure("name", font=FONT_B, foreground=FG)
         self.txt.configure(state="disabled")
+        for tag, col in TAGS.items():
+            self.txt2.tag_configure(tag, foreground=col)
+        self.txt2.tag_configure("name", font=FONT_B, foreground=FG)
+        self.txt2.configure(state="disabled")
 
         # ---- the change rows, in the middle column
         self.win_title = ttk.Label(top, text="Changes made to this page", font=FONT_B, padding=(10, 8, 10, 0), wraplength=self.WIDTH - 20)
@@ -3571,6 +3647,28 @@ class AssistantPanel(ttk.Frame):
         except Exception:
             pass
 
+    def set_wide(self, on):
+        """v0.36.73: the report beside the steps (True), or behind the 'Report...' button as before."""
+        on = bool(on)
+        if on == self.wide:
+            return
+        self.wide = on
+        self._top.pack_forget()
+        self._side.pack_forget()
+        if on:
+            self.configure(width=self.WIDTH + self.REPORT_W)
+            self._top.configure(width=self.WIDTH)
+            self._top.pack_propagate(False)
+            self._top.pack(side="left", fill="y")
+            self._side.pack(side="left", fill="both", expand=True)
+            self.btn_changes.pack_forget()
+            self.win.withdraw()
+        else:
+            self.configure(width=self.WIDTH)
+            self._top.pack_propagate(True)
+            self._top.pack(fill="both", expand=True)
+            self.btn_changes.pack(side="bottom", fill="x", padx=10, pady=(4, 8), before=self.win_title)
+
     # -- pop-up window
     def toggle_window(self):
         if self.win.state() == "withdrawn":
@@ -3590,16 +3688,19 @@ class AssistantPanel(ttk.Frame):
 
     # -- top
     def _set_text(self, pieces):
-        self.txt.configure(state="normal")
-        self.txt.delete("1.0", "end")
-        for text, tag in pieces:
-            self.txt.insert("end", text, tag)
-        self.txt.configure(state="disabled")
+        for t in (self.txt, self.txt2):
+            t.configure(state="normal")
+            t.delete("1.0", "end")
+            for text, tag in pieces:
+                t.insert("end", text, tag)
+            t.configure(state="disabled")
 
     def show_live(self, title, status, stages):
         """Steps of the page being cleaned right now, each marked as it starts and finishes."""
         self.head.configure(text=title)
         self.status.configure(text=status)
+        self.head2.configure(text=title)
+        self.status2.configure(text=status)
         if not self.bar.winfo_manager():
             self.bar.pack(side="left", before=self.status)
         self.bar.start(15)
@@ -3622,6 +3723,8 @@ class AssistantPanel(ttk.Frame):
         self.head.configure(text=title)
         self.win_title.configure(text=title)
         self.status.configure(text=status)
+        self.head2.configure(text="What was done")
+        self.status2.configure(text=status)
         pieces = [(message + "\n", "off")] if message else []
         for on, name, detail in rows:
             tag = "warn" if on == "warn" else ("on" if on else "off")
@@ -3634,13 +3737,14 @@ class AssistantPanel(ttk.Frame):
         self._set_text(pieces)
         for i in range(len(edits or [])):
             tag = "x%d" % i
-            try:
-                self.txt.tag_configure(tag, foreground="#ff6b6b", font=("Segoe UI", 10, "bold"))
-                self.txt.tag_bind(tag, "<Button-1>", lambda e, i=i: self.on_remove_edit and self.on_remove_edit(i))
-                self.txt.tag_bind(tag, "<Enter>", lambda e: self.txt.configure(cursor="hand2"))
-                self.txt.tag_bind(tag, "<Leave>", lambda e: self.txt.configure(cursor=""))
-            except Exception:
-                pass
+            for t in (self.txt, self.txt2):
+                try:
+                    t.tag_configure(tag, foreground="#ff6b6b", font=("Segoe UI", 10, "bold"))
+                    t.tag_bind(tag, "<Button-1>", lambda e, i=i: self.on_remove_edit and self.on_remove_edit(i))
+                    t.tag_bind(tag, "<Enter>", lambda e, t=t: t.configure(cursor="hand2"))
+                    t.tag_bind(tag, "<Leave>", lambda e, t=t: t.configure(cursor=""))
+                except Exception:
+                    pass
 
     # -- the step list
     def _row_flag(self, r):
@@ -3942,6 +4046,10 @@ class App(_TkBase):
         self._final_tok = 0                # a Finalize (or the end of a Process run) that belongs to pages no longer loaded stops
         self._finalizing = False
         self._shown = None                 # the page on screen (its hand changes are kept when another one is opened)
+        self.view_mode = cc.load_config().get("view", "slider")      # v0.36.73: one picture with a slider, or the two side by side (remembered)
+        if self.view_mode not in ("slider", "side"):
+            self.view_mode = "slider"
+        self._split_pos = 0.5              # where the slider is (it starts in the middle and stays put from page to page)
         self.sel, self._anchor = set(), None     # v0.36.72: pages picked in the strip (Ctrl / Shift + click); empty = only the page on screen
         clear_old_work()
         self.fix_mode = False              # 'Fix stain on art' tool on?
@@ -3950,6 +4058,9 @@ class App(_TkBase):
         self.colour_mode = self.specks_mode = self.repair_mode = self.redraw_mode = self.recover_mode = self.keepcol_mode = False   # Strengthen colour / Remove specks / Repair
         self.tape_mode = self.dots_mode = False                                                                                 # Remove tape smudge / Fill white dots
         self.black_mode = False                                                                                                 # Set true black (click)
+        self.pencil_mode = self.eraser_mode = False                                                                             # v0.36.74 Pencil / Eraser
+        self.pencil_rgb = None             # the pencil's colour (r, g, b 0..255), picked from the page
+        self.pencil_src = None             # where it was picked (x, y page fractions): Texture copies from there
         self.review_only = False           # show only the pages flagged for a check
         self._batch_failed = []            # pages Process could not clean (listed when it is done)
         self.view = {"fit": True, "zoom": 1.0, "cx": 0.5, "cy": 0.5}
@@ -3994,7 +4105,9 @@ class App(_TkBase):
                         ("c", self.toggle_colour_mode), ("e", self.toggle_recover_mode), ("n", self.toggle_keepcol_mode),
                         ("d", self.toggle_specks_mode), ("b", self.toggle_repair_mode), ("w", self.toggle_redraw_mode),
                         ("g", self.toggle_tape_mode), ("h", self.toggle_dots_mode), ("p", self.toggle_black_mode),
-                        ("m", self.open_trim_rotate), ("s", self.toggle_split), ("a", self.open_contact_sheet)):
+                        ("m", self.open_trim_rotate), ("s", self.toggle_view), ("a", self.open_contact_sheet),
+                        ("i", self.toggle_pencil_mode), ("o", self.toggle_eraser_mode), ("u", self.toggle_pencil_texture),
+                        ("bracketleft", lambda: self.brush_size(-1)), ("bracketright", lambda: self.brush_size(1))):
             self.bind(key, hk(fn))
         self.bind("<F11>", lambda e: self.toggle_fullscreen())
         self.bind("<Control-a>", hk(self.select_all))
@@ -4084,6 +4197,11 @@ class App(_TkBase):
         cb_fmt.bind("<<ComboboxSelected>>", lambda e: self.fmt.set(FMT_VALUES.get(self.fmt_label.get(), "webp")))
         cb_fmt.pack(side="right", padx=(0, 14))
         ttk.Label(top, text="Save as:").pack(side="right", padx=(0, 4))
+        self.btn_view_side = ttk.Button(top, text="Side by side", command=lambda: self.set_view("side"), padding=(8, 4))
+        self.btn_view_slider = ttk.Button(top, text="Slider", command=lambda: self.set_view("slider"), padding=(8, 4))
+        self.btn_view_side.pack(side="right", padx=(0, 14))
+        self.btn_view_slider.pack(side="right")
+        ttk.Label(top, text="View:").pack(side="right", padx=(0, 4))
         b_folder.pack(side="right", padx=(6, 18))
         b_add.pack(side="right")
         self.btn_startover = ttk.Button(top, text="Start over", command=self.start_over, padding=(8, 4))
@@ -4100,9 +4218,8 @@ class App(_TkBase):
 
         panes = ttk.Frame(self)
         panes.pack(fill="both", expand=True, padx=8)
-        panes.columnconfigure((0, 2), weight=1, uniform="p")
-        panes.columnconfigure(1, weight=0, minsize=AssistantPanel.WIDTH)
         panes.rowconfigure(0, weight=1)
+        self._panes = panes
         self.pane_o = ImagePane(panes, "ORIGINAL", self.view, self._redraw_both)
         self.pane_c = ImagePane(panes, "CLEANED", self.view, self._redraw_both)
         self.assistant = AssistantPanel(panes, self.step_toggled, self.reset_steps, self.step_selected, self.step_tuned, self.step_default,
@@ -4118,11 +4235,13 @@ class App(_TkBase):
                     w_.dnd_bind("<<Drop>>", self._on_drop)
                 except Exception:
                     pass
-        self.pane_o.grid(row=0, column=0, sticky="nsew")
-        self.assistant.grid(row=0, column=1, sticky="ns", padx=3)
-        self.pane_c.grid(row=0, column=2, sticky="nsew")
+        self.pane_c.other_getter = self._aligned                 # v0.36.73: the original under the slider, in the cleaned page's geometry
+        self.pane_o.on_image = self.pane_c.on_image = self._stack
+        self.apply_view()
+        panes.bind("<Configure>", lambda e: self._fit_report())
         self.pane_c.on_box, self.pane_c.on_ref = self._set_box, self._set_ref
-        self.pane_c.on_stroke = self.repair_stroke
+        self.pane_c.on_stroke = self._brush_stroke
+        self.pane_c.on_pick = self.pick_colour
         self.assistant.on_remove_edit = self.remove_edit
         self.assistant.on_apply = self._apply_now
         self.lbl_busy = tk.Label(self.pane_c, text="", bg="#1a1a1a", fg=FG, font=("Segoe UI", 14), wraplength=420, justify="center", padx=14, pady=8)
@@ -4167,6 +4286,9 @@ class App(_TkBase):
         self.btn_specks = tool_button(g_page, "specks", SPECKS_OFF_TEXT, self.toggle_specks_mode, self.var_specks, self._icons)
         self.btn_repair = tool_button(g_page, "repair", REPAIR_OFF_TEXT, self.toggle_repair_mode, self.var_repair, self._icons)
         self.btn_tape = tool_button(g_page, "tape", TAPE_OFF_TEXT, self.toggle_tape_mode, self.var_tape, self._icons)
+        self.var_pencil, self.var_eraser = tk.BooleanVar(value=False), tk.BooleanVar(value=False)
+        self.btn_pencil = tool_button(g_page, "pencil", PENCIL_OFF_TEXT, self.toggle_pencil_mode, self.var_pencil, self._icons)
+        self.btn_eraser = tool_button(g_page, "eraser", ERASER_OFF_TEXT, self.toggle_eraser_mode, self.var_eraser, self._icons)
         self.btn_text = tool_button(g_text, "clean_text", TEXT_OFF_TEXT, self.toggle_text_mode, self.var_text, self._icons)
         self.btn_redraw = tool_button(g_text, "redraw", REDRAW_OFF_TEXT, self.toggle_redraw_mode, self.var_redraw, self._icons)
         self.btn_colour = tool_button(g_col, "colour", COLOUR_OFF_TEXT, self.toggle_colour_mode, self.var_colour, self._icons)
@@ -4192,6 +4314,8 @@ class App(_TkBase):
                       (self.btn_trim, "Trim / rotate (M): cut a strip off the left, top, right or bottom, turn the page 90 degrees, or straighten it"),
                       (self.btn_specks, "Remove specks (D): drag a box; dust dots in flat areas are removed"),
                       (self.btn_repair, "Repair tear / crease (B): paint along the damage to fill it in from its surroundings"),
+                      (self.btn_pencil, "Pencil (I): Alt + click to take a colour from the page, then paint spots in; Texture (U) copies the printing dots too"),
+                      (self.btn_eraser, "Eraser (O): rub smudges and marks on the paper back to the paper colour (black lines and printed colour are kept)"),
                       (self.btn_redraw, "Redraw lettering (W): type the words of a damaged caption; missing letters are redrawn from the page's own letters")):
             hover_text(b_, lambda s, t=t: self.status.configure(text=s), t + (TUNE_TIP if b_ in tunable else ""), tip=True)
         for key_, b_ in tunable_keys:
@@ -4202,17 +4326,34 @@ class App(_TkBase):
                    "Reset page: take every hand fix and every step / strength change off this page and show it as first cleaned. "
                    "Undo (Z) brings it all back.", tip=True)
         self.btn_peek = ttk.Button(g_undo, text="Show before fix  (V)", command=self.peek_before)
-        for b_, pad in ((self.btn_fix, 0), (self.btn_specks, 4), (self.btn_repair, 0), (self.btn_tape, 4), (self.btn_text, 0), (self.btn_redraw, 4),
+        for b_, pad in ((self.btn_fix, 0), (self.btn_specks, 4), (self.btn_repair, 0), (self.btn_tape, 4), (self.btn_pencil, 4), (self.btn_eraser, 4), (self.btn_text, 0), (self.btn_redraw, 4),
                         (self.btn_colour, 0), (self.btn_recover, 4), (self.btn_keepcol, 4), (self.btn_dots, 4), (self.btn_black, 4), (self.btn_trim, 0), (self.btn_keep, 0)):
             b_.pack(side="left", padx=(pad, 0))
         self.btn_undo.pack(side="left", padx=(8, 0))
         self.btn_full.pack(side="left", padx=4)
         self.btn_peek.pack(side="left", padx=(0, 4))
-        self.brush_box = ttk.Frame(bar2)                                # brush size, shown only while Repair is on
-        ttk.Label(self.brush_box, text="Brush size", foreground=MUTED).pack(side="left", padx=(0, 6))
+        self.brush_row = ttk.Frame(self, padding=(8, 2, 8, 0))         # v0.36.74: a line of its own under the tools while a brush is on
+        self.brush_box = ttk.Frame(self.brush_row)                     # brush size (Repair, Pencil, Eraser)
+        self.brush_box.pack(side="left")
+        ttk.Label(self.brush_box, text="Brush size  [ ]", foreground=MUTED).pack(side="left", padx=(0, 6))
         self.var_brush = tk.DoubleVar(value=BRUSH_W * 1000)
-        ttk.Scale(self.brush_box, from_=1.5, to=12.0, variable=self.var_brush, length=120,
+        ttk.Scale(self.brush_box, from_=1.5, to=30.0, variable=self.var_brush, length=140,
                   command=lambda v: setattr(self.pane_c, "brush_w", float(v) / 1000.0)).pack(side="left")
+        self.pencil_box = ttk.Frame(self.brush_row)                    # the pencil's colour and Flat / Texture
+        ttk.Label(self.pencil_box, text="Colour", foreground=MUTED).pack(side="left", padx=(16, 6))
+        self.swatch = tk.Label(self.pencil_box, width=3, bg=VIEW_BG, relief="solid", bd=1)
+        self.swatch.pack(side="left")
+        self.lbl_pencil = ttk.Label(self.pencil_box, text="none yet", foreground=MUTED, width=9)
+        self.lbl_pencil.pack(side="left", padx=(6, 6))
+        ttk.Button(self.pencil_box, text="Pick colour  (Alt + click)", command=self.start_pick, padding=(6, 1)).pack(side="left")
+        ttk.Button(self.pencil_box, text="Paper", command=self.pencil_paper, padding=(6, 1)).pack(side="left", padx=(4, 0))
+        self.var_tex = tk.BooleanVar(value=False)
+        ttk.Radiobutton(self.pencil_box, text="Flat colour", value=False, variable=self.var_tex, command=self._tex_changed).pack(side="left", padx=(14, 0))
+        ttk.Radiobutton(self.pencil_box, text="Texture  (U)", value=True, variable=self.var_tex, command=self._tex_changed).pack(side="left", padx=(6, 0))
+        self.var_guard = tk.BooleanVar(value=True)
+        self.chk_guard = ttk.Checkbutton(self.brush_row, text="Leave black lines alone", variable=self.var_guard)
+        hover_text(self.chk_guard, lambda s: self.status.configure(text=s),
+                   "On: black linework under the pencil or eraser is kept (the eraser also keeps printed colour). Off: the brush paints over everything.", tip=True)
         self.recover_box = ttk.Frame(bar2)                              # strength, shown only while Recover faded colour is on
         ttk.Label(self.recover_box, text="Strength:  Subtle", foreground=MUTED).pack(side="left", padx=(0, 6))
         self.var_recover_strength = tk.DoubleVar(value=RECOVER_DEFAULT)
@@ -4245,8 +4386,6 @@ class App(_TkBase):
         self.btn_one.pack(side="left", padx=(0, 6))
         hover_text(self.btn_conv, lambda s: self.status.configure(text=s), "Finalize saves this page's original in the \"Save as\" file type. It is not cleaned; a cleaned version is kept in case you untick it.", tip=True)
         hover_text(self.btn_one, lambda s: self.status.configure(text=s), "Clean this page, or the pages picked in the strip (Ctrl / Shift + click), with the present settings. Nothing is saved until you click Finalize images.", tip=True)
-        self.btn_split = ttk.Button(zoom, text="Split  (S)", command=self.toggle_split, padding=(8, 2))
-        self.btn_split.pack(side="left")
         self._kind_var = tk.StringVar(value="auto")                              # v0.36.49: what kind of page this is (the program's guess, or the person's word)
         self.btn_kind = ttk.Menubutton(zoom, text="Page type: Automatic", padding=(8, 2))
         self._kind_menu = tk.Menu(self.btn_kind, tearoff=0)
@@ -4692,6 +4831,8 @@ class App(_TkBase):
         self.btn_tape.configure(state="normal" if tools or self.tape_mode else "disabled")
         self.btn_dots.configure(state="normal" if tools or self.dots_mode else "disabled")
         self.btn_black.configure(state="normal" if tools or self.black_mode else "disabled")
+        self.btn_pencil.configure(state="normal" if tools or self.pencil_mode else "disabled")
+        self.btn_eraser.configure(state="normal" if tools or self.eraser_mode else "disabled")
         self.btn_trim.configure(state="normal" if tools else "disabled")
         self.btn_undo.configure(state="normal" if ready and (job.history or job.reset_snap or job.step_undo) else "disabled")
         self.btn_peek.configure(state="normal" if ready and job.history else "disabled")
@@ -5425,7 +5566,8 @@ class App(_TkBase):
         self._set_controls(False)
         self.pane_c.set_marks(job.spot_box, job.spot_ref)
         self.pane_c.title = "CLEANED"
-        self.pane_c.split = None                          # split compare belongs to one page: S starts it again on this one (v0.36.36)
+        self.pane_o.title = "ORIGINAL"
+        self._slider_place()                              # (v0.36.73: the slider stays where it was; it is drawn only over a cleaned page)
         self.lbl_page.configure(text="Page %d of %d:  %s   [%s]" % (i + 1, len(self.jobs), job.rel, self.save_status(job)))
         self.after(30, self._fit_info)
         self._set_info("")
@@ -5498,6 +5640,8 @@ class App(_TkBase):
         self._tok += 1                                  # (a wait for another page's cleaning ends)
         quick = self._quick_original(job, big=True)
         self.pane_o.empty_text = "This page could not be read." if quick is None else ""
+        self.pane_o.title = "ORIGINAL" if self.view_mode != "slider" else (
+            "ORIGINAL - NOT PROCESSED YET" if job.state == "pending" else "ORIGINAL - COULD NOT BE CLEANED: %s" % job.error)
         self.pane_o.set_image(quick)
         if job.conv:
             self.pane_c.title = "CONVERTED (SAVED)" if not self._due(job) else "WILL BE CONVERTED, NOT CLEANED"
@@ -5758,7 +5902,8 @@ class App(_TkBase):
     TOOL_HINTS = {"black": (BLACK_HINT, "Set true black"), "fix": (FIX_HINT, "Fix stain on art"), "text": (TEXT_HINT, "Clean text box"), "keep": (KEEP_HINT, "Revert"),
                   "colour": (COLOUR_HINT, "Strengthen colour"), "recover": (RECOVER_HINT, "Recover faded colour"), "keepcol": (KEEPCOL_HINT, "Keep colour"), "specks": (SPECKS_HINT, "Remove specks"),
                   "repair": (REPAIR_HINT, "Repair tear / crease"), "redraw": (REDRAW_HINT, "Redraw lettering"),
-                  "tape": (TAPE_HINT, "Remove tape smudge"), "dots": (DOTS_HINT, "Fill white dots")}
+                  "tape": (TAPE_HINT, "Remove tape smudge"), "dots": (DOTS_HINT, "Fill white dots"),
+                  "pencil": (PENCIL_HINT, "Pencil"), "eraser": (ERASER_HINT, "Eraser")}
 
     def _toggle_tool(self, name):
         """Switch one hand-fix tool on / off (only one can be on at a time)."""
@@ -5864,7 +6009,7 @@ class App(_TkBase):
                           amount=len(done), extra={"redraw_text": rt})
 
     def _other_tool(self):
-        return self.keep_mode or self.text_mode or self.colour_mode or self.recover_mode or self.keepcol_mode or self.specks_mode or self.repair_mode or self.redraw_mode or self.tape_mode or self.dots_mode or self.black_mode
+        return any(getattr(self, t + "_mode", False) for t in self.TOOL_HINTS if t != "fix")
 
     def _commit_edit(self, new, key, message, edit, amount=1, extra=None):
         """Put a hand edit on the CLEANED page (undoable with Z) and note it in the report."""
@@ -6047,6 +6192,138 @@ class App(_TkBase):
         self._commit_edit(out, "repairs", "Repaired along the stroke. Z undoes, V compares.",
                           {"kind": "repair", "pts": [tuple(p) for p in pts], "width": self.pane_c.brush_w})
 
+    def _brush_stroke(self, pts):
+        """A stroke was painted on the cleaned page: it goes to the brush tool that is on (Repair, Pencil or Eraser)."""
+        if self.pencil_mode:
+            self.pencil_stroke(pts)
+        elif self.eraser_mode:
+            self.eraser_stroke(pts)
+        else:
+            self.repair_stroke(pts)
+
+    def toggle_pencil_mode(self):
+        self._toggle_tool("pencil")
+        if self.pencil_mode and self.pencil_rgb is None:
+            self.status.configure(text="Pencil: first Alt + click a spot on the cleaned page to take its colour (or press Pick colour, or Paper).")
+
+    def toggle_eraser_mode(self):
+        self._toggle_tool("eraser")
+
+    def toggle_pencil_texture(self):
+        """U: the pencil paints a flat colour / copies the texture from the picked spot (it turns the pencil on)."""
+        if not self.pencil_mode:
+            self.toggle_pencil_mode()
+            if not self.pencil_mode:
+                return
+        self.var_tex.set(not self.var_tex.get())
+        self._tex_changed()
+
+    def _tex_changed(self):
+        if self.var_tex.get():
+            self.status.configure(text="Pencil, Texture: paint and the page is copied from the picked spot (keeping the same distance), printing dots and all. "
+                                       "Pick a clean spot a little away from the damage." if self.pencil_src else
+                                       "Pencil, Texture: first Alt + click a clean spot to copy from, then paint.")
+        else:
+            self.status.configure(text="Pencil, Flat colour: paints the picked colour (best for small specks and spots).")
+        self._sync_tools()
+
+    def brush_size(self, step):
+        """[ and ]: the brush one step smaller / bigger (Repair, Pencil, Eraser)."""
+        v = float(self.var_brush.get())
+        v = min(max(v * (1.25 if step > 0 else 0.8), 1.5), 30.0)
+        self.var_brush.set(v)
+        self.pane_c.brush_w = v / 1000.0
+        if self.pane_c.brush:
+            self.status.configure(text="Brush size %.1f (about %d px on this page)." % (v, max(3, int(round(v / 1000.0 * (self.pane_c.img.size[0] if self.pane_c.img else 0))))))
+
+    def _pencil_hex(self):
+        return "#%02x%02x%02x" % tuple(self.pencil_rgb[:3]) if self.pencil_rgb else None
+
+    def _show_pencil(self):
+        hx = self._pencil_hex()
+        try:
+            self.swatch.configure(bg=hx or VIEW_BG)
+            self.lbl_pencil.configure(text=(hx or "none yet").upper() if hx else "none yet")
+        except Exception:
+            pass
+        self._sync_tools()
+
+    def start_pick(self):
+        """Pick colour: the next click on the cleaned page takes the colour there (the pencil is switched on)."""
+        if not self.pencil_mode:
+            self.toggle_pencil_mode()
+            if not self.pencil_mode:
+                return
+        self.pane_c.pick_next = True
+        self.status.configure(text="Click a spot on the cleaned page to take its colour (Alt + click does the same at any time).")
+
+    def pick_colour(self, x, y):
+        """Alt + click (or Pick colour): the pencil takes the colour at that spot, and remembers the spot for Texture."""
+        job = self._cur()
+        if job is None or job.clean is None:
+            self.status.configure(text="Pick colour: wait until the page is ready for hand fixes (or switch on the Pencil first).")
+            return
+        self.pencil_rgb = cc.pick_colour(job.clean, (x, y))
+        self.pencil_src = (min(max(x, 0.0), 1.0), min(max(y, 0.0), 1.0))
+        if not self.pencil_mode:
+            self._toggle_tool("pencil")
+        self._show_pencil()
+        self.status.configure(text="Picked %s. Paint with it%s." % (self._pencil_hex().upper(),
+                                   " (Texture copies from this spot)" if self.var_tex.get() else "; U switches to Texture, which copies the printing dots too"))
+
+    def pencil_paper(self):
+        """Paper: the pencil gets the page's paper colour (flat)."""
+        job = self._cur()
+        if job is None or job.clean is None:
+            return
+        H, W = job.clean.shape[:2]
+        small = job.clean[::8, ::8].astype(np.float32) / 255.0
+        self.pencil_rgb = cc.paper_near(small, np.zeros(small.shape[:2], np.uint8), 1)
+        self.pencil_src = None
+        self.var_tex.set(False)
+        if not self.pencil_mode:
+            self._toggle_tool("pencil")
+        self._show_pencil()
+        self.status.configure(text="Pencil loaded with the paper colour %s (flat)." % self._pencil_hex().upper())
+
+    @safe_tool("Pencil")
+    def pencil_stroke(self, pts):
+        job = self._cur()
+        if job is None or job.clean is None or not self.pencil_mode:
+            return
+        tex, guard, w = bool(self.var_tex.get()), bool(self.var_guard.get()), self.pane_c.brush_w
+        if tex and self.pencil_src is None:
+            self.status.configure(text="Texture copies from a spot you pick: Alt + click a clean spot first, then paint.")
+            return
+        if not tex and self.pencil_rgb is None:
+            self.status.configure(text="Pick a colour first: Alt + click a spot on the cleaned page (or press Pick colour, or Paper).")
+            return
+        src = (self.pencil_src[0] - pts[0][0], self.pencil_src[1] - pts[0][1]) if tex else None
+        rgb = None if tex else tuple(int(v) for v in self.pencil_rgb[:3])
+        out, n = cc.pencil_strokes(job.clean.astype(np.float32) / 255.0, [pts], w, rgb=rgb, src=src, guard=guard)
+        if not n:
+            self.status.configure(text="Nothing painted: the stroke was empty or covers too much of the page (more than a quarter of it).")
+            return
+        edit = {"kind": "pencil", "pts": [tuple(p) for p in pts], "width": w, "guard": guard}
+        edit.update({"src": tuple(src)} if tex else {"rgb": rgb})
+        self._commit_edit(out, "pencil_strokes", "Painted%s. Z undoes, V compares; the stroke is in the list with a red x to remove it."
+                          % (" (texture)" if tex else " with " + self._pencil_hex().upper()), edit)
+
+    @safe_tool("Eraser")
+    def eraser_stroke(self, pts):
+        job = self._cur()
+        if job is None or job.clean is None or not self.eraser_mode:
+            return
+        guard, w = bool(self.var_guard.get()), self.pane_c.brush_w
+        out, n, paper = cc.erase_strokes(job.clean.astype(np.float32) / 255.0, [pts], w, guard=guard)
+        if not n:
+            self.status.configure(text="Nothing erased: under the stroke there was only black linework or printed colour (they are kept while "
+                                       "'Leave black lines alone' is on), or the stroke covers too much of the page.")
+            return
+        self._commit_edit(out, "eraser_strokes", "Erased to the paper colour #%02X%02X%02X%s. Z undoes, V compares."
+                          % (tuple(paper[:3]) + ("" if guard else " (black lines and colour were not kept)",)),
+                          {"kind": "eraser", "pts": [tuple(p) for p in pts], "width": w, "guard": guard, "paper": tuple(int(v) for v in paper[:3])})
+
     def _sync_tools(self):
         self.var_fix.set(self.fix_mode)
         self.var_keep.set(self.keep_mode)
@@ -6060,24 +6337,37 @@ class App(_TkBase):
         self.var_tape.set(self.tape_mode)
         self.var_dots.set(self.dots_mode)
         self.var_black.set(self.black_mode)
+        self.var_pencil.set(self.pencil_mode)
+        self.var_eraser.set(self.eraser_mode)
         anyon = self.fix_mode or self._other_tool()
+        self._slider_place(anyon)
         for name, (hint, label) in self.TOOL_HINTS.items():
             if getattr(self, name + "_mode"):
                 self.pane_c.set_banner("%s: %s" % (label, TOOL_BANNER[name]))
                 break
         else:
             self.pane_c.set_banner("")
-        if self.repair_mode:
-            if not self.brush_box.winfo_manager():
-                self.brush_box.pack(side="left", padx=(12, 0), before=self.lbl_tool_hint)
+        brush = self.repair_mode or self.pencil_mode or self.eraser_mode
+        if brush:
+            if not self.brush_row.winfo_manager():
+                self.brush_row.pack(fill="x", before=self.strip)
+            self.pencil_box.pack_forget()
+            self.chk_guard.pack_forget()
+            if self.pencil_mode:
+                self.pencil_box.pack(side="left")
+            if self.pencil_mode or self.eraser_mode:
+                self.chk_guard.pack(side="left", padx=(16, 0))
         else:
-            self.brush_box.pack_forget()
+            self.brush_row.pack_forget()
+        pc = self.pane_c
+        pc.brush_ring = "#ffd60a" if (self.pencil_mode or self.eraser_mode) else "#ff3b30"
+        pc.brush_fill = (self._pencil_hex() or "#ffd60a") if self.pencil_mode else ("#f4f1e8" if self.eraser_mode else "#ff3b30")
         if self.recover_mode or self.colour_mode:
             if not self.recover_box.winfo_manager():
                 self.recover_box.pack(side="left", padx=(12, 0), before=self.lbl_tool_hint)
         else:
             self.recover_box.pack_forget()
-        self.pane_c.set_fix_mode(anyon, brush=self.repair_mode)
+        self.pane_c.set_fix_mode(anyon, brush=brush)
         for b, on, t_on, t_off in ((self.btn_fix, self.fix_mode, FIX_ON_TEXT, FIX_OFF_TEXT),
                                    (self.btn_keep, self.keep_mode, KEEP_ON_TEXT, KEEP_OFF_TEXT),
                                    (self.btn_text, self.text_mode, TEXT_ON_TEXT, TEXT_OFF_TEXT),
@@ -6089,7 +6379,9 @@ class App(_TkBase):
                                    (self.btn_redraw, self.redraw_mode, REDRAW_ON_TEXT, REDRAW_OFF_TEXT),
                                    (self.btn_tape, self.tape_mode, TAPE_ON_TEXT, TAPE_OFF_TEXT),
                                    (self.btn_dots, self.dots_mode, DOTS_ON_TEXT, DOTS_OFF_TEXT),
-                                   (self.btn_black, self.black_mode, BLACK_ON_TEXT, BLACK_OFF_TEXT)):
+                                   (self.btn_black, self.black_mode, BLACK_ON_TEXT, BLACK_OFF_TEXT),
+                                   (self.btn_pencil, self.pencil_mode, PENCIL_ON_TEXT, PENCIL_OFF_TEXT),
+                                   (self.btn_eraser, self.eraser_mode, ERASER_ON_TEXT, ERASER_OFF_TEXT)):
             if not str(b.cget("image")):                   # text fallback only (no icon)
                 b.configure(text=t_on if on else t_off)
 
@@ -6843,36 +7135,99 @@ class App(_TkBase):
                 self._set_controls(self._cur() is not None)
                 self.status.configure(text="Pages cleaned. Nothing is saved until you click %s." % FINAL_TEXT)
 
-    def toggle_split(self):
-        """Split compare: the original on the left of a draggable divider, the cleaned page on the right.
-        v0.36.36: it also works on a page that was saved and is shown from its saved copy (after a batch every page is): the original is read
-        from the scan when it is the same size as the saved copy, and otherwise (the page was cropped or straightened) the page is
-        got ready first (a few seconds) and the split opens by itself."""
-        job = self._cur()
-        if self.pane_c.split is not None:
-            self.pane_c.split = None
-            self.pane_c.redraw()
-            self.status.configure(text="Split compare off.")
+    def toggle_view(self):
+        """S: switch between the slider view and the two pictures side by side (v0.36.73; this was Split compare)."""
+        self.set_view("side" if self.view_mode == "slider" else "slider")
+
+    def set_view(self, mode):
+        """The View buttons: one picture with a slider, or the two side by side. Remembered for the next start."""
+        if mode not in ("slider", "side") or mode == self.view_mode:
             return
-        if job is None and getattr(self, "_tools_lazy", False) and getattr(self, "_saved_shown", False) and 0 <= self.idx < len(self.jobs):
-            shown = getattr(self.pane_c, "img", None)
-            quick = self._quick_original(self.jobs[self.idx]) if shown is not None else None
-            if quick is not None and quick.size == shown.size:
-                self.pane_c.other_getter = lambda q=quick: q
-                self.pane_c.split = 0.5
-                self.pane_c.redraw()
-                self.status.configure(text="Split compare: original on the left, saved copy on the right. Drag the yellow handle. S turns it off.")
-                return
-            self.status.configure(text="Getting the original ready for split compare (a few seconds)...")
-            self._when_tools_ready(self.toggle_split)
+        self.view_mode = mode
+        cc.save_config({"view": mode})
+        self.apply_view()
+        self.status.configure(text="Slider view: drag the yellow handle to compare. S switches to side by side." if mode == "slider" else
+                              "Side by side: the original on the left, the cleaned page on the right. S switches to the slider.")
+
+    def apply_view(self):
+        """Lay the pictures and the middle panel out for the present view."""
+        p, slider = self._panes, self.view_mode == "slider"
+        for w in (self.pane_o, self.pane_c, self.assistant):
+            w.grid_forget()
+        if slider:
+            p.columnconfigure(0, weight=1, uniform="")
+            p.columnconfigure(1, weight=0, minsize=AssistantPanel.WIDTH, uniform="")
+            p.columnconfigure(2, weight=0, minsize=0, uniform="")
+            self.pane_o.grid(row=0, column=0, sticky="nsew")
+            self.pane_c.grid(row=0, column=0, sticky="nsew")         # the same place: the one with a picture is on top
+            self.assistant.grid(row=0, column=1, sticky="ns", padx=(6, 0))
+        else:
+            p.columnconfigure(0, weight=1, uniform="p")
+            p.columnconfigure(1, weight=0, minsize=AssistantPanel.WIDTH, uniform="")
+            p.columnconfigure(2, weight=1, minsize=0, uniform="p")
+            self.pane_o.grid(row=0, column=0, sticky="nsew")
+            self.assistant.grid(row=0, column=1, sticky="ns", padx=3)
+            self.pane_c.grid(row=0, column=2, sticky="nsew")
+            self.pane_o.title = "ORIGINAL"
+        try:
+            self.btn_view_slider.configure(style="Main.TButton" if slider else "TButton")
+            self.btn_view_side.configure(style="TButton" if slider else "Main.TButton")
+        except Exception:
+            pass
+        self._fit_report()
+        self._slider_place()
+        self._stack()
+        if self.jobs and 0 <= self.idx < len(self.jobs) and not self._finished and not (self.fix_mode or self._other_tool()):
+            self.show(self.idx)                                      # (titles and the slider for this view; not while a tool is drawing)
+
+    def _fit_report(self):
+        """The report goes beside the steps in the slider view when the window has room for it (a picture of at least 520 px is left)."""
+        try:
+            w = self._panes.winfo_width()
+        except Exception:
             return
-        if job is None or job.ref is None or job.clean is None or job.ref.shape != job.clean.shape:
-            self.status.configure(text="Split compare is not available for this page.")
-            return
-        self.pane_c.other_getter = self._ref_image
-        self.pane_c.split = 0.5
-        self.pane_c.redraw()
-        self.status.configure(text="Split compare: original on the left, cleaned on the right. Drag the yellow handle. S turns it off.")
+        self.assistant.set_wide(self.view_mode == "slider" and w - AssistantPanel.WIDTH - AssistantPanel.REPORT_W >= 520)
+
+    def _stack(self):
+        """Slider view: the cleaned picture is on top when there is one, else the original."""
+        if self.view_mode == "slider":
+            tk.Misc.tkraise(self.pane_c if self.pane_c.img is not None else self.pane_o)
+
+    def _slider_place(self, tool_on=None):
+        """Where the divider is: in the slider view at its place (it moves aside while a fix tool is on, so you draw on the whole cleaned page), side by side not at all."""
+        if tool_on is None:
+            tool_on = bool(getattr(self, "fix_mode", False) or self._other_tool())
+        pc = self.pane_c
+        if pc.split is not None:
+            self._split_pos = pc.split
+        new = self._split_pos if self.view_mode == "slider" and not tool_on else None
+        if new != pc.split:
+            pc.split = new
+            pc.redraw()
+
+    def _aligned(self):
+        """The original of the page on screen, turned and cropped like its cleaned picture (for the slider). None when the cleaned picture is not on screen or there is none."""
+        job = self._page()
+        if job is None or job.conv:
+            return None
+        if job.clean is not None and job.ref is not None and job.ref.shape == job.clean.shape:
+            if getattr(job, "_ref_img", None) is None or job._ref_img.size != (job.ref.shape[1], job.ref.shape[0]):
+                job._ref_img = Image.fromarray(job.ref)
+            return job._ref_img
+        if job.state == "saved" and getattr(self, "_saved_shown", False) and getattr(job, "_ref_img", None) is None:
+            p = self._dst_o(job)
+            try:
+                if p.exists() and not self.saver.busy_for(p):
+                    job._ref_img = Image.fromarray(cc.read_working(p))
+            except Exception:
+                job._ref_img = None
+        return getattr(job, "_ref_img", None) if job.state == "saved" else None
+
+    def _dst_o(self, job):
+        """Beside the working copy: the original in the same geometry, kept for the slider (v0.36.73)."""
+        if self._work is None:
+            self._fresh_work()
+        return self._work / (job.work + "_o.png")
 
     def _ref_image(self):
         job = self._cur()
@@ -6922,6 +7277,14 @@ class App(_TkBase):
             pass
         job.held = job.resave = job.resave_asked = False
         self.saver.submit(dst, arr, job.meta, 100, str(job.rel), None, stage=True)
+        if job.ref is not None and job.ref.shape == arr.shape:          # v0.36.73: the original lined up with it, for the slider
+            self.saver.submit(self._dst_o(job), job.ref, job.meta, 100, str(job.rel) + " (original)", None, stage=True)
+        else:                                                           # (no lined-up original: an older one must not stay)
+            try:
+                self._dst_o(job).unlink()
+            except OSError:
+                pass
+        job._ref_img = None
         job.state = "saved"
         job.saved_sig = self._edit_sig(job)
         job.stage_ver += 1
@@ -7394,10 +7757,61 @@ class WindowCheck:
             return w[0] == "Convert" and set(w[1:]) <= {"Cleaned", "Check"} and app.jobs[0].clean is None and not files(self.out), "%s; %d files in the output folder" % (w, len(files(self.out)))
         self.step("Process cleans the rest and saves nothing", process)
 
+        def slider():                                      # v0.36.73: one picture, the original under a slider that starts in the middle
+            app.set_view("slider")
+            app._goto(1)
+            t0 = time.time()
+            self.pump(lambda: app.pane_c._split_drawn or time.time() - t0 > 20)
+            pc, ok = app.pane_c, True
+            ok = ok and pc._split_drawn and app._aligned() is not None and app._aligned().size == pc.img.size
+            mid = pc.split
+            app.toggle_fix_mode()                          # (on a page shown from its kept copy the tool comes on once the page is ready to edit)
+            t0 = time.time()
+            self.pump(lambda: app.fix_mode or time.time() - t0 > 30)
+            self.pump((lambda t: lambda: time.time() - t > 0.4)(time.time()))
+            aside = app.fix_mode and pc.split is None
+            app.toggle_fix_mode()
+            self.pump((lambda t: lambda: time.time() - t > 0.4)(time.time()))
+            back = pc.split == mid
+            app.toggle_view()                              # S: side by side
+            self.pump((lambda t: lambda: time.time() - t > 0.4)(time.time()))
+            side = app.view_mode == "side" and app.pane_o.winfo_ismapped() and not pc._split_drawn
+            app.toggle_view()
+            self.pump((lambda t: lambda: time.time() - t > 0.4)(time.time()))
+            return ok and mid == 0.5 and aside and back and side and app.view_mode == "slider", "slider drawn %s at %s, aside while a tool is on %s, back after %s, side by side %s" % (ok, mid, aside, back, side) 
+        self.step("slider view", slider)
+
+        def brushes():                                     # v0.36.74: Pencil (pick, paint, texture) and Eraser on a processed page
+            app.toggle_pencil_mode()
+            t0 = time.time()
+            self.pump(lambda: app.pencil_mode or time.time() - t0 > 30)
+            job = app._cur()
+            if not app.pencil_mode or job is None:
+                return False, "the pencil did not come on"
+            n0 = len(job.edits)
+            app.pick_colour(0.5, 0.5)
+            app.var_tex.set(False)
+            app._brush_stroke([(0.45, 0.5), (0.55, 0.5)])
+            flat = len(job.edits) == n0 + 1 and job.edits[-1].get("rgb") is not None
+            app.var_tex.set(True)
+            app._brush_stroke([(0.45, 0.6), (0.55, 0.6)])
+            tex = len(job.edits) == n0 + 2 and job.edits[-1].get("src") is not None
+            app.toggle_eraser_mode()
+            app._brush_stroke([(0.45, 0.7), (0.55, 0.7)])
+            era = app.eraser_mode and (len(job.edits) == n0 + 3 and job.edits[-1]["kind"] == "eraser" or "Nothing erased" in app.status.cget("text"))
+            shown = bool(app.brush_row.winfo_manager())
+            for _ in range(len(job.edits) - n0):
+                app.undo_fix()
+            app._escape()
+            self.pump((lambda t: lambda: time.time() - t > 0.4)(time.time()))
+            back = len(job.edits) == n0 and not app.brush_row.winfo_manager()
+            return flat and tex and era and shown and back, "flat %s, texture %s, eraser %s, brush line shown %s, all undone and off %s" % (flat, tex, era, shown, back)
+        self.step("pencil and eraser", brushes)
+
         def toolbar():
             bad = []
             right = app.winfo_rootx() + app.winfo_width()
-            for nm in ("btn_back", "btn_next", "btn_accept", "btn_all", "btn_final", "btn_auto", "btn_conv_all", "btn_conv", "btn_one", "btn_split", "btn_sheet", "btn_kind", "btn_review", "btn_match", "btn_enrich", "btn_sample"):
+            for nm in ("btn_back", "btn_next", "btn_accept", "btn_all", "btn_final", "btn_auto", "btn_conv_all", "btn_conv", "btn_one", "btn_view_slider", "btn_view_side", "btn_pencil", "btn_eraser", "btn_keep", "btn_sheet", "btn_kind", "btn_review", "btn_match", "btn_enrich", "btn_sample"):
                 w = getattr(app, nm, None)
                 if w is None:
                     continue

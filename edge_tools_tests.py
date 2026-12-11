@@ -1268,11 +1268,11 @@ def split_and_sheet():
         return
     text = src.read_text(encoding="utf-8")
     tree = ast.parse(text)
-    app = next((n for n in tree.body if isinstance(n, ast.ClassDef) and any(isinstance(m, ast.FunctionDef) and m.name == "toggle_split" for m in n.body)), None)
+    app = next((n for n in tree.body if isinstance(n, ast.ClassDef) and any(isinstance(m, ast.FunctionDef) and m.name == "toggle_view" for m in n.body)), None)
     seg = lambda name: (lambda f: ast.get_source_segment(text, f) if f is not None else "")(next((m for m in app.body if isinstance(m, ast.FunctionDef) and m.name == name), None)) if app is not None else ""
-    sp = seg("toggle_split")
-    check("split: on a saved copy it reads the original from the scan, or gets the page ready first", "_tools_lazy" in sp and "_quick_original" in sp and "_when_tools_ready(self.toggle_split)" in sp, sp[:60])
-    check("split: it is switched off when another page is opened", "self.pane_c.split = None" in seg("show"), None)
+    al = seg("_aligned")
+    check("split (v0.36.73 slider): on a saved copy it reads the lined-up original kept beside the working copy", "_saved_shown" in al and "_dst_o(job)" in al and "read_working" in al, al[:60])
+    check("split (v0.36.73 slider): every page opened puts the slider back in place (not switched off)", "self._slider_place()" in seg("show"), None)
     ms = seg("_maybe_sheet")
     check("sheet: (v0.36.71) it opens after Finalize, once no flagged page is left", "_sheet_due" in ms and "flagged_pending()" in ms and "self._sheet_due = True" in text[text.index("def _finish_when_saved"):text.index("def _summary_dialog")], ms[:60])
     check("sheet: a failure to open it is logged and said in the status line", "log_error" in ms and "could not be opened" in ms, ms[:60])
@@ -4976,6 +4976,115 @@ def v58_speed2():
     check("the page cleaned with the memo is exactly the page cleaned without it (%d real pages)" % len(names), same, None)
 
 
+def v74_pencil_eraser():
+    """v0.36.74: Pencil (flat colour / texture) and Eraser (to the paper colour round the stroke), both with 'Leave black lines alone'.
+    Run on a made-up page with printing dots, a black frame line, a grey smudge on the paper and a white speck in the colour; broken
+    copies of the engine must fail. (A real-window script paints with the mouse, picks with Alt + click, undoes and replays.)"""
+    def page():
+        f = np.ones((600, 400, 3), np.float32) * np.array([0.96, 0.94, 0.89], np.float32)        # cream paper
+        f[100:300, 50:350] = [0.80, 0.16, 0.12]                                                   # red panel ...
+        yy, xx = np.mgrid[100:300, 50:350]
+        f[100:300, 50:350][(yy % 4 < 2) & (xx % 4 < 2)] = [0.60, 0.10, 0.08]                      # ... with printing dots
+        f[100:300, 50:53] = 0.04                                                                  # black frame line
+        f[400:410, 150:250] = [0.55, 0.52, 0.47]                                                  # grey smudge on paper
+        f[200:203, 200:203] = 1.0                                                                 # white speck in the red
+        return f
+
+    def run(m):
+        got = []
+        f = page()
+        rgb = m.pick_colour(f, (0.5, 0.25))                                                      # the red, dots averaged
+        got.append(abs(rgb[0] - 179) < 25 and rgb[1] < 60)
+        o, n = m.pencil_strokes(f, [[(0.495, 0.335), (0.51, 0.335)]], 0.02, rgb=rgb)              # flat over the white speck
+        got.append(n > 0 and abs(o[201, 201] * 255 - np.array(rgb)).max() < 3)
+        o, n = m.pencil_strokes(f, [[(0.10, 0.25), (0.20, 0.25)]], 0.03, rgb=(255, 255, 0))       # across the black line, guard on
+        got.append(o[150, 51].max() < 0.1 and o[150, 70, 2] < 0.05 and o[150, 70, 0] > 0.95)
+        o, n = m.pencil_strokes(f, [[(0.10, 0.25), (0.20, 0.25)]], 0.03, rgb=(255, 255, 0), guard=False)
+        got.append(o[150, 51, 0] > 0.95 and o[150, 51, 1] > 0.95 and o[150, 51, 2] < 0.05)          # guard off: paints over it
+        o, n = m.pencil_strokes(f, [[(0.5, 0.45)]], 0.02, src=(0.0, -0.2))                        # texture: copies the dotted red from above
+        got.append(n > 0 and np.allclose(o[270, 200], f[150, 200], atol=0.01) and np.allclose(o[271, 201], f[151, 201], atol=0.01))
+        o, n, paper = m.erase_strokes(f, [[(0.35, 0.6775), (0.65, 0.6775)]], 0.03)              # eraser over the smudge
+        got.append(n > 0 and abs(np.array(paper) - np.array([245, 240, 227])).max() <= 2 and abs(o[405, 200] - f[500, 200]).max() < 0.01)
+        o, n, _ = m.erase_strokes(f, [[(0.08, 0.3), (0.3, 0.3)]], 0.03)                         # across the frame line and the red: kept
+        got.append(abs(o[180, 51] - f[180, 51]).max() < 0.01 and abs(o[180, 100] - f[180, 100]).max() < 0.02)
+        o, n, _ = m.erase_strokes(f, [[(0.08, 0.3), (0.3, 0.3)]], 0.03, guard=False)
+        got.append(o[180, 51].min() > 0.85 and o[180, 100, 1] > 0.85)                             # guard off: all to paper
+        o, n, p2 = m.erase_strokes(f, [[(0.35, 0.6775), (0.65, 0.6775)]], 0.03, paper=(250, 250, 250))
+        got.append(tuple(p2) == (250, 250, 250) and abs(o[405, 200] * 255 - 250).max() < 2)      # a recorded paper colour is used as is
+        o, n = m.pencil_strokes(f, [[(0.0, 0.0), (1.0, 1.0), (0.0, 1.0), (1.0, 0.0)]], 0.6, rgb=(0, 0, 0))
+        got.append(n == 0 and o is f)                                                              # a stroke over most of the page is refused
+        u8 = (f * 255).astype(np.uint8)
+        o, n, _ = m.erase_strokes(u8, [[(0.35, 0.6775), (0.65, 0.6775)]], 0.03)
+        got.append(o.dtype == np.uint8 and int(o[405, 200].min()) > 220)                          # works on 8-bit pages too
+        return got
+    want = [True] * 11
+    got = run(cc)
+    check("pencil / eraser: pick averages the dots, flat paints the colour, texture copies, both keep black lines unless told not to, eraser keeps colour", got == want, got)
+    for name, old, new in (
+            ("a pick that reads one pixel", "    patch = img[max(y - r, 0):y + r + 1, max(x - r, 0):x + r + 1, :3].reshape(-1, 3).astype(np.float32)",
+             "    patch = img[y:y + 1, x:x + 1, :3].reshape(-1, 3).astype(np.float32)"),
+            ("a pencil that paints over black lines", "    if guard:\n        m = m * (1.0 - ink_weight(reg))\n", ""),
+            ("an eraser that rubs out printed colour", "        m = m * (1.0 - ink_weight(reg)) * (1.0 - colour_weight(reg))", "        m = m * (1.0 - ink_weight(reg))"),
+            ("a texture that copies from the wrong spot", "        fill = out[np.clip(ys + y0 + dy, 0, H - 1), np.clip(xs + x0 + dx, 0, W - 1)]",
+             "        fill = out[np.clip(ys + y0 - dy, 0, H - 1), np.clip(xs + x0 - dx, 0, W - 1)]"),
+            ("an eraser that ignores the recorded paper colour", "    if paper is None:\n        k = max(", "    if True:\n        k = max("),
+            ("no size limit", "    if area == 0 or area > BRUSH_MAX_SHARE * H * W or (rgb is None and src is None):", "    if area == 0 or (rgb is None and src is None):")):
+        check("pencil / eraser (mutant): %s is caught" % name, run(mutant((old, new))) != want)
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("pencil / eraser: strokes are recorded and replayed (with the colour / spot / paper colour used), keys I O U [ ], Alt + click picks",
+          '{"kind": "eraser", "pts":' in gui and 'if k == "pencil":' in gui and 'if k == "eraser":' in gui and 'paper=e.get("paper")' in gui
+          and '("i", self.toggle_pencil_mode)' in gui and '("o", self.toggle_eraser_mode)' in gui and '("u", self.toggle_pencil_texture)' in gui
+          and '"bracketleft"' in gui and '"<Alt-Button-1>"' in gui)
+
+
+def v73_slider_view():
+    """v0.36.73: one picture with a slider (original left of the yellow handle, cleaned right). The window's own rules for what lies under the slider and where the slider is are taken out
+    of the program text and run on a stand-in window; broken copies must fail. (--window-check and a real-window script drag it for real.)"""
+    import ast, tempfile, types
+    from PIL import Image
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+
+    def methods(text):
+        app = next(n for n in ast.parse(text).body if isinstance(n, ast.ClassDef) and any(isinstance(m, ast.FunctionDef) and m.name == "toggle_view" for m in n.body))
+        ns = {"Image": Image, "cc": cc}
+        for m in app.body:
+            if isinstance(m, ast.FunctionDef) and m.name in ("_aligned", "_slider_place", "_dst_o"):
+                exec(compile(ast.Module([m], []), m.name, "exec"), ns)
+        return ns
+
+    def run(ns):
+        seen = []
+        tmp = Path(tempfile.mkdtemp())
+        ref = (np.arange(30 * 20 * 3) % 251).astype(np.uint8).reshape(30, 20, 3)
+        job = types.SimpleNamespace(conv=False, clean=ref.copy(), ref=ref, state="saved", work="p1", _ref_img=None)
+        pane = types.SimpleNamespace(split=None, redraw=lambda: None)
+        w = types.SimpleNamespace(view_mode="slider", _split_pos=0.5, pane_c=pane, fix_mode=False, _other_tool=lambda: None, _work=tmp, _saved_shown=False,
+                                  saver=types.SimpleNamespace(busy_for=lambda p: False), _page=lambda: job)
+        for k in ("_aligned", "_slider_place", "_dst_o"):
+            setattr(w, k, types.MethodType(ns[k], w))
+        a = w._aligned(); seen.append(a is not None and np.array_equal(np.asarray(a), ref))                 # cleaned page in memory: its original
+        job.conv = True; seen.append(w._aligned() is None); job.conv = False                             # convert only: nothing under the slider
+        cc.write_working(ref[::-1].copy(), tmp / "p1_o.png")
+        job.clean = None; job._ref_img = None; w._saved_shown = True
+        a = w._aligned(); seen.append(a is not None and np.array_equal(np.asarray(a), ref[::-1]))           # shown from its kept copy: the kept original
+        job.state = "pending"; seen.append(w._aligned() is None); job.state = "saved"                     # not processed: no slider
+        w._slider_place(); seen.append(pane.split == 0.5)                                                # starts in the middle
+        pane.split = 0.3; w._slider_place(True); seen.append(pane.split is None and w._split_pos == 0.3)  # a tool moves it aside, the place is kept
+        w._slider_place(False); seen.append(pane.split == 0.3)                                           # and puts it back
+        w.view_mode = "side"; w._slider_place(); seen.append(pane.split is None)                         # side by side: no slider
+        return seen
+    want = [True] * 8
+    got = run(methods(gui))
+    check("slider: under it the lined-up original (also from the kept copy); none for convert-only or unprocessed pages; tools move it aside and put it back", got == want, got)
+    for name, old, new in (("a convert-only page with an original under the slider", "        if job is None or job.conv:\n            return None\n", "        if job is None:\n            return None\n"),
+                           ("a slider that stays on while a tool is drawing", "if self.view_mode == \"slider\" and not tool_on else None", "if self.view_mode == \"slider\" else None"),
+                           ("a slider that forgets its place", "        if pc.split is not None:\n            self._split_pos = pc.split\n", "")):
+        assert gui.count(old) == 1, name
+        check("slider (mutant): %s is caught" % name, run(methods(gui.replace(old, new))) != want)
+    check("slider: the processed original is kept beside the working copy, and the View switch is remembered",
+          "self.saver.submit(self._dst_o(job), job.ref" in gui and 'cc.save_config({"view": mode})' in gui and '("s", self.toggle_view)' in gui)
+
+
 def v72_pick_pages():
     """v0.36.72: Ctrl + click and Shift + click in the thumbnail strip pick pages, as in Windows Explorer. The picking rule is taken out of the program text and run; a broken copy must fail."""
     import ast
@@ -5983,7 +6092,7 @@ def v51_repeatable():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

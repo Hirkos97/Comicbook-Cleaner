@@ -14,7 +14,7 @@ Options are passed in):
     Options value itself, so a page nobody touches is cleaned bit for bit as before), 100 % is the strongest setting that was tested safe.
   * Rows whose engine setting is already at its ceiling (Paper Tone, Tint & Highlights, Shadow Depth, Balloon Fill) stop at the default:
     `ceiling_pct` == `default_pct`, and "+" is greyed there. They do NOT pretend the default is 100 %.
-  * Hand-edit boxes (the 13 toolbar tools) stay many-per-page in `job.edits`. A row owns the boxes of its edit kinds (KIND_TO_ROW). Switching
+  * Hand-edit boxes (the 15 toolbar tools) stay many-per-page in `job.edits`. A row owns the boxes of its edit kinds (KIND_TO_ROW). Switching
     a row off sets `enabled` False on its boxes (they stay, with their tuned strength); tuning follows ONE rule (tune_step):
       1. a selected box of that row that has a strength (Strengthen / Recover colour) is tuned;
       2. otherwise a row with an engine setting scales that setting (the boxes are left as they are);
@@ -156,12 +156,12 @@ for _s in SLOTS:
     for _k in _s.switches:
         SWITCH_OWNER[_k] = _s.tool_id
 
-# --- the 13 toolbar tools: which row each belongs to ('specks', 'repair', 'keep' have no row yet: they work as before)
+# --- the 15 toolbar tools: which row each belongs to ('specks', 'repair', 'keep', 'pencil', 'eraser' have no row: they work as before)
 TOOL_ROW = {"fix": "page_2", "tape": "page_2", "text": "lettering_1", "redraw": "lettering_2", "colour": "colour_1", "recover": "colour_1",
             "keepcol": "colour_3", "black": "colour_3", "dots": "colour_4", "trim": "shape_1"}
 TOOL_KINDS = {"fix": ("fix",), "tape": ("tape",), "text": ("text",), "redraw": ("redraw",), "colour": ("colour",), "recover": ("recover",),
               "keepcol": ("keepcol",), "black": ("setblack",), "dots": ("whitedots",), "trim": ("trim",), "specks": ("specks",),
-              "repair": ("repair",), "keep": ("keep",)}
+              "repair": ("repair",), "keep": ("keep",), "pencil": ("pencil",), "eraser": ("eraser",)}
 KIND_TO_ROW = {}
 for _t, _ks in TOOL_KINDS.items():
     for _k in _ks:
