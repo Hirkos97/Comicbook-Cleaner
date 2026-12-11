@@ -4976,6 +4976,77 @@ def v58_speed2():
     check("the page cleaned with the memo is exactly the page cleaned without it (%d real pages)" % len(names), same, None)
 
 
+def v75_muted_palette():
+    """v0.36.75 (The Shadow and Doc Savage 2 p.11: 'Lower right image of the face turned white. The character is a golden color.'): (1) the paper network flowed from the margin through a
+    faint panel border into a big pale face of a muted palette, which was then 'levelled' as stained paper and turned white; (2) Deep black ink took every dark muted colour (purple, brown)
+    for black ink tinted by the paper correction and took its colour away, although the correction had only brightened a neutral paper. Made-up pages, then the real page; broken copies must fail."""
+    import json, dataclasses
+    lab2rgb = lambda L, a, b: cv2.cvtColor(np.stack([L, a, b], -1).astype(np.float32), cv2.COLOR_Lab2RGB)
+
+    def page(stain):
+        H, W = 600, 400
+        L, a, b = np.full((H, W), 96.0, np.float32), np.zeros((H, W), np.float32), np.zeros((H, W), np.float32)
+        L[60:540, 40:360] = 35.0                                                   # a dark panel ...
+        L[60:540, 40:43] = 8.0; L[60:540, 357:360] = 8.0; L[60:63, 40:360] = 8.0; L[537:540, 40:360] = 8.0
+        L[300:520, 230:357] = 56.0                                                 # ... with a big pale, nearly neutral face against its right border
+        L[300:520, 357:360] = 96.0                                                 # where the border is broken (a faint line in the scan)
+        if stain:                                                                  # a real stain in the margin: it fades into the paper
+            yy, xx = np.mgrid[0:H, 0:W]
+            L -= 34.0 * np.clip(1.0 - np.hypot((yy - 300) / 160.0, (xx - 385) / 40.0), 0, 1) * ((xx >= 362) | (yy < 58) | (yy > 542))
+        return lab2rgb(L, a, b)
+
+    def run(m):
+        got = []
+        rgb = page(False)
+        small, ls, net = m._paper_network_core(rgb, 900, 0.40)
+        h, w = net.shape
+        face = (slice(int(.53 * h), int(.85 * h)), slice(int(.60 * w), int(.86 * w)))
+        net2 = m._drop_dark_ground(ls, net)
+        got.append(float(net[face].mean()) > 0.5 and float(net2[face].mean()) < 0.05)              # the face leaves the paper network
+        got.append(float(net2[:, :int(.05 * w)].mean()) > 0.95)                                    # the margin stays paper
+        rgb2 = page(True)
+        small, ls, net = m._paper_network_core(rgb2, 900, 0.40)
+        net2 = m._drop_dark_ground(ls, net)
+        st = (slice(int(.40 * h), int(.60 * h)), slice(int(.94 * w), w))
+        got.append(float(net2[st].mean()) > 0.9)                                                   # a stain that fades into the paper is still paper (it gets levelled)
+        got.append(m.paper_tint_kept("#F3F4F3", "#F9FAFA") and m.paper_tint_kept("#E0E0E0", "#FAFAFA"))
+        got.append(not m.paper_tint_kept("#E8DCC0", "#FAFAFA") and not m.paper_tint_kept("bad", "#FAFAFA"))
+        return got
+    want = [True] * 5
+    got = run(cc)
+    check("muted palette: a pale face reached through a faint frame is not paper, a fading stain still is, a brightened neutral paper kept its tint", got == want, got)
+    for name, old, new in (("art leaks kept as paper", "    return _drop_art_leaks(ls, net)[0]", "    return net"),
+                           ("no ring test", "        if nr == 0 or float(fade[y0:y1, x0:x1][ring].sum()) / nr < PAPER_LEAK_SOFT:", "        if True:"),
+                           ("any brightening counts as a tint", "    return float(g.max() / max(float(g.min()), 1e-3)) - 1.0 <= PAPER_TINT_KEPT", "    return False")):
+        check("muted palette (mutant): %s is caught" % name, run(mutant((old, new))) != want)
+    gui_src = Path(cc.__file__).read_text(encoding="utf-8")
+    check("muted palette: Deep black ink uses the tint-kept rule", "paper_tint_kept(rep.get(\"paper_before\"), rep.get(\"paper_after\"))" in gui_src)
+    # ---- the real page
+    d = Path(__file__).resolve().parent / "regress_pages" / "shadow_docsavage_011"
+    if not (d / "original.jpg").exists():
+        check("muted palette: real page (regress_pages/shadow_docsavage_011) not found - skipped", True); return
+    st = json.load(open(d / "settings.json", encoding="utf-8"))
+    names = {f.name for f in dataclasses.fields(cc.Options)}
+    o = cc.Options(**{k: v for k, v in st["options"].items() if k in names})
+    prof = json.load(open(d / "profile.json", encoding="utf-8"))
+    rgb, _ = cc.load_rgb(d / "original.jpg")
+    out, rep = cc.clean_array(rgb, o, profile=prof)
+    out = np.clip(np.asarray(out, np.float32), 0, 1)
+    lo, ln = cv2.cvtColor(rgb.astype(np.float32), cv2.COLOR_RGB2LAB), cv2.cvtColor(out, cv2.COLOR_RGB2LAB)
+    H, W = rgb.shape[:2]
+    r = (slice(int(.74 * H), int(.86 * H)), slice(int(.86 * W), int(.95 * W)))
+    sk = lo[..., 0][r] > np.percentile(lo[..., 0][r], 50)
+    Lo, Ln = float(lo[..., 0][r][sk].mean()), float(ln[..., 0][r][sk].mean())
+    check("Shadow / Doc Savage p.11: the face in the lower right is not turned white (skin L %.1f -> %.1f)" % (Lo, Ln), Ln < Lo + 8, (Lo, Ln))
+    t = (slice(int(.06 * H), int(.14 * H)), slice(int(.30 * W), int(.45 * W)))
+    co, cn = float(np.hypot(lo[..., 1][t].mean(), lo[..., 2][t].mean())), float(np.hypot(ln[..., 1][t].mean(), ln[..., 2][t].mean()))
+    check("Shadow / Doc Savage p.11: the purple of the top panel keeps its colour (chroma %.1f -> %.1f)" % (co, cn), cn > 0.8 * co, (co, cn))
+    j = (slice(int(.52 * H), int(.60 * H)), slice(int(.80 * W), int(.88 * W)))
+    cj = float(np.hypot(ln[..., 1][j].mean(), ln[..., 2][j].mean()))
+    check("Shadow / Doc Savage p.11: the brown jacket stays coloured (chroma %.1f)" % cj, cj > 4.0, cj)
+    check("Shadow / Doc Savage p.11: no 'heavy staining' flag for the face", "40% darker" not in str(rep.get("review") or ""), rep.get("review"))
+
+
 def v74_pencil_eraser():
     """v0.36.74: Pencil (flat colour / texture) and Eraser (to the paper colour round the stroke), both with 'Leave black lines alone'.
     Run on a made-up page with printing dots, a black frame line, a grey smudge on the paper and a white speck in the colour; broken
@@ -6092,7 +6163,7 @@ def v51_repeatable():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

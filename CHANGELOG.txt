@@ -4,6 +4,35 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.75 MUTED PALETTE: A PALE FACE NO LONGER TURNS WHITE, DARK MUTED COLOURS KEEP THEIR COLOUR; THE SLIDER VIEW'S PICTURE IS A QUARTER NARROWER.
+        1. WHAT WAS WRONG (The Shadow and Doc Savage 2 p.11, a 1990s page in a muted palette; "Lower right image of the face turned white. The character is a golden
+        color."). (a) The paper network (unprinted paper connected to the page edge) flowed through a faint panel border into the big pale face in the lower right
+        (Lab L 56, nearly neutral, the paper L 97). It was 7% of the network, too little for the dark-ground rule (0.36.47, 30%), so the face was 'levelled' as stained
+        paper: L 56 -> 84, and the page was flagged for 'heavy staining (40% darker)'. (b) Deep black ink took every dark colour of chroma under 34 for black ink that
+        the paper correction had tinted, so the muted purples, browns and greys lost their colour (the top panel's chroma 6.8 -> 2.7, the brown jacket 9.8 -> 0.5),
+        although the correction had only brightened a neutral grey-white paper (#F3F4F3 -> #F9FAFA, every channel x1.025).
+        2. FIX (a). A dark part of the paper network (darker than the clean paper by 28 L, at least 0.2% of the page) leaves the network when the network pixels just
+        round it are clean paper, not shades in between, or when there are none round it at all (it is walled in by the art's own lines). A stain darkens the paper
+        gradually; art reached through a gap has an edge. (_drop_art_leaks, PAPER_LEAK_*.)
+        3. FIX (b). When the paper correction changed the paper's brightness but not its tint (its channel gains within 2% of each other), Deep black ink uses the
+        rule of 0.36.60 for clean paper: only a really neutral dark (chroma under 4-9) is black ink. (paper_tint_kept, PAPER_TINT_KEPT.)
+        4. RESULT on that page: the face's skin L 56 -> 50 (was 84), the top panel's purple chroma 7 -> 18 (was 3), the jacket stays brown, no 'heavy staining' flag.
+        5. THE GOLDEN COLOUR. In this scan the lower-right face is nearly neutral grey (chroma 1.2): the golden colour of the print is not in the file, so the cleaner
+        cannot bring it back; it now keeps the face as it is in the scan instead of whitening it.
+        6. LAYOUT. In the slider view the picture is a quarter narrower than the room it had (PICTURE_SHARE 0.75) and the panel on the right gets that room: the report
+        when it is beside the steps, else the steps. Side by side is unchanged.
+        7. NOT CHANGED. Black from lettering: on this page it still darkens the dark midtones a lot (the scan's blacks are lifted: its darkest 1% is only 0.09) and its
+        slightly greenish black moves the colours toward purple-blue. That step works the same on every page, so changing it needs the golden set (see LIMITS).
+        8. LIMITS. THE GOLDEN SET AND THE OTHER REAL-PAGE TESTS WERE NOT RUN (the private test pages were not in this session), and both fixes change the paper and
+        black steps for every page: run 'python golden_tests.py --jobs 2' before releasing. Fix (a) leaves a dark part that IS a stain but has a sharp edge (a spill
+        with a hard rim) unlevelled; fix (b) means a page whose neutral paper was only brightened keeps tinted darks (navy-looking black ink stays navy).
+        9. TESTS. edge_tools_tests.py v75_muted_palette: made-up pages (a pale face behind a broken border leaves the network, the margin stays, a fading stain is still
+        paper; the tint rule) with mutant checks (art leaks kept as paper, no ring test, any brightening counted as a tint - all caught) and the real page
+        regress_pages/shadow_docsavage_011 (kept out of git like the other scans): face not white, purple and jacket keep their colour, no staining flag. In the real
+        window: the picture is 0.74 of its old room at 1200, 1600 and 1920 px wide.
+        10. RESULTS. session_tests, edge_tools_tests (43 checks skipped: the private real pages and golden set are not here), tools_tests, cover_tests, fuzz_tools: all
+        pass; --window-check on a real (Linux) screen: 13 of 13; the real-window scripts pass. The golden set was NOT run.
+
 0.36.74 PENCIL AND ERASER: PAINT SPOTS IN WITH A COLOUR TAKEN FROM THE PAGE, RUB SMUDGES BACK TO THE PAPER COLOUR.
         1. WHAT WAS WANTED. A pencil that takes an existing colour from the page and paints spots in with it, with a toggle between a flat colour
         and a texture (so bigger fills blend into the printing dots), and an eraser for small smudges that rubs back to the cleaned paper colour.

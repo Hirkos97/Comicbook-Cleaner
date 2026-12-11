@@ -1,0 +1,38 @@
+kept from the test sample s.zip on 2026-12-11 by comic_cleaner 0.36.74
+--- note.txt ---
+Lower right image of the face turned white. The character is a golden color.
+--- changes.txt ---
+[x] Check this page: heavy staining was removed (paper was 40% darker in places) - check the colour near the stained edge
+[x] Suggested fix: Compare the colour near the stained edge with the ORIGINAL. If art looks lighter or changed, use Keep as is (K); if stain remains, use Fix stain on art (X).
+[ ] Straighten: not needed (no clear skew found)
+[ ] Page edge: no black scan edge found
+[x] Paper colour: #F3F4F3  ->  #F9FAFA
+[x] Stain / toning: levelled across the page (darkest paper was 40% darker than the cleanest)
+[x] Stain on colour: brown tint removed from printed colour, matched to the same ink elsewhere (13% of the page)
+[x] Match to batch: paper colour and black point matched to the other pages
+[x] Lighting: uneven light evened out (up to +15%); matched to batch; black point 16; midtones lifted (gamma 0.80)
+[ ] Noise reduction: not needed (noise 0.4)
+[ ] Sharpen / deblur: not needed
+[x] Edge stain on paper: brown/yellow/pink stain cleaned from the page margin and edges (1.8% of the page)
+[x] Newsstand colour: printed colour moved toward the Golden Age comic inks (10% of the page; halftone, paper, black ink and linework unchanged)
+[x] Black from lettering: tones set from the page's own black (lettering and balloon outlines; black point 46/50/45): printed colour deepened by the amount this scan lifted its blacks; paper white, shapes and lettering unchanged
+[x] Deep black ink: large black areas made a deep neutral black (45.7% of the page; thin lines and lettering keep their weight); the blue cast the paper correction leaves in dark ink taken out on 2.1% of the page (blue, green and purple inks, and a brown horse, are not touched)
+[x] Colour enrichment: printed colour given more strength in its own hue (11% of the page; paper, black ink and lettering unchanged)
+[x] Colour highlights: pale highlights inside printed colour (a light cheek, a gleam) kept near the colour around them, as light as they were in the original and no lighter (0.1% of the page; their texture is kept)
+[x] Colour strength: faded printed colour strengthened back toward the original (1.1% of the page; lightness and linework unchanged)
+[x] Lettering: bled letters thinned, faint letters darkened 71% (only inside the lettering; words unchanged)
+[ ] Note: stain on the page margin / edges cleaned (1.8% of the page)
+[ ] Note: faded printed colour strengthened (1.1% of the page)
+[ ] Note: lettering: bled letters thinned, faint letters darkened 71%
+[ ] Note: printed colour moved toward the Golden Age comic inks (10% of the page)
+[ ] Note: tones set from the page's own black (lettering and balloon outlines
+[ ] Note: black point 46/50/45)
+[ ] Note: black ink made a deep neutral black (45.7% of the page)
+[ ] Note: blue cast taken out of black ink (2.1% of the page)
+[ ] Note: colour enriched (level 1.0, 11% of the page)
+[ ] Note: pale highlights inside printed colour kept close to the colour around them (0.1% of the page)
+[ ] Note: edge residue (olive halftone along the page edge) repainted as paper (0.1% of the page)
+[x] Safety check: lines and lettering match the original 98%
+flagged for review: heavy staining was removed (paper was 40% darker in places) - check the colour near the stained edge
+original_file: The Shadow and Doc Savage 2 011.jpg
+original_pixels: 1024x1600

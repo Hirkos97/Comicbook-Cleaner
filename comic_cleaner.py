@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.36.74"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.36.75"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -2017,11 +2017,52 @@ def _dark_ground_split(ls: np.ndarray, net: np.ndarray):
     return net & ~dark, share
 
 
+PAPER_LEAK_MIN = 0.002      # v0.36.75: a dark part of the paper network this big (share of the page) or bigger is looked at ...
+PAPER_LEAK_SOFT = 0.25      # ... and is art, not a stain, when fewer than this share of the network pixels just round it are in between (a stain fades into the paper; art has an edge)
+PAPER_LEAK_FADE = 10.0      # (in between: darker than clean paper by more than this many L, but not by PAPER_GROUND_DROP)
+
+
+def _drop_art_leaks(ls: np.ndarray, net: np.ndarray):
+    """v0.36.75 ('Lower right image of the face turned white. The character is a golden color.', The Shadow and Doc Savage 2 p.11): the network flowed from the page margin through a faint
+    panel border into a big pale face of a muted palette (Lab L 56, nearly neutral), far darker than the paper (L 97). It was 7% of the network, too little for the dark-ground rule, so the
+    face was 'levelled' as stained paper and turned white. A stain darkens the paper gradually: right round it there are pixels of every shade between it and the clean paper. Art reached
+    through a gap has an edge: round it, the network is clean paper. Each dark part (darker than clean paper by PAPER_GROUND_DROP) of at least PAPER_LEAK_MIN of the page, with fewer than
+    PAPER_LEAK_SOFT of the network pixels in a ring round it in between (or no network pixels round it at all), leaves the network. Returns (network, share of the network taken out)."""
+    if not net.any():
+        return net, 0.0
+    L = ls[..., 0]
+    h, w = net.shape
+    ref = float(np.percentile(L[net], 90))
+    dark = (net & (L < ref - PAPER_GROUND_DROP)).astype(np.uint8)
+    if int(dark.sum()) < PAPER_LEAK_MIN * h * w:
+        return net, 0.0
+    fade = net & (L < ref - PAPER_LEAK_FADE) & (L >= ref - PAPER_GROUND_DROP)
+    n, lbl, st, _ = cv2.connectedComponentsWithStats(dark, connectivity=8)
+    k = max(3, int(round(0.008 * min(h, w))) | 1)
+    out, gone = net.copy(), 0
+    for i in range(1, n):
+        x, y, bw, bh, ar = st[i]
+        if ar < PAPER_LEAK_MIN * h * w:
+            continue
+        y0, y1, x0, x1 = max(y - k, 0), min(y + bh + k, h), max(x - k, 0), min(x + bw + k, w)
+        comp = (lbl[y0:y1, x0:x1] == i).astype(np.uint8)
+        ring = (cv2.dilate(comp, np.ones((k, k), np.uint8)) > 0) & (comp == 0) & net[y0:y1, x0:x1]
+        nr = int(ring.sum())
+        if nr == 0 or float(fade[y0:y1, x0:x1][ring].sum()) / nr < PAPER_LEAK_SOFT:      # (no paper round it at all: it is walled in by the art's own lines)
+            out[y0:y1, x0:x1] &= comp == 0
+            gone += int(ar)
+    return out, (gone / float(net.sum()))
+
+
 def _drop_dark_ground(ls: np.ndarray, net: np.ndarray):
     """v0.36.47 ('The bottom of the page lost the ground. It must have treated it like a stain.', Deadpool - Suicide Kings 124): a page whose printed background runs round the figures
     to the page edge (a tan wall that darkens to a brown floor) is all 'paper-coloured and connected to the edge', so the whole of it was taken for stained paper and levelled to
-    cream. Real paper, stained or aged, is within about 25 L of its own cleanest part; where a big share of the network is much darker than that, the dark part is the picture's ground."""
-    return _dark_ground_split(ls, net)[0]
+    cream. Real paper, stained or aged, is within about 25 L of its own cleanest part; where a big share of the network is much darker than that, the dark part is the picture's ground.
+    v0.36.75: a smaller dark part with a sharp edge (art reached through a faint panel border) leaves too (_drop_art_leaks)."""
+    net2, share = _dark_ground_split(ls, net)
+    if share:
+        return net2
+    return _drop_art_leaks(ls, net)[0]
 
 
 def paper_network(rgb: np.ndarray, width: int = 900, ink_y: float = 0.40):
@@ -5491,6 +5532,24 @@ DEEP_NEUTRAL_FULL, DEEP_NEUTRAL_NONE = 14.0, 26.0   # a page whose own black is 
 DEEP_BLACK_TINT_FULL, DEEP_BLACK_TINT_NONE = 6.0, 18.0   # distance from the page's black tint: full effect below, none above
 
 
+PAPER_TINT_KEPT = 0.02      # v0.36.75: a paper correction whose channel gains differ by no more than this (2 %) only brightened the paper: it put no tint into the darks
+
+
+def paper_tint_kept(before, after) -> bool:
+    """v0.36.75 (The Shadow and Doc Savage 2 p.11: a neutral grey-white paper #F3F4F3 brightened to #F9FAFA): True when the paper correction changed the paper's brightness but not its
+    tint (each channel was multiplied by about the same amount). Such a correction cannot have turned dark ink navy or brown, so a dark colour of real chroma is the art's own (the
+    muted purples and browns of that page lost all their colour to Deep black ink). `before` / `after`: the paper colours as '#RRGGBB'."""
+    try:
+        bb = np.array([int(str(before)[i:i + 2], 16) for i in (1, 3, 5)], np.float32)
+        aa = np.array([int(str(after)[i:i + 2], 16) for i in (1, 3, 5)], np.float32)
+    except (ValueError, TypeError):
+        return False
+    if float(bb.min()) < 60:
+        return False
+    g = aa / bb
+    return float(g.max() / max(float(g.min()), 1e-3)) - 1.0 <= PAPER_TINT_KEPT
+
+
 DEEP_DETAIL_KEEP = 0.90     # (v0.36.39) share of the contrast above a black area's floor that deepening leaves (0 = flat black as before, 1 = none squashed)
 DEEP_CLEAN_FULL, DEEP_CLEAN_NONE = 4.0, 9.0   # (v0.36.60) paper already clean (the paper step changed nothing): only a really neutral dark counts as black ink; a dark navy of chroma 10 or more is the art's colour
 DEEP_COLOURED_FULL, DEEP_COLOURED_NONE = 7.0, 14.0   # a page whose dark outlines are coloured print: chroma where a dark pixel still counts as black / stops counting (v0.36.30)
@@ -8294,8 +8353,9 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
         bf = 0.0
         try:
             if not _dg_ground:                              # (v0.36.47: not on a printed shaded ground: its dark floor is the picture, it is not black ink)
-                # v0.36.60: paper_clean = the paper step changed nothing (before == after): nothing tinted the darks navy, so a dark colour of real chroma is print (Starfish 40 / 44)
-                out, bf = deepen_black(out, opts.deep_black, black=(rep.get("black_anchor") or {}).get("black"), paper_found=bool(rep.get("paper_before")), coloured_print=black_coloured, paper_clean=bool(rep.get("paper_before")) and rep.get("paper_after") == rep.get("paper_before"))
+                # v0.36.60: paper_clean = the paper step changed nothing (before == after): nothing tinted the darks navy, so a dark colour of real chroma is print (Starfish 40 / 44).
+                # v0.36.75: also when it only brightened the paper without changing its tint (paper_tint_kept)
+                out, bf = deepen_black(out, opts.deep_black, black=(rep.get("black_anchor") or {}).get("black"), paper_found=bool(rep.get("paper_before")), coloured_print=black_coloured, paper_clean=bool(rep.get("paper_before")) and (rep.get("paper_after") == rep.get("paper_before") or paper_tint_kept(rep.get("paper_before"), rep.get("paper_after"))))
         except Exception:
             bf = 0.0
         rep["deep_black"] = round(bf, 4)
