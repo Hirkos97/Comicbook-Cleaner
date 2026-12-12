@@ -154,6 +154,14 @@ ERASER_OFF_TEXT, ERASER_ON_TEXT = "Eraser  (O)", "Eraser on - click to stop  (O)
 ERASER_HINT = ("Eraser: rub out smudges and marks on the paper. The rubbed pixels take the cleaned paper colour from right around them. "
                "With 'Leave black lines alone' on, black linework and printed colour are kept, so only the smudge goes. "
                "[ and ] change the brush size. Z undoes. Right-drag pans.")
+PAINTABLE = {"fix": "fix", "specks": "specks", "tape": "tape", "colour": "colour", "recover": "recover", "keepcol": "keepcol", "dots": "whitedots"}
+"""v0.36.79: the box tools that can also be painted on with the brush (Mark with: Box / Brush), and the edit kind each records."""
+PAINT_KINDS = set(PAINTABLE.values())
+PAINT_UNGUARDED = {"keepcol"}       # Keep colour brings back dark colour that turned black: 'Leave black lines alone' would keep exactly that out
+PAINT_RING = "#5ac8fa"              # the brush circle while a box tool is painted
+
+
+PAINT_BANNER = "paint over the area (Tab: drag a box instead)"
 TOOL_BANNER = {"pencil": "Alt + click to pick a colour, then paint", "eraser": "rub over smudges on the paper", "fix": "drag a box round the stain (click a clean spot to pick the colour)",
                "text": "drag a box round the caption", "keep": "drag a box to undo a hand fix / show the original",
                "colour": "drag a box round pale colour", "recover": "drag a box round the washed-out area", "keepcol": "drag a box round the dark colour that turned black", "specks": "drag a box round the dust",
@@ -978,7 +986,18 @@ def job_sig(job):
 def apply_edit(clean, ref, base, e, aux=None):
     """Apply one recorded hand edit to a cleaned page (uint8 RGB). Returns (new uint8 image, {report key: amount})
     or None when the edit no longer applies (nothing found where it was made). Used for the live edit's replay after a
-    page is cleaned again, so hand fixes are not lost."""
+    page is cleaned again, so hand fixes are not lost. v0.36.79: a box tool that was painted on with the brush (the edit has
+    'pts' and 'width') works on its box as before, and keeps the result under its strokes only."""
+    r = _apply_edit_box(clean, ref, base, e, aux)
+    if r is None or e.get("kind") not in PAINT_KINDS or not e.get("pts"):
+        return r
+    out, n = cc.limit_to_strokes(clean.astype(np.float32) / 255.0, r[0].astype(np.float32) / 255.0, [e["pts"]], float(e["width"]),
+                                 guard=bool(e.get("guard", True)) and e.get("kind") not in PAINT_UNGUARDED)
+    return (cc.to_u8(out), r[1]) if n else None
+
+
+def _apply_edit_box(clean, ref, base, e, aux=None):
+    """apply_edit for one edit, as made (a box tool on its whole box)."""
     f = clean.astype(np.float32) / 255.0
     k = e["kind"]
     if k == "fix":
@@ -2464,6 +2483,7 @@ class Job:
         self.ref = None               # the original in the same geometry as `clean` (for 'Keep as is')
         self.pre_geom = None          # (ref, base, keepcol, plain) as they were before the first hand trim / rotate (None = none made)
         self.last_fix = None          # box of the last automatic stain fix (a click on a clean spot redoes it with that colour)
+        self.last_paint = None        # v0.36.79: the stroke of the last automatic stain fix painted with the brush (redone under it with a clicked colour)
         self.peek = False             # showing the version before the last fix
         self.preset = None            # strength chosen for this page on the main screen (None = same as all pages)
         self.overrides = {}           # option -> value for steps switched off (or on) for this page only
@@ -4163,6 +4183,9 @@ class App(_TkBase):
         self.fmt.trace_add("write", lambda *a: cc.save_config({"format": self.fmt.get()}))
         self.fmt_label = tk.StringVar(value=FMT_LABELS.get(self.fmt.get(), FMT_LABELS["webp"]))     # what the list shows (see FMT_LABELS)
         self.fmt.trace_add("write", lambda *a: self.fmt_label.set(FMT_LABELS.get(self.fmt.get(), FMT_LABELS["webp"])))
+        self.var_mark = tk.StringVar(value="brush" if cfg.get("mark_with") == "brush" else "box")    # v0.36.79: box tools: drag a box / paint
+        self.var_mark.trace_add("write", lambda *a: (cc.save_config({"mark_with": self.var_mark.get()}), self._sync_tools()))
+        self._paint = None                 # v0.36.79: while a painted stroke is being applied: its points, width and guard
         self.preset_name = "normal"        # strength used for every page unless a page's own slide says otherwise
         self._tok = 0                      # identifies the current wait-for-page loop
         self._sw_tok = 0                   # v0.36.43: counts showings of a page (a wait for a page's own save belongs to one of them)
@@ -4189,6 +4212,7 @@ class App(_TkBase):
                         ("i", self.toggle_pencil_mode), ("o", self.toggle_eraser_mode), ("u", self.toggle_pencil_texture),
                         ("bracketleft", lambda: self.brush_size(-1)), ("bracketright", lambda: self.brush_size(1))):
             self.bind(key, hk(fn))
+        self.bind("<Tab>", self._tab_mark)                     # v0.36.79: Box / Brush for the box tool that is on
         self.bind("<F11>", lambda e: self.toggle_fullscreen())
         self.bind("<Control-a>", hk(self.select_all))
         self.bind("<Control-A>", hk(self.select_all))
@@ -4413,8 +4437,17 @@ class App(_TkBase):
         self.btn_full.pack(side="left", padx=4)
         self.btn_peek.pack(side="left", padx=(0, 4))
         self.brush_row = ttk.Frame(self, padding=(8, 2, 8, 0))         # v0.36.74: a line of its own under the tools while a brush is on
-        self.brush_box = ttk.Frame(self.brush_row)                     # brush size (Repair, Pencil, Eraser)
-        self.brush_box.pack(side="left")
+        self.mark_box = ttk.Frame(self.brush_row)                      # v0.36.79: Mark with Box / Brush (the box tools that can be painted)
+        ttk.Label(self.mark_box, text="Mark with", foreground=MUTED).pack(side="left", padx=(0, 6))
+        self.rb_box = ttk.Radiobutton(self.mark_box, text="Box", value="box", variable=self.var_mark, style="Toolbutton", padding=(10, 2))
+        self.rb_box.pack(side="left")
+        self.rb_brush = ttk.Radiobutton(self.mark_box, text="Brush", value="brush", variable=self.var_mark, style="Toolbutton", padding=(10, 2))
+        self.rb_brush.pack(side="left", padx=(2, 0))
+        ttk.Label(self.mark_box, text="Tab switches", foreground=MUTED).pack(side="left", padx=(8, 16))
+        hover_text(self.mark_box, lambda s: self.status.configure(text=s),
+                   "Box: drag a box round the area, as before. Brush: paint over it; the tool works on the area round the stroke and only the "
+                   "painted pixels change. Tab switches while the tool is on.", tip=True)
+        self.brush_box = ttk.Frame(self.brush_row)                     # brush size (Repair, Pencil, Eraser, and the box tools painted)
         ttk.Label(self.brush_box, text="Brush size  [ ]", foreground=MUTED).pack(side="left", padx=(0, 6))
         self.var_brush = tk.DoubleVar(value=BRUSH_W * 1000)
         ttk.Scale(self.brush_box, from_=1.5, to=30.0, variable=self.var_brush, length=140,
@@ -6037,6 +6070,8 @@ class App(_TkBase):
         setattr(self, attr, new)
         self._sync_tools()
         hint, label = self.TOOL_HINTS[name]
+        if new and name in PAINTABLE and self.var_mark.get() == "brush":       # v0.36.79: the tool is painted on
+            hint = "%s, Brush: paint over the area; the tool works round the stroke and only the painted pixels change. Tab: drag a box instead." % label
         self.status.configure(text=hint if new else "%s is off. Dragging pans the view again." % label)
         if new:
             self._select_tool_row(name)                         # the tool's row in the Changes list is created / switched on / selected
@@ -6130,6 +6165,10 @@ class App(_TkBase):
     def _commit_edit(self, new, key, message, edit, amount=1, extra=None):
         """Put a hand edit on the CLEANED page (undoable with Z) and note it in the report."""
         job = self._cur()
+        new, edit = self._painted(job.clean, new, edit)     # v0.36.79: a box tool painted with the brush changes the painted pixels only
+        if new is None:
+            self.status.configure(text="Nothing changed under the stroke: paint over the area itself (black lines stay as they are while 'Leave black lines alone' is on).")
+            return
         new8 = cc.to_u8(new)                                # any error happens here, before the page is touched
         job.history.append((job.clean, dict(job.report)))
         job.edits.append(edit)
@@ -6308,9 +6347,67 @@ class App(_TkBase):
         self._commit_edit(out, "repairs", "Repaired along the stroke. Z undoes, V compares.",
                           {"kind": "repair", "pts": [tuple(p) for p in pts], "width": self.pane_c.brush_w})
 
+    def _paint_tool(self):
+        """v0.36.79: the box tool that is on and can be painted (a PAINTABLE name), or None."""
+        for name in PAINTABLE:
+            if getattr(self, name + "_mode", False):
+                return name
+        return None
+
+    def _tab_mark(self, e=None):
+        """Tab: Box / Brush for the box tool that is on (with no such tool on, Tab moves between controls as usual)."""
+        if isinstance(getattr(e, "widget", None), _TEXT_OWNERS) or self._paint_tool() is None:
+            return None
+        self.var_mark.set("box" if self.var_mark.get() == "brush" else "brush")
+        self.status.configure(text=("%s: paint over the area; only the painted pixels change. [ and ] set the brush size." if self.var_mark.get() == "brush"
+                                    else "%s: drag a box round the area.") % self.TOOL_HINTS[self._paint_tool()][1])
+        return "break"
+
+    def paint_box_stroke(self, pts):
+        """v0.36.79: a box tool painted with the brush. The tool works on the box round the stroke (cc.stroke_box) through its own code; its
+        result is kept under the stroke only (in _commit_edit / fix_marked, through self._paint), and the edit records the stroke."""
+        job = self._cur()
+        name = self._paint_tool()
+        if job is None or job.clean is None or name is None:
+            return
+        w = float(self.pane_c.brush_w)
+        box = cc.stroke_box(job.clean.shape, [pts], w)
+        if box is None:
+            return
+        n0 = len(job.edits)
+        self._paint = {"pts": [tuple(p) for p in pts], "width": w,
+                       "guard": bool(self.var_guard.get()) and PAINTABLE[name] not in PAINT_UNGUARDED}
+        try:
+            if name == "fix":
+                job.spot_box, job.spot_ref, job.last_fix = box, None, None
+                self.fix_marked()
+            else:
+                getattr(self, {"specks": "specks_marked", "tape": "tape_marked", "colour": "colour_marked", "recover": "recover_marked",
+                               "keepcol": "keepcol_marked", "dots": "dots_marked"}[name])(box)
+        finally:
+            self._paint = None
+        if len(job.edits) == n0:                                # nothing was done: the tool's own words, said for a painted stroke
+            t = self.status.cget("text")
+            for old, new in (("in that box", "under the stroke"), ("in the box", "under the stroke"), ("that box", "the painted area"),
+                             ("Drag a box round", "Paint over"), ("drag a box round", "paint over"), ("drag a different box", "paint a different stroke"),
+                             ("Drag a larger box", "Paint a wider stroke"), ("drag a box", "paint"), ("next to that box", "next to the stroke")):
+                t = t.replace(old, new)
+            self.status.configure(text=t)
+
+    def _painted(self, before, new, edit):
+        """While a painted stroke is applied (self._paint): keep `new` under the stroke only and add the stroke to `edit`.
+        Returns (image, edit), or (None, edit) when the stroke changed nothing."""
+        pt = self._paint
+        if not pt:
+            return new, edit
+        out, n = cc.limit_to_strokes(before.astype(np.float32) / 255.0, np.asarray(new, np.float32), [pt["pts"]], pt["width"], guard=pt["guard"])
+        return (out if n else None), dict(edit, pts=pt["pts"], width=pt["width"], guard=pt["guard"])
+
     def _brush_stroke(self, pts):
-        """A stroke was painted on the cleaned page: it goes to the brush tool that is on (Repair, Pencil or Eraser)."""
-        if self.pencil_mode:
+        """A stroke was painted on the cleaned page: it goes to the brush tool that is on (Repair, Pencil or Eraser, or a box tool painted)."""
+        if self._paint_tool() is not None and self.var_mark.get() == "brush":
+            self.paint_box_stroke(pts)
+        elif self.pencil_mode:
             self.pencil_stroke(pts)
         elif self.eraser_mode:
             self.eraser_stroke(pts)
@@ -6463,27 +6560,35 @@ class App(_TkBase):
                 break
         else:
             self.pane_c.set_banner("")
-        brush = self.repair_mode or self.pencil_mode or self.eraser_mode
-        if brush:
+        ptool = self._paint_tool()
+        painting = ptool is not None and self.var_mark.get() == "brush"
+        if painting:
+            self.pane_c.set_banner("%s: %s" % (self.TOOL_HINTS[ptool][1], PAINT_BANNER))
+        brush = self.repair_mode or self.pencil_mode or self.eraser_mode or painting
+        if brush or ptool is not None:
             if not self.brush_row.winfo_manager():
                 self.brush_row.pack(fill="x", before=self.strip)
-            self.pencil_box.pack_forget()
-            self.chk_guard.pack_forget()
+            for w_ in (self.mark_box, self.brush_box, self.pencil_box, self.chk_guard):
+                w_.pack_forget()
+            if ptool is not None:
+                self.mark_box.pack(side="left")
+            if brush:
+                self.brush_box.pack(side="left")
             if self.pencil_mode:
                 self.pencil_box.pack(side="left")
-            if self.pencil_mode or self.eraser_mode:
+            if self.pencil_mode or self.eraser_mode or (painting and PAINTABLE[ptool] not in PAINT_UNGUARDED):
                 self.chk_guard.pack(side="left", padx=(16, 0))
         else:
             self.brush_row.pack_forget()
         pc = self.pane_c
-        pc.brush_ring = "#ffd60a" if (self.pencil_mode or self.eraser_mode) else "#ff3b30"
-        pc.brush_fill = (self._pencil_hex() or "#ffd60a") if self.pencil_mode else ("#f4f1e8" if self.eraser_mode else "#ff3b30")
+        pc.brush_ring = "#ffd60a" if (self.pencil_mode or self.eraser_mode) else (PAINT_RING if painting else "#ff3b30")
+        pc.brush_fill = (self._pencil_hex() or "#ffd60a") if self.pencil_mode else ("#f4f1e8" if self.eraser_mode else (PAINT_RING if painting else "#ff3b30"))
         if self.recover_mode or self.colour_mode:
             if not self.recover_box.winfo_manager():
                 self.recover_box.pack(side="left", padx=(12, 0), before=self.lbl_tool_hint)
         else:
             self.recover_box.pack_forget()
-        self.pane_c.set_fix_mode(anyon, brush=brush)
+        self.pane_c.set_fix_mode(anyon, brush=brush)                # (brush includes a box tool painted, v0.36.79)
         for b, on, t_on, t_off in ((self.btn_fix, self.fix_mode, FIX_ON_TEXT, FIX_OFF_TEXT),
                                    (self.btn_keep, self.keep_mode, KEEP_ON_TEXT, KEEP_OFF_TEXT),
                                    (self.btn_text, self.text_mode, TEXT_ON_TEXT, TEXT_OFF_TEXT),
@@ -6584,8 +6689,9 @@ class App(_TkBase):
             return
         if job is None or self._other_tool():
             return
+        paint = None
         if job.spot_box is None and job.last_fix is not None:        # redo the automatic fix with the chosen colour
-            box = job.last_fix
+            box, paint = job.last_fix, getattr(job, "last_paint", None)
             self.undo_fix()
             job.spot_box = box
         if job.spot_box is None:
@@ -6593,7 +6699,11 @@ class App(_TkBase):
             return
         job.spot_ref = (x, y)
         self.pane_c.set_marks(job.spot_box, job.spot_ref)
-        self.fix_marked()
+        self._paint = paint                                          # v0.36.79: the painted fix is redone under its own stroke
+        try:
+            self.fix_marked()
+        finally:
+            self._paint = None
 
     def fix_marked(self):
         """Fix the stain in the marked box (clean colour: the one clicked, else found automatically)."""
@@ -6617,12 +6727,19 @@ class App(_TkBase):
                 "or drag a box closer round the stain."))
             self._set_fix_buttons()
             return
+        out, edit = self._painted(job.clean, out, {"kind": "fix", "box": tuple(job.spot_box), "ref": (tuple(job.spot_ref) if job.spot_ref else None)})
+        if out is None:
+            self.status.configure(text="Nothing changed under the stroke: paint over the stain itself.")
+            job.spot_box = job.spot_ref = None
+            self.pane_c.set_marks(None, None)
+            return
         job.history.append((job.clean, dict(job.report)))
-        job.edits.append({"kind": "fix", "box": tuple(job.spot_box), "ref": (tuple(job.spot_ref) if job.spot_ref else None)})
+        job.edits.append(edit)
         self._persist_edits(job)
         job.clean = cc.to_u8(out)
         job.report = dict(job.report, fixes=int(job.report.get("fixes", 0)) + 1)
         job.last_fix = job.spot_box if auto else None
+        job.last_paint = self._paint if auto else None          # v0.36.79: a click for the colour redoes the painted fix with the same stroke
         job.spot_box = job.spot_ref = None
         job.peek = False
         self.pane_c.title = "CLEANED"
@@ -7930,6 +8047,48 @@ class WindowCheck:
             back = len(job.edits) == n0 and not app.brush_row.winfo_manager()
             return flat and tex and era and shown and back, "flat %s, texture %s, eraser %s, brush line shown %s, all undone and off %s" % (flat, tex, era, shown, back)
         self.step("pencil and eraser", brushes)
+
+        def painted():                                     # v0.36.79: a box tool (Fill white dots) painted with the brush changes the painted pixels only
+            job = app._cur()
+            if job is None or job.clean is None:
+                return False, "no cleaned page on screen"
+            col = np.argwhere((job.clean[..., 0].astype(int) - job.clean[..., 2].astype(int) > 60) & (job.clean[..., 1] < 140))
+            if len(col) < 2000:
+                return False, "no coloured band found on the cleaned page"
+            (y0, x0), (y1, x1) = col.min(0), col.max(0)
+            H, W = job.clean.shape[:2]
+            cy = int(np.median(col[:, 0]))
+            row = col[np.abs(col[:, 0] - cy) < 3][:, 1]
+            ax, bx = int(np.percentile(row, 30)), int(np.percentile(row, 60))
+            y, yb = cy, min(cy + 12, y1 - 3)
+            if not (y0 + 3 < y < y1 - 3) or yb <= y:
+                return False, "the coloured band is too thin"
+            saved, mark0, n0 = job.clean.copy(), app.var_mark.get(), len(job.edits)
+            job.clean[y - 2:y + 3, ax - 2:ax + 3] = 255                                      # speck A: under the stroke
+            job.clean[yb - 2:yb + 3, bx - 2:bx + 3] = 255                                    # speck B: inside the stroke's box, not under it
+            app.pane_c.set_image(Image.fromarray(job.clean))
+            app.toggle_dots_mode()
+            app.var_mark.set("brush")
+            self.pump((lambda t: lambda: time.time() - t > 0.3)(time.time()))
+            shown = bool(app.mark_box.winfo_ismapped()) and bool(app.brush_box.winfo_ismapped()) and app.pane_c.brush
+            w0 = app.pane_c.brush_w
+            app.pane_c.brush_w = 6.0 / W
+            app._brush_stroke([(ax / W, y / H), ((bx + 25) / W, y / H), ((bx + 25) / W, (yb + 12) / H)])
+            app.pane_c.brush_w = w0
+            a_ok = int(job.clean[y, ax].min()) < 230
+            b_ok = int(job.clean[yb, bx].min()) > 240
+            rec = len(job.edits) == n0 + 1 and job.edits[-1].get("kind") == "whitedots" and bool(job.edits[-1].get("pts"))
+            if len(job.edits) > n0:
+                app.undo_fix()
+            app.var_mark.set(mark0)
+            app._escape()
+            job.clean = saved
+            app.pane_c.set_image(Image.fromarray(job.clean))
+            self.pump((lambda t: lambda: time.time() - t > 0.3)(time.time()))
+            back = len(job.edits) == n0 and not app.brush_row.winfo_manager()
+            return shown and a_ok and b_ok and rec and back, ("Mark with / brush shown %s, speck under the stroke filled %s, speck beside it kept %s, "
+                                                              "stroke recorded %s, undone and off %s" % (shown, a_ok, b_ok, rec, back))
+        self.step("box tool painted with the brush", painted)
 
         def toolbar():
             bad = []

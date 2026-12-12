@@ -5162,6 +5162,95 @@ def v74_pencil_eraser():
           and '"bracketleft"' in gui and '"<Alt-Button-1>"' in gui)
 
 
+def v80_cover_strip():
+    """v0.36.80: 'I would expect the white border trim to have been cropped off' (US Fighting Air Force 11 cover): a tan sheet-edge strip at the left and the
+    scanner's white lid at the right of a cover scanned a little crooked were kept. cover_strip_cut cuts a paper-coloured strip that is one even colour
+    and ends along a nearly straight line; a cream ground printed to the edge (it goes on inside the cover) and a pale blue sky are not cut. Broken copies
+    must fail; the real cover is in the golden set (usfaf011_001)."""
+    def lab2rgb(L, a, b):
+        return np.clip(cv2.cvtColor(np.array([[[L, a, b]]], np.float32), cv2.COLOR_LAB2RGB)[0, 0], 0, 1)
+    rng = np.random.default_rng(3)
+    H, W = 1000, 700
+
+    def cover(ground):
+        f = np.ones((H, W, 3), np.float32) * lab2rgb(*ground)
+        for k in range(14):                                          # art: dark shapes and red blocks
+            y, x = int(rng.integers(150, 900)), int(rng.integers(60, 600))
+            f[y:y + 40, x:x + 60] = (0.85, 0.15, 0.1) if k % 2 else 0.08
+        f[40:120, 60:640] = (0.8, 0.1, 0.1)                            # a masthead
+        return f
+    c = cover((92, -8, 75))                                          # a yellow cover
+    c[:, :15] = lab2rgb(71, 2, 29)                                   # tan sheet edge at the left ...
+    c[:, 15:18] = 0.25                                               # ... with the cover's dark edge
+    for y in range(H):                                               # the scanner's white lid at the right, the cover a little crooked (4..9 px)
+        c[y, W - (4 + (5 * y) // H):] = lab2rgb(93, 0, -2)
+    got = cc.cover_strip_cut(c)
+    check("cover strip: the tan sheet edge at the left is cut (%s px)" % got.get("left"), 15 <= got.get("left", 0) <= 20, got)
+    check("cover strip: the white lid beside a crooked edge at the right is cut (%s px)" % got.get("right"), 8 <= got.get("right", 0) <= 11, got)
+    check("cover strip: top and bottom (the yellow cover itself) are not cut", "top" not in got and "bottom" not in got, got)
+    cream = cover((95, 1, 12))                                       # a cream sky printed to the edge: the same colour goes on inside
+    cream[:20, :] = lab2rgb(95, 1, 12)
+    cream[20:110, :] = (0.8, 0.1, 0.1)                               # a banner right across, just below the cream top (like US Fighting Air Force 17)
+    g2 = cc.cover_strip_cut(cream)
+    check("cover strip: a cream ground printed to the edge is not cut", not g2, g2)
+    sky = cover((90, -6, -14))                                       # a pale blue sky at the edge: not paper-coloured
+    g3 = cc.cover_strip_cut(sky)
+    check("cover strip: a pale blue sky is not cut", not g3, g3)
+    gm = mutant(("        aged = ref[0] > 55.0 and 12.0 <= C < 36.0 and 40.0 <= hue <= 110.0     # tan / cream newsprint\n",
+                 "        aged = False\n")).cover_strip_cut(c)
+    check("cover strip (mutant): without tan paper the left strip stays (%s)" % gm, "left" not in gm, gm)
+    gi = mutant(("        if float((np.linalg.norm(inner - ref, axis=-1) < STRIP_SAME_DE).mean()) > STRIP_INSIDE:", "        if False:")).cover_strip_cut(cream)
+    check("cover strip (mutant): without the inside test the cream sky is cut (%s)" % gi, bool(gi), gi)
+    gt = mutant(("STRIP_TAPER = 0.012 ", "STRIP_TAPER = 0.001 ")).cover_strip_cut(c)
+    check("cover strip (mutant): with no room for a crooked edge the lid stays (%s)" % gt, "right" not in gt, gt)
+    src = (Path(__file__).resolve().parent / "comic_cleaner.py").read_text(encoding="utf-8")
+    check("cover strip: used by the Cover edge step, only on a side the per-edge trim held back (or did not cut), and only to cut more", "_strip = cover_strip_cut(base)" in src and "if _strip.get(_s, 0) > _cc[_k] and (_held or not _cc[_k]):" in src)
+
+
+def v79_paint_box_tools():
+    """v0.36.79: the box tools can be painted with the brush (Mark with: Box / Brush). The tool works on the box round the stroke (stroke_box,
+    widened by PAINT_PAD brush widths) and only the painted pixels keep its result (limit_to_strokes; 'Leave black lines alone' keeps black
+    linework under the stroke). Broken copies must fail. The window side is checked by --window-check ('box tool painted with the brush')."""
+    H, W = 600, 800
+    before = np.ones((H, W, 3), np.float32) * np.array([0.80, 0.15, 0.12], np.float32)
+    before[:, 400:404] = 0.02                                    # a black line crossing the stroke
+    after = np.ones_like(before)                                 # the box tool turned its whole box white
+    pts, width = [(0.30, 0.50), (0.70, 0.50)], 10.0 / W
+
+    def run(m, guard=True):
+        out, n = m.limit_to_strokes(before, after, [pts], width, guard=guard)
+        under = float(out[300, 300].min())                       # on the stroke
+        away = float(np.abs(out[330, 300] - before[330, 300]).max())   # 30 px off it, inside the box
+        line = float(out[300, 401].max())                        # the black line under the stroke
+        return under, away, line, n
+    u, a, l, n = run(cc)
+    check("painted: under the stroke the tool's result is kept (%.2f)" % u, u > 0.95 and n > 0, (u, n))
+    check("painted: beside the stroke, inside its box, nothing changes (%.3f)" % a, a < 0.002, a)
+    check("painted: 'Leave black lines alone' keeps the black line under the stroke (%.2f)" % l, l < 0.1, l)
+    _u, _a, l2, _n = run(cc, guard=False)
+    check("painted: with it off the line is painted over too (%.2f)" % l2, l2 > 0.9, l2)
+    _o, n0 = cc.limit_to_strokes(before, after, [[]], width)
+    check("painted: an empty stroke changes nothing", n0 == 0)
+    ub, ab, _l, _n = run(mutant(("    out = before + (after - before) * w[..., None]\n", "    out = after + 0.0 * w[..., None]\n")))
+    check("painted (mutant): without the stroke's mask the whole box changes (%.2f)" % ab, ab > 0.5, ab)
+    _u, _a, lb, _n = run(mutant(("    if guard:\n        w = w * (1.0 - ink_weight(before))\n", "    if False:\n        w = w * (1.0 - ink_weight(before))\n")))
+    check("painted (mutant): without the guard the black line is painted over (%.2f)" % lb, lb > 0.9, lb)
+
+    def boxed(m):
+        b = m.stroke_box((H, W), [pts], width)
+        return b, (b[0] * W, b[1] * H, b[2] * W, b[3] * H)
+    b, (x0, y0, x1, y1) = boxed(cc)
+    check("stroke box: round the stroke with a brush width of room (%.0f..%.0f x %.0f..%.0f px)" % (x0, x1, y0, y1),
+          x0 <= 240 - 9 and x1 >= 560 + 9 and y0 <= 300 - 14 and y1 >= 300 + 14 and x1 - x0 < 360, (x0, y0, x1, y1))
+    _b, (_x0, my0, _x1, my1) = boxed(mutant(("PAINT_PAD = 1.0 ", "PAINT_PAD = 0.0 ")))
+    check("stroke box (mutant): with no room the box is only the stroke (%.0f px high)" % (my1 - my0), my1 - my0 < 14, (my0, my1))
+    check("stroke box: nothing marked, no box", cc.stroke_box((H, W), [[]], width) is None)
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("window: a painted edit replays under its stroke; live edits go through the same limit; Keep colour is not guarded; Tab switches",
+          "r = _apply_edit_box(clean, ref, base, e, aux)" in gui and "cc.limit_to_strokes(" in gui and "new, edit = self._painted(job.clean, new, edit)" in gui
+          and 'PAINT_UNGUARDED = {"keepcol"}' in gui and 'self.bind("<Tab>", self._tab_mark)' in gui and "cc.stroke_box(job.clean.shape" in gui)
+
+
 def v78_goldenage():
     """v0.36.78: three Golden Age pages on yellowed paper (samples 47, 50, 57). 'The faces lost their skin tone hues', 'the item inside the circle ... was turned yellow whereas the original
     had more of a bluish white hue', 'The numbering in the lower right got partially removed'. Four rules: a digit or letter outside the art is kept whole (glyph_keep, Smudges and Edge residue);
@@ -6360,7 +6449,7 @@ def v51_repeatable():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

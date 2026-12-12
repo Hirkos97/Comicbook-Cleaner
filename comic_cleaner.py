@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.36.78"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.36.80"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -3366,6 +3366,40 @@ def _mask_box(mask, pad):
         return None
     H, W = mask.shape
     return max(int(ys.min()) - pad, 0), min(int(ys.max()) + pad + 1, H), max(int(xs.min()) - pad, 0), min(int(xs.max()) + pad + 1, W)
+
+
+PAINT_PAD = 1.0      # v0.36.79: a box tool painted with the brush works on the box round the stroke, widened by this many brush widths (room for the colour round it)
+PAINT_SOFT = 0.7     # ... and its result is kept under the stroke only, with an edge softened by this (px)
+
+
+def stroke_box(shape, strokes, width: float):
+    """v0.36.79: the box (page fractions x0, y0, x1, y1) that a box tool works on when it is painted with the brush: round the strokes, widened by
+    PAINT_PAD brush widths. None when the strokes mark nothing."""
+    mask, wpx = stroke_mask(shape, strokes, width)
+    b = _mask_box(mask, int(round(PAINT_PAD * wpx)))
+    if b is None:
+        return None
+    H, W = shape[:2]
+    y0, y1, x0, x1 = b
+    return (x0 / W, y0 / H, x1 / W, y1 / H)
+
+
+def limit_to_strokes(before: np.ndarray, after: np.ndarray, strokes, width: float, guard: bool = True):
+    """v0.36.79 ('the editing switch': box tools painted on with the brush). A box tool has worked on the box round the strokes (`after`); only the
+    painted pixels take its result, with a soft edge (PAINT_SOFT); the rest of the box stays as `before`. `guard` ('Leave black lines alone'):
+    black linework under the stroke keeps its pixels too. Returns (image, painted pixel count; 0 when nothing was painted or nothing changed)."""
+    if after is None or after.shape != before.shape:
+        return before, 0
+    mask, _wpx = stroke_mask(before.shape, strokes, width)
+    area = int((mask > 0).sum())
+    if not area:
+        return before, 0
+    w = np.clip(cv2.GaussianBlur(mask.astype(np.float32) / 255.0, (0, 0), PAINT_SOFT), 0.0, 1.0)
+    if guard:
+        w = w * (1.0 - ink_weight(before))
+    out = before + (after - before) * w[..., None]
+    changed = int((np.abs(out - before).max(axis=-1) > 0.002).sum())
+    return out.astype(np.float32), (area if changed else 0)
 
 
 def ink_weight(f: np.ndarray) -> np.ndarray:
@@ -7356,6 +7390,76 @@ def trim_cover_edges(rgb: np.ndarray, max_frac: float = 0.08, outer_frac: float 
     return (l, t, r_, b), info
 
 
+STRIP_MAX = 0.03         # v0.36.80: a cover's scan strip is at most this share of the side's length deep ...
+STRIP_DE = 15.0          # ... the cover starts where the colour is this far (Lab) from the strip's colour for 3 px in a row ...
+STRIP_ROWS = 0.90        # ... on at least this share of the side ...
+STRIP_TAPER = 0.012      # ... along a nearly straight line (10th to 90th percentile of where it starts within this share of the page's width: a cover scanned a little crooked) ...
+STRIP_EVEN = 6.0         # ... and the strip is one even colour (median distance from its colour at most this) ...
+STRIP_SAME_DE, STRIP_INSIDE = 8.0, 0.03   # ... that is not the cover's own: at most 3% of the inside of the page is within 8 (Lab) of it
+
+
+def W_ok(img, cuts) -> bool:
+    """v0.36.80: cuts (left, top, right, bottom) leave at least 60% of the page each way (the cover trim's own limit)."""
+    H, W = img.shape[:2]
+    l, t, r, b = cuts
+    return W - l - r >= 0.6 * W and H - t - b >= 0.6 * H
+
+
+def cover_strip_cut(rgb: np.ndarray) -> dict:
+    """v0.36.80 ('I would expect the white border trim to have been cropped off', US Fighting Air Force 11 cover). On a cover scanned with the edge of the
+    sheet showing, trim_cover_edges cut nothing: the left strip was tan aged paper (chroma 29, read as printed colour, so 'artwork' started at the very edge)
+    and the right strip was the scanner's white lid beside a cover scanned a little crooked (the art reached the edge on a few rows, so the art guardrail held
+    the side). Both strips are paper-coloured (tan / cream newsprint, or a white / black lid; not print), ONE even colour along the whole side (STRIP_EVEN),
+    and the cover starts along a nearly straight line (STRIP_TAPER) within STRIP_MAX of the edge on STRIP_ROWS of the side. Such a strip is cut up to where
+    the cover starts on nine rows in ten (+1 px): at a crooked edge a few pixels of the cover's very edge go with it. Returns {side: px} for the sides
+    that have one (left, top, right, bottom); pale print (a light sky, a cream band) is not paper-coloured, or not one even colour, or does not end
+    along a straight line. A paper-coloured ground printed to the edge (a cream sky) is found inside the cover too (STRIP_INSIDE) and is not cut."""
+    f = np.ascontiguousarray(rgb, np.float32)
+    if f.ndim != 3 or min(f.shape[:2]) < 200:
+        return {}
+    lab = cv2.cvtColor(f, cv2.COLOR_RGB2LAB)
+    H, W = f.shape[:2]
+    m = min(H, W)
+    out = {}
+    for side in ("left", "right", "top", "bottom"):
+        if side in ("left", "right"):
+            A = lab[int(0.04 * H):int(0.96 * H)]
+            A = A if side == "left" else A[:, ::-1]
+            n_ = W
+        else:
+            A = lab[:, int(0.04 * W):int(0.96 * W)].transpose(1, 0, 2)
+            A = A if side == "top" else A[:, ::-1]
+            n_ = H
+        Z = int(STRIP_MAX * n_)
+        if Z < 6:
+            continue
+        ref = np.median(A[:, :3].reshape(-1, 3), axis=0)
+        C = float(np.hypot(ref[1], ref[2]))
+        hue = float(np.degrees(np.arctan2(ref[2], ref[1])) % 360.0)
+        lid = C < 12.0 and (ref[0] > 85.0 or ref[0] < 25.0)                  # a white or black scanner lid / white paper
+        aged = ref[0] > 55.0 and 12.0 <= C < 36.0 and 40.0 <= hue <= 110.0     # tan / cream newsprint
+        if not (lid or aged):
+            continue
+        d = np.linalg.norm(A[:, :Z + 8] - ref, axis=-1)
+        off = d > STRIP_DE
+        run = off[:, :-2] & off[:, 1:-1] & off[:, 2:]
+        first = np.where(run.any(1), run.argmax(1), Z + 8)
+        if float((first <= Z).mean()) < STRIP_ROWS:
+            continue
+        p10, p90 = np.percentile(first, [10, 90])
+        if p10 < 2 or p90 > Z or p90 - p10 > max(3.0, STRIP_TAPER * m):
+            continue
+        rows = np.arange(0, d.shape[0], 5)
+        even = np.array([float(d[r, :max(1, min(first[r], Z))].mean()) for r in rows])
+        if float(np.median(even)) > STRIP_EVEN:
+            continue
+        inner = lab[int(0.08 * H):int(0.92 * H):3, int(0.08 * W):int(0.92 * W):3]     # the strip's colour must not be the cover's own ground: a cream
+        if float((np.linalg.norm(inner - ref, axis=-1) < STRIP_SAME_DE).mean()) > STRIP_INSIDE:     # sky printed to the edge goes on inside (US Fighting Air Force 17)
+            continue
+        out[side] = int(p90) + 1
+    return out
+
+
 COVER_AGED_PAPER_CHROMA = 26.0    # a cover whose paper colour was left alone (nothing to measure at its margin): its tan scan-margin strip still counts as paper (not as tinted art)
 HOLD_GROUND = "grey ground guardrail"
 GROUND_PAPER_L, GROUND_MAX_CHROMA = 80.0, 8.0     # a margin that is neutral grey (chroma <= 8) and darker than L 80 in the ORIGINAL is a ground, not paper
@@ -8718,6 +8822,20 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
                 cc2_, cc_info = keep_grey_ground(cc2_, cc_info, _ro)
         except Exception:
             pass
+        try:                                                   # v0.36.80: a paper-coloured scan strip along a side (tan sheet edge, scanner lid) is cut
+            _strip = cover_strip_cut(base)                     # even where the per-edge trim was held back (tan read as colour; a crooked edge)
+        except Exception:
+            _strip = {}
+        if _strip:
+            _cc = list(cc2_)
+            for _k, _s in enumerate(("left", "top", "right", "bottom")):
+                _held = (cc_info.get(_s) or {}).get("held")
+                if _strip.get(_s, 0) > _cc[_k] and (_held or not _cc[_k]):      # only where the per-edge trim was held back or cut nothing
+                    _cc[_k] = _strip[_s]
+                    _e = cc_info.get(_s) or {"cut": 0, "parts": [], "held": None}
+                    cc_info[_s] = dict(_e, cut=int(_strip[_s]), parts=list(dict.fromkeys(list(_e.get("parts") or []) + ["scan strip"])), held=None)
+            if W_ok(base, _cc):
+                cc2_ = tuple(_cc)
         cc_ = tuple(int(a) for a in cc2_)                      # the part still to cut from the finished page
         rep["cover_late"] = list(cc_)
         for _s, _v, _kind in zip(("left", "top", "right", "bottom"), wedge, ("straightened corner",) * 4):
