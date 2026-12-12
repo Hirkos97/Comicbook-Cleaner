@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.36.76"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.36.78"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -879,6 +879,73 @@ def _margin_specks(lab: np.ndarray, de: np.ndarray, outside: np.ndarray, keep=No
     return cv2.dilate((isok[lbl] & sel).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
 
 
+GLYPH_DE = 26.0           # v0.36.78 page numbers and other single letters / digits outside the art: a piece of ink is this far (Lab) from the paper ...
+GLYPH_PEAK = 45.0         # ... its darkest part this far (a dark core: the pale dots of a smudge never get there) ...
+GLYPH_MIN_H, GLYPH_MAX_SIDE = 12, 90   # ... it is at least this high and no longer than this (px at 2048 px: a digit or a letter, not a frame line or a panel) ...
+GLYPH_MAX_FILL = 0.70     # ... and it is strokes, not a solid blot (share of its box that is inked)
+GLYPH_EDGE_DE = 10.0      # its soft edge (pixels this far from the paper, within GLYPH_GROW px of it) belongs to it too
+GLYPH_GROW = 4
+GLYPH_EDGE_GAP = 0.012    # ... and it lies at least this far (share of the page's short side) from the page's edge
+GLYPH_ALONE_GROW = 1.0    # (edge-residue step) a piece stands alone when, in a box this many of its heights round it, ...
+GLYPH_ALONE_INK = 0.06    # ... no more than this share is other ink that is not black (lighter than GLYPH_ALONE_L: colour, halftone; a panel's frame line is black)
+GLYPH_ALONE_L = 40.0
+
+
+def glyph_keep(lab: np.ndarray, P, alone: bool = False, near=None) -> np.ndarray:
+    """v0.36.78: 'The numbering in the lower right got partially removed rather than strengthened.' A page number is a few digits of clear ink in the margin. The smudge step kept black ink
+    and 2 px round it, but a scanned digit is a dark core with a grey edge 3-6 px wide: that edge was painted out as dirt, the digit got thinner, and Centre art then trimmed what was left as empty paper (Golden Age pages 47, 50 and 57). The edge-residue step lightened the same grey edge. A piece of clear ink (GLYPH_DE from the paper) with a dark core
+    (GLYPH_PEAK), digit- or letter-sized (GLYPH_MIN_H .. GLYPH_MAX_SIDE px at 2048 px, bigger than a dirt speck) and made of strokes (GLYPH_MAX_FILL) is kept WHOLE, with its soft
+    edge. Returns the mask of what is kept (all False when there is no such piece). Specks (smaller) and long streaks or frame lines (longer) are judged as before.
+    `alone` (the edge-residue step, which has no art box): only a piece that stands alone on the paper is kept: of the four strips round it (GLYPH_ALONE_GROW of its height wide), at
+    least three hold no coloured or grey ink but other such pieces (the digits of one number; a black frame line may pass), so the art may lie on one side (a page number just below it); letters of the art near the page's edge have art round them (a golden page was trimmed differently when they were kept). `near`
+    (optional mask): only pieces that touch it are looked at."""
+    h, w = lab.shape[:2]
+    keep = np.zeros((h, w), bool)
+    if P is None:
+        return keep
+    sc = max(h, w) / 2048.0
+    de = np.linalg.norm(lab - np.asarray(P, np.float32)[None, None, :], axis=2)
+    ink = (de > GLYPH_DE).astype(np.uint8)
+    n, lbl, st, _c = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    if n < 2:
+        return keep
+    bw, bh, ar = st[1:, cv2.CC_STAT_WIDTH], st[1:, cv2.CC_STAT_HEIGHT], st[1:, cv2.CC_STAT_AREA]
+    peak = np.zeros(n, np.float32)
+    on = ink > 0
+    np.maximum.at(peak, lbl[on], de[on])
+    x0, y0 = st[1:, cv2.CC_STAT_LEFT], st[1:, cv2.CC_STAT_TOP]
+    gap = GLYPH_EDGE_GAP * min(h, w)                         # a page number sits in the margin, never against the page's edge (dark bits there are scan edge and residue)
+    away = (x0 >= gap) & (y0 >= gap) & (x0 + bw <= w - gap) & (y0 + bh <= h - gap)
+    good = ((bh >= GLYPH_MIN_H * sc) & (np.maximum(bw, bh) <= GLYPH_MAX_SIDE * sc) & (ar > SPECK_AREA * sc * sc)
+            & (ar <= GLYPH_MAX_FILL * bw * bh) & (peak[1:] >= GLYPH_PEAK) & away)
+    if not good.any():
+        return keep
+    sel = np.zeros(n, bool)
+    sel[1:] = good
+    if near is not None:
+        hit = np.zeros(n, bool)
+        hit[np.unique(lbl[near & on])] = True
+        sel &= hit
+    if alone and sel.any():
+        inked = (de > GLYPH_EDGE_DE) & (lab[..., 0] >= GLYPH_ALONE_L)            # colour and halftone round it (art); a black frame line above a page number does not count
+        for i in np.nonzero(sel)[0]:
+            gx, gy, gw_, gh_ = st[i, cv2.CC_STAT_LEFT], st[i, cv2.CC_STAT_TOP], st[i, cv2.CC_STAT_WIDTH], st[i, cv2.CC_STAT_HEIGHT]
+            m_ = int(round(GLYPH_ALONE_GROW * gh_))
+            ys, xs = slice(max(0, gy - m_), min(h, gy + gh_ + m_)), slice(max(0, gx - m_), min(w, gx + gw_ + m_))
+            own = cv2.dilate(np.isin(lbl[ys, xs], np.nonzero(sel)[0]).astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+            other = inked[ys, xs] & ~own
+            oy, ox = gy - ys.start, gx - xs.start                                   # the piece's place in the box: four side strips round it
+            sides = (other[:oy, :], other[oy + gh_:, :], other[oy:oy + gh_, :ox], other[oy:oy + gh_, ox + gw_:])     # (beside it: only its own rows)
+            clear = sum(1 for sd in sides if sd.size == 0 or float(sd.mean()) <= GLYPH_ALONE_INK)
+            if clear < 3:                                                             # a page number has the art on one side at most; a letter of the art has it all round
+                sel[i] = False
+    if not sel.any():
+        return keep
+    g = max(2, int(round(GLYPH_GROW * sc)))
+    core = sel[lbl].astype(np.uint8)
+    return (cv2.dilate(core, np.ones((2 * g + 1, 2 * g + 1), np.uint8)) > 0) & (de > GLYPH_EDGE_DE)
+
+
 def _print_lines(de: np.ndarray, outside: np.ndarray):
     """v0.36.43: lines of small print outside the art are not dirt. The 0.36.40 / 0.36.41 smudge step painted out any grey mark in the margin, and thin print is grey, not black, once the page
     is whitened: the publisher's notice at the foot of a page came out as broken dashes ('US FIGHTING AIR FORCE, March 1953' lost most of its letters). A LINE of print is a row of at least
@@ -1096,6 +1163,13 @@ def margin_smudge_mask(img: np.ndarray, P=None, info=None, panel_edge: bool = Fa
     if pl is not None:
         prot |= pl
         att_keep = pl if att_keep is None else (att_keep | pl)
+    try:                                                                                          # v0.36.78: a digit or letter outside the art is kept whole (a page number)
+        gk = glyph_keep(lab, P) & outside
+    except Exception:
+        gk = None
+    if gk is not None and gk.any():
+        prot |= gk
+        att_keep = gk if att_keep is None else (att_keep | gk)
     warm = (hue >= 40.0) & (hue <= 125.0) & (C < 45.0)                                        # the yellow / brown / olive specks of dirt on paper
     dirt = outside & (de > SMUDGE_MARGIN_DE) & ((C < SMUDGE_GREY_C) | warm) & ~prot
     # Black bits stuck to the OUTSIDE of a side frame (the dots of an offset streak that came out dark) are dirt too: small black pieces in a narrow band beyond the frame line.
@@ -2874,6 +2948,15 @@ def _luma_small(rgb: np.ndarray, n: int = 900) -> np.ndarray:
     return cv2.resize(y, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else y
 
 
+LIGHT_PAPER_AB = 5.0       # v0.36.78: the brightening for uneven light is not given to a pixel further than this (Lab a / b) from the page's paper ...
+LIGHT_SKIN_RAMP = 2.0      # ... (fading in over this many more units) ...
+LIGHT_SKIN_SIGMA = 12.0    # ... judged on the colour round the pixel at this scale (px at 2048 px; dark lines left out) ...
+LIGHT_SKIN_L = 84.0        # ... that colour pale (L this or more) ...
+LIGHT_SKIN_MAXC = 22.0     # ... and only lightly off the paper (less than this; printed pink or red is stronger) ...
+LIGHT_SKIN_STRONG = 35.0   # ... and no colour this strong (Lab chroma) nearby (red ink beside a pale fringe)
+LIGHT_SKIN_HUE = (330.0, 55.0)    # ... toward skin: the hue of that offset (degrees) from 330 round to 55 (pink, red, orange-pink; a pale face sits at about 35-45). Other offsets (shadow, stain) count
+
+
 def flatten_uneven_light(rgb: np.ndarray, strength: float, light: list) -> np.ndarray:
     """Even out slow brightness changes across the page (a shadow along the spine, an
     unevenly lit scan). Measured only on bare paper (margins, gutters, balloons) and applied
@@ -2907,6 +2990,24 @@ def flatten_uneven_light(rgb: np.ndarray, strength: float, light: list) -> np.nd
     g = np.maximum(g, 1.0) ** float(min(strength, 1.5))
     H, W = rgb.shape[:2]
     G = cv2.resize(g, (W, H), interpolation=cv2.INTER_CUBIC)
+    # v0.36.78 ('The faces lost their skin tone hues', Golden Age pages 47 and 50): analyze_paper takes anything within 12 colour units of the paper for paper. After the paper step a big
+    # pale face on yellowed newsprint (a light pink, 7 units from white) read as paper in shadow (L 92.6 against 98) and was brightened to white: the skin went. The light is still
+    # measured exactly as before (leaving the face out of the measurement changed the whole light map, and the golden pages with it), but a pixel further than LIGHT_PAPER_AB from the
+    # paper's colour toward skin (the offset's hue within LIGHT_SKIN_HUE: pink, red, orange-pink) does not take the brightening; it fades in over LIGHT_SKIN_RAMP.
+    # A face is judged as an AREA (its colour round each pixel, dark lines left out, at LIGHT_SKIN_SIGMA): pale (L of LIGHT_SKIN_L or more) and only lightly coloured; and not beside strong
+    # colour (the golden pages found the pink fringe of red title letters on an 1890 cover taken for skin: kept darker, it became pink blotches).
+    lab = cv2.cvtColor(np.ascontiguousarray(rgb, np.float32), cv2.COLOR_RGB2LAB)
+    sg = LIGHT_SKIN_SIGMA * max(H, W) / 2048.0
+    lit = (lab[..., 0] >= 60.0).astype(np.float32)
+    den = np.maximum(cv2.GaussianBlur(lit, (0, 0), sg), 1e-3)
+    al = [cv2.GaussianBlur(lab[..., k] * lit, (0, 0), sg) / den for k in range(3)]
+    da, db = al[1] - info["a0"], al[2] - info["b0"]
+    off = np.hypot(da, db)
+    hue = np.degrees(np.arctan2(db, da)) % 360.0
+    strong = cv2.dilate(((np.hypot(lab[..., 1], lab[..., 2]) >= LIGHT_SKIN_STRONG) & (lab[..., 0] < 85.0)).astype(np.uint8), np.ones((2 * int(sg) + 1, 2 * int(sg) + 1), np.uint8)) > 0
+    skin = (((hue >= LIGHT_SKIN_HUE[0]) | (hue <= LIGHT_SKIN_HUE[1])) * np.clip((off - LIGHT_PAPER_AB) / LIGHT_SKIN_RAMP, 0, 1)
+            * np.clip((al[0] - LIGHT_SKIN_L) / 4.0, 0, 1) * np.clip((LIGHT_SKIN_MAXC - off) / 4.0, 0, 1) * (lit > 0) * ~strong)
+    G = 1.0 + (G - 1.0) * (1.0 - skin.astype(np.float32))
     light.append("uneven light evened out (up to +%d%%)" % round((float(g.max()) - 1) * 100))
     return np.clip(rgb * G[..., None], 0, 1)
 
@@ -3398,9 +3499,16 @@ def keep_region(ref: np.ndarray, out: np.ndarray, box, feather: float = 8.0):
 # --------------------------------------------------------------------------- #
 # Colour restoration: strengthen printed colour that cleaning faded
 # --------------------------------------------------------------------------- #
-def _paper_ab(img: np.ndarray):
-    """Smooth full-size map of the paper's own colour (Lab a, b) around every pixel, or None without usable paper."""
-    H, W = img.shape[:2]
+PAPER_AB_DEV = 25.0     # v0.36.78: on AGED paper, a 'paper' cell further than this (Lab a / b) from the page's own paper colour is art, not paper (the comet: 29-31; aged paper on the golden pages strays up to 24) ...
+PAPER_AGED_C = 22.0     # ... aged paper: its colour's chroma is at least this (the Golden Age samples: 27-28). On whiter paper (digital pages, covers) coloured art often joins the paper network and nothing was changed
+
+
+def _paper_grid_checked(img: np.ndarray):
+    """The paper's own colour on a coarse grid (paper_field_grid on the paper network), or None without usable paper. v0.36.78 ('the item inside the circle ... was turned yellow
+    whereas the original had more of a bluish white hue', Golden Age page 50): the blue-grey sky round a comet was taken for paper, so the paper's colour there read L 50, a -3, b 0 on a
+    page whose paper is tan (a 8, b 27). Against that, the cream comet looked like printed yellow: Colour strength put yellow back into it and Newsstand colour matched it to a yellow ink
+    (four colour steps later it was lemon, chroma 74). Paper ages unevenly, but not into another colour: a paper cell further than PAPER_AB_DEV from the page's own paper colour is dropped
+    and the paper there is read from the paper around it. Returns (small, mask, F, wts)."""
     small, net, wm = paper_network(img)
     mask = net | wm
     if mask.mean() < 0.03 or net.mean() < 0.01:
@@ -3408,7 +3516,24 @@ def _paper_ab(img: np.ndarray):
     F, wts = paper_field_grid(small, mask)
     if (wts > 0).mean() < 0.10:
         return None
-    ab = cv2.cvtColor(F.astype(np.float32), cv2.COLOR_RGB2LAB)[..., 1:3]
+    ok = wts > 0
+    ab = cv2.cvtColor(np.clip(F, 0, 1).astype(np.float32), cv2.COLOR_RGB2LAB)[..., 1:3]
+    med = np.median(ab[ok], axis=0)
+    bad = ok & (np.linalg.norm(ab - med, axis=-1) > PAPER_AB_DEV) & (float(np.hypot(*med)) >= PAPER_AGED_C)
+    if bad.any() and (ok & ~bad).mean() >= 0.10:
+        drop = cv2.resize(bad.astype(np.uint8), (mask.shape[1], mask.shape[0]), interpolation=cv2.INTER_NEAREST) > 0
+        mask = mask & ~drop
+        F, wts = paper_field_grid(small, mask)
+    return small, mask, F, wts
+
+
+def _paper_ab(img: np.ndarray):
+    """Smooth full-size map of the paper's own colour (Lab a, b) around every pixel, or None without usable paper."""
+    H, W = img.shape[:2]
+    g = _paper_grid_checked(img)
+    if g is None:
+        return None
+    ab = cv2.cvtColor(g[2].astype(np.float32), cv2.COLOR_RGB2LAB)[..., 1:3]
     return cv2.resize(ab, (W, H), interpolation=cv2.INTER_CUBIC)
 
 
@@ -3561,6 +3686,12 @@ def clean_edge_residue(img: np.ndarray, amount: float = 1.0):
          * np.clip((Ls[..., 0] - 66.0) / 6.0, 0, 1) * np.clip((46.0 - Cs) / 6.0, 0, 1))
     r = cv2.GaussianBlur(r.astype(np.float32), (0, 0), max(2.0, 4.0 * sc))
     r = np.clip(r * 1.6, 0, 1) * float(min(amount, 1.0))                        # (a soft mask, grown a little so the whole blotch is covered)
+    try:                                                                        # v0.36.78: a page number alone on the paper near the edge is ink, not residue: its grey edge stays
+        gk = glyph_keep(lab, _page_paper_lab(img), alone=True, near=(r > 0.02))
+    except Exception:
+        gk = None
+    if gk is not None and gk.any():
+        r = r * (1.0 - cv2.GaussianBlur(gk.astype(np.float32), (0, 0), 1.0))
     if float(r.max()) < 0.05:
         return img, 0.0
     new = lab.copy()
@@ -5272,6 +5403,7 @@ PAL_INKONLY = (0.0005, 0.003)  # v0.36.40: share of the page that is printed col
 PAL_INKCOLOUR = (0.008, 0.020) # ... or share of the page whose DARK ink itself is coloured (a blue or red ink, chroma 25+, not the tan of aged paper): the same two limits
 PAL_NEAR, PAL_NEAR_FADE = 52.0, 20.0     # palette colours within this distance (Lab) pull fully; the pull fades out over the next PAL_NEAR_FADE
 PAL_INK_KEEP = 0.5       # share of the paper's own tint that printed ink keeps (ink layers mask the paper: they are not as tinted as bare paper)
+PAL_LIGHTER = (1.08, 1.15)   # v0.36.78: a pixel this much lighter than its paper (linear light) starts to lose PAL_INK_KEEP, and has none of it from the second value on
 PAL_WHITE = 0.985       # the neutral paper white the palette was whitened to (about #FBFBFB, OWL "10")
 
 
@@ -5284,16 +5416,12 @@ def _lin_to_srgb(c):
 
 
 def _paper_rgb(img: np.ndarray):
-    """Smooth full-size map of the paper's own colour (RGB) around every pixel, or None without usable paper."""
+    """Smooth full-size map of the paper's own colour (RGB) around every pixel, or None without usable paper (v0.36.78: art far from the paper's colour is not paper, see _paper_grid_checked)."""
     H, W = img.shape[:2]
-    small, net, wm = paper_network(img)
-    mask = net | wm
-    if mask.mean() < 0.03 or net.mean() < 0.01:
+    g = _paper_grid_checked(img)
+    if g is None:
         return None
-    F, wts = paper_field_grid(small, mask)
-    if (wts > 0).mean() < 0.10:
-        return None
-    return cv2.resize(F.astype(np.float32), (W, H), interpolation=cv2.INTER_CUBIC)
+    return cv2.resize(g[2].astype(np.float32), (W, H), interpolation=cv2.INTER_CUBIC)
 
 
 def whiten_like_chart(ref: np.ndarray, keep: float = PAL_INK_KEEP):
@@ -5304,9 +5432,17 @@ def whiten_like_chart(ref: np.ndarray, keep: float = PAL_INK_KEEP):
     pr = _paper_rgb(ref)
     if pr is None:
         return None
-    ex = 1.0 - float(keep)
-    lin = (_srgb_to_lin(np.clip(ref.astype(np.float32), 0, 1)) / np.maximum(_srgb_to_lin(np.clip(pr, 0.02, 1)), 0.02) ** ex
-           * _srgb_to_lin(np.float32(PAL_WHITE)) ** ex)
+    rl, pl = _srgb_to_lin(np.clip(ref.astype(np.float32), 0, 1)), np.maximum(_srgb_to_lin(np.clip(pr, 0.02, 1)), 0.02)
+    # v0.36.78 (the comet of Golden Age page 50): ink darkens the paper it is printed on, so a pixel clearly LIGHTER than its paper is not ink on it (it is paper that aged less, or a
+    # pale area) and keeps none of the paper's tint: with half of it kept, a cream comet 17% lighter than the tan paper read as pale yellow ink. Pixels up to PAL_LIGHTER[0] (8%) lighter
+    # than their paper (paper itself, with its grain) and everything darker are whitened as before; at PAL_LIGHTER[1] lighter and beyond, none of the tint is kept.
+    # Only on aged paper (PAPER_AGED_C): on whiter paper the paper's tint is small and the golden pages must stay as they were.
+    yr = (rl @ LUMA) / np.maximum(pl @ LUMA, 1e-4)
+    _pab = cv2.cvtColor(np.clip(pr[::8, ::8], 0, 1).astype(np.float32), cv2.COLOR_RGB2LAB)[..., 1:3]
+    aged = float(np.hypot(*np.median(_pab.reshape(-1, 2), axis=0))) >= PAPER_AGED_C
+    kp = float(keep) * (np.clip((PAL_LIGHTER[1] - yr) / (PAL_LIGHTER[1] - PAL_LIGHTER[0]), 0.0, 1.0) if aged else np.ones_like(yr))[..., None]
+    ex = 1.0 - kp
+    lin = rl / pl ** ex * _srgb_to_lin(np.float32(PAL_WHITE)) ** ex
     return np.clip(_lin_to_srgb(lin), 0, 1).astype(np.float32)
 
 

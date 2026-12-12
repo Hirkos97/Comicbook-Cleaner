@@ -2349,6 +2349,69 @@ class ChoiceDialog(tk.Toplevel):
             pass
 
 
+def finalize_lines(clean_done, clean_n, conv_done, conv_n):
+    """v0.36.77: the lines of the Finalize box. The page being written is counted (one more than the pages done), so the first line reads
+    "Saving cleaned page 1 of 20" from the start; a kind that is finished says so. A kind with no pages has no line."""
+    lines = []
+    for done, n, doing, over in ((clean_done, clean_n, "Saving cleaned page", "cleaned pages saved"), (conv_done, conv_n, "Converting page", "pages converted")):
+        if n <= 0:
+            continue
+        done = max(0, min(done, n))
+        lines.append("%s %d of %d" % (doing, done + 1, n) if done < n else "All %d %s" % (n, over))
+    return lines
+
+
+class FinalizeBox(tk.Toplevel):
+    """v0.36.77: a small box while Finalize writes the pages: "Saving cleaned page 3 of 20", "Converting page 1 of 10", a bar and the page being written.
+    It does not hold the window: the pages can still be looked at. Hide closes the box only; the saving goes on, and the line at the bottom keeps counting."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.title(APP_TITLE)
+        self.configure(bg=BG)
+        self.resizable(False, False)
+        self.seen = []                     # every set of lines shown (for the window check)
+        try:
+            self.transient(parent)
+        except Exception:
+            pass
+        body = ttk.Frame(self, padding=(16, 14, 16, 6))
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="Saving the pages to the output folder", font=FONT_B).pack(anchor="w")
+        self.lbl = ttk.Label(body, text="Finishing the last changes...", justify="left", width=44)
+        self.lbl.pack(anchor="w", pady=(8, 0))
+        self.bar = ttk.Progressbar(body, length=340, mode="determinate", maximum=1, value=0)
+        self.bar.pack(anchor="w", pady=(8, 0))
+        self.lbl_now = ttk.Label(body, text="", foreground=MUTED, width=50)
+        self.lbl_now.pack(anchor="w", pady=(6, 0))
+        bar = ttk.Frame(self, padding=(16, 8, 16, 14))
+        bar.pack(fill="x")
+        ttk.Button(bar, text="Hide", command=self.withdraw, padding=(12, 5)).pack(side="left")
+        ttk.Label(bar, text="The saving goes on if you hide this.", foreground=MUTED).pack(side="left", padx=(10, 0))
+        self.protocol("WM_DELETE_WINDOW", self.withdraw)
+        self.bind("<Escape>", lambda e: self.withdraw())
+        try:                                                     # centred over the main window
+            self.update_idletasks()
+            w_, h_ = int(self.winfo_reqwidth()), int(self.winfo_reqheight())
+            x = parent.winfo_rootx() + (parent.winfo_width() - w_) // 2
+            y = parent.winfo_rooty() + max(0, (parent.winfo_height() - h_) // 3)
+            sw, sh = int(self.winfo_screenwidth()), int(self.winfo_screenheight())
+            self.geometry("+%d+%d" % (max(0, min(x, sw - w_)), max(0, min(y, sh - h_))))
+        except Exception:
+            pass
+
+    def show(self, lines, done, total, now=""):
+        lines = list(lines) or ["Finishing the last changes..."]
+        if not self.seen or self.seen[-1] != lines:
+            self.seen.append(lines)
+        try:
+            self.lbl.configure(text="\n".join(lines))
+            self.bar.configure(maximum=max(1, total), value=done)
+            self.lbl_now.configure(text=("Writing: " + now) if now else "")
+        except tk.TclError:
+            pass
+
+
 def ask_choice(parent, title, message, choices, default=0, cancel=None):
     """Ask with action-labelled buttons and wait. Returns the chosen button's value (`cancel` for Esc / the close box)."""
     try:
@@ -2855,6 +2918,7 @@ class Saver(threading.Thread):
         self._busy = {}              # file -> writes of it that are queued or running (v0.36.43)
         self._eras = {}              # folder key -> the era its sample pages vote for (v0.36.44: the 300 DPI canvas of 'Auto')
         self.result = {}             # v0.36.53: file -> ("ok" | "error", "HH:MM:SS", text) of the newest write that finished (what the page shows as its save status)
+        self.now = {}                # v0.36.77: writer thread -> the finished page it is writing now (shown in the Finalize box)
 
     def era_of(self, key, paths):
         """The era the pages of one folder agree on (cached: up to 6 scans are read the first time)."""
@@ -2897,6 +2961,11 @@ class Saver(threading.Thread):
     def pending(self):
         return self.q.unfinished_tasks
 
+    def writing(self):
+        """v0.36.77: the finished pages being written right now."""
+        with self._lock:
+            return sorted(self.now.values(), key=cc.natural_key)
+
     def busy_for(self, dst):
         """True while a write of THIS file is queued or running (v0.36.43: a page's saved copy was treated as 'not there' while ANY page was
         being saved, so paging back through finished pages during a save cleaned them all again)."""
@@ -2923,6 +2992,8 @@ class Saver(threading.Thread):
                     if stage:
                         self._note(dst, "ok", cc.write_working(arr, dst))
                         continue
+                    with self._lock:
+                        self.now[threading.get_ident()] = label
                     if load is not None:
                         if load == "original":
                             rgb, meta = cc.load_rgb(src)                   # (also before a plain copy: a file that cannot be read is not passed off as a page)
@@ -2959,6 +3030,7 @@ class Saver(threading.Thread):
                 traceback.print_exc()
             finally:
                 with self._lock:
+                    self.now.pop(threading.get_ident(), None)
                     n_ = self._busy.get(str(dst), 0) - 1
                     if n_ > 0:
                         self._busy[str(dst)] = n_
@@ -4052,6 +4124,7 @@ class App(_TkBase):
         self._final = []                   # what Finalize is writing: [(page, key, file)]
         self._final_tok = 0                # a Finalize (or the end of a Process run) that belongs to pages no longer loaded stops
         self._finalizing = False
+        self._final_box = None             # v0.36.77: the box that counts the pages while Finalize saves them
         self._shown = None                 # the page on screen (its hand changes are kept when another one is opened)
         self.view_mode = cc.load_config().get("view", "slider")      # v0.36.73: one picture with a slider, or the two side by side (remembered)
         if self.view_mode not in ("slider", "side"):
@@ -4698,6 +4771,7 @@ class App(_TkBase):
         self._tools_off()
         self._final_tok += 1
         self._finalizing = True
+        self._final_box_open()
         self._done0, self._err0 = len(self.saver.done), len(self.saver.errors)
         self._old0 = (len(self.saver.old_gone), len(self.saver.old_left))
         if self._page() is not None:
@@ -4719,6 +4793,7 @@ class App(_TkBase):
                 self._final.append((j, self._final_key(j), self._out(j)))
                 self._submit_final(j)
         self._final_n = len(self._final)
+        self._final_all = [(j.conv, out) for j, _k, out in self._final]      # v0.36.77: for the counts in the box
         self._final_poll(tok)
 
     def _submit_final(self, job):
@@ -4751,6 +4826,7 @@ class App(_TkBase):
                 self._persist_edits(j)
         changed, self._final = len(left) != len(self._final), left
         self.progress.configure(maximum=max(1, self._final_n), value=self._final_n - len(left))
+        self._final_box_show(left)
         if changed:
             self.refresh_strip()
         if left or self.saver.pending():
@@ -4758,7 +4834,38 @@ class App(_TkBase):
             self.after(200, lambda: self._final_poll(tok))
             return
         self._finalizing = False
+        self._final_box_close()
         self._finish_when_saved()
+
+    def _final_box_open(self):
+        """v0.36.77: the box that counts the pages while Finalize saves them (a new Finalize gets a new box)."""
+        self._final_box_close()
+        try:
+            self._final_box = FinalizeBox(self)
+        except tk.TclError:
+            self._final_box = None
+
+    def _final_box_show(self, left):
+        """The counts: cleaned pages saved and pages converted so far, and the pages being written."""
+        box = self._final_box
+        if box is None:
+            return
+        left_files = {str(out) for _j, _k, out in left}
+        allp = getattr(self, "_final_all", [])
+        clean_n, conv_n = sum(1 for c, _o in allp if not c), sum(1 for c, _o in allp if c)
+        clean_done = sum(1 for c, o in allp if not c and str(o) not in left_files)
+        conv_done = sum(1 for c, o in allp if c and str(o) not in left_files)
+        now = self.saver.writing()
+        box.show(finalize_lines(clean_done, clean_n, conv_done, conv_n), clean_done + conv_done, clean_n + conv_n,
+                 ", ".join(now[:2]) + (" ..." if len(now) > 2 else ""))
+
+    def _final_box_close(self):
+        box, self._final_box = getattr(self, "_final_box", None), None
+        if box is not None:
+            try:
+                box.destroy()
+            except tk.TclError:
+                pass
 
     def _set_controls(self, on):
         self._set_nav()
@@ -4904,6 +5011,7 @@ class App(_TkBase):
         self._final_tok += 1
         self.sel, self._anchor = set(), None
         self._finalizing, self._final, self._shown = False, [], None
+        self._final_box_close()
         self._stop_timers()
         self.review_only = False
         self.review_var.set(False)
@@ -4997,6 +5105,7 @@ class App(_TkBase):
         self._final_tok += 1
         self.sel, self._anchor = set(), None
         self._finalizing, self._final, self._shown = False, [], None
+        self._final_box_close()
         self._stop_timers()
         for t in self.TOOL_HINTS:                            # every hand-fix tool off
             setattr(self, t + "_mode", False)
@@ -7900,14 +8009,20 @@ class WindowCheck:
                 app.fmt.set("png")
                 self._press = "Finalize"
                 app.btn_final.invoke()
+                fbox = app._final_box                         # v0.36.77: the box that counts the pages
                 self.pump(lambda: not app._finalizing and not app.saver.pending() and set(words()) == {"Saved"})
             finally:
                 app.fmt.set(fmt)
                 messagebox.showinfo = box
             got = files(self.out)
             same = [p.read_bytes() == (self.out / "Book" / p.name).read_bytes() for p in paths]
-            return len(got) == 8 and same == [True] + [False] * 7 and not old.exists(), "%d files; the ticked page is %s copy of the original; the older .webp copy was %s" % (
-                len(got), "an exact" if same[0] else "NOT an exact", "NOT replaced" if old.exists() else "replaced")
+            seen = [l for ls in (fbox.seen if fbox is not None else []) for l in ls]
+            counted = "Saving cleaned page 1 of 7" in seen and "All 7 cleaned pages saved" in seen and ("Converting page 1 of 1" in seen or "All 1 pages converted" in seen)
+            shut = app._final_box is None and not (fbox is not None and fbox.winfo_exists())
+            return (len(got) == 8 and same == [True] + [False] * 7 and not old.exists() and counted and shut,
+                    "%d files; the ticked page is %s copy of the original; the older .webp copy was %s; the box %s and %s" % (
+                    len(got), "an exact" if same[0] else "NOT an exact", "NOT replaced" if old.exists() else "replaced",
+                    "counted the pages" if counted else "did NOT count them (%s)" % seen[:6], "closed when done" if shut else "did NOT close"))
         self.step("Finalize saves cleaned and converted pages", final)
 
         def over():

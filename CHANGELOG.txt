@@ -4,6 +4,62 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.78 GOLDEN AGE PAGES ON YELLOWED PAPER: FACES KEEP THEIR SKIN TONE, A PALE COMET STAYS PALE, PAGE NUMBERS ARE KEPT.
+        Three samples from the owner (pages 47, 50 and 57 of a 1940s book): 'The faces lost their skin tone hues', 'The faces are washed out and the item
+        inside the circle in the upper right was turned yellow whereas the original had more of a bluish white hue with yellow in the very middle', 'The
+        numbering in the lower right got partially removed rather than strengthened' (all three page numbers were thinned or lost).
+        1. PAGE NUMBERS. WHAT WAS WRONG: Smudges kept black ink and 2 px round it, but a scanned digit is a dark core with a grey edge 3-6 px wide; that edge
+        was painted out as dirt (the 57 kept 310 of 685 dark pixels, the 47 and 50 almost none), Edge residue lightened the same edge near the page's edge,
+        and Centre art then trimmed what was left as empty paper. FIX: glyph_keep: a piece of clear ink (GLYPH_DE) with a dark core (GLYPH_PEAK),
+        digit-sized (GLYPH_MIN_H .. GLYPH_MAX_SIDE, bigger than a dirt speck), made of strokes (GLYPH_MAX_FILL) and not against the page's edge
+        (GLYPH_EDGE_GAP) is kept whole with its soft edge, outside the art in Smudges; in Edge residue only when it stands alone on the paper (three of the
+        four strips round it hold no coloured or grey ink; a black frame line may pass). Now 47: 77 of 81, 50: 238 of 302, 57: 637 of 685.
+        2. FACES. WHAT WAS WRONG: on yellowed paper the skin is only a little redder than the paper; after the paper step a big face is a pale pink (7 units
+        from white), Lighting took it for paper in shadow and brightened it to white, and Paper tone then made it cream. FIX: the light map is measured as
+        before, but a pixel whose colour round it (dark lines left out, LIGHT_SKIN_SIGMA) is pale (LIGHT_SKIN_L), off the paper toward skin (more than
+        LIGHT_PAPER_AB, hue LIGHT_SKIN_HUE 330..55) but only lightly (under LIGHT_SKIN_MAXC) and with no strong colour beside it (LIGHT_SKIN_STRONG) does not
+        take the brightening. Page 47's cheek: a 1.4 / chroma 11 -> a 13 / chroma 23 (the scan's own pink, now a light peach).
+        3. COMET. WHAT WAS WRONG: the blue-grey sky round the comet joined the paper network, so the paper's colour there read L 50, a -3, b 0 on a page whose
+        paper is tan; against it the cream comet looked like yellow ink: Colour strength put yellow in, Newsstand colour matched it to a yellow ink, and
+        Black from lettering and Colour enrichment strengthened it (chroma 74). Also, whitened for Newsstand colour, a pixel lighter than its paper kept half
+        the paper's yellow as 'ink tint'. FIX: _paper_grid_checked (used by _paper_ab and _paper_rgb): on aged paper (chroma PAPER_AGED_C or more) a paper
+        cell further than PAPER_AB_DEV from the page's paper colour is dropped and read from the paper round it; whiten_like_chart: on aged paper a pixel 8%
+        or more lighter than its paper (PAL_LIGHTER) keeps none of the paper's tint. The cloud: chroma 74 -> 12, a pale bluish-white with the yellow rays.
+        WHAT IS NOT CHANGED: the paper step itself, the other colour steps, covers' rules, black ink and lettering.
+        LIMITS. Maria's face on page 50 has no colour of its own in the scan (it measures the same as the paper), so it comes out the same cream as the
+        paper; the hand tools (pencil, Strengthen colour) can tint it. The face rule is about pale pink / peach faces; a tanned or orange face is judged as
+        before. The comet's centre takes a little yellow from Blend colour (the rays round it). The colour rules only work on aged, tinted paper.
+        TESTS. edge_tools_tests v78_goldenage: a synthetic page number with a grey edge (93% of its ink kept, dirt specks still removed; broken copy 52%), a
+        synthetic pale face (not brightened; broken copy +4.3 L), the comet's paper colour and evidence on page 50 (broken copies caught), and the three real
+        pages (regress_pages/goldenage_047, _050, _057: skin tone, pale cloud, page numbers). v43_print_lines' broken copy now takes out both letter rules.
+        RESULTS. Golden check: 57 of 80 pages unchanged; 23 changed (US Fighting Air Force, Secret Romances, Captain America 6 and 8, the Shadow 2 cover,
+        Nast 1890 page 87, Valkyrie page 16): aged-paper pages where faces keep more colour and pale tints change slightly. Earlier versions of these rules
+        changed 37 pages, including digital ones and an inside page's size; they were narrowed until those were back. NOT YET ACCEPTED: waiting for the
+        owner's OK. edge_tools_tests ALL PASS (1184), session_tests, tools_tests ALL PASS, cover_tests 18, fuzz_tools 1722 runs 0 failures, --window-check 13 of 13.
+
+0.36.77 A BOX COUNTS THE PAGES WHILE FINALIZE SAVES THEM.
+        1. WHAT WAS MISSING. After clicking Finalize images, the only sign of progress was the small bar and "Saving: N page(s) left." at the bottom of the
+        window, easy to miss on a long book (the WebP quality search takes several seconds a page).
+        2. CHANGE. Finalize opens a small box (FinalizeBox) over the window: "Saving the pages to the output folder", then one line for the cleaned pages
+        ("Saving cleaned page 3 of 20", "All 20 cleaned pages saved") and one for the pages ticked Convert only ("Converting page 1 of 10", "All 10 pages
+        converted"), a bar for all of them, and the page(s) being written ("Writing: Book/005.jpg"). A kind with no pages has no line. While the last
+        changes are still being kept, it says "Finishing the last changes...". The wording is one function, finalize_lines; the page being written is
+        counted, so the count starts at 1. The saver now notes which finished page each of its threads is writing (Saver.now / writing()). The box closes by
+        itself when the saving is done, before the summary; Hide (or Esc, or the close box) hides it and the saving goes on; opening other pages or Start
+        over closes it with the Finalize it belongs to. It does not hold the window: the pages can still be looked at.
+        3. WHAT IS NOT CHANGED. The cleaning (comic_cleaner.py: only the version number), what Finalize writes, the line and bar at the bottom of the window,
+        the question before Finalize and the summary after it. Process images still shows its progress as before (no box).
+        4. LIMITS. Finalize does not clean: the pages were cleaned by Process, so the box says "Saving cleaned page", not "Cleaning". There is no Stop button in
+        the box (there was none for Finalize before either). With two writer threads two pages are written at once; the count is of pages finished, plus one.
+        "Finalize when done" opens the same box when Process has finished.
+        5. TESTS. edge_tools_tests v77_finalize_box: the wording rule taken out of the program and run on 8 cases; 3 broken copies are caught (a count starting
+        at 0, '21 of 20' at the end, a line for a kind with no pages); the box is opened, filled, closed and the saver's note is in place. --window-check
+        "Finalize saves cleaned and converted pages" now also reads the box on 7 cleaned and 1 converted page ("Saving cleaned page 1 of 7", "All 7 cleaned
+        pages saved", "Converting page 1 of 1" or "All 1 pages converted") and checks it closed when done.
+        6. RESULTS. Golden check (80 of the owner's pages, --jobs 1): 0 of 80 changed. edge_tools_tests ALL PASS (1171 checks), session_tests,
+        tools_tests ALL PASS, cover_tests 18 passed, fuzz_tools 1722 runs 0 failures, --window-check 13 of 13 (with a fresh settings folder; a settings
+        folder left by an earlier test script, with the Changes panel saved at 1x1, made 'toolbar fits the window' fail before and after this change).
+
 0.36.76 PRINT ON CLEAN NEUTRAL PAPER: COLOURS AS PRINTED, NOT DARKENED OR BOOSTED; A NEW GOLDEN SET OF 80 OF THE OWNER'S PAGES.
         1. WHAT WAS WRONG (The Shadow and Doc Savage 1 and 2, a 1989 book printed in a muted palette on clean white paper). After 0.36.75 kept their colours,
         they came out stronger and darker than the scan: Colour enrichment lifted the muted colours as if they were faded (x1.5) and the black point from the
