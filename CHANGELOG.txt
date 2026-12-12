@@ -4,6 +4,34 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.79 THE BOX TOOLS CAN BE PAINTED WITH THE BRUSH (MARK WITH: BOX / BRUSH).
+        Step 2 of the plan from 0.36.74 ('the existing fix tools are to be painted on with the same brush'); the owner saw a mockup and asked for it.
+        1. WHAT IT DOES. Seven box tools can now be used either way: Fix stain (X), Remove specks (D), Remove tape smudge (G), Strengthen colour (C),
+        Recover faded colour (E), Keep colour (N) and Fill white dots (H). While one of them is on, the line under the tools shows 'Mark with  Box | Brush'
+        (the choice in blue, like the tools). Box: drag a box, as before. Brush: paint over the area; the brush size slider ([ and ]) and 'Leave black
+        lines alone' appear, the brush circle is light blue and the banner says 'paint over the area'. Tab switches Box / Brush while such a tool is on
+        (with none on, Tab moves between controls as before). The choice is remembered ('mark_with' in the settings).
+        2. HOW. The tool runs its own code on the box round the stroke (cc.stroke_box: the stroke widened by PAINT_PAD = one brush width, so it sees the
+        colour round the area), and only the painted pixels keep the result (cc.limit_to_strokes: the stroke's mask with a soft edge, PAINT_SOFT 0.7 px;
+        with 'Leave black lines alone' black linework under the stroke keeps its pixels, cc.ink_weight). The edit records the stroke (pts, width, guard)
+        next to its box, so it is replayed the same way when the page is cleaned again (apply_edit -> _apply_edit_box + limit_to_strokes), and Undo (Z),
+        Revert, Reset page and the Changes list work as for any hand fix. Fix stain: a click on a clean spot afterwards redoes the painted fix with that
+        colour under the same stroke (job.last_paint). Keep colour is never guarded (it brings back dark colour that turned black, which the guard would
+        keep out), so the checkbox is hidden for it. When a painted stroke changes nothing, the tool's own message is reworded for a stroke ('under the
+        stroke', 'paint over').
+        3. WHAT IS NOT CHANGED. The cleaning (comic_cleaner.py only gains stroke_box and limit_to_strokes; no step uses them), Box mode, the brush tools
+        (Repair, Pencil, Eraser), Clean text box, Redraw lettering, Revert and Set true black (box or click only).
+        4. LIMITS. A painted tool still judges the whole box round the stroke: 'found nothing' can come from what is in that box (a stroke over a tiny
+        stain on a big plain area works best with a short stroke). Counts in the report (specks removed, dots filled) are the tool's count for the box,
+        not only for the stroke. Revert and the text tools are not paintable (yet).
+        5. TESTS. edge_tools_tests v79_paint_box_tools: under the stroke the result is kept, beside it nothing changes, the black line is kept with the
+        guard and painted with it off, the stroke box has a brush width of room; broken copies caught (no mask, no guard, no room). --window-check new step
+        'box tool painted with the brush' (Fill white dots: the speck under the stroke filled, the one beside it, inside the box, kept; stroke recorded;
+        undone). A real-window run of all seven tools: no errors. On page 50 (0.36.78 result) a stroke with Strengthen colour changed 755 px, all on the
+        stroke (the box alone: 3028).
+        6. RESULTS. Golden: the same 23 pages as 0.36.78, with the same numbers (still waiting for the owner's OK); nothing new. edge_tools_tests ALL
+        PASS (1195), session_tests, tools_tests ALL PASS, cover_tests 18, fuzz_tools 1722 runs 0 failures, --window-check 14 of 14.
+
 0.36.78 GOLDEN AGE PAGES ON YELLOWED PAPER: FACES KEEP THEIR SKIN TONE, A PALE COMET STAYS PALE, PAGE NUMBERS ARE KEPT.
         Three samples from the owner (pages 47, 50 and 57 of a 1940s book): 'The faces lost their skin tone hues', 'The faces are washed out and the item
         inside the circle in the upper right was turned yellow whereas the original had more of a bluish white hue with yellow in the very middle', 'The

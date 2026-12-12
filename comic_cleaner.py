@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.36.78"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.36.79"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -3366,6 +3366,40 @@ def _mask_box(mask, pad):
         return None
     H, W = mask.shape
     return max(int(ys.min()) - pad, 0), min(int(ys.max()) + pad + 1, H), max(int(xs.min()) - pad, 0), min(int(xs.max()) + pad + 1, W)
+
+
+PAINT_PAD = 1.0      # v0.36.79: a box tool painted with the brush works on the box round the stroke, widened by this many brush widths (room for the colour round it)
+PAINT_SOFT = 0.7     # ... and its result is kept under the stroke only, with an edge softened by this (px)
+
+
+def stroke_box(shape, strokes, width: float):
+    """v0.36.79: the box (page fractions x0, y0, x1, y1) that a box tool works on when it is painted with the brush: round the strokes, widened by
+    PAINT_PAD brush widths. None when the strokes mark nothing."""
+    mask, wpx = stroke_mask(shape, strokes, width)
+    b = _mask_box(mask, int(round(PAINT_PAD * wpx)))
+    if b is None:
+        return None
+    H, W = shape[:2]
+    y0, y1, x0, x1 = b
+    return (x0 / W, y0 / H, x1 / W, y1 / H)
+
+
+def limit_to_strokes(before: np.ndarray, after: np.ndarray, strokes, width: float, guard: bool = True):
+    """v0.36.79 ('the editing switch': box tools painted on with the brush). A box tool has worked on the box round the strokes (`after`); only the
+    painted pixels take its result, with a soft edge (PAINT_SOFT); the rest of the box stays as `before`. `guard` ('Leave black lines alone'):
+    black linework under the stroke keeps its pixels too. Returns (image, painted pixel count; 0 when nothing was painted or nothing changed)."""
+    if after is None or after.shape != before.shape:
+        return before, 0
+    mask, _wpx = stroke_mask(before.shape, strokes, width)
+    area = int((mask > 0).sum())
+    if not area:
+        return before, 0
+    w = np.clip(cv2.GaussianBlur(mask.astype(np.float32) / 255.0, (0, 0), PAINT_SOFT), 0.0, 1.0)
+    if guard:
+        w = w * (1.0 - ink_weight(before))
+    out = before + (after - before) * w[..., None]
+    changed = int((np.abs(out - before).max(axis=-1) > 0.002).sum())
+    return out.astype(np.float32), (area if changed else 0)
 
 
 def ink_weight(f: np.ndarray) -> np.ndarray:
