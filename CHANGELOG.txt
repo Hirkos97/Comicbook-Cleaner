@@ -27,6 +27,8 @@ in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Prop
         earlier draft also cut the top of US Fighting Air Force 17 (a cream sky printed to the edge, cutting into the masthead); the inside test keeps it
         as it was. edge_tools_tests ALL PASS (1204), session_tests, tools_tests ALL PASS, cover_tests 18, fuzz_tools 1722 runs 0 failures,
         --window-check 14 of 14.
+        7. ALSO: golden_tests.py prints a line as each page is done ('[12/80] usfaf011_013 done (310s so far)'), then the table: before, it printed
+        nothing between its title and the table, and a 7-35 minute run looked stuck. The check itself is unchanged.
 
 0.36.79 THE BOX TOOLS CAN BE PAINTED WITH THE BRUSH (MARK WITH: BOX / BRUSH).
         Step 2 of the plan from 0.36.74 ('the existing fix tools are to be painted on with the same brush'); the owner saw a mockup and asked for it.

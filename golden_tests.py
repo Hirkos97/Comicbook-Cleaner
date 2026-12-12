@@ -267,15 +267,19 @@ def main(argv=None):
     ver = getattr(cc, "__version__", "?")
     print("Golden check - comic_cleaner %s, %d page(s), tiles %d px%s%s" % (
         ver, len(ids), TILE, " [ACCEPTING]" if accepting else "", " [limits for another computer]" if LEVEL == "other" else ""))
+    print("  cleaning every page first (a line as each is done), then the table", flush=True)
     t0 = time.perf_counter()
     results = {}
     with ThreadPoolExecutor(max_workers=max(1, a.jobs)) as ex:
         futs = {s: ex.submit(run_one, cc, man, s) for s in ids}
-        for s in ids:
+        for k, s in enumerate(ids, 1):
             try:
                 results[s] = futs[s].result()
             except Exception as e:                              # a crash on a page is a failure, never a skip
                 results[s] = e
+            # v0.36.80: a line as each page is done, so a long run does not look stuck (the table comes at the end)
+            print("  [%d/%d] %-20s %s  (%.0fs so far)" % (k, len(ids), s, "error" if isinstance(results[s], Exception) else "done",
+                                                         time.perf_counter() - t0), flush=True)
     failed = []
     if accepting:
         exp_dir.mkdir(exist_ok=True)
