@@ -4,6 +4,30 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.80 A COVER'S SCAN STRIP IS CUT EVEN WHERE THE EDGE TRIM HELD BACK (tan sheet edge, scanner lid beside a crooked cover).
+        1. WHAT WAS WRONG. 'I would expect the white border trim to have been cropped off' (US Fighting Air Force 11 cover, golden usfaf011_001). The cover
+        was scanned with a tan strip of the sheet's edge at the left (15 px, chroma 29) and the scanner's white lid at the right (3-9 px: the cover lay a
+        little crooked). The Cover edge step (trim_cover_edges) cut neither: the tan strip read as printed colour, so 'artwork' started at the very edge,
+        and on the right the art reached the edge on a few rows, so the art guardrail held the whole side. The paper step then turned the tan strip white:
+        a white border on two sides.
+        2. FIX. cover_strip_cut: along each side, a strip that is paper-coloured (tan / cream newsprint, or a white or black lid), ONE even colour along the
+        side (STRIP_EVEN), not the cover's own ground (STRIP_SAME_DE / STRIP_INSIDE: a cream sky printed to the edge goes on inside the cover), and that
+        ends along a nearly straight line (STRIP_TAPER, 1.2% of the page) within 3% of the edge (STRIP_MAX) on 90% of the side (STRIP_ROWS) is cut up to
+        where the cover starts on nine rows in ten (+1 px). Used by the Cover edge step only on a side the per-edge trim held back or did not cut, and
+        only to cut more ('scan strip' in the report). The US Fighting Air Force 11 cover: left 17 px, right 10 px, bottom 6 px (was 2).
+        3. WHAT IS NOT CHANGED. Inside pages; covers whose edges the per-edge trim already handles; the guardrails of trim_cover_edges.
+        4. LIMITS. At a crooked edge a few pixels of the cover's very edge go with the strip (the line is cut where nine rows in ten have the cover). A
+        strip of pale print that is paper-coloured, even and straight-edged and does not appear inside the cover would be cut too. A strip wider than
+        3% of the page is not touched.
+        5. TESTS. edge_tools_tests v80_cover_strip: a synthetic yellow cover with a tan strip and a crooked white lid (both cut, top and bottom not), a cream
+        sky printed to the edge and a pale blue sky (not cut); broken copies caught (no tan paper, no inside test, no room for a crooked edge).
+        cover_tests: 18 (an earlier draft cut 1 px into the art on sides the trim already handled; the rule now only takes sides it held back).
+        6. RESULTS. Golden (accepted at 0.36.79 just before this): 3 of 80 pages changed, all covers: US Fighting Air Force 11 (the strips cut), 16 (7 px
+        at the bottom instead of 2), and the Nast 1890 cover (the scanner's black surround cut: 72 px top, 65 bottom, and the sides); not yet accepted. An
+        earlier draft also cut the top of US Fighting Air Force 17 (a cream sky printed to the edge, cutting into the masthead); the inside test keeps it
+        as it was. edge_tools_tests ALL PASS (1204), session_tests, tools_tests ALL PASS, cover_tests 18, fuzz_tools 1722 runs 0 failures,
+        --window-check 14 of 14.
+
 0.36.79 THE BOX TOOLS CAN BE PAINTED WITH THE BRUSH (MARK WITH: BOX / BRUSH).
         Step 2 of the plan from 0.36.74 ('the existing fix tools are to be painted on with the same brush'); the owner saw a mockup and asked for it.
         1. WHAT IT DOES. Seven box tools can now be used either way: Fix stain (X), Remove specks (D), Remove tape smudge (G), Strengthen colour (C),
