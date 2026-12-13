@@ -1184,6 +1184,123 @@ class ThumbMaker(threading.Thread):
                 self.done[p] = None
 
 
+STRIP_BAR_H = 22                 # v0.36.81: the bar under the thumbnails (the plain scrollbar was too thin to grab)
+STRIP_HANDLE_MIN = 60            # its handle never gets narrower than this, however many pages are open
+STRIP_HANDLE, STRIP_HANDLE_HOT = ACCENT, "#5aa2ff"
+
+
+def strip_handle(lo, hi, width, min_px=STRIP_HANDLE_MIN):
+    """v0.36.81: pixel span (x0, x1) of the bar's handle when the part lo..hi (0..1) of the thumbnail strip is in view, on a bar
+    `width` px wide. The handle is at least min_px wide; it then travels over width - handle, so both ends are still reached."""
+    width = max(1.0, float(width))
+    span = max(0.0, min(1.0, hi - lo))
+    if span >= 1.0:
+        return 0.0, width
+    hw = max(min(float(min_px), width), span * width)
+    x0 = (width - hw) * max(0.0, min(1.0, lo / (1.0 - span)))
+    return x0, x0 + hw
+
+
+def strip_jump(x, width, lo, hi, min_px=STRIP_HANDLE_MIN):
+    """v0.36.81: where the strip goes (its new left edge, 0..1) for a click at x on the bar: the handle's middle moves to the click,
+    so a click near the right end goes near the last page (not one screen further, as a plain scrollbar does)."""
+    width = max(1.0, float(width))
+    span = max(0.0, min(1.0, hi - lo))
+    if span >= 1.0:
+        return 0.0
+    x0, x1 = strip_handle(lo, hi, width, min_px)
+    travel = width - (x1 - x0)
+    if travel <= 0:
+        return 0.0
+    return max(0.0, min(1.0, (x - (x1 - x0) / 2.0) / travel)) * (1.0 - span)
+
+
+def strip_marker(page_left, page_right, strip_width, bar_width):
+    """v0.36.81: x of the yellow mark on the bar for the page on screen: where that page sits along the whole strip."""
+    if strip_width <= 0:
+        return None
+    return max(0.0, min(1.0, (page_left + page_right) / 2.0 / strip_width)) * bar_width
+
+
+class StripBar(tk.Canvas):
+    """v0.36.81: the bar under the thumbnails, in place of the thin scrollbar. A tall track with a bright handle (with a grip) that is
+    never narrower than STRIP_HANDLE_MIN; a click anywhere on the track jumps there (and can be dragged on from there); the mouse wheel
+    scrolls; a yellow mark shows where the page on screen is. Works like a scrollbar: `command` is the strip's xview, set() is its
+    xscrollcommand."""
+
+    def __init__(self, master, command):
+        super().__init__(master, height=STRIP_BAR_H, bg=PANEL, highlightthickness=0, bd=0, cursor="hand2")
+        self.command = command
+        self.lo, self.hi = 0.0, 1.0
+        self.mark = None                          # x of the yellow mark, or None
+        self._grab = None                         # while dragging: where on the handle it was taken
+        self._hot = False
+        self.bind("<Configure>", lambda e: self._draw())
+        self.bind("<Button-1>", self._press)
+        self.bind("<B1-Motion>", self._drag)
+        self.bind("<ButtonRelease-1>", lambda e: setattr(self, "_grab", None))
+        self.bind("<Motion>", self._hover)
+        self.bind("<Leave>", lambda e: self._set_hot(False))
+        self.bind("<MouseWheel>", lambda e: self.command("scroll", -1 if e.delta > 0 else 1, "units"))
+        self.bind("<Button-4>", lambda e: self.command("scroll", -1, "units"))
+        self.bind("<Button-5>", lambda e: self.command("scroll", 1, "units"))
+
+    def set(self, lo, hi):
+        self.lo, self.hi = float(lo), float(hi)
+        self._draw()
+
+    def set_mark(self, x):
+        self.mark = x
+        self._draw()
+
+    def handle(self):
+        return strip_handle(self.lo, self.hi, self.winfo_width())
+
+    def _draw(self):
+        self.delete("all")
+        w, h = max(1, self.winfo_width()), STRIP_BAR_H
+        if self.hi - self.lo >= 1.0:              # everything fits: no handle, only the page mark
+            self.configure(cursor="")
+        else:
+            self.configure(cursor="hand2")
+            x0, x1 = self.handle()
+            self.create_rectangle(x0 + 1, 3, x1 - 1, h - 3, fill=STRIP_HANDLE_HOT if (self._hot or self._grab is not None) else STRIP_HANDLE,
+                                  outline="", tags="handle")
+            cx = (x0 + x1) / 2.0
+            for dx in (-5, 0, 5):                   # the grip
+                self.create_line(cx + dx, 7, cx + dx, h - 7, fill="#d6e8ff", width=2, tags="handle")
+        if self.mark is not None:
+            self.create_rectangle(self.mark - 1.5, 1, self.mark + 1.5, h - 1, fill=STATE_COLOURS["now"], outline="", tags="mark")
+
+    def _set_hot(self, hot):
+        if hot != self._hot:
+            self._hot = hot
+            self._draw()
+
+    def _hover(self, e):
+        x0, x1 = self.handle()
+        self._set_hot(self.hi - self.lo < 1.0 and x0 <= e.x <= x1)
+
+    def _press(self, e):
+        if self.hi - self.lo >= 1.0:
+            return
+        x0, x1 = self.handle()
+        if not (x0 <= e.x <= x1):                 # on the track: jump there first
+            self.command("moveto", strip_jump(e.x, self.winfo_width(), self.lo, self.hi))
+            self.update_idletasks()
+            x0, x1 = self.handle()
+        self._grab = e.x - x0
+        self._draw()
+
+    def _drag(self, e):
+        if self._grab is None or self.hi - self.lo >= 1.0:
+            return
+        x0, x1 = self.handle()
+        travel = self.winfo_width() - (x1 - x0)
+        if travel > 0:
+            self.command("moveto", max(0.0, min(1.0, (e.x - self._grab) / travel)) * (1.0 - (self.hi - self.lo)))
+
+
 class ThumbStrip(tk.Frame):
     """A row of page thumbnails along the bottom. Border colour = state; click a page to go to it."""
 
@@ -1198,14 +1315,28 @@ class ThumbStrip(tk.Frame):
         self.show_after = True                       # saved pages show their CLEANED picture (False: the original)
         self.btn_ba = ttk.Button(top, text="Showing: AFTER (cleaned)  - click for BEFORE", command=self.toggle_ba, padding=(6, 0))
         self.btn_ba.pack(side="right")
+        self.pos_lbl = tk.Label(top, text="", bg=BG, fg=MUTED, font=("Segoe UI", 9))      # v0.36.81: "Page 4 of 120"
+        self.pos_lbl.pack(side="right", padx=(0, 10))
         self._jobs, self._tip = [], None
         self.canvas = tk.Canvas(self, bg=BG, height=THUMB_H + 36, highlightthickness=0)
-        self.sb = ttk.Scrollbar(self, orient="horizontal", command=self.canvas.xview)
+        self.sb = StripBar(self, command=self.canvas.xview)                                  # v0.36.81: was a thin ttk.Scrollbar
         self.canvas.configure(xscrollcommand=self.sb.set)
         self.canvas.pack(fill="x")
-        self.sb.pack(fill="x")
+        self.sb.pack(fill="x", pady=(2, 2))
+        self.sb.bind("<Configure>", lambda e: (self._place_mark(), self.sb._draw()), add="+")
         self._photos = {}
         self.canvas.bind("<MouseWheel>", lambda e: self.canvas.xview_scroll(-1 if e.delta > 0 else 1, "units"))
+
+    def _place_mark(self):
+        """v0.36.81: the yellow mark on the bar at the page on screen."""
+        bb = None
+        try:
+            if 0 <= getattr(self, "_idx", -1) < len(self._jobs):
+                bb = self.canvas.bbox("p%d" % self._idx)
+        except Exception:
+            bb = None
+        span = max(getattr(self, "_strip_w", 0), self.canvas.winfo_width())     # all pages fit: the bar stands for the window width
+        self.sb.set_mark(strip_marker(bb[0], bb[2], span, self.sb.winfo_width()) if bb else None)
 
     def toggle_ba(self):
         self.show_after = not self.show_after
@@ -1319,6 +1450,10 @@ class ThumbStrip(tk.Frame):
         else:
             self.lbl.configure(text="")
         c.configure(scrollregion=(0, 0, x + 6, THUMB_H + 36))
+        self._strip_w = x + 6
+        self.pos_lbl.configure(text=("Page %d of %d" % (idx + 1, len(jobs))) if 0 <= idx < len(jobs) else
+                               ("%d pages" % len(jobs) if jobs else ""))
+        self._place_mark()
         if 0 <= idx < len(jobs):                                            # keep the current page in view
             try:
                 bb = c.bbox("p%d" % idx)
@@ -8089,6 +8224,44 @@ class WindowCheck:
             return shown and a_ok and b_ok and rec and back, ("Mark with / brush shown %s, speck under the stroke filled %s, speck beside it kept %s, "
                                                               "stroke recorded %s, undone and off %s" % (shown, a_ok, b_ok, rec, back))
         self.step("box tool painted with the brush", painted)
+
+        def stripbar():                                    # v0.36.81: the bar under the thumbnails: tall, wide handle, a click jumps, drag, page mark
+            s, bar, c = app.strip, app.strip.sb, app.strip.canvas
+            if len(app.jobs) < 4:
+                return False, "fewer than 4 pages open"
+            self.pump((lambda t: lambda: time.time() - t > 0.2)(time.time()))
+            tall = bar.winfo_height() >= STRIP_BAR_H - 1
+            c.configure(scrollregion=(0, 0, 9000, THUMB_H + 36))         # a long book: the strip is far wider than the window
+            s._strip_w = 9000
+            c.xview_moveto(0.0)
+            self.pump((lambda t: lambda: time.time() - t > 0.2)(time.time()))
+            W = bar.winfo_width()
+            x0, x1 = bar.handle()
+            wide = x1 - x0 >= STRIP_HANDLE_MIN - 1
+            bar.event_generate("<Button-1>", x=int(W * 0.9), y=STRIP_BAR_H // 2)
+            bar.event_generate("<ButtonRelease-1>", x=int(W * 0.9), y=STRIP_BAR_H // 2)
+            self.pump((lambda t: lambda: time.time() - t > 0.2)(time.time()))
+            lo_jump = c.xview()[0]
+            jumped = lo_jump > 0.7
+            x0, x1 = bar.handle()
+            mid = int((x0 + x1) / 2)
+            bar.event_generate("<Button-1>", x=mid, y=STRIP_BAR_H // 2)
+            bar.event_generate("<B1-Motion>", x=mid - W, y=STRIP_BAR_H // 2)
+            bar.event_generate("<ButtonRelease-1>", x=mid - W, y=STRIP_BAR_H // 2)
+            self.pump((lambda t: lambda: time.time() - t > 0.2)(time.time()))
+            dragged = c.xview()[0] < 0.02
+            app._goto(3)                                   # page 4: the strip is drawn again at its real width
+            self.pump((lambda t: lambda: time.time() - t > 0.4)(time.time()))
+            bb = c.bbox("p3")
+            want = strip_marker(bb[0], bb[2], max(s._strip_w, c.winfo_width()), bar.winfo_width()) if bb else None
+            marked = bar.mark is not None and want is not None and abs(bar.mark - want) < 2 and bar.mark > 0
+            label = s.pos_lbl.cget("text") == "Page 4 of %d" % len(app.jobs)
+            app._goto(0)
+            self.pump((lambda t: lambda: time.time() - t > 0.3)(time.time()))
+            return tall and wide and jumped and dragged and marked and label, (
+                "bar %d px high %s, handle %d px wide %s, click near the right end jumped to %.2f %s, dragged back %s, page mark %s, label %r" % (
+                    bar.winfo_height(), tall, x1 - x0, wide, lo_jump, jumped, dragged, marked, s.pos_lbl.cget("text")))
+        self.step("thumbnail bar: tall, click jumps, page mark", stripbar)
 
         def toolbar():
             bad = []
