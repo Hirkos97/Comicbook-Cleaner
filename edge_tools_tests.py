@@ -5162,6 +5162,59 @@ def v74_pencil_eraser():
           and '"bracketleft"' in gui and '"<Alt-Button-1>"' in gui)
 
 
+def gui_mutant(*pairs):
+    """comic_cleaner_gui with source edits applied (each old text must occur exactly once), or the real one with no edits; None when tkinter is missing."""
+    import types
+    try:
+        import tkinter  # noqa: F401
+    except Exception:
+        return None
+    src = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    for old, new in pairs:
+        assert src.count(old) == 1, old
+        src = src.replace(old, new)
+    m = types.ModuleType("gui_mutant"); m.__file__ = str(Path(__file__).resolve().parent / "comic_cleaner_gui.py")
+    sys.modules["gui_mutant"] = m
+    exec(compile(src, "gui_mutant", "exec"), m.__dict__)
+    return m
+
+
+def v81_strip_bar():
+    """v0.36.81: 'It is difficult at times to grab the slider to scroll between images. The selector is very small below the picture track.'
+    The thin scrollbar under the thumbnails is now a tall bar (StripBar): its handle is never narrower than STRIP_HANDLE_MIN (strip_handle),
+    a click on the track moves the handle's middle to the click (strip_jump, not one screen per click), and a yellow mark shows where
+    the page on screen is (strip_marker). Broken copies must fail. The real bar is pressed by --window-check ('thumbnail bar')."""
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+    x0, x1 = g.strip_handle(0.0, 0.01, 1000)                        # 1% of a long book in view
+    check("bar: the handle stays at least %d px wide in a long book (%.0f px)" % (g.STRIP_HANDLE_MIN, x1 - x0), x1 - x0 >= g.STRIP_HANDLE_MIN, (x0, x1))
+    e0, e1 = g.strip_handle(0.99, 1.0, 1000)
+    check("bar: with that wide handle both ends are still reached (start %.0f, end %.0f)" % (x0, e1), x0 == 0 and abs(e1 - 1000) < 0.01, (x0, e1))
+    check("bar: when every page fits there is no handle to drag (it fills the bar)", g.strip_handle(0.0, 1.0, 800) == (0.0, 800.0))
+    m = gui_mutant(("    hw = max(min(float(min_px), width), span * width)\n", "    hw = span * width\n"))
+    mx0, mx1 = m.strip_handle(0.0, 0.01, 1000)
+    check("bar (mutant): without the minimum the handle is a %.0f px sliver" % (mx1 - mx0), mx1 - mx0 < 20, (mx0, mx1))
+    j = g.strip_jump(900, 1000, 0.0, 0.1)
+    h0, h1 = g.strip_handle(j, j + 0.1, 1000)
+    check("bar: a click near the right end jumps there (strip at %.2f, handle centre %.0f for a click at 900)" % (j, (h0 + h1) / 2), j > 0.8 and abs((h0 + h1) / 2 - 900) < 1, (j, h0, h1))
+    check("bar: a click at the far left goes to the first page", g.strip_jump(0, 1000, 0.5, 0.6) == 0.0)
+    m = gui_mutant(("    return max(0.0, min(1.0, (x - (x1 - x0) / 2.0) / travel)) * (1.0 - span)\n",
+                    "    return min(1.0 - span, lo + span) if x > x1 else max(0.0, lo - span)\n"))
+    mj = m.strip_jump(900, 1000, 0.0, 0.1)
+    check("bar (mutant): a plain scrollbar's click moves only one screen (%.2f)" % mj, mj < 0.2, mj)
+    mk = g.strip_marker(100, 140, 1000, 500)
+    check("bar: the page mark sits at the page's place along the strip (%.0f of 500)" % mk, abs(mk - 60) < 0.01, mk)
+    m = gui_mutant(("    return max(0.0, min(1.0, (page_left + page_right) / 2.0 / strip_width)) * bar_width\n",
+                    "    return max(0.0, min(1.0, page_left / strip_width)) * bar_width\n"))
+    check("bar (mutant): marking the page's left edge puts the mark off its middle (%.0f)" % m.strip_marker(100, 140, 1000, 500),
+          abs(m.strip_marker(100, 140, 1000, 500) - 60) > 5)
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("window: the strip uses the new bar, says which page is on screen, and the window check presses it",
+          "self.sb = StripBar(self, command=self.canvas.xview)" in gui and '"Page %d of %d" % (idx + 1, len(jobs))' in gui
+          and 'self.step("thumbnail bar: tall, click jumps, page mark", stripbar)' in gui)
+
+
 def v80_cover_strip():
     """v0.36.80: 'I would expect the white border trim to have been cropped off' (US Fighting Air Force 11 cover): a tan sheet-edge strip at the left and the
     scanner's white lid at the right of a cover scanned a little crooked were kept. cover_strip_cut cuts a paper-coloured strip that is one even colour
@@ -6449,7 +6502,7 @@ def v51_repeatable():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

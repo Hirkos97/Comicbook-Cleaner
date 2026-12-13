@@ -4,6 +4,26 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.81 THE BAR UNDER THE THUMBNAILS IS EASY TO GRAB: TALLER, A WIDE HANDLE, A CLICK JUMPS THERE, A MARK FOR THE PAGE ON SCREEN.
+        1. WHAT WAS WRONG. 'It is difficult at times to grab the slider to scroll between images. The selector is very small below the picture
+        track.' The strip of thumbnails scrolled with a plain ttk scrollbar: thin, its handle dark grey on a dark track, and in a book of many pages
+        the handle shrank to a sliver. A click beside the handle moved only one screen.
+        2. FIX. StripBar replaces it (same scrollbar wiring: command = the strip's xview, set = its xscrollcommand). The bar is STRIP_BAR_H (22) px
+        high with a bright blue handle and a grip, lighter under the pointer; the handle is never narrower than STRIP_HANDLE_MIN (60) px and then
+        travels over the rest of the bar, so both ends are still reached (strip_handle). A click on the track moves the handle's middle to the click
+        and can be dragged on from there (strip_jump); dragging the handle works as before; the mouse wheel scrolls over the bar too. A yellow mark
+        on the bar shows where the page on screen sits along the strip (strip_marker), and 'Page 4 of 120' is shown above the strip, left of the
+        before / after button.
+        3. WHAT IS NOT CHANGED. The thumbnails, clicking a thumbnail (Ctrl / Shift + click), the mouse wheel over the thumbnails; cleaning and saving.
+        4. LIMITS. Dragging the thumbnails themselves was not added (not wanted). When every page fits in the window the bar has no handle, only the
+        page mark.
+        5. TESTS. edge_tools_tests v81_strip_bar: handle width in a long book and both ends reached, a click near the right end jumps there, the page
+        mark; broken copies caught (no minimum width, a plain scrollbar's one-screen click, the mark at the page's left edge). It loads the window
+        module (gui_mutant; skipped without tkinter). --window-check step 'thumbnail bar: tall, click jumps, page mark' presses the real bar: a
+        click at 90% jumped to 0.81, a drag took it back to the start, the mark sat under page 4 and the label said 'Page 4 of 8'.
+        6. RESULTS. Golden 0 of 80 pages changed (the bar does not touch cleaning). edge_tools_tests ALL PASS (1214),
+        session_tests, tools_tests ALL PASS, cover_tests 18, fuzz_tools 1722 runs 0 failures, --window-check 15 of 15.
+
 0.36.80 A COVER'S SCAN STRIP IS CUT EVEN WHERE THE EDGE TRIM HELD BACK (tan sheet edge, scanner lid beside a crooked cover).
         1. WHAT WAS WRONG. 'I would expect the white border trim to have been cropped off' (US Fighting Air Force 11 cover, golden usfaf011_001). The cover
         was scanned with a tan strip of the sheet's edge at the left (15 px, chroma 29) and the scanner's white lid at the right (3-9 px: the cover lay a
