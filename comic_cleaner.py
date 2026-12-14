@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.36.81"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.36.82"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -1547,6 +1547,457 @@ def even_tint_block(out: np.ndarray, ref: np.ndarray, amount: float = 1.0):
     return out2, float((wgt > 0.3).mean())
 
 
+PALE_WORK = 1000               # v0.36.82 'skin colours are splotchy and inconsistent' (Willie Williams): outlined areas are found at this size (px, long side) ...
+PALE_SEG_SIGMA = 1.5          # ... on the ORIGINAL blurred this much (merges the halftone of a face into one smooth area)
+PALE_EDGE = 2.2               # a step in the original's colour steeper than this (Lab per work px) or black ink is the edge of an area
+PALE_INK_L = 22.0             # ink: this much darker (Lab L) than the paper
+PALE_MIN_AREA = 0.0003        # an area from this share of the page ...
+PALE_MAX_AREA = 0.12          # ... to this (larger: a ground the paper steps handle)
+PALE_PAPER_DE = 2.5           # an area this close (Lab, in the original) to the paper is bare paper: left to the paper steps
+PALE_MAX_DE = 24.0            # an area further from the paper than this (in the original) is strong colour: printed clearly, not at risk
+PALE_MAX_L_DROP = 28.0        # ... and so is one this much darker than the paper
+PALE_FIELD_SIGMA = 2.5        # the cleaned colour is read at this scale (work px: above the halftone, below a blotch) ...
+PALE_THIN_INK = 2             # (work px) a dark line this thin is hatching inside an area, not its outline ...
+PALE_JOIN_DE = 5.0            # ... and the cells on either side of it are one area when their original colours are this close (Lab)
+PALE_SHADE_SIGMA = 60.0       # (work px) a pale tint that is not skin keeps its colour at this scale (the artist's shading, a glow): only blotches smaller than that are evened
+PALE_KEEP_INK_L = 40.0        # at full size, ink (outlines, eyes, lettering) is what is darker than this (Lab L); it is never moved
+PALE_SKIN_DETAIL = 0.35       # (late pass) the fine variation left inside skin, as a share of what it was (the face's line work is ink and kept whole)
+PALE_SKIN_DETAIL_MAX = 2.0    # ... and never more than this (Lab): blended shading, no lines or dots
+PALE_SKIN_INK_L = (22.0, 40.0)  # (late, skin) a pixel this dark (L) is ink and kept; from the upper value it goes with the face (between: partly)
+FLAT_MAX_AREA = 0.25          # (late pass, 'colour between the lines like a coloring book') areas up to this share of the page are made flat ...
+FLAT_BLACK_DROP = 32.0        # ... except black ink (in the original this much darker than the paper, Lab L)
+FLAT_DETAIL = 0.35            # a coloured area's low-contrast mottle is softened to this share of itself ...
+FLAT_MAX_SHIFT = 8.0          # (late) a colour area's colour moves at most this far (Lab) toward its area-scale colour: mottle goes, a pale cloud in a green sky is not recoloured (goldenage_050)
+FLAT_KEEP_DE = 12.0           # ... fully below half this contrast (Lab), not at all above it (a printed pattern stays)
+FLAT_PAPER_KEEP_DE = 18.0     # a balloon's grain goes to the flat paper colour; anything this much darker or more (faint lettering) stays
+PALE_BALLOON_NOW_DE = 8.0     # (late) a 'balloon' (paper-coloured in the scan) whose cleaned colour is further than this (Lab) from the cleaned paper is printed colour
+PALE_EDGE_PX = 2               # (late) an area within this many work px of the page's edge is left alone
+PALE_SMALL_REACH = 10         # (late) a pixel in no area within this many work px of a face, whose colour in the original was within PALE_SMALL_DE of the face's
+PALE_SMALL_STEPS = 4          # ... repeated this many times, each step reaching on from the pixels the last one filled
+PALE_SMALL_RATIO = 0.7        # ... and was clearly nearer the face's colour than the paper's (a white collar or window frame beside a face stays white)
+PALE_SMALL_PAPER_DE = 3.5     # and not the paper's (within this), takes the face's skin colour, keeping its own lightness difference (the shading inside an ear)
+PALE_SMALL_DE = 10.0
+PALE_SMALL_MAX_SHIFT = 40.0   # ... and may move this far (Lab): the paper step left such a cell paper-white, about 30 L above the face
+PALE_MAX_SHIFT = 18.0         # ... and moved to the area's own median colour, never by more than this (Lab units per channel)
+PALE_PX_DE = 7.0              # a pixel takes part in full when its ORIGINAL colour is within this of the area's (more: it fades out by PALE_PX_DE again)
+PALE_MIN_PATCHY = 2.0         # an area is evened only where its cleaned colour is uneven by more than this (Lab, median distance from its median)
+PALE_GAIN_L = 1.0             # its target: the cleaned paper plus the area's own difference from the paper in the ORIGINAL, lightness x this ...
+PALE_GAIN_AB = 2.0            # ... and colour x this (ageing faded the tint along with the paper)
+PALE_SKIN_DL = (-16.0, -0.5)  # skin, in the ORIGINAL against the paper: a little darker (Lab L) ...
+PALE_SKIN_DA = (-1.5, 14.0)   # ... not greener, at most a little redder (Lab a) ...
+PALE_SKIN_DB = (-1.0, 8.0)    # ... and not much yellower (Lab b; a pale yellow wall or blonde hair is +12 and more)
+PALE_SKIN_WARM = 2.5          # ... and warmer than the paper (Lab a + b) by at least this, unless clearly darker (3 L units)
+PALE_FLESH_HUE = 62.0         # after the colour steps (late pass) a skin area gets the flesh hue of the Golden Age inks (peach: the page the owner called right had 60 - 63) ...
+PALE_FLESH_C = (22.0, 38.0)   # ... at a chroma held between these (its own lightness and shading stay)
+PALE_MAX_LIGHTER = 0.5         # a printed tint is ink on the paper, so never lighter than it: an area lighter than the paper by more than this (Lab L) is a word balloon (it aged less)
+PALE_BALLOON_AB = 6.0         # ... (a balloon is the paper's own colour, give or take this much Lab a / b; a pale wall lighter than the stained edge paper but clearly greener is a tint)
+PALE_MIN_WARM = 1.5           # a pale tint is darker or warmer than the paper: an area bluer than the paper by this (Lab b) and not darker is a word balloon (it yellowed less): left alone
+
+
+BLACKLEVEL_GRID = (8, 6)       # v0.36.82 'washed out / non-black in key areas': the darkest ink is read in this many regions (rows, columns) ...
+BLACKLEVEL_DARK_L = 62.0       # ... from its dark pixels (Lab L under this) ...
+BLACKLEVEL_PCT = 5.0           # ... as their 5th percentile, where at least BLACKLEVEL_MIN_SHARE of the region is dark
+BLACKLEVEL_MIN_SHARE = 0.01
+BLACKLEVEL_REF_PCT = 25.0      # the page's black level: the darker quarter of the regions (the side the scanner lit right)
+BLACKLEVEL_MIN_GAP = 2.5       # a region is darkened only where its ink is this much lighter (Lab L) than that ...
+BLACKLEVEL_MAX_GAP = 14.0      # ... and never by more than this
+BLACKLEVEL_LIGHT = 30.0        # the darkening fades out over this many L units above the region's ink: paper and pale colour are never touched
+
+
+def even_black_level(rgb: np.ndarray, strength: float = 1.0):
+    """v0.36.82 'Page is crooked. Colors on left are washed out including black at the top' / 'images still seem washed out or non-black in key areas' (Willie Williams).
+    The scanner's light falls unevenly on the INK as well as on the paper: on page 27 the darkest ink read L 47 down the left side and L 40 on the right (page 13: 51 in
+    one column, 41 in another). Lighting evens the paper; the ink kept the difference, so Deep black ink (which takes ink as darker than L 46) left the black on the lit
+    side a mottled grey and the colour there looked faded. Here the darkest ink is read region by region, smoothed into a map, and each region's darks are taken down
+    to the page's black level (its darker quarter): the full amount at the region's ink, fading to nothing BLACKLEVEL_LIGHT above it, so paper, pale colour and the
+    lettering's balloons do not change. Only ever darkens. Returns (image, info {"max": largest move, "share": share of the page moved by more than 2 L})."""
+    info = {"max": 0.0, "share": 0.0}
+    H, W = rgb.shape[:2]
+    if strength <= 0 or rgb.ndim != 3 or min(H, W) < 300:
+        return rgb, info
+    f = np.ascontiguousarray(rgb, np.float32)
+    k = min(1.0, 800.0 / max(H, W))
+    sm = cv2.resize(f, (max(8, int(W * k)), max(8, int(H * k))), interpolation=cv2.INTER_AREA)
+    Ls = cv2.cvtColor(sm, cv2.COLOR_RGB2LAB)[..., 0]
+    h, w = Ls.shape
+    R, C = BLACKLEVEL_GRID
+    g = np.full((R, C), np.nan, np.float32)
+    for r in range(R):
+        for c in range(C):
+            t = Ls[r * h // R:(r + 1) * h // R, c * w // C:(c + 1) * w // C]
+            d = t[t < BLACKLEVEL_DARK_L]
+            if d.size >= BLACKLEVEL_MIN_SHARE * t.size and d.size >= 20:
+                g[r, c] = np.percentile(d, BLACKLEVEL_PCT)
+    ok = ~np.isnan(g)
+    if ok.sum() < max(6, 0.35 * R * C):
+        return rgb, info
+    ref = float(np.percentile(g[ok], BLACKLEVEL_REF_PCT))
+    gap = np.where(ok, np.clip(g - ref - BLACKLEVEL_MIN_GAP, 0.0, BLACKLEVEL_MAX_GAP), np.nan)
+    if float(np.nanmax(gap)) <= 0.0:
+        return rgb, info
+    # regions without enough ink take their neighbours' value (a region of paper has no ink to read)
+    fill = gap.copy()
+    for _ in range(R + C):
+        if not np.isnan(fill).any():
+            break
+        pad = np.pad(fill, 1, constant_values=np.nan)
+        nb = np.stack([pad[:-2, 1:-1], pad[2:, 1:-1], pad[1:-1, :-2], pad[1:-1, 2:]], 0)
+        with np.errstate(all="ignore"):
+            mean_nb = np.nanmean(nb, 0)
+        fill = np.where(np.isnan(fill), mean_nb, fill)
+    fill = np.nan_to_num(fill, nan=0.0).astype(np.float32)
+    flo = np.where(ok, g, ref + fill).astype(np.float32)
+    gmap = cv2.GaussianBlur(cv2.resize(fill, (W, H), interpolation=cv2.INTER_CUBIC), (0, 0), max(W, H) / 40.0)
+    fmap = cv2.GaussianBlur(cv2.resize(flo, (W, H), interpolation=cv2.INTER_CUBIC), (0, 0), max(W, H) / 40.0)
+    lab = cv2.cvtColor(f, cv2.COLOR_RGB2LAB)
+    L = lab[..., 0]
+    wgt = np.clip((fmap + BLACKLEVEL_LIGHT - L) / BLACKLEVEL_LIGHT, 0.0, 1.0)      # 1 at (and below) the region's ink, 0 from BLACKLEVEL_LIGHT above it
+    dL = np.maximum(gmap, 0.0) * wgt * float(min(strength, 1.0))
+    newL = np.maximum(L - dL, 0.0)
+    sc = np.where(L > 1e-3, newL / np.maximum(L, 1e-3), 1.0)                       # colour scaled with the lightness: a darkened colour keeps its hue
+    lab[..., 0] = newL
+    lab[..., 1] *= np.clip(0.5 + 0.5 * sc, 0.0, 1.0)
+    lab[..., 2] *= np.clip(0.5 + 0.5 * sc, 0.0, 1.0)
+    out = np.clip(cv2.cvtColor(lab, cv2.COLOR_LAB2RGB), 0, 1).astype(rgb.dtype)
+    info = {"max": round(float(np.max(gap[ok])), 1), "share": round(float((dL > 2.0).mean()), 4)}
+    return out, info
+
+
+INK_DENSITY_GAIN = 1.22        # v0.36.82 'page 13 still looks washed out' / 'page 08 also looks faded': on yellowed paper the printed colour's distance from the paper (Lab L) x this ...
+INK_DENSITY_PAPER_L = 95.0     # ... measured from this (the cleaned paper; the cream is laid on after) ...
+INK_DENSITY_C = (8.0, 18.0)    # ... for printed colour (chroma from the first, full from the second: paper, greys and black ink are not touched) ...
+INK_DENSITY_L = (22.0, 36.0)   # ... that is not black ink (lightness from the first, full from the second)
+INK_DENSITY_SKIN = 0.5         # skin takes this share (light flesh stays light)
+
+
+def _aged_page(rep) -> bool:
+    """The page's paper was yellowed (aged newsprint) before cleaning: its colour chroma at least PAPER_AGED_C."""
+    lab = _hex_lab(rep.get("paper_before")) if rep else None
+    return lab is not None and float(np.hypot(lab[1], lab[2])) >= PAPER_AGED_C
+
+
+COLOUR_COVER_SIGMA = 0.006    # v0.36.82 (share of the page's short side): Ink density acts where print covers ...
+COLOUR_COVER_DL, COLOUR_COVER_C = 8.0, 14.0   # (print = this much darker than the paper (Lab L), or this much chroma)
+COLOUR_COVER_MIN = 0.25       # ... at least this share of the surroundings (fully from twice this). A lone speck of dirt in the margin that it deepened read as
+                              # art to the 0.36.39 trim rule, and the page came out a few px larger than 0.36.39 made it (usfaf017_013, usfaf016_013)
+
+
+def _colour_cover(lab: np.ndarray, paper_L: float) -> np.ndarray:
+    """0..1: how much of a pixel's surroundings is print (anything but bare paper: colour, ink lines; `lab` the page in Lab). 1 in the art, 0 for a lone speck on the paper."""
+    pr = (((paper_L - lab[..., 0]) > COLOUR_COVER_DL) | (np.hypot(lab[..., 1], lab[..., 2]) > COLOUR_COVER_C)).astype(np.float32)
+    sg = max(3.0, COLOUR_COVER_SIGMA * min(lab.shape[:2]))
+    cov = cv2.GaussianBlur(pr, (0, 0), sg)
+    return np.clip((cov - COLOUR_COVER_MIN) / COLOUR_COVER_MIN, 0.0, 1.0)
+
+
+def restore_ink_density(rgb: np.ndarray, gain: float = INK_DENSITY_GAIN, skin=None):
+    """v0.36.82 'page 13 still looks washed out' (Willie Williams 08, 13). Ageing faded the inks; the paper step only whitened the paper. The colour steps moved the
+    page's printed colour back and forth (Lighting's levels deepened it, Newsstand colour lightened it toward its reference inks) and it ended about where it started:
+    the colours of page 13 sat at L 65 against L 61 in 0.36.80, which already looked washed out. Here printed colour is made denser: its distance from the paper in
+    lightness grows by `gain` (a pale tint a little, a mid-tone more), its colour coordinates are kept, so it reads as more ink, not as a different colour. Paper, greys,
+    black ink and lettering (no chroma, or already black) do not change; skin (`skin`: weight 0..1) takes INK_DENSITY_SKIN of it. Returns (image, share moved by 2 L)."""
+    if gain <= 1.0 or rgb.ndim != 3:
+        return rgb, 0.0
+    lab = cv2.cvtColor(np.ascontiguousarray(rgb, np.float32), cv2.COLOR_RGB2LAB)
+    L = lab[..., 0]
+    C = np.hypot(lab[..., 1], lab[..., 2])
+    w = np.clip((C - INK_DENSITY_C[0]) / (INK_DENSITY_C[1] - INK_DENSITY_C[0]), 0, 1) * np.clip((L - INK_DENSITY_L[0]) / (INK_DENSITY_L[1] - INK_DENSITY_L[0]), 0, 1)
+    w = cv2.GaussianBlur(w, (0, 0), 1.0)
+    if skin is not None:
+        w = w * (1.0 - (1.0 - INK_DENSITY_SKIN) * skin)
+    w = w * _colour_cover(lab, INK_DENSITY_PAPER_L)                         # in the art only: a lone speck of dirt on the paper stays as it is
+    d = np.maximum(INK_DENSITY_PAPER_L - L, 0.0)
+    newL = np.clip(L - d * (gain - 1.0) * w, 4.0, 100.0)
+    lab[..., 0] = newL
+    out = np.clip(cv2.cvtColor(lab, cv2.COLOR_LAB2RGB), 0, 1).astype(rgb.dtype)
+    return out, float(((L - newL) > 2.0).mean())
+
+
+def _hex_lab(hx):
+    """'#D6AF7B' -> Lab (float32), or None."""
+    try:
+        hx = str(hx).lstrip("#")
+        rgb_ = np.array([[[int(hx[i:i + 2], 16) / 255.0 for i in (0, 2, 4)]]], np.float32)
+        return cv2.cvtColor(rgb_, cv2.COLOR_RGB2LAB)[0, 0].astype(np.float32)
+    except Exception:
+        return None
+
+
+def _join_hatched_cells(lbl, n, st, lo, ink):
+    """v0.36.82 ('pant leg lower right is particularly bad'): a hatched area (khaki trousers drawn with fine lines) is cut by its hatching into many small cells, each too
+    small to be evened. Cells that touch across a THIN line (PALE_THIN_INK work px or less: hatching, not an outline) and had the same colour in the original (within
+    PALE_JOIN_DE) are one area again. A face and its hair, or two different colours, are never joined. Returns (n, labels, stats) like connectedComponentsWithStats."""
+    thin = ink & ~(cv2.morphologyEx(ink.astype(np.uint8), cv2.MORPH_OPEN, np.ones((PALE_THIN_INK + 1, PALE_THIN_INK + 1), np.uint8)) > 0)
+    if not thin.any():
+        return n, lbl, st
+    lf = lbl.astype(np.float32)
+    kk = np.ones((2 * PALE_THIN_INK + 1, 2 * PALE_THIN_INK + 1), np.uint8)
+    hi = cv2.dilate(lf, kk)
+    lo_l = cv2.erode(np.where(lbl > 0, lf, np.float32(1e9)), kk)
+    pick = thin & (hi > 0) & (lo_l < 1e9) & (hi != lo_l)
+    pairs = np.unique(np.stack([lo_l[pick], hi[pick]], -1).astype(np.int64), axis=0)
+    if not len(pairs):
+        return n, lbl, st
+    cnt = np.bincount(lbl.ravel(), minlength=n).astype(np.float64)
+    med = np.zeros((n, 3), np.float32)
+    for q in range(3):
+        med[:, q] = np.bincount(lbl.ravel(), weights=lo[..., q].ravel().astype(np.float64), minlength=n) / np.maximum(cnt, 1)
+    par = np.arange(n)
+
+    def find(x):
+        while par[x] != x:
+            par[x] = par[par[x]]
+            x = par[x]
+        return x
+    for a_, b_ in pairs:
+        if a_ <= 0 or b_ <= 0 or a_ >= n or b_ >= n:
+            continue
+        if float(np.linalg.norm(med[a_] - med[b_])) <= PALE_JOIN_DE:
+            ra, rb = find(a_), find(b_)
+            if ra != rb:
+                par[max(ra, rb)] = min(ra, rb)
+    roots = np.array([find(i) for i in range(n)])
+    uniq, newid = np.unique(roots, return_inverse=True)        # (root 0 = background stays 0: label 0's root is 0, the smallest)
+    lbl2 = newid[lbl].astype(np.int32)
+    n2 = len(uniq)
+    st2 = np.zeros((n2, 5), np.int64)
+    ys, xs = np.nonzero(lbl2 > 0)
+    if len(ys):
+        ids = lbl2[ys, xs]
+        st2[:, 4] = np.bincount(ids, minlength=n2)
+        for col, arr, fn in ((0, xs, np.minimum), (1, ys, np.minimum)):
+            v = np.full(n2, 1 << 30, np.int64); fn.at(v, ids, arr); st2[:, col] = v
+        x1 = np.full(n2, -1, np.int64); np.maximum.at(x1, ids, xs)
+        y1 = np.full(n2, -1, np.int64); np.maximum.at(y1, ids, ys)
+        st2[:, 2] = x1 - st2[:, 0] + 1
+        st2[:, 3] = y1 - st2[:, 1] + 1
+    return n2, lbl2, st2
+
+
+def even_pale_areas(out: np.ndarray, ref: np.ndarray, amount: float = 1.0, late: bool = False, paper=None, paper_now=None):
+    """v0.36.82 'Skin colors are splotchy and inconsistent' / 'washed out' (Willie Williams 04, 08, 10, 13, 15, 27, 28). On yellowed paper a pale printed tint (light
+    skin, a pale wall) is barely darker or redder than the paper: in the ORIGINAL a face is one smooth tan area a few Lab units from the paper. The paper step decides paper
+    or colour pixel by pixel, so part of a face went white and the rest kept a little tint, and the colour steps after it multiplied that difference into white and
+    orange blotches. Here each outlined area is found in the ORIGINAL (black ink and colour steps are its edge; there it is smooth), and an area that is a pale
+    tint there (further from the paper than PALE_PAPER_DE, not strong colour) gets ONE colour in the cleaned page: each pixel's colour at the blotch scale is moved to
+    the area's median colour, so later steps treat the whole area alike. Halftone and linework (finer than the blotch scale) stay; a pixel whose original colour differs
+    from its area's (a highlight, a shadow drawn in) is left as it is. `late` (after the colour steps): the colour steps multiply what grain is left in a pale area
+    into blotches again, so the same areas are evened once more, each to its own median colour as it now stands (no target from the original).
+    Returns (image, info) with info {"areas", "share"}."""
+    info = {"areas": 0, "share": 0.0}
+    H, W = out.shape[:2]
+    if amount <= 0.0 or ref is None or ref.shape != out.shape or min(H, W) < 300:
+        return out, info
+    k = min(1.0, PALE_WORK / float(max(H, W)))
+    h, w = max(8, int(round(H * k))), max(8, int(round(W * k)))
+    rs = lambda x: cv2.resize(np.ascontiguousarray(x, np.float32), (w, h), interpolation=cv2.INTER_AREA)
+    lo = cv2.cvtColor(cv2.GaussianBlur(rs(ref), (0, 0), PALE_SEG_SIGMA), cv2.COLOR_RGB2LAB)
+    lc = cv2.cvtColor(rs(out), cv2.COLOR_RGB2LAB)
+    P = _page_paper_lab(np.ascontiguousarray(ref, np.float32))
+    Pc = _page_paper_lab(np.ascontiguousarray(out, np.float32))           # the paper as the cleaned page has it
+    if P is None:                                                        # (a page whose edge is damaged or printed: the paper colour the paper step measured)
+        P = _hex_lab(paper)
+    if Pc is None:
+        Pc = _hex_lab(paper_now)
+    if P is None or Pc is None:
+        return out, info
+    gx = cv2.Sobel(lo, cv2.CV_32F, 1, 0, ksize=3) / 8.0
+    gy = cv2.Sobel(lo, cv2.CV_32F, 0, 1, ksize=3) / 8.0
+    grad = np.sqrt((gx * gx + gy * gy).sum(-1))
+    ink = cv2.dilate((lo[..., 0] < P[0] - PALE_INK_L).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    ok = ((grad < PALE_EDGE) & ~ink).astype(np.uint8)
+    n, lbl, st, _c = cv2.connectedComponentsWithStats(ok, connectivity=4)
+    if n < 2:
+        return out, info
+    n, lbl, st = _join_hatched_cells(lbl, n, st, lo, ink)
+    lo_c = cv2.GaussianBlur(lc, (0, 0), PALE_FIELD_SIGMA)                 # the cleaned colour at the blotch scale (for the area's median)
+    shift = np.zeros((h, w, 3), np.float32)
+    wgt = np.zeros((h, w), np.float32)
+    skinw = np.zeros((h, w), np.float32)
+    lim = np.full((h, w), PALE_MAX_SHIFT, np.float32)                       # (late) how far a pixel may move
+    colw = np.zeros((h, w), np.float32)                                      # (late) printed colour areas: low-contrast mottle softened
+    papw = np.zeros((h, w), np.float32)                                      # (late) balloons and other paper-coloured areas: made one flat paper colour
+    Pn = _page_paper_lab(np.ascontiguousarray(out, np.float32)) if late else None
+    Pn = Pc if Pn is None else Pn
+    used = skins = 0
+    for i in range(1, n):
+        area = int(st[i, cv2.CC_STAT_AREA])
+        if not (PALE_MIN_AREA * h * w <= area <= (FLAT_MAX_AREA if late else PALE_MAX_AREA) * h * w):
+            continue
+        x, y, bw, bh = (int(v) for v in st[i, :4])
+        if late and (x <= PALE_EDGE_PX or y <= PALE_EDGE_PX or x + bw >= w - PALE_EDGE_PX or y + bh >= h - PALE_EDGE_PX):
+            continue        # an area reaching the page's edge (the margin, a torn or stained edge) is the paper and edge steps' (a fold there is Corner crease's to find;
+                            # evened here, Page sides read the edge as damaged and the page came out trimmed differently, usfaf010_025)
+        m = lbl[y:y + bh, x:x + bw] == i
+        o = lo[y:y + bh, x:x + bw][m]
+        om = np.median(o, axis=0)
+        de = float(np.linalg.norm(om - P))
+        dd = om - P
+        balloon = de < PALE_PAPER_DE or (float(dd[0]) > PALE_MAX_LIGHTER and float(np.hypot(dd[1], dd[2])) < PALE_BALLOON_AB) or (
+            float(dd[2]) < -PALE_MIN_WARM and float(dd[0]) > -3.0 and float(np.hypot(dd[1], dd[2])) < PALE_BALLOON_AB)
+        c = lo_c[y:y + bh, x:x + bw]
+        po = np.linalg.norm(lo[y:y + bh, x:x + bw] - om, axis=-1)
+        pw = np.clip((2.0 * PALE_PX_DE - po) / PALE_PX_DE, 0.0, 1.0) * m       # the pixels that belong to the area's colour in the original
+        if late and balloon and float(np.linalg.norm(np.median(c[m], axis=0) - Pn)) > PALE_BALLOON_NOW_DE:
+            balloon = False                                                  # paper-coloured in the scan, but the colour steps found colour in it (a face printed so faintly it
+                                                                             # reads as the paper, goldenage_047): a balloon is still near the paper's colour after them
+        if late and (balloon or de > PALE_MAX_DE or float(om[0]) < float(P[0]) - PALE_MAX_L_DROP):
+            # v0.36.82 'Word balloons are typically white with letters in it. Other items that have color typically will have color between the lines like a coloring book.'
+            if float(om[0]) < float(P[0]) - FLAT_BLACK_DROP:
+                continue                                                     # black ink (Deep black ink has it)
+            if balloon:
+                shift[y:y + bh, x:x + bw][m] = Pn                             # a balloon (or other paper-coloured shape): one flat paper colour
+                papw[y:y + bh, x:x + bw] = np.maximum(papw[y:y + bh, x:x + bw], pw)
+            else:                                                            # strong printed colour: its own colour at the area scale; the mottle in it is softened below
+                mf = m.astype(np.float32)
+                den_ = np.maximum(cv2.GaussianBlur(mf, (0, 0), PALE_SHADE_SIGMA), 1e-3)
+                T = np.stack([cv2.GaussianBlur(c[..., q] * mf, (0, 0), PALE_SHADE_SIGMA) for q in range(3)], -1) / den_[..., None]
+                shift[y:y + bh, x:x + bw][m] = T[m]
+                colw[y:y + bh, x:x + bw] = np.maximum(colw[y:y + bh, x:x + bw], pw)
+                lim[y:y + bh, x:x + bw][m] = FLAT_MAX_SHIFT
+            wgt[y:y + bh, x:x + bw] = np.maximum(wgt[y:y + bh, x:x + bw], pw)
+            used += 1
+            continue
+        if balloon or de > PALE_MAX_DE or float(om[0]) < float(P[0]) - PALE_MAX_L_DROP:
+            continue                                                         # (early pass) bare paper, a balloon, or strong colour: not a pale tint
+        cm = np.median(c[m], axis=0)
+        skin = (PALE_SKIN_DL[0] <= float(dd[0]) <= PALE_SKIN_DL[1] and PALE_SKIN_DA[0] <= float(dd[1]) <= PALE_SKIN_DA[1]
+                and PALE_SKIN_DB[0] <= float(dd[2]) <= PALE_SKIN_DB[1] and (float(dd[1] + dd[2]) >= PALE_SKIN_WARM or float(dd[0]) <= -3.0))
+        if not late and not skin:
+            continue                                                         # the early pass is for skin only (other pale tints are evened after the colour steps; touched early they
+                                                                             # changed what the lettering step took for letters beside them)
+        if late and skin:                                                    # yellowed newsprint pulled the flesh toward its own yellow: back to the flesh ink's hue
+            cc_ = float(np.clip(np.hypot(cm[1], cm[2]), PALE_FLESH_C[0], PALE_FLESH_C[1]))
+            hr = np.radians(PALE_FLESH_HUE)
+            cm = np.array([cm[0], cc_ * np.cos(hr), cc_ * np.sin(hr)], np.float32)
+        tgt = cm if late else Pc + dd * np.array([PALE_GAIN_L, PALE_GAIN_AB, PALE_GAIN_AB], np.float32)   # early: the tint as the original shows it, on the cleaned paper
+        if float(np.median(np.linalg.norm(c[m] - np.median(c[m], axis=0), axis=1))) < PALE_MIN_PATCHY and (not skin or float(np.linalg.norm(np.median(c[m], axis=0) - tgt)) < 2.0 * PALE_MIN_PATCHY):
+            continue                                                         # already even (and, for skin, already the right colour)
+        cm = tgt
+        if skin:
+            shift[y:y + bh, x:x + bw][m] = cm                                  # skin: ONE colour (applied at full size below)
+            if late:
+                skinw[y:y + bh, x:x + bw] = np.maximum(skinw[y:y + bh, x:x + bw], pw)
+        else:
+            # any other pale tint (a wall, a lamp's glow) keeps the shading the artist gave it: its colour at the scale of the whole area (a gradient) is the target, only
+            # the blotches go. Flattened to one colour, a glow lost its gradient (and the palm fronds over it changed enough that a balloon beside them lost its lettering).
+            mf = m.astype(np.float32)
+            den_ = np.maximum(cv2.GaussianBlur(mf, (0, 0), PALE_SHADE_SIGMA), 1e-3)
+            # (its own cleaned colour, in both passes: a target from the original made a pale yellow glow paler than the paper step had left it - washed out, the
+            # opposite of what was asked)
+            T = np.stack([cv2.GaussianBlur(c[..., q] * mf, (0, 0), PALE_SHADE_SIGMA) for q in range(3)], -1) / den_[..., None]
+            if float(np.median(np.linalg.norm(c[m] - T[m], axis=1))) < PALE_MIN_PATCHY and not late:
+                continue                                                     # smooth (a gradient is not a blotch): left exactly as it is
+            shift[y:y + bh, x:x + bw][m] = T[m]
+            if late:
+                colw[y:y + bh, x:x + bw] = np.maximum(colw[y:y + bh, x:x + bw], pw)
+                lim[y:y + bh, x:x + bw][m] = FLAT_MAX_SHIFT
+        wgt[y:y + bh, x:x + bw] = np.maximum(wgt[y:y + bh, x:x + bw], pw)
+        used += 1
+        skins += int(skin)
+    if late and skins:
+        # v0.36.82 ('the ear in the upper right of page 10'): parts of a face drawn with many lines (an ear, a nostril, the gap between a line and the colour) are not an area
+        # of their own (too small, or every pixel is near a line) and kept the paper step's white. A pixel there, within PALE_SMALL_REACH work px of a face, that in the original
+        # had about the face's colour (PALE_SMALL_DE) and was not the paper itself (an eye's white, a highlight left unprinted: PALE_SMALL_PAPER_DE) takes the face's skin
+        # colour, keeping its own lightness difference from the face (the shading inside an ear).
+        small = (st[:, cv2.CC_STAT_AREA] < PALE_MIN_AREA * h * w)
+        small[0] = True
+        owner = np.where(skinw > 0.5, lbl, 0).astype(np.float32)              # which face a pixel's colour comes from (grows step by step: an ear's rim is farther off)
+        omj = np.zeros((n, 3), np.float32)
+        tjs = np.zeros((n, 3), np.float32)
+        for j in np.unique(owner.astype(np.int64)):
+            if j > 0:
+                mj = lbl == j
+                omj[j] = np.median(lo[mj], axis=0)
+                tjs[j] = np.median(shift[mj], axis=0)
+        # a small cell is judged by its own median colour (read pixel by pixel, the blur of the outline around a small white collar made its edge pixels look like skin);
+        # only pixels in no cell (between lines) by their own
+        # (and a cell that stays white - nearer the paper than the face - keeps the thin ring between it and its outline out as well: blurred with the line, that ring read
+        # as skin and leaked the face's colour into the collar)
+        lo_j = lo.copy()
+        reach_all = cv2.dilate(owner, np.ones((2 * PALE_SMALL_REACH * PALE_SMALL_STEPS + 1,) * 2, np.uint8)).astype(np.int64)
+        rej = np.zeros((h, w), np.uint8)
+        for i in np.unique(lbl[small[lbl] & (lbl > 0) & (reach_all > 0)]):
+            x, y, bw, bh = (int(v) for v in st[i, :4])
+            m = lbl[y:y + bh, x:x + bw] == i
+            med = np.median(lo[y:y + bh, x:x + bw][m], axis=0)
+            lo_j[y:y + bh, x:x + bw][m] = med
+            j = int(np.bincount(reach_all[y:y + bh, x:x + bw][m]).argmax())
+            if j > 0 and (float(np.linalg.norm(med - P)) <= PALE_SMALL_PAPER_DE
+                          or float(np.linalg.norm(med - omj[j])) >= PALE_SMALL_RATIO * float(np.linalg.norm(med - P))):
+                rej[y:y + bh, x:x + bw][m] = 1
+        rej = cv2.dilate(rej, np.ones((5, 5), np.uint8)) > 0
+        for _step in range(PALE_SMALL_STEPS):
+            near = cv2.dilate(owner, np.ones((2 * PALE_SMALL_REACH + 1,) * 2, np.uint8)).astype(np.int64)
+            free = small[lbl] & (wgt <= 0) & (near > 0) & ~rej
+            if not free.any():
+                break
+            jj = near[free]
+            lf = lo_j[free]
+            dl = lo[free][:, 0] - omj[jj, 0]
+            ok_ = ((np.abs(dl) <= PALE_SMALL_DE) & (np.linalg.norm(lf[:, 1:] - omj[jj, 1:], axis=1) <= PALE_SMALL_DE)
+                   & (np.linalg.norm(lf - P[None, :], axis=1) > PALE_SMALL_PAPER_DE)
+                   & (np.linalg.norm(lf - omj[jj], axis=1) < PALE_SMALL_RATIO * np.linalg.norm(lf - P[None, :], axis=1)))
+            if not ok_.any():
+                break
+            t_ = tjs[jj].copy()
+            t_[:, 0] += dl
+            ys, xs = np.nonzero(free)
+            ys, xs, t_, jj = ys[ok_], xs[ok_], t_[ok_], jj[ok_]
+            shift[ys, xs] = t_
+            wgt[ys, xs] = 1.0
+            skinw[ys, xs] = 1.0
+            lim[ys, xs] = PALE_SMALL_MAX_SHIFT
+            owner[ys, xs] = jj
+    if not used:
+        return out, info
+    # at FULL size: each pixel's colour at the blotch scale moves to its area's target, so the sharp edge of a blotch goes too (a field worked out at the work size and
+    # scaled up left the blotches' outlines); finer detail (halftone dots, linework) rides along unchanged
+    wb = cv2.GaussianBlur(wgt, (0, 0), 1.0)
+    w_full = np.clip(cv2.resize(wb, (W, H), interpolation=cv2.INTER_LINEAR), 0.0, 1.0)
+    t_full = cv2.resize(shift, (W, H), interpolation=cv2.INTER_NEAREST)
+    lim_f = cv2.resize(cv2.dilate(lim, np.ones((3, 3), np.uint8)), (W, H), interpolation=cv2.INTER_NEAREST)[..., None]
+    labf = cv2.cvtColor(np.ascontiguousarray(out, np.float32), cv2.COLOR_RGB2LAB)
+    # ink (lettering, outlines, a face's eyes) is never moved and does not count in the colour it sits in: averaged in, a balloon's letters made its colour read too dark,
+    # and the move lightened the letters with it
+    r_ = max(1, int(round(1.0 / k)))
+    keep = (cv2.dilate((labf[..., 0] < PALE_KEEP_INK_L).astype(np.uint8), np.ones((2 * r_ + 1, 2 * r_ + 1), np.uint8)) == 0).astype(np.float32)   # (dark linework only: once the ink density step deepened the colours, skin at L 63 read as 'ink' against the paper and was left blotchy)
+    sg = PALE_FIELD_SIGMA / k
+    den = cv2.GaussianBlur(keep, (0, 0), sg)
+    fld = np.stack([cv2.GaussianBlur(labf[..., c] * keep, (0, 0), sg) for c in range(3)], -1) / np.maximum(den, 1e-3)[..., None]
+    d = np.clip(t_full - fld, -lim_f, lim_f) * (w_full * keep * np.clip(den * 2.0, 0.0, 1.0) * float(amount))[..., None]
+    if late and float(skinw.max()) > 0:
+        # skin (late pass): the fine variation inside a face (the sharpened edges of old blotches, grain) is softened to PALE_SKIN_DETAIL of itself: 'people do not have
+        # splotchy colors on their face. There may be shading but it is blended'. The shading at the area scale stays (it is in the target), ink is never touched.
+        sw0 = np.clip(cv2.resize(cv2.GaussianBlur(skinw, (0, 0), 1.0), (W, H), interpolation=cv2.INTER_LINEAR), 0, 1)
+        # at the edge of a face's lines the 'keep' ring left a rim of the old yellowed colour ('the ear'): in skin, only the line itself is kept (fully at L 30 and darker,
+        # not at all from L 60); the soft edge pixels go with the face
+        # v0.36.82 ('smooth them'): only real ink (L PALE_SKIN_INK_L[0] and darker) is kept; a brown speck of dirt or a leftover blotch edge (L 40-50 in a face at 62) goes
+        gk = np.clip((labf[..., 0] - PALE_SKIN_INK_L[0]) / float(PALE_SKIN_INK_L[1] - PALE_SKIN_INK_L[0]), 0.0, 1.0)
+        sw = sw0 * gk * float(amount)
+        d = d * (1.0 - sw0)[..., None] + (np.clip(t_full - fld, -lim_f, lim_f) * (w_full * float(amount))[..., None]) * (sw0 * gk)[..., None]
+        # what is left of the fine variation is also capped at PALE_SKIN_DETAIL_MAX (Lab): the steps between old blotches showed as wavy lines in a neck, and dirt specks as dots
+        dv = labf - fld
+        dvm = np.sqrt((dv * dv).sum(-1, keepdims=True))
+        keep_dv = dv * PALE_SKIN_DETAIL * np.minimum(1.0, PALE_SKIN_DETAIL_MAX / np.maximum(dvm * PALE_SKIN_DETAIL, 1e-3))
+        d = d + (keep_dv - dv) * sw[..., None]
+    if late and (float(colw.max()) > 0 or float(papw.max()) > 0):
+        # colour areas: LOW-contrast variation (ageing mottle, grain) is softened to FLAT_DETAIL of itself; a printed pattern of real contrast (plaid, hatching in colour)
+        # is kept. Balloons and paper shapes: what is not ink and not clearly darker (faint letters) goes to the flat paper colour.
+        dev = labf - fld
+        mag = np.sqrt((dev * dev).sum(-1))
+        up = lambda m_: np.clip(cv2.resize(cv2.GaussianBlur(m_, (0, 0), 1.0), (W, H), interpolation=cv2.INTER_LINEAR), 0, 1) * keep * float(amount)
+        if float(colw.max()) > 0:
+            dmp = (1.0 - FLAT_DETAIL) * np.clip((FLAT_KEEP_DE - mag) / (FLAT_KEEP_DE / 2.0), 0.0, 1.0)
+            d = d - dev * (dmp * up(colw))[..., None]
+        if float(papw.max()) > 0:
+            dmp = np.clip((FLAT_PAPER_KEEP_DE - mag) / (FLAT_PAPER_KEEP_DE / 3.0), 0.0, 1.0)
+            d = d - dev * (dmp * up(papw))[..., None]
+    res = np.clip(cv2.cvtColor(labf + d, cv2.COLOR_LAB2RGB), 0, 1).astype(out.dtype)
+    info = dict(info, areas=used, skin=skins, share=round(float((wb > 0.5).mean()), 4))
+    return res, info
+
+
 def art_change(before: np.ndarray, after: np.ndarray, box=None):
     """How much the printed art was changed between two states of the page (by the stronger steps of v0.36.40): the share of the printed pixels (not paper) that moved by more than
     ART_FLAG_DE (Lab), and the mean move, with `flag` True when either is past ART_FLAG_SHARE / ART_FLAG_MEAN. `box` (x0, y0, x1, y1) limits it to the art, else the page less its outer 3%."""
@@ -2348,6 +2799,33 @@ def limit_art_gain(gain: np.ndarray, sel: np.ndarray, allow: bool = True):
         return gain, 0.0
 
 
+PAPER_CREAM_EARLY = False     # v0.36.82: tried and set aside: taking aged paper to cream IN the paper step multiplied every printed colour by the cream (blue suits went
+                              # teal, greens drab: 'still washed out'). The cream is laid on at the end instead (apply_paper_tone, by lightness: paper and pale tints)
+
+
+def paper_target(opts: Options, paper_rgb) -> np.ndarray:
+    """v0.36.82 'Part of the issue may be that the golden age books are being overly whitened. The result should be paper colored... just de-aged.' The colour the
+    paper step takes the paper to (RGB 0..1, per channel). White paper (a modern or digital page) goes to white (white_target) as before; AGED paper (chroma
+    PAPER_AGED_C and up: yellowed newsprint) goes to fresh newsprint, PAPER_CREAM, in the share opts.paper_tone (1 = full cream). Bleached to white first and toned
+    cream only at the end (apply_paper_tone, paper pixels only), the pale printed colour on it (skin, khaki, a pale wall) went toward white with the paper and came
+    out in blotches."""
+    w = np.full(3, opts.white_target / 255.0, np.float32)
+    try:
+        pr = np.clip(np.asarray(paper_rgb, np.float32).reshape(3), 0, 1)
+        lab = cv2.cvtColor(pr.reshape(1, 1, 3), cv2.COLOR_RGB2LAB)[0, 0]
+        aged = float(np.hypot(lab[1], lab[2])) >= PAPER_AGED_C
+    except Exception:
+        aged = False
+    t = float(np.clip(opts.paper_tone, 0.0, 1.0)) if (aged and PAPER_CREAM_EARLY) else 0.0
+    if t <= 0.0 or opts.cover:
+        return w
+    return (w * (1.0 - t) + np.asarray(PAPER_CREAM, np.float32) * t * (opts.white_target / 250.0)).astype(np.float32)
+
+
+PAPER_DARK_KEEP = 0.0         # v0.36.82: black ink keeps its lightness through the paper step (only its colour cast is taken out) ...
+PAPER_DARK_Y = (0.32, 0.55)   # ... fully at scan luma 0.32 and darker (sRGB values: black ink on these scans reads 0.33 - 0.42), not at all from 0.55 up (paper ~0.75 and light colour get the full gain as before)
+
+
 def correct_paper_field(rgb: np.ndarray, opts: Options, notes: list, profile=None):
     """Level out stains / toning and neutralise the paper tint using the local paper colour.
     Returns (rgb, stats) or None when this page has no usable blank paper."""
@@ -2376,7 +2854,7 @@ def correct_paper_field(rgb: np.ndarray, opts: Options, notes: list, profile=Non
             stats["matched"] = True
         else:
             notes.append("paper differs from the rest of the batch: corrected on its own")
-    T = opts.white_target / 255.0
+    T = paper_target(opts, ref)                                              # v0.36.82: aged paper goes to cream newsprint, not white
     gain = np.clip(T / np.maximum(F, 0.25), 1.0, opts.max_gain)
     if opts.color_strength != 1.0:
         gain = gain ** float(opts.color_strength)
@@ -2413,7 +2891,16 @@ def correct_paper_field(rgb: np.ndarray, opts: Options, notes: list, profile=Non
     if art_cap:
         stats["art_gain_capped"] = art_cap
     H, W = rgb.shape[:2]
-    out = np.clip(rgb * cv2.resize(gain, (W, H), interpolation=cv2.INTER_CUBIC), 0, 1)
+    G = cv2.resize(gain, (W, H), interpolation=cv2.INTER_CUBIC)
+    if PAPER_DARK_KEEP > 0.0:
+        # v0.36.82 'washed out or non-black in key areas': the gain that turns yellowed paper white lifted BLACK INK by the same 50%: Willie Williams 27's night sky went
+        # from L 39 to 59 here and never got back to black. Ink is not dimmed by the paper's yellowing, so a dark pixel keeps the gain's colour balance (the cast goes)
+        # but not its brightening; it fades in from PAPER_DARK_Y[1] down to PAPER_DARK_Y[0] (luma of the scan).
+        gl = np.maximum(G @ LUMA, 1e-3)[..., None]
+        Yo = (np.ascontiguousarray(rgb, np.float32) @ LUMA)[..., None]
+        dk = np.clip((PAPER_DARK_Y[1] - Yo) / (PAPER_DARK_Y[1] - PAPER_DARK_Y[0]), 0.0, 1.0) * PAPER_DARK_KEEP
+        G = G * (1.0 - dk) + (G / gl) * dk
+    out = np.clip(rgb * G, 0, 1)
     gs = cv2.resize(gain, (small.shape[1], small.shape[0]), interpolation=cv2.INTER_CUBIC)
     after = np.median(np.clip(small * gs, 0, 1)[mask], axis=0)
     depth = 1.0 - float(np.percentile(Yf[sel], 8)) / max(float(np.percentile(Yf[sel], 92)), 1e-3)
@@ -2482,8 +2969,12 @@ def _ink_layer(rgb: np.ndarray, width: int = 900):
     return layer, lab, flat, paperlike
 
 
+INK_FIX_DARK_L, INK_FIX_NEUTRAL_C = 68.0, 16.0   # v0.36.82: ... nor a pixel darker than this (Lab L, fully from 10 below) that is about colourless (chroma under this, fully 6 below)
+INK_FIX_BLACK_Y = 0.22          # v0.36.82: Stain on printed colour never lightens a pixel darker than this (luma): black ink, also as the paper step lifted it
+
+
 def correct_ink_residual(rgb: np.ndarray, opts: Options, notes: list, width: int = 900, K: int = 24,
-                         cell: int = 50, stain_dir=None, depth_map=None, _dbg=None):
+                         cell: int = 50, stain_dir=None, depth_map=None, _dbg=None, aged: bool = False):
     """Undo smooth brown/yellow stains that sit on printed colour, using the SAME ink elsewhere on the page.
 
     Colours are grouped into the page's inks. A group that looks like a stained version of a cleaner
@@ -2585,7 +3076,16 @@ def correct_ink_residual(rgb: np.ndarray, opts: Options, notes: list, width: int
         return None
     Gf = np.exp(cv2.resize(Fs, (W, H), interpolation=cv2.INTER_CUBIC))
     Y = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-    wgt = np.clip((Y - 0.12) / 0.30, 0.0, 1.0)[..., None]      # leave black linework alone
+    # leave black ink alone. v0.36.82: from Y 0.22 (was 0.12): on yellowed paper the paper step has already lifted black ink to L 45 - 55 (Y ~0.15 - 0.23), and the
+    # night sky behind Willie Williams 27's title (a brown-black touching the page edge) took a third of the stain gain and went to a mottled grey
+    # (aged pages only: on a 1989 page the grey-blue walls are printed colour with a stain, and leaving them out left the stain on them, shadow1_022)
+    wgt = np.clip((Y - (INK_FIX_BLACK_Y if aged else 0.12)) / 0.30, 0.0, 1.0)
+    if aged:
+        # ... and a darkish, nearly colourless area is black ink the paper step lifted (that sky read L 55 - 64, chroma 10), not stained printed colour (which has a colour)
+        _lb = cv2.cvtColor(np.ascontiguousarray(rgb, np.float32), cv2.COLOR_RGB2LAB)
+        _dn = np.clip((INK_FIX_DARK_L - _lb[..., 0]) / 10.0, 0.0, 1.0) * np.clip((INK_FIX_NEUTRAL_C - np.hypot(_lb[..., 1], _lb[..., 2])) / 6.0, 0.0, 1.0)
+        wgt = wgt * (1.0 - cv2.GaussianBlur(_dn, (0, 0), 2.0))
+    wgt = wgt[..., None]
     out = np.clip(rgb * (1.0 + (Gf - 1.0) * wgt), 0, 1)
     return out, {"ink_area": round(area, 3), "ink_max_gain": round(float(np.exp(np.percentile(_cmax(Fs), 99.5))), 2)}
 
@@ -2925,7 +3425,7 @@ def correct_paper(rgb: np.ndarray, info, opts: Options, notes: list):
         return rgb, {}
     field, mask = fit
     small = info["small"]
-    T = opts.white_target / 255.0
+    T = paper_target(opts, np.median(small[mask], axis=0))                  # v0.36.82: aged paper goes to cream newsprint, not white
     gain = np.clip(T / field, 1.0, opts.max_gain)        # only ever brighten
     if opts.color_strength != 1.0:
         gain = gain ** float(opts.color_strength)
@@ -3618,6 +4118,8 @@ def vivid_clean_scale(ref: np.ndarray, rep: dict, cover: bool = False) -> float:
 PAPER_CREAM = (0xF2 / 255.0, 0xEB / 255.0, 0xD9 / 255.0)   # fresh uncoated newsprint, #F2EBD9 (the press-accurate paper target for Golden / Silver / Bronze Age scans)
 PAPER_MODERN_MIN = 0.93       # a page whose paper measured at least this white in every channel before cleaning is modern coated stock: it keeps its white
 PAPER_TONE_L0, PAPER_TONE_LRAMP = 80.0, 10.0       # paper-like = light (Lab L from 80, full at 90) ...
+PAPER_TONE_TINTS = True       # v0.36.82: light printed tints take the cream as well, by lightness ...
+PAPER_TONE_TINT_L = (50.0, 88.0)   # ... none at Lab L 50 and darker, all of it from L 88 (with a soft curve between) ...
 PAPER_TONE_MIN_SHARE = 0.01   # fewer paper-like pixels than this (1% of the page): nothing worth toning
 PAPER_TONE_C0, PAPER_TONE_CRAMP = 11.0, 7.0        # ... and neutral (full up to chroma 4, none from 11): printed colour, including a pale 25% tint (chroma ~13), is not paper
 PAPER_COOL_K, PAPER_COOL_FLOOR, PAPER_COOL_MAX, PAPER_COOL_A = 7.0, 0.8, 8.0, 0.7
@@ -3763,7 +4265,7 @@ def cool_tint_carry(img: np.ndarray, amount: float = 1.0) -> np.ndarray:
     return np.clip(out, 0, 1).astype(img.dtype)
 
 
-def apply_paper_tone(out: np.ndarray, amount: float = 1.0, gain=None, cool: bool = False, no_cool=None):
+def apply_paper_tone(out: np.ndarray, amount: float = 1.0, gain=None, cool: bool = False, no_cool=None, tints: bool = False):
     """v0.36.38: 'Fresh Uncoated Newsprint #F2EBD9 ... Avoid pure #FFFFFF except for modern coated stock' (the user's palette sheet; 'lets go cream for vintage').
     The paper steps whiten a vintage page's paper (and the white of its balloons, which is paper too) to about #FAFAFA; here that paper is toned to cream newsprint.
     The gain is read from the page itself (its paper-like pixels' median -> #F2EBD9, never above 1, so paper that is already as cream or darker than the target
@@ -3772,14 +4274,20 @@ def apply_paper_tone(out: np.ndarray, amount: float = 1.0, gain=None, cool: bool
     if out.ndim != 3 or amount <= 0:
         return out, 0.0, None
     w = paper_weight(out)
+    sel_w = w
+    if PAPER_TONE_TINTS and tints and not cool:                         # (aged pages only: `tints`)
+        # v0.36.82 'The result should be paper colored... just de-aged': a pale printed tint is mostly paper showing between the dots, so it takes the cream too (skin,
+        # a pale wall, a light sky); the cream fades out through the mid-tones, and strong colour and black ink keep exactly their colour (ink is not see-through).
+        _L = cv2.GaussianBlur(cv2.cvtColor(np.ascontiguousarray(out, np.float32), cv2.COLOR_RGB2LAB)[..., 0], (0, 0), max(2.0, 6.0 * max(out.shape[:2]) / 2048.0))   # (read over a small area: a face takes the cream evenly, not pixel by pixel)
+        w = np.maximum(w, np.clip((_L - PAPER_TONE_TINT_L[0]) / (PAPER_TONE_TINT_L[1] - PAPER_TONE_TINT_L[0]), 0.0, 1.0) ** 1.5)
     if gain is None:
-        sel = w > 0.5
+        sel = sel_w > 0.5
         if float(sel.mean()) < PAPER_TONE_MIN_SHARE:
             return out, 0.0, None
         med = np.median(out[sel], axis=0).astype(np.float32)
         gain = np.minimum(1.0, np.array(PAPER_CREAM, np.float32) / np.maximum(med, 1e-3))
     gain = np.asarray(gain, np.float32)
-    share = float((w > 0.5).mean())
+    share = float((sel_w > 0.5).mean())
     if float(gain.min()) > 0.9985:                                           # already cream (or darker): nothing to do
         return out, 0.0, gain
     w = w * float(min(amount, 1.0))
@@ -5185,6 +5693,7 @@ def remove_tape_smudge(out: np.ndarray, box, params: dict = None, info_out: dict
     return back(np.clip(cv2.cvtColor(new.astype(np.float32), cv2.COLOR_LAB2RGB), 0, 1)), share
 
 
+WHITE_DOT_INK_C = 30.0    # (fill_white_dots) a dark ring pixel is black ink only under this chroma; a deep red around a white dot is print, the dot is filled
 WHITE_DOT_PARAMS = dict(
     max_diam=0.0065,   # biggest dot, as a share of the page's short side (at least 3 px): bigger white shapes are highlights / lettering (v0.36.41: back to 0.65%; 0.36.40 had 0.9%)
     min_diam=1,        # px
@@ -5273,8 +5782,8 @@ def fill_white_dots(out: np.ndarray, box=None, params: dict = None, info_out: di
         if not ringm.any():
             continue
         lw, lcc, lwh = L[ya:yb, xa:xb][ringm], C[ya:yb, xa:xb][ringm], white[ya:yb, xa:xb][ringm]
-        coloured = ~lwh & (lw >= 35.0)
-        ink = lw < 35.0
+        ink = (lw < 35.0) & (lcc < WHITE_DOT_INK_C)                    # v0.36.82: black ink is dark AND nearly colourless: a deep red (Ink density on a Golden Age page) is print
+        coloured = ~lwh & ~ink
         if float(ink.mean()) > P["ink_max"]:
             info["skipped"]["beside ink"] += 1
             continue
@@ -5284,7 +5793,8 @@ def fill_white_dots(out: np.ndarray, box=None, params: dict = None, info_out: di
         if float(dens[y:y + h, x:x + w].mean()) - float(comp.sum()) / float(win * win) > P["crowd"]:
             info["skipped"]["crowded"] += 1
             continue
-        med = np.median(lab[ya:yb, xa:xb][ringm & ~white[ya:yb, xa:xb] & (L[ya:yb, xa:xb] >= 35.0)], axis=0)
+        _rl = lab[ya:yb, xa:xb][ringm]
+        med = np.median(_rl[coloured], axis=0)                          # the print round the dot (0.36.82: a deep red under L 35 counts; black ink does not)
         rgb = cv2.cvtColor(med.reshape(1, 1, 3).astype(np.float32), cv2.COLOR_LAB2RGB).reshape(3)
         grown = cv2.dilate(comp, np.ones((3, 3), np.uint8)).astype(np.float32)           # one pixel more: the dot's soft fringe
         a_ = cv2.GaussianBlur(grown, (0, 0), 0.6)[..., None]
@@ -8261,7 +8771,7 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
     if opts.color and (opts.ink_fix or opts.edge_ink_fix):
         _p("Stain on printed colour")
         pre_ink = out
-        ink = correct_ink_residual(out, opts, notes, stain_dir=stain_dir, depth_map=depth_map)
+        ink = correct_ink_residual(out, opts, notes, stain_dir=stain_dir, depth_map=depth_map, aged=_aged_page(rep))
         if ink is not None and not opts.ink_fix:          # only stains that start at the page edge; the rest is manual
             zone = opts.edge_zone_in / max(opts.page_width_in, 1.0) * out.shape[1]
             kept, kfrac = edge_started_only(pre_ink, ink[0], zone)
@@ -8583,6 +9093,16 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
         _p("Newsstand colour", "left alone: the page's ground is printed (shaded wall and floor)")
     elif opts.palette > 0 and opts.color and not clean_page and _modern_rel:
         _p("Newsstand colour", "left alone: a modern release page (its inks are not Golden Age inks)")
+    if opts.color and opts.blend_colour > 0.0 and not opts.cover and _aged_page(rep):
+        _p("Even pale areas")                       # v0.36.82: a pale tint (skin) gets one colour per outlined area before the colour steps multiply its blotches (after the lettering step: changed earlier, a face beside a balloon changed what it took for letters)
+        try:
+            out, _pa = even_pale_areas(out, _rot(rgb), float(opts.blend_colour), paper=rep.get("paper_before"), paper_now=rep.get("paper_after"))
+        except Exception:
+            _pa = {"areas": 0, "share": 0.0}
+        rep["pale_areas"] = _pa
+        if _pa.get("areas"):
+            notes.append("skin given one even colour in %d outlined area(s) (%.1f%% of the page) before the colour steps" % (_pa["areas"], 100 * _pa["share"]))
+        _p("Even pale areas", "%d area(s), %.1f%% of the page" % (_pa.get("areas", 0), 100 * _pa.get("share", 0.0)) if _pa.get("areas") else "nothing to even")
     if opts.palette > 0 and opts.color and not clean_page and not _dg_ground and not _modern_rel:       # newsstand colour: after the safety check (colour only, no edge moves)
         _p("Newsstand colour")
         pf = 0.0
@@ -8612,6 +9132,17 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
             notes.append("tones set from the page's own black (%s; black point %s)" % (" and ".join(ba["from"]), _bp_txt))
         _p("Black from lettering", "black point %s taken from the page's %s" % (_bp_txt, " and ".join(ba["from"])) if ba and ba.get("bp") and max(ba["bp"]) >= 0.02 else ((ba.get("skipped") if ba and ba.get("skipped") == BLACK_COLOURED_SKIP else None) or "no lettering or balloon outline dark enough to read black from" if ba else "no lettering to measure"))
     pre_deep = out                              # the page after the black point but before Deep black ink (the 'Keep colour' tool puts it back inside a box)
+    if opts.levels and opts.light_strength > 0 and opts.color and not opts.cover and not _profile_only and rep.get("paper_after") and _aged_page(rep):
+        _p("Even black level")    # (aged pages only: on a modern or digital page dark greys are drawn shading, and evened region by region they showed as blocks, valkyrie1_016)
+                     # v0.36.82: the scanner's uneven light also lifted the INK on one side; Lighting evens the paper only (after Black from lettering: before it, the paper step's lift hides which ink is dark)
+        try:
+            out, _bl = even_black_level(out, float(opts.light_strength))
+        except Exception:
+            _bl = {"max": 0.0, "share": 0.0}
+        rep["black_level"] = _bl
+        if _bl.get("share", 0) > 0.002:
+            notes.append("black level evened: ink on the side the scanner lit lighter taken down to the page's own black (up to %.0f L units, %.1f%% of the page; paper and pale colour unchanged)" % (_bl["max"], 100 * _bl["share"]))
+        _p("Even black level", "ink darkened up to %.0f L units on %.1f%% of the page" % (_bl["max"], 100 * _bl["share"]) if _bl.get("share", 0) > 0.002 else "ink already even")
     if opts.deep_black > 0 and not clean_page:                     # deep neutral black ink (large black areas); thin lines and lettering keep their weight
         _p("Deep black ink")
         bf = 0.0
@@ -8666,6 +9197,16 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
             notes.append("colour already rich and nothing to put right: enrichment cut to %.0f%%" % (100 * vib_scale))
         _p("Colour enrichment", ("printed colour lifted on %.0f%% of the page" % (100 * ef) if ef > 0.001 else "no printed colour to lift")
            + (" (colour already rich and nothing to put right: only %.0f%% of the usual lift)" % (100 * vib_scale) if vib_scale < 0.999 else ""))
+    if opts.color and not opts.cover and not analyze_only and _aged_page(rep):
+        _p("Ink density")                        # v0.36.82: faded printed colour on yellowed paper made denser (paper, black ink and lettering unchanged)
+        try:
+            out, _idn = restore_ink_density(out, INK_DENSITY_GAIN * min(1.0, float(opts.vibrance)) + (1.0 - min(1.0, float(opts.vibrance))))
+        except Exception:
+            _idn = 0.0
+        rep["ink_density"] = round(float(_idn), 4)
+        if _idn > 0.01:
+            notes.append("faded printed colour made denser on yellowed paper (%.0f%% of the page; paper, black ink and lettering unchanged)" % (100 * _idn))
+        _p("Ink density", "printed colour deepened on %.0f%% of the page" % (100 * _idn) if _idn > 0.01 else "nothing to deepen")
     if ref_out is not None and (rep.get("deep_black") or 0) > 0.001:
         kc = pre_deep                                    # the page as it would be without Deep black ink: dark colour that was taken for black ink keeps its own colour
         if opts.vibrance > 0:
@@ -8720,6 +9261,14 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
             _p("Face tone", "%d of %d flesh areas pulled back toward the page's typical flesh tone (chroma -%s)" % (len(fi["pulled"]), fi["faces"], "/".join("%.0f" % p["pull"] for p in fi["pulled"])))
         else:
             _p("Face tone", "faces already consistent (or too few to compare)")
+    if opts.color and opts.blend_colour > 0.0 and not opts.cover and not analyze_only and not _profile_only and _aged_page(rep):
+        _p("Even pale areas (after colour)")        # v0.36.82: the colour steps (and the cream laid on pale tints) made blotches of the grain left in pale areas: the same areas evened once more, before the page is trimmed (its picture of the original must line up; Paper tone lays its cream evenly over an area, so it makes no blotches)
+        try:
+            out, _pa2 = even_pale_areas(out, _rot(rgb), float(opts.blend_colour), late=True, paper=rep.get("paper_before"), paper_now=rep.get("paper_after"))
+        except Exception:
+            _pa2 = {"areas": 0, "share": 0.0}
+        rep["pale_areas_late"] = _pa2
+        _p("Even pale areas (after colour)", "%d area(s), %.1f%% of the page" % (_pa2.get("areas", 0), 100 * _pa2.get("share", 0.0)) if _pa2.get("areas") else "nothing to even")
     if opts.cover and opts.color:
         _p("Cover ground")
         gfrac = 0.0
@@ -8905,11 +9454,11 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
             _p("Paper tone")
             _pt, _pg = 0.0, None
             try:
-                out, _pt, _pg = apply_paper_tone(out, opts.paper_tone, cool=bool(opts.cover), no_cool=tg_w)
+                out, _pt, _pg = apply_paper_tone(out, opts.paper_tone, cool=bool(opts.cover), no_cool=tg_w, tints=_aged_page(rep))
                 if ref_out is not None and _pg is not None and _pt > 0:
                     for _k in ("plain", "keepcol"):
                         if _k in ref_out:
-                            ref_out[_k] = apply_paper_tone(ref_out[_k], opts.paper_tone, _pg, cool=bool(opts.cover), no_cool=tg_w)[0]
+                            ref_out[_k] = apply_paper_tone(ref_out[_k], opts.paper_tone, _pg, cool=bool(opts.cover), no_cool=tg_w, tints=_aged_page(rep))[0]
             except Exception:
                 _pt = 0.0
             rep["paper_tone"] = round(_pt, 4)

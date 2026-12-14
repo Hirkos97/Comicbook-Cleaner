@@ -4,6 +4,63 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.82 GOLDEN AGE PAGES: CREAM PAPER, REAL BLACKS, DENSER INK, SKIN AND FLAT COLOUR EVEN 'LIKE A COLORING BOOK'.
+        1. WHAT WAS WRONG. Willie Williams Golden Age samples 04 08 10 13 15 27 28 (yellowed newsprint), made with 0.36.80: 'washed out even after true
+        black' (04), 'skin inconsistent, washed out lower left' (08), 'skin splotchy' (10), 'very washed out, pant leg bad' (13), 'facial skin
+        inconsistent' (15), 'left side washed out including the black at top' (27), 'slight arm discoloration' (28). Later: 'the golden age books are
+        being overly whitened ... just de-aged', 'images still seem washed out or non-black in key areas', 'Word balloons are typically white with
+        letters in it. Other items that have color typically will have color between the lines like a coloring book', 'the ear in the upper right of
+        page 10', and (blotch edges and dirt specks in the neck) 'smooth them'.
+        Causes: the paper step lifted pale skin to near white and the colour steps (Newsstand colour, Black from lettering, Colour enrichment)
+        multiplied what grain was left into blotches; the scanner's light was uneven on the ink as well as the paper, so one side's black stayed a
+        mottled grey (page 27: L 47 left, L 40 right); ageing had faded the inks and nothing put the density back; the cream of aged paper was laid
+        only on bare paper, so pale tints looked bleached beside it; small cells inside a face (an ear) kept the paper step's white.
+        2. FIX.
+        a. Even black level (new step, before Deep black ink; even_black_level, BLACKLEVEL_*): the darkest ink is read in 8 x 6 regions and each
+        region's darks are taken down to the page's black level (its darker quarter), fading out 30 L above the region's ink. Only darkens.
+        b. Ink density (new step after Colour enrichment, aged non-cover pages; restore_ink_density, INK_DENSITY_*): printed colour's lightness
+        distance from the paper x 1.22; paper, greys, black ink and lettering not touched; skin takes half.
+        c. Even pale areas (new, two passes on aged pages; even_pale_areas): outlined areas are found on the ORIGINAL (PALE_*). Early pass (before
+        Newsstand colour, skin only): the skin's colour as the original has it, on the cleaned paper. Late pass (after Face tone, before the
+        trims): skin is one colour per area at the Golden Age flesh hue (PALE_FLESH_HUE 62), its fine variation softened to 35% and never more than
+        PALE_SKIN_DETAIL_MAX (2 Lab), only real ink (L 22 and darker, partly to 40) kept; balloons and paper-coloured shapes one flat paper colour;
+        other colour areas keep their shading at the area scale with low-contrast mottle softened (FLAT_*). Pixels next to a face that belong to no
+        area (an ear drawn with many lines, the gap between a line and the colour) take the face's colour with their own lightness difference when
+        the original had about the face's colour and clearly nearer it than the paper (PALE_SMALL_*); a small cell that stays white (a collar) keeps
+        the ring around it white too.
+        d. Paper tone: light printed tints take the cream too, by lightness (PAPER_TONE_TINTS, PAPER_TONE_TINT_L), so pale colour is not bleached
+        beside the cream paper. Stain on printed colour does not lift dark, nearly neutral pixels (INK_FIX_BLACK_Y, INK_FIX_DARK_L / NEUTRAL_C).
+        3. WHAT IS NOT CHANGED. Covers, modern and digital pages, pages on white paper (aged = paper chroma 22 and more, PAPER_AGED_C); the
+        geometry steps; lettering; the window. The early cream in the paper step and a dark-ink taper in it were tried and left off
+        (PAPER_CREAM_EARLY = False, PAPER_DARK_KEEP = 0: they changed every printed colour).
+        4. LIMITS. usfaf016_013 comes out 5 px taller than 0.36.39 made it (2 px past the golden tolerance): Smudges now takes the fringe of stray
+        halftone dots under a panel border out of the margin, so the art measures 5 px shorter and Centre art trims 5 px less. Nothing is added.
+        Khaki uniforms are taken for skin (flesh hue) and come out a little more tan. Skin is flat colour by design: drawn shading in
+        ink stays, but soft printed shading inside a face is mostly evened. Page 27's night sky is still a mottled grey and the page is not
+        straightened (0.6 degree tilt); page 13's pant leg keeps some light patches; ink density 1.22 vs 1.40 is the owner's choice still open. A
+        small white shape beside a face that had a skin-like tint in the original can take the skin colour. Hand edits (setblack) were not used
+        in the sample runs.
+        5. TESTS. edge_tools_tests v82_golden_age_colour (synthetic pages): the lit side's black taken down, paper untouched; a faded red made
+        denser, grey and black ink untouched; a blotchy face made one colour, an ear's cells take the face's colour, a white collar beside the face
+        stays white, brown specks go, stubble dots (ink) kept. Broken copies caught for each (no region darkened, gain 1, no small-cell fill, no
+        'nearer the face than the paper', the 0.36.81 detail rule).
+        Side effects found by the older tests and fixed: a face so faint it reads as the paper in the scan was flattened white as a 'balloon'
+        (goldenage_047; a balloon must also still be near the paper's colour after the colour steps, PALE_BALLOON_NOW_DE); the page margin was
+        flattened as one big balloon and hid a corner fold from Corner crease (paper-coloured areas reaching the page's edge are skipped); the
+        tint cream reached pages on white stock (now aged pages only, apply_paper_tone(tints=)); a colour area moves at most FLAT_MAX_SHIFT (8 Lab)
+        toward its area colour. The comet's cloud on goldenage_050 now takes a soft cream (chroma about 26; 0.36.81: under 18; the 0.36.77 fault
+        was 74): accepted by the owner 2026-12-14, test limit moved to 32.
+        Found by the golden set and fixed: Even black level and the stain rule for dark neutral ink now run on aged pages only (on a 2010 digital
+        page the dark greys went darker region by region, valkyrie1_016; on a 1989 page grey-blue walls kept a stain, shadow1_022); the late Even
+        pale areas pass leaves every area that reaches the page's edge alone (evened, Page sides read the edge as damaged and usfaf010_025 came out
+        19 px wider); Ink density leaves a lone speck of dirt on the paper alone (_colour_cover; deepened, it read as art to the 0.36.39 trim rule
+        and usfaf017_013 came out 6 px wider); Fill white dots counts a dark ring pixel as black ink only when it is nearly colourless
+        (WHITE_DOT_INK_C 30) and fills from the print round the dot (a white dot in a deep red was left, or filled with nothing).
+        6. RESULTS. edge_tools_tests 1230 checks ALL PASS; session_tests, tools_tests ALL PASS; cover_tests 18; fuzz_tools 1722 runs, 0 failures;
+        window check 15 of 15. Golden: 17 of 80 changed beyond the limits, all of them aged newsprint pages (secrom020-022, usfaf010-017: the
+        new look on yellowed paper); usfaf016_013 also 5 px taller than its ceiling (see LIMITS). Every page on white stock, digital page, cover
+        (but secrom020_001: one small spot, 15.7) and the other aged pages within the limits. Not accepted yet: waiting for the owner's OK.
+
 0.36.81 THE BAR UNDER THE THUMBNAILS IS EASY TO GRAB: TALLER, A WIDE HANDLE, A CLICK JUMPS THERE, A MARK FOR THE PAGE ON SCREEN.
         1. WHAT WAS WRONG. 'It is difficult at times to grab the slider to scroll between images. The selector is very small below the picture
         track.' The strip of thumbnails scrolled with a plain ttk scrollbar: thin, its handle dark grey on a dark track, and in a book of many pages
