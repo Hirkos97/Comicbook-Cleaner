@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.36.82"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.36.83"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -3772,11 +3772,13 @@ def clean_text_box(out: np.ndarray, box, k: int = 19, lo: float = 0.25, hi: floa
     return res, int((m > 0.5).sum())
 
 
-def remove_specks(out: np.ndarray, box):
+def remove_specks(out: np.ndarray, box, sens: float = 1.0):
     """Remove dust specks inside the box. A speck is a tiny dark or light dot that sits in a FLAT surround (flat
     colour or blank paper) - it is replaced by the colour around it. Anything near lettering, linework, halftone
     dots or other detail has an unflat surround and is left alone, so periods, dots and texture are never removed.
+    v0.36.83: `sens` (1 = as before) is the toolbar's Strength: higher takes fainter and bigger specks, lower only the clearest small ones.
     Returns (image, specks removed)."""
+    sens = float(np.clip(sens, 0.3, 3.0))
     H, W = out.shape[:2]
     x0, y0, x1, y1 = int(box[0] * W), int(box[1] * H), int(round(box[2] * W)), int(round(box[3] * H))
     x0, y0, x1, y1 = max(x0, 0), max(y0, 0), min(x1, W), min(y1, H)
@@ -3789,9 +3791,9 @@ def remove_specks(out: np.ndarray, box):
     med = cv2.medianBlur((Y * 255).astype(np.uint8), k).astype(np.float32) / 255.0
     diff = Y - med
     cand = np.zeros((H, W), np.uint8)
-    cand[y0:y1, x0:x1] = (np.abs(diff[y0:y1, x0:x1]) > 0.10).astype(np.uint8)
+    cand[y0:y1, x0:x1] = (np.abs(diff[y0:y1, x0:x1]) > 0.10 / sens).astype(np.uint8)
     n, lab, st, _ = cv2.connectedComponentsWithStats(cand, connectivity=8)
-    amax, smax = 90 * sc * sc, 11 * sc
+    amax, smax = 90 * sc * sc * sens, 11 * sc * math.sqrt(sens)
     r1, r2 = int(round(3 * sc)) + 1, int(round(10 * sc)) + 2
     mask = np.zeros((H, W), np.uint8)
     cnt = 0
@@ -3843,6 +3845,174 @@ def repair_strokes(out: np.ndarray, strokes, width: float):
     soft = cv2.GaussianBlur((mask > 0).astype(np.float32), (0, 0), 1.0)[..., None]
     res = out + (res8.astype(np.float32) / 255.0 - out) * soft
     return res.astype(out.dtype), area
+
+
+
+# --------------------------------------------------------------------------- #
+# v0.36.83: the new toolbar - free-form areas, strength, crease finding, contrast / light
+# --------------------------------------------------------------------------- #
+POLY_SOFT = 1.5          # the edge of a free-form area is softened by this (px), so no seam shows
+POLY_PAD = 0.15          # a box tool used with a free-form area works on the box round it, widened by this share of its size (at least 8 px)
+
+
+def poly_mask(shape, poly):
+    """The pixels inside a free-form outline (`poly`: (x, y) page fractions, closed). Returns a uint8 mask 0 / 255 (all 0 when it has
+    fewer than 3 points)."""
+    H, W = shape[:2]
+    mask = np.zeros((H, W), np.uint8)
+    p = np.array([[float(x) * W, float(y) * H] for x, y in (poly or [])], np.float32)
+    if len(p) >= 3:
+        cv2.fillPoly(mask, [np.round(p).astype(np.int32).reshape(-1, 1, 2)], 255, cv2.LINE_AA)
+    return mask
+
+
+def poly_box(shape, poly):
+    """The box (page fractions x0, y0, x1, y1) a box tool works on for a free-form outline: round it, widened by POLY_PAD of its size (the tool
+    needs the clean colour around the area). None when the outline marks nothing."""
+    mask = poly_mask(shape, poly)
+    ys, xs = np.nonzero(mask)
+    if not len(ys):
+        return None
+    H, W = shape[:2]
+    pad = max(8, int(round(POLY_PAD * max(int(ys.max()) - int(ys.min()), int(xs.max()) - int(xs.min())))))
+    return (max(int(xs.min()) - pad, 0) / W, max(int(ys.min()) - pad, 0) / H, min(int(xs.max()) + pad + 1, W) / W, min(int(ys.max()) + pad + 1, H) / H)
+
+
+def limit_to_poly(before: np.ndarray, after: np.ndarray, poly):
+    """v0.36.83 ('When using free form it will be hard to be exact. It should take it to mean we are doing work in the selected area'): a tool has
+    worked on the box round a free-form outline (`after`); the page takes its result inside the outline only (a fence, not a stencil: inside it the
+    tool itself decides what to change), with a soft edge (POLY_SOFT). Returns (image, pixels inside; 0 when nothing inside changed)."""
+    if after is None or after.shape != before.shape:
+        return before, 0
+    mask = poly_mask(before.shape, poly)
+    area = int((mask > 0).sum())
+    if not area:
+        return before, 0
+    w = np.clip(cv2.GaussianBlur(mask.astype(np.float32) / 255.0, (0, 0), POLY_SOFT), 0.0, 1.0)
+    before = np.asarray(before, np.float32)
+    out = before + (np.asarray(after, np.float32) - before) * w[..., None]
+    changed = int((np.abs(out - before).max(axis=-1) > 0.002).sum())
+    return out.astype(np.float32), (area if changed else 0)
+
+
+def blend_amount(before: np.ndarray, after: np.ndarray, pct: float):
+    """v0.36.83, the toolbar's Strength on a tool whose result is all or nothing (Stain, Keep colour, True black, Clean text): `pct` (100 = the
+    tool's full result, as before) of the change is kept. Returns the image (float32)."""
+    k = float(np.clip(pct, 0.0, 100.0)) / 100.0
+    before = np.asarray(before, np.float32)
+    return (before + (np.asarray(after, np.float32) - before) * k).astype(np.float32)
+
+
+CREASE_FIND = dict(
+    light=0.07,      # a crack lighter than the colour around it by this much (luma, 0..1) ...
+    dark=0.05,       # ... or a fold shadow darker by this much ...
+    shadow_max=0.20, # ... but not by more than this (that is drawn ink)
+    ink_luma=0.30,   # a pixel this dark is ink, never a crease
+    reach=0.006,     # the crease is thinner than this share of the page's short side (the 'around' is read this far)
+    min_len=0.012,   # a crease is a line at least this long (share of the short side); a dot or a blob is not
+    elong=3.0,       # ... and this many times longer than wide
+)
+
+
+def find_crease_mask(f: np.ndarray, area, sens: float = 1.0):
+    """v0.36.83 ('For tear/crease, I would like to use the free-form selector and basically tell it to fix the tear/crease in the area I selected'):
+    the crease and tear lines inside `area` (uint8 mask 0 / 255, page size). A crease is a thin LINE that is lighter than the colour on either side of
+    it (ink cracked off: the paper shows) or a little darker (a fold's shadow) - not black (drawn ink is never taken) and not a dot or a blob.
+    `sens` (1 = as made; the toolbar's Strength) takes fainter lines when higher. Returns a uint8 mask 0 / 255 (page size)."""
+    P = CREASE_FIND
+    sens = float(np.clip(sens, 0.3, 3.0))
+    H, W = f.shape[:2]
+    area = (np.asarray(area) > 0).astype(np.uint8)
+    out_mask = np.zeros((H, W), np.uint8)
+    ys, xs = np.nonzero(area)
+    if not len(ys):
+        return out_mask
+    s = min(H, W)
+    r = max(2, int(round(P["reach"] * s)))
+    y0, y1, x0, x1 = max(int(ys.min()) - 2 * r, 0), min(int(ys.max()) + 2 * r + 1, H), max(int(xs.min()) - 2 * r, 0), min(int(xs.max()) + 2 * r + 1, W)
+    Y = (np.asarray(f[y0:y1, x0:x1, :3], np.float32) @ _LUMW).astype(np.float32)
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+    light = Y - cv2.morphologyEx(Y, cv2.MORPH_OPEN, k)              # thin and lighter than around it (white top-hat)
+    dark = cv2.morphologyEx(Y, cv2.MORPH_CLOSE, k) - Y               # thin and darker than around it (black top-hat)
+    cand = (light > P["light"] / sens) | ((dark > P["dark"] / sens) & (dark < P["shadow_max"]) & (Y > P["ink_luma"]))
+    cand &= area[y0:y1, x0:x1] > 0
+    n, lab, st, _ = cv2.connectedComponentsWithStats(cand.astype(np.uint8), connectivity=8)
+    min_len = max(6, int(round(P["min_len"] * s / math.sqrt(sens))))
+    keep = np.zeros(n, bool)
+    for i in range(1, n):
+        comp = (lab == i).astype(np.uint8)
+        cnts, _h = cv2.findContours(comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        if not cnts:
+            continue
+        (_cx, _cy), (rw, rh), _a = cv2.minAreaRect(max(cnts, key=len))
+        ln, wd = max(rw, rh), max(min(rw, rh), 1.0)
+        keep[i] = ln >= min_len and ln / wd >= P["elong"]
+    m = keep[lab]
+    out_mask[y0:y1, x0:x1] = cv2.dilate(m.astype(np.uint8) * 255, np.ones((3, 3), np.uint8))
+    return out_mask
+
+
+def repair_area(out: np.ndarray, poly, sens: float = 1.0):
+    """v0.36.83, Repair > Tear / crease with a free-form outline: the crease and tear lines found inside it (find_crease_mask) are filled in from
+    the colour and lines on either side, as a painted repair is (cv2.inpaint); everything else stays. Returns (image, repaired pixel count)."""
+    H, W = out.shape[:2]
+    area = poly_mask(out.shape, poly)
+    if not area.any() or (area > 0).sum() > 0.5 * H * W:
+        return out, 0
+    f = np.asarray(out, np.float32)
+    if out.dtype == np.uint8:
+        f = f / 255.0
+    mask = find_crease_mask(f, area, sens)
+    n = int((mask > 0).sum())
+    if n == 0 or n > 0.08 * H * W:
+        return out, 0
+    ys, xs = np.nonzero(mask)
+    pad = 12
+    y0, y1, x0, x1 = max(int(ys.min()) - pad, 0), min(int(ys.max()) + pad + 1, H), max(int(xs.min()) - pad, 0), min(int(xs.max()) + pad + 1, W)
+    img8 = (np.clip(f[y0:y1, x0:x1, :3], 0, 1) * 255).astype(np.uint8)
+    res8 = cv2.inpaint(img8, mask[y0:y1, x0:x1], 3, cv2.INPAINT_NS)
+    soft = cv2.GaussianBlur((mask[y0:y1, x0:x1] > 0).astype(np.float32), (0, 0), 1.0)[..., None]
+    res = f.copy()
+    res[y0:y1, x0:x1, :3] = f[y0:y1, x0:x1, :3] + (res8.astype(np.float32) / 255.0 - f[y0:y1, x0:x1, :3]) * soft
+    return res.astype(np.float32), n
+
+
+TONE_BLACK_L = 8.0       # Contrast / light: Lab L at and under which a pixel is black ink (stays black) ...
+TONE_FEATHER = 0.006     # ... an area's edge fades over this share of the page's short side
+
+
+def adjust_tone(out: np.ndarray, contrast: float = 0.0, light: float = 0.0, area=None, paper_L=None):
+    """v0.36.83 ('Please add contrast / lightening'), Colour > Contrast / light: `contrast` and `light` from -50 to +50 (0 = no change) on the
+    lightness of the page (`area` None) or inside `area` (uint8 mask 0 / 255, page size; faded in at its edge). The lightness between black ink
+    (TONE_BLACK_L) and the paper (`paper_L`, else read off the page) is curved: Contrast with an S-curve (deeper darks and cleaner lights, or the
+    reverse), Light with a gamma (lighter or darker overall). Both keep the two ends where they are, so the paper stays paper colour and black stays
+    black; colour (Lab a, b) is kept. Returns (image float32, share of the page changed)."""
+    c = float(np.clip(contrast, -50.0, 50.0)) / 100.0
+    l = float(np.clip(light, -50.0, 50.0)) / 100.0
+    f = np.asarray(out, np.float32)
+    if out.dtype == np.uint8:
+        f = f / 255.0
+    if abs(c) < 1e-6 and abs(l) < 1e-6:
+        return f, 0.0
+    lab = cv2.cvtColor(np.ascontiguousarray(f[..., :3]), cv2.COLOR_RGB2LAB)
+    L = lab[..., 0]
+    if paper_L is None:
+        paper_L = float(np.percentile(L[::4, ::4], 95))
+    pL = max(float(paper_L), TONE_BLACK_L + 20.0)
+    t = np.clip((L - TONE_BLACK_L) / (pL - TONE_BLACK_L), 0.0, 1.0)
+    t2 = t + 2.0 * c * t * (1.0 - t) * (2.0 * t - 1.0)               # S-curve; 0 and 1 stay where they are
+    t2 = np.clip(t2, 0.0, 1.0) ** (2.0 ** (-2.0 * l))                 # gamma: + lighter, - darker; 0 and 1 stay
+    inside = (L > TONE_BLACK_L) & (L < pL)
+    newL = np.where(inside, TONE_BLACK_L + t2 * (pL - TONE_BLACK_L), L)
+    if area is not None:
+        H, W = f.shape[:2]
+        w = cv2.GaussianBlur((np.asarray(area) > 0).astype(np.float32), (0, 0), max(1.0, TONE_FEATHER * min(H, W)))
+        newL = L + (newL - L) * w
+    lab2 = lab.copy()
+    lab2[..., 0] = newL
+    res = f.copy()
+    res[..., :3] = np.clip(cv2.cvtColor(lab2, cv2.COLOR_LAB2RGB), 0, 1)
+    return res.astype(np.float32), float((np.abs(newL - L) > 0.5).mean())
 
 
 _LUMW = np.array([0.299, 0.587, 0.114], np.float32)
@@ -3939,12 +4109,16 @@ def pick_colour(img: np.ndarray, pt, radius=None):
     return tuple(int(round(float(v) * 255)) for v in np.clip(m, 0, 1))
 
 
-def pencil_strokes(out: np.ndarray, strokes, width: float, rgb=None, src=None, guard: bool = True):
+def pencil_strokes(out: np.ndarray, strokes, width: float, rgb=None, src=None, guard: bool = True, mask=None, amount: float = 1.0):
     """Pencil: paint the marked pixels. Flat (`rgb`, 0..255): one colour. Texture (`src` = (dx, dy) page fractions): each pixel takes the
     pixel that far away, as the page was before the stroke (a clone stamp: the dots of the printing come along, so the fill blends in).
-    `guard`: black linework under the stroke is kept. Returns (image, painted pixel count)."""
+    `guard`: black linework under the stroke is kept. v0.36.83 (Colour > Add colour): `mask` (uint8 0 / 255, page size) in place of strokes fills
+    a box or free-form area; `amount` (0..1, the toolbar's Coverage) lays the colour on partly. Returns (image, painted pixel count)."""
     H, W = out.shape[:2]
-    mask, wpx = stroke_mask(out.shape, strokes, width)
+    if mask is None:
+        mask, wpx = stroke_mask(out.shape, strokes, width)
+    else:
+        mask = (np.asarray(mask) > 0).astype(np.uint8) * 255
     area = int((mask > 0).sum())
     if area == 0 or area > BRUSH_MAX_SHARE * H * W or (rgb is None and src is None):
         return out, 0
@@ -3961,6 +4135,7 @@ def pencil_strokes(out: np.ndarray, strokes, width: float, rgb=None, src=None, g
         fill = np.broadcast_to(np.array(rgb[:3], np.float32) / 255.0, reg.shape)
     if guard:
         m = m * (1.0 - ink_weight(reg))
+    m = m * float(np.clip(amount, 0.0, 1.0))
     new = reg + (fill - reg) * m[:, None]
     res = out.copy()
     res[y0:y1, x0:x1][ys, xs] = (new * 255.0 + 0.5).astype(np.uint8) if out.dtype == np.uint8 else new.astype(out.dtype)
@@ -3988,12 +4163,16 @@ def paper_near(f: np.ndarray, mask: np.ndarray, wpx: int, page=None):
     return tuple(int(round(float(v) * 255)) for v in np.clip(got, 0, 1))
 
 
-def erase_strokes(out: np.ndarray, strokes, width: float, paper=None, guard: bool = True):
+def erase_strokes(out: np.ndarray, strokes, width: float, paper=None, guard: bool = True, mask=None):
     """Eraser: the marked pixels go back to the paper colour (`paper` (r, g, b) 0..255; worked out from round the stroke when None).
     `guard`: black linework and printed colour under the stroke are kept, so only smudges and marks on the paper go.
-    Returns (image, erased pixel count, the paper colour used). Only the area round the stroke is read or changed."""
+    Returns (image, erased pixel count, the paper colour used). Only the area round the stroke is read or changed.
+    v0.36.83: `mask` (uint8 0 / 255, page size) in place of strokes: a free-form area (Clean > Eraser)."""
     H, W = out.shape[:2]
-    mask, wpx = stroke_mask(out.shape, strokes, width)
+    if mask is None:
+        mask, wpx = stroke_mask(out.shape, strokes, width)
+    else:
+        mask, wpx = (np.asarray(mask) > 0).astype(np.uint8) * 255, 8
     box = _mask_box(mask, 6 * wpx)
     if box is None or int((mask > 0).sum()) > BRUSH_MAX_SHARE * H * W:
         return out, 0, paper

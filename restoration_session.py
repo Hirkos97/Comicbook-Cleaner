@@ -161,7 +161,7 @@ TOOL_ROW = {"fix": "page_2", "tape": "page_2", "text": "lettering_1", "redraw": 
             "keepcol": "colour_3", "black": "colour_3", "dots": "colour_4", "trim": "shape_1"}
 TOOL_KINDS = {"fix": ("fix",), "tape": ("tape",), "text": ("text",), "redraw": ("redraw",), "colour": ("colour",), "recover": ("recover",),
               "keepcol": ("keepcol",), "black": ("setblack",), "dots": ("whitedots",), "trim": ("trim",), "specks": ("specks",),
-              "repair": ("repair",), "keep": ("keep",), "pencil": ("pencil",), "eraser": ("eraser",)}
+              "repair": ("repair",), "keep": ("keep",), "pencil": ("pencil",), "eraser": ("eraser",), "tone": ("tone",)}
 KIND_TO_ROW = {}
 for _t, _ks in TOOL_KINDS.items():
     for _k in _ks:
