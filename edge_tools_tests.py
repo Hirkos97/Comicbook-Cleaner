@@ -6669,6 +6669,122 @@ def v82_golden_age_colour():
     check("v82 pale areas (mutant): with the 0.36.81 detail rule the specks stay as dots (%.1f L from the face) - the check can fail" % pm["speck"], pm["speck"] > 5.0, pm["speck"])
 
 
+def v84_review_flow():
+    """v0.36.84: 'Let's always perform the convert items first'; clean a page, show it for review, save it when accepted ('This will also eliminate the need to store a lot of
+    images'); 'clean all remaining' after the cover and the first two inside pages are looked at. The window's own rules and the real saver are taken out of the
+    program text and run (no screen needed; --window-check presses the real buttons). Broken copies must fail."""
+    import ast, os, queue, tempfile, threading, time, traceback, types
+    from PIL import Image
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    px = np.random.default_rng(8).integers(0, 256, (90, 60, 3), np.uint8)
+    keep = {"_final_key", "_due", "_out", "_dst", "_dst_o", "_changed_since_save", "_edit_sig", "_submit_final", "_saved_copy", "_saved_now", "_saving", "_left_to_clean",
+            "_next_unsaved", "_gate", "_walk_clean", "_walk_prepare", "_save_converts", "_queue_save", "_needs_reclean", "_reclean", "_drop_stage", "_direct_poll"}
+
+    def ns_of(text):
+        tree = ast.parse(text)
+        ns = {"threading": threading, "queue": queue, "traceback": types.SimpleNamespace(print_exc=lambda: None), "os": os, "Path": Path, "cc": cc, "time": time,
+              "log_error": lambda *_a: None, "json": __import__("json"), "job_sig": lambda j: j.sig, "Image": Image, "GATE_PAGES": 3}
+        app = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "App")
+        cls = ast.ClassDef(name="Rules", bases=[], keywords=[], body=[m for m in app.body if isinstance(m, ast.FunctionDef) and m.name in keep], decorator_list=[], type_params=[])
+        mod = ast.Module([n for n in tree.body if getattr(n, "name", None) == "Saver"] + [cls], [])
+        ast.fix_missing_locations(mod)
+        exec(compile("from __future__ import annotations", "f", "exec"), ns)
+        exec(compile(mod, "gui_rules", "exec"), ns)
+        return ns
+
+    def window(ns, td, n=7, books=("Book",)):
+        w = ns["Rules"]()
+        (td / "in").mkdir(parents=True); (td / "work").mkdir()
+        w.jobs = []
+        for b in books:
+            for k in range(n):
+                f = td / "in" / ("%s_p%d.png" % (b, k)); Image.fromarray(px).save(f)
+                w.jobs.append(types.SimpleNamespace(path=f, rel=Path(b) / f.name, work="%s%05d" % (b, k), state="pending", conv=False, resave=False, resave_asked=False, error=None,
+                              review=None, reviewed=False, final=None, stage_ver=0, stage_gen=0, edits=[], saved_sig=None, sig="s", clean=None, orig=None, generation=0, done_sig=None,
+                              want_sig="s", meta={}, report={}, opts=None, overrides={}, done=threading.Event(), stage_gone=False))
+        w.fmt = types.SimpleNamespace(get=lambda: "png")
+        w.out_dir, w._work, w.canvas_era, w.record_pages, w.opts, w.idx, w.auto_accept = td / "out", td / "work", "off", False, None, 0, False
+        w.walk, w._finalizing, w._want_save, w._direct, w._direct_after, w._where = True, False, [], [], None, []
+        w._canvas_for = lambda j: None
+        w.saver = ns["Saver"](workers=1); w.saver.start(); w.asked = []
+        w.cleaner = types.SimpleNamespace(generation=0, request=lambda j, p: w.asked.append(j))
+        w.after = lambda ms, fn: "x"
+        w._job_opts = lambda j: None
+        for nm in ("refresh_strip", "_sync_counts", "_start_resave", "_persist_edits"):
+            setattr(w, nm, lambda *a: None)
+        w._page = lambda: None
+        w.status = types.SimpleNamespace(configure=lambda **k: None)
+        return w
+
+    def cleaned(w, j, keep=True):                         # what _submit leaves behind (the picture written as the working copy, or not)
+        j.clean = 255 - px; j.state = "saved"; j.stage_ver += 1; j.saved_sig = w._edit_sig(j); j.resave = False; j.stage_gone = not keep
+        if keep:
+            w.saver.submit(w._dst(j), j.clean, {}, 100, "x", None, stage=True)
+            w.saver.submit(w._dst_o(j), px, {}, 100, "x", None, stage=True)
+
+    def settle(w):
+        for _ in range(300):
+            w._direct_poll()
+            if not w._want_save and not w._direct and not w.saver.pending():
+                return
+            time.sleep(0.02)
+
+    ns = ns_of(gui)
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        w = window(ns, td / "a")
+        js = w.jobs
+        js[0].conv = js[5].conv = True
+        check("review: Start saves every Convert only page first", w._save_converts() == 2 and [j for j, _a in w._want_save] == [js[0], js[5]])
+        settle(w)
+        check("review: ... and they are in the output folder, unchanged copies", w._saved_now(js[0]) and w._saved_now(js[5]) and (w._out(js[0])).read_bytes() == js[0].path.read_bytes())
+        wb = window(ns_of(gui.replace("        for j in js:\n            self._queue_save(j)\n        return len(js)", "        return len(js)")), td / "b")
+        wb.jobs[0].conv = True; wb._save_converts(); settle(wb)
+        check("review (mutant): without that the converted page is not saved first - the check can fail", not wb._saved_now(wb.jobs[0]))
+
+        w._walk_clean(js[1], True); w._walk_prepare(1)
+        ahead = [k for k, j in enumerate(js) if j.resave]
+        check("review: the page on screen is cleaned, and only the next page behind it", ahead == [1, 2] and w.asked == [js[1]], ahead)
+        wb = window(ns_of(gui.replace("                self._walk_clean(j, False)\n            return\n", "                self._walk_clean(j, False)\n")), td / "c")
+        wb._walk_prepare(1)
+        check("review (mutant): cleaning every page ahead is noticed - the check can fail", sum(j.resave for j in wb.jobs) > 1)
+
+        cleaned(w, js[1]); w.saver.submit  # page 2 cleaned and kept
+        w._queue_save(js[1]); settle(w)
+        out1 = np.asarray(Image.open(w._out(js[1])).convert("RGB"))
+        check("review: Enter saves the cleaned page to the output folder at once", w._saved_now(js[1]) and np.array_equal(out1, 255 - px))
+        check("review: ... and its working copies are let go of (few pictures are kept)", not w._dst(js[1]).exists() and not w._dst_o(js[1]).exists() and js[1].stage_gone)
+        shown = w._saved_copy(js[1])
+        check("review: a saved page opened again is shown from its saved file", shown is not None and np.array_equal(np.asarray(shown), 255 - px))
+        wb = window(ns_of(gui.replace("    def _drop_stage(self, job):\n", "    def _drop_stage(self, job):\n        return\n")), td / "d")
+        cleaned(wb, wb.jobs[0]); wb._queue_save(wb.jobs[0]); settle(wb)
+        check("review (mutant): keeping the working copies is noticed - the check can fail", wb._dst(wb.jobs[0]).exists())
+        wb = window(ns_of(gui.replace("            if getattr(job, \"stage_gone\", False) and not self._due(job):", "            if False:")), td / "e")
+        cleaned(wb, wb.jobs[0]); wb._queue_save(wb.jobs[0]); settle(wb)
+        check("review (mutant): without the saved file a saved page shows nothing - the check can fail", wb._saved_copy(wb.jobs[0]) is None)
+
+        j = js[2]; cleaned(w, j, keep=False); arr = j.clean; j.clean = None      # Clean all remaining: no working copy, the picture goes straight to the saver
+        w._queue_save(j, arr); settle(w)
+        check("review: a page from Clean all remaining is saved from memory, no working copy written", w._saved_now(j) and not w._dst(j).exists() and np.array_equal(np.asarray(Image.open(w._out(j)).convert("RGB")), 255 - px))
+        j.edits = [{"kind": "fix"}]                     # changed after it was saved, nothing in memory: it is cleaned again first
+        j.saved_sig = "old"
+        w._queue_save(j); w._direct_poll()
+        check("review: a saved page changed later, with no picture kept, is cleaned again before it is saved", j.resave and any(x is j for x, _a in w._want_save))
+        wb = window(ns_of(gui.replace("    def _needs_reclean(self, job):\n", "    def _needs_reclean(self, job):\n        return False\n")), td / "h")
+        k = wb.jobs[0]; cleaned(wb, k, keep=False); wb._queue_save(k, k.clean); k.clean = None; settle(wb); k.edits = [{"kind": "fix"}]; k.saved_sig = "old"
+        wb._queue_save(k); settle(wb)
+        check("review (mutant): saving it from a working copy that is gone fails - the check can fail", not k.resave and wb.saver.errors)
+
+        w.jobs[3].state = "skipped"
+        check("review: Enter goes to the next page not saved; failed and converted pages are passed by", w._next_unsaved(1) == 4 and w._next_unsaved(6) == 4 and js[3] not in w._left_to_clean())
+        g = window(ns, td / "f", n=5, books=("A", "B"))
+        check("review: Clean all remaining first asks for the cover and two inside pages of each book", g._gate() == [0, 1, 2, 5, 6, 7], g._gate())
+        g.jobs[0].conv = True; cleaned(g, g.jobs[1]); g._queue_save(g.jobs[1]); g._save_converts(); settle(g)
+        check("review: ... a converted cover and a saved page count as looked at", g._gate() == [2, 5, 6, 7], g._gate())
+        gb = window(ns_of(gui.replace("            if seen[b] <= GATE_PAGES and not j.conv", "            if False and not j.conv")), td / "g")
+        check("review (mutant): no first pages to look at - the check can fail", gb._gate() == [])
+
+
 def v83_toolbar():
     """v0.36.83, the new toolbar ('Have a toggle to turn on remove stain and then a dial or push level to select the intensity. The area would be
     selected either as a pencil, box, or free-form selector'; 'When using free form it will be hard to be exact. It should take it to mean we are
@@ -6801,7 +6917,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
