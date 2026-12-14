@@ -1218,7 +1218,7 @@ def geometry_text(e):
     return "trimmed " + ", ".join(bits) + ("; paper margin added back to keep the page size" if e.get("keep") else "")
 
 
-THUMB_H = 72
+THUMB_H = 150                      # v0.36.86: was 72; the picture gave back that height so the pages in the strip are easier to see
 STATE_COLOURS = {"saved": "#34c759", "skipped": "#8e8e93", "flag": "#ff3b30", "pending": "#3a3a3c", "now": "#ffd60a"}
 MARK_COLOURS = {"Saved": "#34c759", "Convert": "#6cb0ff", "Check": "#ff6961", "Failed": "#ff6961", "Cleaned": "#ffffff", "Waiting": "#a0a0a0", "Processing": "#ffcc66"}      # the word under a thumbnail (v0.36.71)
 
@@ -1527,7 +1527,7 @@ class ThumbStrip(tk.Frame):
                 c.create_oval(x + 3, 7, x + 11, 15, fill="#0a84ff", outline="", tags=tag)         # hand-edited
             if needs:
                 c.create_text(x + w - 3, 11, text="!", fill=STATE_COLOURS["flag"], anchor="e", font=("Segoe UI", 11, "bold"), tags=tag)
-            c.create_text(x + w // 2, THUMB_H + 15, text=str(k + 1), fill=FG if k == idx else MUTED, font=("Segoe UI", 8), tags=tag)
+            c.create_text(x + w // 2, THUMB_H + 15, text=str(k + 1), fill=FG if k == idx else MUTED, font=("Segoe UI", 9), tags=tag)
             c.create_text(x + w // 2, THUMB_H + 28, text=j.mark, fill=MARK_COLOURS.get(j.mark, MUTED), font=("Segoe UI", 8), tags=tag)
             c.tag_bind(tag, "<Button-1>", lambda e, k=k: (self._hide_tip(), self.on_pick(k)))
             if self.on_select:
@@ -9132,9 +9132,18 @@ class WindowCheck:
             app.toggle_tools_section(False); pause(0.3)
             app.toggle_tools_section(); pause(0.3)          # F: back and forth
             back = app.tools_open and app._bar2.winfo_ismapped()
+            strip_h = app.strip.canvas.winfo_height()
+            st["fold"] = (h_shut, strip_h)
             return (gone and saved and h_shut >= h_open + 80 and opened and back,
                     "folded: tools hidden %s, remembered %s, picture %d -> %d px high; a tool key opened them %s; F toggles %s" % (gone, saved, h_open, h_shut, opened, back))
         self.step("fix tools expand and contract", fold)
+
+        def strip_size():                                  # v0.36.86: 'make the image shorter again and use the space for the slide of images being processed to make those bigger'
+            h_pic, strip_h = st.get("fold", (0, 0))
+            sizes = sorted({ph.height() for ph in app.strip._photos.values()})
+            return (strip_h >= THUMB_H + 30 and sizes and sizes[-1] == THUMB_H and h_pic >= 420,
+                    "thumbnails %s px tall (strip %d px), the picture %d px tall with the tools folded" % (sizes, strip_h, h_pic))
+        self.step("bigger pages in the strip", strip_size)
 
         def book():
             def found():

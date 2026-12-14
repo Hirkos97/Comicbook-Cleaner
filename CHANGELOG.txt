@@ -4,6 +4,19 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.86 BIGGER PAGES IN THE STRIP: THE PICTURE GIVES BACK THE HEIGHT IT GOT IN 0.36.85.
+        1. WHAT WAS ASKED. The owner: 'Can we make the image shorter again and use the space for the slide of images being processed to make those bigger?'
+        2. WHAT WAS WRONG. The thumbnails in the strip were 72 px tall: hard to tell pages apart.
+        3. FIX (comic_cleaner_gui.py only). THUMB_H 72 -> 150 (the strip is drawn from it); page numbers in the strip one point larger. The thumbnails
+           are made 160 px tall (make_thumb), so at 150 px they are shrunk, never blown up: they stay sharp.
+        4. NOT CHANGED. The fold of the fix tools (F), the cleaning (comic_cleaner.py: version number only).
+        5. LIMITS. In the 900 px test window the picture is 466 px tall with the tools folded (544 in 0.36.85, about 430 before that); with the
+           tools open it is about 380. On a taller screen everything gets more room. The strip has no size control of its own.
+        6. TESTS. edge_tools_tests v86_strip_size (2 checks, 2 mutants: the old size, a blown-up size). Window check: new step "bigger pages in the
+           strip" (thumbnails drawn at THUMB_H, the strip tall enough for them, the picture still at least 420 px with the tools folded).
+        7. RESULTS. edge_tools_tests ALL PASS (1277 checks); session_tests, tools_tests ALL PASS; cover_tests 18 pass; fuzz_tools 1722 runs, 0
+           failures; window check 20 of 20; golden set 0 of 80 pages changed.
+
 0.36.85 FIX TOOLS FOLD AWAY (F): THE PICTURES GET THE ROOM.
         1. WHAT WAS ASKED. The owner: 'Let's hide the Tool section and make the slide window bigger. The tool section can become a pop-out on the left
            of the image window when the image is cleaned.' Then: 'Would it be easier if it was an expand/contract section and the images in the slide
