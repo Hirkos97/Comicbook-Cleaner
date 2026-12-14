@@ -4,6 +4,30 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.85 FIX TOOLS FOLD AWAY (F): THE PICTURES GET THE ROOM.
+        1. WHAT WAS ASKED. The owner: 'Let's hide the Tool section and make the slide window bigger. The tool section can become a pop-out on the left
+           of the image window when the image is cleaned.' Then: 'Would it be easier if it was an expand/contract section and the images in the slide
+           still go bigger?' Answers: an expand/contract section under the picture; it opens by itself when a tool comes on.
+        2. WHAT WAS WRONG. The toolbar (six groups, Select with, Strength, Brush size, Undo) and the row of the tool that is on took about 115 px of
+           height all the time, and the summary under the pictures took two lines: in a 900 px window the picture was about 430 px tall.
+        3. FIX (comic_cleaner_gui.py only).
+           - A "Fix tools (F)" button at the left of the summary line (no row of its own) shows or hides the toolbar (toggle_tools_section). Hidden,
+             the toolbar and the tool's own row are not packed, so the pictures take their height. The choice is remembered (setting "tools_open";
+             hidden at the first start).
+           - A tool that comes on (its key, X, D, C ..., or a group button) opens the section by itself; opened while a tool is on, the tool's row
+             comes back too. While hidden, the button names the tool that is on.
+           - The summary under the pictures is one line (the Changes list and the report have the detail).
+           - A first try put the tools in a column at the left of the picture; the owner chose the fold instead (simpler, no scrolling, and the
+             picture gets more height). That try is not in this version.
+        4. NOT CHANGED. The tools themselves, their keys and layout when shown; the cleaning (comic_cleaner.py: version number only).
+        5. LIMITS. The picture gets the height back (461 -> 544 px in the 900 px test window, about 430 before 0.36.85); in the slider view its width
+           is still set by the panels beside it (steps and report). Opening the section takes that height again. The Test sample / Enrich colour /
+           Match colour buttons stay on the summary line.
+        6. TESTS. edge_tools_tests v85_tools_fold (7 checks, 2 mutants). Window check: new step "fix tools expand and contract" (the picture is at
+           least 80 px taller folded, the setting is kept, a tool key opens the section, F toggles); "toolbar fits the window" opens the section first.
+        7. RESULTS. edge_tools_tests ALL PASS (1273 checks); session_tests, tools_tests ALL PASS; cover_tests 18 pass; fuzz_tools 1722 runs, 0
+           failures; window check 19 of 19; golden set 0 of 80 pages changed.
+
 0.36.84 REVIEW AS YOU GO: CONVERT ONLY PAGES FIRST, ONE PAGE CLEANED AND SHOWN, ENTER SAVES IT, CLEAN ALL REMAINING.
         1. WHAT WAS ASKED. The owner: '1) Let's always perform the convert items first 2) When we are cleaning items, lets change the flow. I want
            it to update the image and then present it for review. At this time, it can be further enhanced using the tools, left alone, or otherwise

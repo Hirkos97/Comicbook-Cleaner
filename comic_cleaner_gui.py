@@ -4480,7 +4480,7 @@ class App(_TkBase):
                         ("g", self.toggle_tape_mode), ("h", self.toggle_dots_mode), ("p", self.toggle_black_mode),
                         ("m", self.open_trim_rotate), ("s", self.toggle_view), ("a", self.open_contact_sheet),
                         ("i", self.toggle_pencil_mode), ("o", self.toggle_eraser_mode), ("u", self.toggle_pencil_texture), ("q", self.toggle_tone_mode),
-                        ("bracketleft", lambda: self.brush_size(-1)), ("bracketright", lambda: self.brush_size(1))):
+                        ("bracketleft", lambda: self.brush_size(-1)), ("bracketright", lambda: self.brush_size(1)), ("f", self.toggle_tools_section)):
             self.bind(key, hk(fn))
         self.bind("<Tab>", self._tab_mark)                     # v0.36.79: Box / Brush for the box tool that is on
         self.bind("<F11>", lambda e: self.toggle_fullscreen())
@@ -4638,8 +4638,17 @@ class App(_TkBase):
         self.progress = ttk.Progressbar(info, length=110)
         self.progress.pack(side="right")
 
+        # v0.36.85 ('Let's hide the Tool section and make the slide window bigger' ... 'an expand/contract section and the images in the slide still go bigger'):
+        # the tools fold away under a header (F); folded, the pictures get their height. A tool that comes on opens the section by itself.
+        self.tools_open = cc.load_config().get("tools_open") is True         # (folded at the first start)
+        self.tools_head = about                                             # (the header is the first thing on the summary line: no row of its own)
+        self.btn_tools = ttk.Button(about, text="", command=self.toggle_tools_section, padding=(8, 1))
+        self.btn_tools.pack(side="left", padx=(0, 10), before=self.lbl_info)
+        hover_text(self.btn_tools, lambda s_: self.status.configure(text=s_), "Show or hide the fix tools (F). Hidden, the pictures are bigger; pressing a tool key shows them again.", tip=True)
         bar2 = ttk.Frame(self, padding=(8, 2, 8, 0))
-        bar2.pack(fill="x")
+        self._bar2 = bar2
+        if self.tools_open:
+            bar2.pack(fill="x")
         self.var_fix, self.var_keep, self.var_text = tk.BooleanVar(value=False), tk.BooleanVar(value=False), tk.BooleanVar(value=False)
         self.var_colour, self.var_specks, self.var_repair = tk.BooleanVar(value=False), tk.BooleanVar(value=False), tk.BooleanVar(value=False)
         self.var_redraw, self.var_recover = tk.BooleanVar(value=False), tk.BooleanVar(value=False)
@@ -4795,6 +4804,10 @@ class App(_TkBase):
         ttk.Scale(self.recover_box, from_=STRENGTH_MIN, to=STRENGTH_MAX, variable=self.var_recover_strength, length=120).pack(side="left")
         ttk.Label(self.recover_box, text="Strong", foreground=MUTED).pack(side="left", padx=(6, 0))
         self.lbl_tool_hint = ttk.Label(self.brush_row, foreground=MUTED, text="")         # what the tool that is on does (v0.36.83: in the row under the tools)
+        try:
+            self._tools_head_text()                                     # v0.36.85: the header of the fix tools
+        except Exception:
+            self.btn_tools.configure(text="\u25bc Fix tools  (F)" if self.tools_open else "\u25b6 Fix tools  (F)")
         self.strip = ThumbStrip(self, self._goto_page, self._strip_hover, on_select=self._strip_select)
         self.strip.pack(fill="x", padx=8, pady=(4, 0))
         self.thumbs = ThumbMaker()
@@ -5515,6 +5528,28 @@ class App(_TkBase):
             text = "Looks good, next  (Enter)" if job is not None and job.state == "saved" and not job.conv else "Next page  (Enter)"
         self.btn_accept.configure(text=text,
                                   state="normal" if job is not None and not self.auto_accept else "disabled")
+
+    def toggle_tools_section(self, on=None):
+        """v0.36.85: show (on) or fold away (off) the fix tools under the pictures; F, or the header button. Folded, the pictures get the room. Remembered."""
+        on = (not self.tools_open) if on is None else bool(on)
+        self.tools_open = on
+        if on:
+            if not self._bar2.winfo_manager():
+                self._bar2.pack(fill="x", after=self.tools_head)
+        else:
+            self._bar2.pack_forget()
+            self.brush_row.pack_forget()
+        self._tools_head_text()
+        try:
+            cc.save_config({"tools_open": on})
+        except Exception:
+            pass
+        if on and self._cur_tool() is not None and not self.brush_row.winfo_manager():
+            self.brush_row.pack(fill="x", before=self.strip)              # (opened again while a tool is on: its row too)
+
+    def _tools_head_text(self):
+        cur = self._cur_tool() if hasattr(self, "_group_on") else None
+        self.btn_tools.configure(text=("\u25bc Fix tools  (F)" if self.tools_open else "\u25b6 Fix tools  (F)") + ("  -  %s" % TOOL_LABEL.get(cur, cur) if cur else ""))
 
     def _set_fix_buttons(self):
         job = self.jobs[self.idx] if 0 <= self.idx < len(self.jobs) else None
@@ -6771,6 +6806,7 @@ class App(_TkBase):
 
     def _sync_toolbar(self, cur, mode):
         """The six groups, the row of the group's tools, Select with, Strength and Brush size, for the tool that is on."""
+        self._tools_head_text()
         g = TOOL_GROUP.get(cur, "") if cur else ""
         self._group_on = g
         if self.var_group.get() != g:
@@ -7416,6 +7452,8 @@ class App(_TkBase):
         elif mode == "box" and cur in ("pencil", "tone"):
             self.pane_c.set_banner("%s: %s" % (TOOL_LABEL.get(cur, cur), "drag a box round the area" + (" to fill it" if cur == "pencil" else "")))
         if cur is not None:                                          # v0.36.83: the row under the tools: the group's tools and the tool's own controls
+            if not self.tools_open:
+                self.toggle_tools_section(True)                       # v0.36.85: a tool came on: its controls are shown
             if not self.brush_row.winfo_manager():
                 self.brush_row.pack(fill="x", before=self.strip)
             for w_ in (self.pencil_box, self.tone_box, self.chk_guard, self.lbl_tool_hint):
@@ -7824,9 +7862,9 @@ class App(_TkBase):
         self.status.configure(text="Last fix undone.")
 
     def _fit_info(self, info=None):
-        """The summary under the images wraps, but never to more than two lines (the Changes list has the full detail)."""
+        """The summary under the images: one line (v0.36.85; the Changes list and the report have the full detail)."""
         try:
-            w = (info.winfo_width() if info is not None else self.winfo_width()) - 420
+            w = (info.winfo_width() if info is not None else self.winfo_width()) - 420 - (self.btn_tools.winfo_reqwidth() + 10 if hasattr(self, "btn_tools") else 0)
             self._info_wrap = max(240, w)
             self.lbl_info.configure(wraplength=self._info_wrap)
             self._set_info(self._info_full)
@@ -7836,7 +7874,7 @@ class App(_TkBase):
     def _set_info(self, text=""):
         self._info_full = text or ""
         wrap = getattr(self, "_info_wrap", 600)
-        limit = max(40, int(wrap / 6.6) * 2 - 6)                 # about two lines of text
+        limit = max(40, int(wrap / 7.4) - 6)                     # one line of text (v0.36.85: two before; the pictures get the room)
         shown = self._info_full if len(self._info_full) <= limit else self._info_full[:limit].rstrip() + " ..."
         self.lbl_info.configure(text=shown)
 
@@ -9059,6 +9097,8 @@ class WindowCheck:
         self.step("thumbnail bar: tall, click jumps, page mark", stripbar)
 
         def toolbar():
+            app.toggle_tools_section(True)                 # (v0.36.85: the tools can be folded away)
+            self.pump((lambda t: lambda: time.time() - t > 0.4)(time.time()))
             bad = []
             right = app.winfo_rootx() + app.winfo_width()
             for nm in ("btn_back", "btn_next", "btn_accept", "btn_start", "btn_all", "btn_final", "btn_conv_all", "btn_conv", "btn_one", "btn_view_slider", "btn_view_side", "btn_sheet", "btn_kind", "btn_review", "btn_match", "btn_enrich", "btn_sample",
@@ -9074,6 +9114,27 @@ class WindowCheck:
                     pass
             return not bad, ("cut off or hidden: %s" % bad) if bad else "all buttons inside the window"
         self.step("toolbar fits the window", toolbar)
+
+        def fold():                                        # v0.36.85: the fix tools expand and contract; contracted, the picture is bigger
+            app._goto(1)
+            self.pump(lambda: app.pane_c.img is not None, 60)
+            pause = lambda s_: self.pump((lambda t: lambda: time.time() - t > s_)(time.time()))
+            app.toggle_tools_section(True); pause(0.6)
+            h_open = app.pane_c.winfo_height()
+            app.toggle_tools_section(False); pause(0.6)
+            h_shut, gone = app.pane_c.winfo_height(), not app._bar2.winfo_ismapped() and not app.brush_row.winfo_ismapped()
+            saved = cc.load_config().get("tools_open") is False
+            self.shot("fix tools folded - bigger picture")
+            app.toggle_specks_mode()                       # a tool key opens the section again
+            self.pump(lambda: app.specks_mode, 30); pause(0.6)
+            opened = app.tools_open and app._bar2.winfo_ismapped() and app.brush_row.winfo_ismapped()
+            app._tools_off(); pause(0.3)
+            app.toggle_tools_section(False); pause(0.3)
+            app.toggle_tools_section(); pause(0.3)          # F: back and forth
+            back = app.tools_open and app._bar2.winfo_ismapped()
+            return (gone and saved and h_shut >= h_open + 80 and opened and back,
+                    "folded: tools hidden %s, remembered %s, picture %d -> %d px high; a tool key opened them %s; F toggles %s" % (gone, saved, h_open, h_shut, opened, back))
+        self.step("fix tools expand and contract", fold)
 
         def book():
             def found():

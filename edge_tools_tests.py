@@ -6669,6 +6669,51 @@ def v82_golden_age_colour():
     check("v82 pale areas (mutant): with the 0.36.81 detail rule the specks stay as dots (%.1f L from the face) - the check can fail" % pm["speck"], pm["speck"] > 5.0, pm["speck"])
 
 
+def v85_tools_fold():
+    """v0.36.85: 'Let's hide the Tool section and make the slide window bigger' / 'an expand/contract section and the images in the slide still go bigger'.
+    toggle_tools_section is taken out of the program text and run on stand-in widgets: folded, the tools and the tool's own row are gone (the pictures get
+    the room) and the choice is remembered; opened, the tools come back (and the row, while a tool is on). Broken copies must fail. The real window is
+    checked by --window-check ('fix tools expand and contract': the picture gets taller; a tool key opens the section)."""
+    import ast, types
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+
+    class W:
+        def __init__(self): self.m = ""
+        def pack(self, **k): self.m = "pack"
+        def pack_forget(self): self.m = ""
+        def winfo_manager(self): return self.m
+        def configure(self, **k): self.__dict__.update(k)
+
+    def rules(text):
+        tree = ast.parse(text)
+        app = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "App")
+        cls = ast.ClassDef(name="R", bases=[], keywords=[], body=[m for m in app.body if isinstance(m, ast.FunctionDef) and m.name in ("toggle_tools_section", "_tools_head_text")],
+                           decorator_list=[], type_params=[])
+        saved = []
+        ns = {"cc": types.SimpleNamespace(save_config=lambda d: saved.append(d)), "TOOL_LABEL": {"specks": "Specks"}}
+        mod = ast.Module([cls], []); ast.fix_missing_locations(mod); exec(compile(mod, "fold", "exec"), ns)
+        r = ns["R"](); r.tools_open, r._bar2, r.brush_row, r.tools_head, r.btn_tools, r.strip = False, W(), W(), W(), W(), W()
+        r.tool = None; r._cur_tool = lambda: r.tool; r._group_on = ""
+        return r, saved
+
+    r, saved = rules(gui)
+    r.toggle_tools_section()
+    check("fold: F opens the tools", r.tools_open and r._bar2.m == "pack" and "▼" in r.btn_tools.text and saved[-1] == {"tools_open": True})
+    r.tool = "specks"; r.brush_row.pack()
+    r.toggle_tools_section(False)
+    check("fold: folded, the tools and the tool's own row are gone, and that is remembered", not r.tools_open and r._bar2.m == "" and r.brush_row.m == "" and saved[-1] == {"tools_open": False})
+    check("fold: the header says which tool is on while folded", "▶" in r.btn_tools.text and "Specks" in r.btn_tools.text, r.btn_tools.text)
+    r.toggle_tools_section(True)
+    check("fold: opened again while a tool is on, its row comes back too", r._bar2.m == "pack" and r.brush_row.m == "pack")
+    m, _s = rules(gui.replace("            self._bar2.pack_forget()\n            self.brush_row.pack_forget()\n", "            self._bar2.pack_forget()\n"))
+    m.tools_open = True; m._bar2.pack(); m.brush_row.pack(); m.toggle_tools_section(False)
+    check("fold (mutant): a row left behind when folded is noticed - the check can fail", m.brush_row.m == "pack")
+    m, _s = rules(gui.replace("        if on and self._cur_tool() is not None and not self.brush_row.winfo_manager():", "        if False:"))
+    m.tool = "specks"; m.toggle_tools_section(True)
+    check("fold (mutant): opening without the tool's row is noticed - the check can fail", m.brush_row.m == "")
+    check("fold: a tool that comes on opens the section (its key, or a group button)", "            if not self.tools_open:\n                self.toggle_tools_section(True)" in gui)
+
+
 def v84_review_flow():
     """v0.36.84: 'Let's always perform the convert items first'; clean a page, show it for review, save it when accepted ('This will also eliminate the need to store a lot of
     images'); 'clean all remaining' after the cover and the first two inside pages are looked at. The window's own rules and the real saver are taken out of the
@@ -6917,7 +6962,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
