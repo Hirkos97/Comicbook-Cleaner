@@ -6669,9 +6669,139 @@ def v82_golden_age_colour():
     check("v82 pale areas (mutant): with the 0.36.81 detail rule the specks stay as dots (%.1f L from the face) - the check can fail" % pm["speck"], pm["speck"] > 5.0, pm["speck"])
 
 
+def v83_toolbar():
+    """v0.36.83, the new toolbar ('Have a toggle to turn on remove stain and then a dial or push level to select the intensity. The area would be
+    selected either as a pencil, box, or free-form selector'; 'When using free form it will be hard to be exact. It should take it to mean we are
+    doing work in the selected area'; 'For tear/crease, I would like to use the free-form selector and basically tell it to fix the tear/crease in
+    the area I selected'; 'Please add contrast / lightening'). Synthetic pages; each check has a broken copy."""
+    # ---- 1. free-form is a fence, not a stencil: the tool works on the box round the outline, the page takes its result inside the outline only
+    H, W = 400, 600
+    pg = np.full((H, W, 3), 0.95, np.float32)
+    pg[100:300, 100:500] = (0.62, 0.0, 0.10)
+    pg[199:202, 299:302] = 0.94                      # a light speck inside the outline ...
+    pg[199:202, 319:322] = 0.94                      # ... and one beside it, outside the outline but inside the box round it
+    d = 10
+    poly = [(300 / W, (200 - d) / H), ((300 + d) / W, 200 / H), (300 / W, (200 + d) / H), ((300 - d) / W, 200 / H)]
+
+    def fence(mod):
+        box = mod.poly_box(pg.shape, poly)
+        out, n = mod.remove_specks(pg.copy(), box)
+        lp, n2 = mod.limit_to_poly(pg, out, poly)
+        return n, float(lp[200, 300].min()), float(lp[200, 320].min())
+    n, inside, outside = fence(cc)
+    check("v83 free-form: the tool finds both specks in the box (%d); the one inside the outline goes (%.2f), the one outside stays (%.2f)" % (n, inside, outside),
+          n == 2 and inside < 0.5 and outside > 0.9, (n, inside, outside))
+    m = mutant(("    out = before + (np.asarray(after, np.float32) - before) * w[..., None]\n    changed = int((np.abs(out - before).max(axis=-1) > 0.002).sum())\n    return out.astype(np.float32), (area if changed else 0)",
+                "    out = np.asarray(after, np.float32)\n    changed = int((np.abs(out - before).max(axis=-1) > 0.002).sum())\n    return out.astype(np.float32), (area if changed else 0)"))
+    _n, _i, outside_m = fence(m)
+    check("v83 free-form (mutant): without the fence the speck outside the outline goes too (%.2f) - the check can fail" % outside_m, outside_m < 0.5, outside_m)
+
+    # ---- 2. Tear / crease in a free-form area: the crack is found; a drawn ink line and a round highlight are not
+    H, W = 600, 800
+    cr = np.full((H, W, 3), 0.95, np.float32)
+    cr[100:500, 100:700] = (0.25, 0.45, 0.80)
+    cv2.line(cr, (150, 300), (650, 330), (0.02, 0.02, 0.02), 3)            # drawn ink
+    cv2.line(cr, (200, 150), (600, 450), (0.85, 0.85, 0.80), 2)            # the crease: a light crack through the colour
+    cv2.circle(cr, (560, 180), 2, (0.80, 0.85, 0.95), -1)                 # a small round highlight (not a line)
+    area = np.zeros((H, W), np.uint8)
+    area[110:490, 110:690] = 255
+
+    def crease(mod):
+        mk = mod.find_crease_mask(cr, area)
+        return float(mk[225, 300] > 0), float(mk[307, 300] > 0 or mk[306, 420] > 0), float(mk[180, 560] > 0)
+    crack, ink, blob = crease(cc)
+    check("v83 crease: the crack is found (%d), the drawn ink line (%d) and a round highlight (%d) are not" % (crack, ink, blob),
+          crack == 1 and ink == 0 and blob == 0, (crack, ink, blob))
+    m = mutant(("    elong=3.0,       # ... and this many times longer than wide", "    elong=0.0,       # ... and this many times longer than wide"),
+               ("    min_len=0.012,   # a crease is a line", "    min_len=0.0,     # a crease is a line"),
+               ("    min_len = max(6, int(round(P[\"min_len\"] * s / math.sqrt(sens))))", "    min_len = 0"))
+    _c, _i, blob_m = crease(m)
+    check("v83 crease (mutant): without 'a crease is a line' the round highlight is taken (%d) - the check can fail" % blob_m, blob_m == 1, blob_m)
+    m = mutant(("    shadow_max=0.20, # ... but not by more than this (that is drawn ink)", "    shadow_max=9.0,  # ... but not by more than this (that is drawn ink)"),
+               ("    ink_luma=0.30,   # a pixel this dark is ink, never a crease", "    ink_luma=-1.0,   # a pixel this dark is ink, never a crease"))
+    _c, ink_m, _b = crease(m)
+    check("v83 crease (mutant): without the ink rule the drawn line is taken (%d) - the check can fail" % ink_m, ink_m == 1, ink_m)
+    rep_, nrep = cc.repair_area(cr, [(110 / W, 110 / H), (690 / W, 110 / H), (690 / W, 490 / H), (110 / W, 490 / H)])
+    check("v83 crease: repaired inside the outline - the crack takes the sky's colour (%s), the ink line stays black (%.2f)"
+          % (np.round(rep_[225, 300], 2).tolist(), float(rep_[307, 300].max())),
+          nrep > 0 and abs(float(rep_[225, 300][2]) - 0.80) < 0.08 and float(rep_[307, 300].max()) < 0.1, nrep)
+
+    # ---- 3. Contrast / light: paper and black stay, the mid-tones move
+    tp = np.full((200, 300, 3), 0.95, np.float32)
+    tp[50:150, 50:150] = (0.02, 0.02, 0.02)
+    tp[50:150, 150:250] = (0.25, 0.45, 0.80)
+
+    def tone(mod, c, l):
+        r, _share = mod.adjust_tone(tp, c, l)
+        L = cv2.cvtColor(r, cv2.COLOR_RGB2LAB)[..., 0]
+        L0 = cv2.cvtColor(tp, cv2.COLOR_RGB2LAB)[..., 0]
+        return float(L[10, 10] - L0[10, 10]), float(L[100, 100] - L0[100, 100]), float(L[100, 200] - L0[100, 200])
+    p_, k_, mid_up = tone(cc, 0, 40)
+    _p2, _k2, mid_dn = tone(cc, 0, -40)
+    _p3, _k3, mid_c = tone(cc, 40, 0)
+    check("v83 contrast / light: paper (%.2f) and black (%.2f) stay; Light +40 lifts a mid-tone (%+.1f L), -40 lowers it (%+.1f), Contrast +40 moves it (%+.1f)"
+          % (p_, k_, mid_up, mid_dn, mid_c), abs(p_) < 0.3 and abs(k_) < 0.3 and mid_up > 3 and mid_dn < -3 and abs(mid_c) > 1, (p_, k_, mid_up, mid_dn, mid_c))
+    m = mutant(("TONE_BLACK_L = 8.0 ", "TONE_BLACK_L = -100.0 "))
+    _p, k_m, _m = tone(m, 0, 40)
+    check("v83 contrast / light (mutant): with no black end kept the black ink is lifted (%+.1f L) - the check can fail" % k_m, k_m > 1.0, k_m)
+
+    # ---- 4. Strength: Specks' sensitivity, Add colour's coverage, Stain's share of the result
+    sp = np.full((1500, 1500, 3), 0.80, np.float32)                       # (a page of real size: Specks scales what a speck is to the page)
+    sp[750:753, 750:753] = 0.72                      # a faint speck (luma 0.08 under the flat colour round it)
+
+    def specks(mod, s_):
+        out, n_ = mod.remove_specks(sp.copy(), (0.45, 0.45, 0.55, 0.55), s_)
+        return n_
+    n1, n15 = specks(cc, 1.0), specks(cc, 1.5)
+    check("v83 strength: a faint speck is left at Specks 100%% (%d) and taken at 150%% (%d)" % (n1, n15), n1 == 0 and n15 == 1, (n1, n15))
+    m = mutant(("(np.abs(diff[y0:y1, x0:x1]) > 0.10 / sens)", "(np.abs(diff[y0:y1, x0:x1]) > 0.10)"))
+    n15m = specks(m, 1.5)
+    check("v83 strength (mutant): with the sensitivity ignored the faint speck stays at 150%% (%d) - the check can fail" % n15m, n15m == 0, n15m)
+    fl = np.full((200, 200, 3), 0.9, np.float32)
+    msk = np.zeros((200, 200), np.uint8)
+    msk[50:150, 50:150] = 255
+
+    def coverage(mod):
+        out, _n = mod.pencil_strokes(fl.copy(), [], 0.0, rgb=(0, 0, 255), guard=True, mask=msk, amount=0.5)
+        return float(out[100, 100, 2]), float(out[100, 100, 0])
+    b_, r_ = coverage(cc)
+    check("v83 strength: Add colour at 50%% coverage goes half way to the colour (blue %.2f, red %.2f)" % (b_, r_), abs(b_ - 0.95) < 0.03 and abs(r_ - 0.45) < 0.03, (b_, r_))
+    m = mutant(("    m = m * float(np.clip(amount, 0.0, 1.0))\n", ""))
+    _b, r_m = coverage(m)
+    check("v83 strength (mutant): with coverage ignored the colour goes on fully (red %.2f) - the check can fail" % r_m, r_m < 0.05, r_m)
+    bl = cc.blend_amount(np.zeros((4, 4, 3), np.float32), np.ones((4, 4, 3), np.float32), 50)
+    check("v83 strength: Stain at 50%% keeps half of the fix (%.2f)" % float(bl[0, 0, 0]), abs(float(bl[0, 0, 0]) - 0.5) < 1e-4, float(bl[0, 0, 0]))
+    er = np.full((200, 200, 3), 0.92, np.float32)
+    er[90:110, 40:60] = 0.6                            # a grey smudge on the paper, inside the area ...
+    er[90:110, 160:180] = 0.6                          # ... and one outside it
+    am = np.zeros((200, 200), np.uint8)
+    am[60:140, 20:100] = 255
+    eo, en, _pp = cc.erase_strokes(er, [], 0.0, guard=True, mask=am)
+    check("v83 eraser area: the smudge inside the area goes back to paper (%.2f), the one outside stays (%.2f)" % (float(eo[100, 50, 0]), float(eo[100, 170, 0])),
+          en > 0 and float(eo[100, 50, 0]) > 0.85 and float(eo[100, 170, 0]) < 0.65, en)
+
+    # ---- 5. the window's replay of the new hand fixes (a page cleaned again keeps them)
+    g = gui_mutant()
+    if g is None:
+        check("v83 replay: tkinter missing, skipped", True)
+        return
+    pg8 = (pg * 255).astype(np.uint8)
+    e_sp = {"kind": "specks", "box": cc.poly_box(pg.shape, poly), "poly": poly}
+    r1 = g.apply_edit(pg8, None, None, e_sp)
+    ok1 = r1 is not None and int(r1[0][200, 300].min()) < 128 and int(r1[0][200, 320].min()) > 230
+    tp8 = (tp * 255).astype(np.uint8)
+    r2 = g.apply_edit(tp8, None, None, {"kind": "tone", "contrast": 0, "light": 40, "whole": True})
+    ok2 = r2 is not None and int(r2[0][100, 200].sum()) > int(tp8[100, 200].sum()) + 15 and int(r2[0][10, 10].sum()) == int(tp8[10, 10].sum())
+    check("v83 replay: a free-form Specks fix comes back inside its outline only (%s), a whole-page Light +40 comes back (%s)" % (ok1, ok2), ok1 and ok2, (ok1, ok2))
+    gm = gui_mutant(("    if e.get(\"poly\") and e.get(\"kind\") not in (\"repair\", \"eraser\", \"pencil\", \"tone\"):", "    if False:"))
+    r1m = gm.apply_edit(pg8, None, None, e_sp)
+    check("v83 replay (mutant): without the outline the speck beside it goes as well - the check can fail", r1m is not None and int(r1m[0][200, 320].min()) < 230,
+          None if r1m is None else int(r1m[0][200, 320].min()))
+
+
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

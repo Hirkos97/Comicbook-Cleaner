@@ -4,6 +4,46 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.83 NEW HAND-FIX TOOLBAR: SIX GROUPS, SELECT WITH BRUSH / BOX / FREE-FORM, STRENGTH, BRUSH SIZE, ADD COLOUR, CONTRAST / LIGHT.
+        1. WHAT WAS ASKED. 'I was thinking some of these could be combined ... Have a toggle to turn on remove stain and then a dial or push level
+        to select the intensity. The area would be selected either as a pencil, box, or free-form selector.' Worked out on a mockup with the
+        owner: 'Let's add another option to color: Add Color ... an option for the brush that could determine the size of the brush dot';
+        'When using free form. It will be hard to be exact. It should take it to mean we are doing work in the selected area'; 'For tear/crease,
+        I would like to use the free-form selector and basically tell it to fix the tear/crease in the area I selected'; Tape smudge moved to
+        Repair and the Eraser to Clean; 'Please add contrast / lightening'. 'This is perfect. Let's make it happen!'
+        2. WHAT CHANGED (window).
+        a. The 15 tool buttons are six groups: Clean (Stain X, Specks D, White dots H, Eraser O), Repair (Tear / crease B, Tape smudge G),
+        Colour (Strengthen C, Recover faded E, Keep colour N, True black P, Add colour I = the Pencil, Contrast / light Q - new), Lettering
+        (Clean text T, Redraw W), Shape (Trim / rotate M) and Revert (R). A group button turns on the tool last used in it (again: off); the row
+        under the toolbar shows the group's tools, the tool's own controls (Add colour's colour and Texture, Contrast / light) and what it does.
+        Every key works as before; Q is new.
+        b. Select with: Brush, Box, Free-form (Tab steps through what the tool offers; greyed where it does not apply). Free-form is a FENCE, not
+        a stencil: the tool works on the box round the outline and finds what to fix inside it; nothing outside the outline changes
+        (cc.poly_box, cc.limit_to_poly, soft edge POLY_SOFT). Offered by Stain, Specks, White dots, Eraser, Tear / crease, Tape smudge,
+        Strengthen, Recover, Keep colour, Add colour, Contrast / light, Clean text and Revert.
+        c. Strength (per tool, remembered; 100% = exactly as the tool worked before): Stain, Keep colour, True black, Clean text keep that share
+        of their result (cc.blend_amount); Strengthen / Recover set their old Subtle-Strong slider; Specks, White dots, Tape smudge and Tear /
+        crease (free-form) take fainter / bigger marks when higher (remove_specks sens, dots_params, tape_params, find_crease_mask sens); Add
+        colour: coverage. Brush size has its own control (and [ ]).
+        3. NEW IN THE ENGINE. find_crease_mask / repair_area: inside a free-form outline the crease and tear lines are found - thin lines lighter
+        than the colour on either side (ink cracked off) or a little darker (a fold's shadow), never black ink, never a dot or a blob
+        (CREASE_FIND) - and filled in from either side. adjust_tone (Contrast / light): an S-curve and a gamma on the lightness between black ink
+        and the paper, in an area or on the whole page; both ends stay, so paper stays paper colour and black stays black. pencil_strokes and
+        erase_strokes take a mask (Add colour fills a box / outline; the Eraser rubs an outline).
+        Hand fixes record the outline (poly), Strength (pct / sens / amount) and Contrast / light; a page cleaned again replays them (apply_edit).
+        4. WHAT IS NOT CHANGED. The automatic cleaning (every new engine function is a hand tool's; Specks / Pencil / Eraser give the same result
+        as before at their defaults); the Changes list and its tuning; Trim / rotate; the old tool code (the 15 buttons are still made, not shown).
+        5. LIMITS. Strength on Stain blends (it cannot fix more than the full fix). A crease running along a drawn line, or a fold shadow as dark
+        as ink, is not found by free-form: paint it with the Brush. Contrast / light applies the values set when the area is drawn (change them,
+        then draw again; Z undoes). The wheel / Shift-click tuning that lived on the 15 icons is not on the group buttons (the Changes list keeps it).
+        6. TESTS. edge_tools_tests v83_toolbar: free-form fence (two specks in the box, only the one inside goes), crease finder (crack found, ink
+        line and round highlight not; repaired to the sky's colour), Contrast / light (paper and black stay, mid-tones move), Specks sensitivity,
+        Add colour coverage, Stain blend, Eraser area, and the replay of a free-form fix and a whole-page Light; each with a broken copy. Window
+        check: new step 'toolbar groups, free-form, strength, contrast' (16 steps); 'toolbar fits the window' checks the new toolbar.
+        7. RESULTS. edge_tools_tests 1248 checks ALL PASS; session_tests ALL PASS (its tool table now counts 16 hand tools, 6 without a row:
+        + Contrast / light); tools_tests ALL PASS; cover_tests 18; fuzz_tools 1722 runs, 0 failures; window check 16 of 16; golden 0 of 80 changed
+        (the automatic cleaning is untouched). Select with is remembered between sessions, Free-form included.
+
 0.36.82 GOLDEN AGE PAGES: CREAM PAPER, REAL BLACKS, DENSER INK, SKIN AND FLAT COLOUR EVEN 'LIKE A COLORING BOOK'.
         1. WHAT WAS WRONG. Willie Williams Golden Age samples 04 08 10 13 15 27 28 (yellowed newsprint), made with 0.36.80: 'washed out even after true
         black' (04), 'skin inconsistent, washed out lower left' (08), 'skin splotchy' (10), 'very washed out, pant leg bad' (13), 'facial skin
