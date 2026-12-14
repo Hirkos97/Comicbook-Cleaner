@@ -30,20 +30,24 @@ in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Prop
         the ring around it white too.
         d. Paper tone: light printed tints take the cream too, by lightness (PAPER_TONE_TINTS, PAPER_TONE_TINT_L), so pale colour is not bleached
         beside the cream paper. Stain on printed colour does not lift dark, nearly neutral pixels (INK_FIX_BLACK_Y, INK_FIX_DARK_L / NEUTRAL_C).
+        e. Straighten ('page crooked', page 27, 0.8 deg): where the page's long straight lines are mostly drawn art leaning one way, their centre
+        disagreed with the projection method and the page was left as it was. The projection method's angle is now taken on its own when the
+        rows of the page line up much better with it (SKEW_PROFILE_STRONG 2.0; page 27: 2.6). The usfaf016 cover (1.6) is left as 0.36.81 had it.
         3. WHAT IS NOT CHANGED. Covers, modern and digital pages, pages on white paper (aged = paper chroma 22 and more, PAPER_AGED_C); the
         geometry steps; lettering; the window. The early cream in the paper step and a dark-ink taper in it were tried and left off
         (PAPER_CREAM_EARLY = False, PAPER_DARK_KEEP = 0: they changed every printed colour).
         4. LIMITS. usfaf016_013 comes out 5 px taller than 0.36.39 made it (2 px past the golden tolerance): Smudges now takes the fringe of stray
         halftone dots under a panel border out of the margin, so the art measures 5 px shorter and Centre art trims 5 px less. Nothing is added.
         Khaki uniforms are taken for skin (flesh hue) and come out a little more tan. Skin is flat colour by design: drawn shading in
-        ink stays, but soft printed shading inside a face is mostly evened. Page 27's night sky is still a mottled grey and the page is not
-        straightened (0.6 degree tilt); page 13's pant leg keeps some light patches; ink density 1.22 vs 1.40 is the owner's choice still open. A
+        ink stays, but soft printed shading inside a face is mostly evened. Page 27's night sky is still a mottled grey;
+        page 13's pant leg keeps some light patches; ink density 1.22 vs 1.40 is the owner's choice still open. A
         small white shape beside a face that had a skin-like tint in the original can take the skin colour. Hand edits (setblack) were not used
         in the sample runs.
         5. TESTS. edge_tools_tests v82_golden_age_colour (synthetic pages): the lit side's black taken down, paper untouched; a faded red made
         denser, grey and black ink untouched; a blotchy face made one colour, an ear's cells take the face's colour, a white collar beside the face
         stays white, brown specks go, stubble dots (ink) kept. Broken copies caught for each (no region darkened, gain 1, no small-cell fill, no
-        'nearer the face than the paper', the 0.36.81 detail rule).
+        'nearer the face than the paper', the 0.36.81 detail rule). A page tilted 0.8 deg among leaning art lines is straightened (broken copy:
+        no strong-rows rule).
         Side effects found by the older tests and fixed: a face so faint it reads as the paper in the scan was flattened white as a 'balloon'
         (goldenage_047; a balloon must also still be near the paper's colour after the colour steps, PALE_BALLOON_NOW_DE); the page margin was
         flattened as one big balloon and hid a corner fold from Corner crease (paper-coloured areas reaching the page's edge are skipped); the
@@ -56,7 +60,7 @@ in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Prop
         19 px wider); Ink density leaves a lone speck of dirt on the paper alone (_colour_cover; deepened, it read as art to the 0.36.39 trim rule
         and usfaf017_013 came out 6 px wider); Fill white dots counts a dark ring pixel as black ink only when it is nearly colourless
         (WHITE_DOT_INK_C 30) and fills from the print round the dot (a white dot in a deep red was left, or filled with nothing).
-        6. RESULTS. edge_tools_tests 1230 checks ALL PASS; session_tests, tools_tests ALL PASS; cover_tests 18; fuzz_tools 1722 runs, 0 failures;
+        6. RESULTS. edge_tools_tests 1232 checks ALL PASS; session_tests, tools_tests ALL PASS; cover_tests 18; fuzz_tools 1722 runs, 0 failures;
         window check 15 of 15. Golden: 17 of 80 changed beyond the limits, all of them aged newsprint pages (secrom020-022, usfaf010-017: the
         new look on yellowed paper); usfaf016_013 also 5 px taller than its ceiling (see LIMITS). Every page on white stock, digital page, cover
         (but secrom020_001: one small spot, 15.7) and the other aged pages within the limits. Not accepted yet: waiting for the owner's OK.

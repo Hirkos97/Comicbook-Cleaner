@@ -468,6 +468,9 @@ def canny_same_everywhere(img8: np.ndarray, lo: float, hi: float) -> np.ndarray:
                 cv2.setNumThreads(n)
 
 
+SKEW_PROFILE_STRONG = 2.0     # the projection method's angle is taken on its own when it beats 'no rotation' by this much (1.06 when the straight lines agree; Willie Williams 27: 2.6; the usfaf016 cover, 1.6, is left as 0.36.81 had it)
+
+
 def estimate_skew(rgb: np.ndarray, max_angle: float):
     """Return (angle_deg, confidence, n_lines). Positive = rotate counter-clockwise
     (OpenCV convention) to straighten the page."""
@@ -526,6 +529,10 @@ def estimate_skew(rgb: np.ndarray, max_angle: float):
         except Exception:
             return 0.0, conf, n
         if abs(pa - med) <= 0.5 and gain >= 1.06 and abs(pa) >= 0.15:
+            return float(pa), max(conf, 0.56), n
+        if gain >= SKEW_PROFILE_STRONG and abs(pa) >= 0.15:
+            # v0.36.82 ('page crooked', Willie Williams 27: 0.8 deg): where the long straight lines are mostly drawn art at many angles their centre says little,
+            # and the rows of the page lining up this much better is evidence enough on its own
             return float(pa), max(conf, 0.56), n
         return 0.0, conf, n
 

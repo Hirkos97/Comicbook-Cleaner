@@ -6623,6 +6623,24 @@ def v82_golden_age_colour():
     check("v82 pale areas: the white collar beside the face stays white (L %.1f)" % p0["collar"], p0["collar"] > 90.0, p0["collar"])
     check("v82 pale areas: the brown dirt specks in the face go (at most %.1f L from the face)" % p0["speck"], p0["speck"] < 4.0, p0["speck"])
     check("v82 pale areas: black ink (stubble dots) is kept (lightest L %.1f)" % p0["stub"], p0["stub"] < 25.0, p0["stub"])
+    # ---- 5. Straighten (Willie Williams 27, 'page crooked'): rows of lettering tilted 0.8 deg, the long straight lines mostly drawn art leaning 2 - 4.5 deg one way
+    sk = np.full((2000, 1350, 3), 0.93, np.float32)
+    srng = np.random.default_rng(5)
+    for y in range(150, 1850, 34):
+        for x in range(120, 1230, 90):
+            if srng.random() < 0.8:
+                cv2.rectangle(sk, (x, y), (x + 36, y + 14), (0.1, 0.1, 0.1), -1)
+    for _i in range(30):
+        a_ = np.radians(srng.uniform(2.0, 4.5)) + (np.pi / 2 if srng.random() < 0.5 else 0)
+        cx, cy, L_ = srng.uniform(200, 1150), srng.uniform(200, 1800), srng.uniform(500, 900)
+        cv2.line(sk, (int(cx - L_ / 2 * np.cos(a_)), int(cy - L_ / 2 * np.sin(a_))), (int(cx + L_ / 2 * np.cos(a_)), int(cy + L_ / 2 * np.sin(a_))), (0.05, 0.05, 0.05), 4)
+    sk = cv2.warpAffine(sk, cv2.getRotationMatrix2D((675, 1000), -0.8, 1.0), (1350, 2000), borderValue=(0.93, 0.93, 0.93))
+    ang = cc.estimate_skew(sk, 3.0)[0]
+    check("v82 straighten: a page tilted 0.8 deg whose long lines are mostly leaning art is found tilted (%.2f deg)" % ang, abs(ang - 0.8) < 0.2, ang)
+    m = mutant(("SKEW_PROFILE_STRONG = 2.0 ", "SKEW_PROFILE_STRONG = 1e9 "))
+    ang_m = m.estimate_skew(sk, 3.0)[0]
+    check("v82 straighten (mutant): without the strong-rows rule the page is left tilted (%.2f deg) - the check can fail" % ang_m, abs(ang_m) < 0.2, ang_m)
+
     # ---- 4. Fill white dots: a white dot inside a deep red (made deep by Ink density) is filled; inside black ink it is kept (a letter's counter)
     fw = lab_page(1000, 1000, 95, 0, 3)
     fy, fx = np.mgrid[0:1000, 0:1000]
