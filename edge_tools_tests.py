@@ -5413,7 +5413,8 @@ def v78_goldenage():
             check("page 47: the face keeps a skin tone (cheek a %.1f, chroma %.1f; 0.36.77: a 1.4, chroma 11)" % (ck[1], np.hypot(ck[1], ck[2])), ck[1] >= 8.0 and np.hypot(ck[1], ck[2]) >= 15.0, ck)
         if n == "050":
             cl = np.median(st_["Blend colour"][cloud].reshape(-1, 3), 0)
-            check("page 50: the comet's cloud stays pale (chroma %.1f, need under 18; 0.36.77: 74)" % np.hypot(cl[1], cl[2]), np.hypot(cl[1], cl[2]) < 18.0 and cl[0] > 85.0, cl)
+            # 0.36.82: aged pages take the cream on pale tints (owner's OK, 2026-12-14: 'It is acceptable'), the cloud is a soft cream (chroma about 26, L 80)
+            check("page 50: the comet's cloud stays pale (chroma %.1f, need under 32; 0.36.77: 74)" % np.hypot(cl[1], cl[2]), np.hypot(cl[1], cl[2]) < 32.0 and cl[0] > 76.0, cl)
         a_, b_ = dark(st_["Edge residue"], box), dark(st_["Blend colour"], box)
         check("page %s: the page number keeps its ink through Smudges (%d of %d dark pixels; 0.36.77 kept almost none)" % (n.lstrip("0"), b_, a_), a_ > 30 and b_ >= 0.65 * a_, (a_, b_))
 
@@ -6500,9 +6501,177 @@ def v51_repeatable():
     check("repeatable (mutant): without the box tool's reset the result depends on the generator state again (max %.4f) - the check can fail" % float(np.abs(q1 - q2).max()), not np.array_equal(q1, q2), None)
 
 
+def v82_golden_age_colour():
+    """v0.36.82 (Willie Williams Golden Age samples 04 08 10 13 15 27 28): 'washed out / non-black in key areas', 'skin colours inconsistent / splotchy', 'Word balloons are
+    typically white ... Other items ... color between the lines like a coloring book', 'the ear in the upper right of page 10', 'smooth them'. Synthetic pages, each with a
+    broken copy: Even black level, Ink density, and the late Even pale areas pass (skin one colour, the small cells of an ear take the face's colour, a white collar beside a
+    face stays white, brown dirt specks and the edges of old blotches in a face go, black ink stays)."""
+    def lab_page(H, W, L, a, b):
+        return lab_img(H, W, L, a, b)
+
+    def paint(img, mask, L, a, b):
+        img[mask] = lab_img(1, 1, L, a, b)[0, 0]
+
+    # ---- 1. Even black level: the scanner lit the left side, its black ink reads L 47 against L 40 on the right
+    H, W = 1400, 1000
+    f = lab_page(H, W, 95, 0, 3)
+    yy, xx = np.mgrid[0:H, 0:W]
+    bars = ((yy // 60) % 2 == 0) & (yy > 100) & (yy < 1300) & (xx > 60) & (xx < 940)
+    paint(f, bars & (xx < 500), 47, 0, 0)
+    paint(f, bars & (xx >= 500), 40, 0, 0)
+
+    def blk(mod):
+        r, _i = mod.even_black_level(f.copy(), 1.0)
+        lab = to_lab(r)
+        left = float(np.median(lab[..., 0][bars & (xx > 100) & (xx < 400)]))
+        paper = float(np.abs(lab[..., 0][~bars & (yy > 20) & (yy < 80)] - 95).max())
+        return left, paper
+    left, paper = blk(cc)
+    check("v82 black level: the lit side's black ink (L 47) is taken down toward the page's black (L 40): now L %.1f; the paper moved at most %.2f L" % (left, paper), left <= 43.0 and paper < 0.5, (left, paper))
+    m = mutant(("BLACKLEVEL_MIN_GAP = 2.5 ", "BLACKLEVEL_MIN_GAP = 1e9 "))
+    left_m, _p = blk(m)
+    check("v82 black level (mutant): with no region ever darkened the left black stays grey (L %.1f) - the check can fail" % left_m, left_m > 45.0, left_m)
+
+    # ---- 2. Ink density: a faded red is made denser, a grey and black ink are not touched
+    g = lab_page(400, 600, 95, 0, 3)
+    red = np.zeros((400, 600), bool); red[50:350, 50:250] = True
+    grey = np.zeros((400, 600), bool); grey[50:350, 300:400] = True
+    ink = np.zeros((400, 600), bool); ink[50:350, 450:550] = True
+    paint(g, red, 65, 40, 20); paint(g, grey, 65, 1, 1); paint(g, ink, 20, 0, 0)
+
+    def dens(mod):
+        r, _s = mod.restore_ink_density(g.copy())
+        lab = to_lab(r)
+        return [float(np.median(lab[..., 0][mm])) for mm in (red, grey, ink)]
+    r_l, g_l, k_l = dens(cc)
+    want = 95.0 - 30.0 * cc.INK_DENSITY_GAIN
+    check("v82 ink density: a faded red (L 65 on paper 95) goes to L %.1f (wanted %.1f); grey stays L %.1f, black ink L %.1f" % (r_l, want, g_l, k_l),
+          abs(r_l - want) < 1.5 and abs(g_l - 65) < 0.5 and abs(k_l - 20) < 0.5, (r_l, g_l, k_l))
+    # a lone speck of dirt on the paper is not deepened (deepened, it read as art to the 0.36.39 trim rule and a page came out wider, usfaf017_013)
+    sp = lab_page(400, 600, 95, 0, 3)
+    paint(sp, (yy[:400, :600] >= 200) & (yy[:400, :600] < 204) & (xx[:400, :600] >= 300) & (xx[:400, :600] < 304), 65, 10, 35)
+
+    def speck(mod):
+        r, _s = mod.restore_ink_density(sp.copy())
+        return float(to_lab(r)[201, 301, 0])
+    s_l = speck(cc)
+    check("v82 ink density: a lone dirt speck on the paper is not deepened (L %.1f, was 65)" % s_l, abs(s_l - 65.0) < 1.0, s_l)
+    m = mutant(("COLOUR_COVER_DL, COLOUR_COVER_C = 8.0, 14.0 ", "COLOUR_COVER_DL, COLOUR_COVER_C = -100.0, 14.0 "))
+    s_m = speck(m)
+    check("v82 ink density (mutant): with every pixel taken for print the speck is deepened (L %.1f) - the check can fail" % s_m, s_m < 63.0, s_m)
+    m = mutant(("INK_DENSITY_GAIN = 1.22 ", "INK_DENSITY_GAIN = 1.0 "))
+    r_m, _g, _k = dens(m)
+    check("v82 ink density (mutant): with gain 1 the red stays faded (L %.1f) - the check can fail" % r_m, r_m > 63.0, r_m)
+
+    # ---- 3. the late Even pale areas pass on a face: original (aged scan) and cleaned page (blotchy skin, ear left white by the paper step)
+    H, W = 1400, 1000
+    P = (79.0, 6.0, 30.0)
+    ref = lab_page(H, W, *P)
+    out = lab_page(H, W, 96.0, 0.0, 3.0)
+    face = (xx - 450) ** 2 + (yy - 700) ** 2 < 220 ** 2
+    paint(ref, face, 71.0, 6.5, 32.0)
+    # cleaned skin: blotches (flat patches of different shade, the steps between them were the 'wavy lines')
+    rng = np.random.default_rng(3)
+    blot = cv2.resize(rng.normal(0, 7.0, (12, 9)).astype(np.float32), (W, H), interpolation=cv2.INTER_NEAREST)
+    o_lab = to_lab(out)
+    o_lab[face] = np.stack([63.0 + blot[face], np.full(face.sum(), 15.0), np.full(face.sum(), 32.0)], -1)
+    out = np.clip(cv2.cvtColor(o_lab, cv2.COLOR_Lab2RGB), 0, 1)
+    # dirt specks in the face (dark brown, 3x3 px)
+    specks = np.zeros((H, W), bool)
+    for (x, y) in ((400, 620), (470, 760), (520, 690), (380, 780)):
+        specks[y - 1:y + 2, x - 1:x + 2] = True
+    paint(out, specks, 46.0, 12.0, 40.0)
+    # an ear beside the face: small cells (split by its inner lines), skin-coloured in the scan, paper-white after the paper step
+    ear = ((xx - 690) / 22.0) ** 2 + ((yy - 640) / 34.0) ** 2 < 1.0
+    paint(ref, ear, 73.0, 6.0, 29.0)
+    paint(out, ear, 96.0, 0.0, 3.0)
+    # a small white collar beside the face (a shade off the paper in the scan, but nearer the paper than the face)
+    collar = (xx >= 440) & (xx < 458) & (yy >= 928) & (yy < 946)
+    paint(ref, collar, 75.0, 6.0, 30.5)
+    # black ink: the face's outline, the ear's outline and inner lines, the collar's frame, stubble dots
+    ink8 = np.zeros((H, W), np.uint8)
+    cv2.circle(ink8, (450, 700), 220, 255, 5)
+    cv2.ellipse(ink8, (690, 640), (24, 36), 0, 0, 360, 255, 4)
+    cv2.line(ink8, (676, 625), (700, 660), 255, 2); cv2.line(ink8, (690, 612), (706, 640), 255, 2)
+    cv2.rectangle(ink8, (437, 925), (461, 949), 255, 3)
+    stub = np.zeros((H, W), bool)
+    for (x, y) in ((430, 840), (450, 850), (470, 842)):
+        stub[y - 1:y + 2, x - 1:x + 2] = True
+    ink8[stub] = 255
+    inkm = ink8 > 0
+    paint(ref, inkm, 15.0, 0.0, 2.0); paint(out, inkm, 12.0, 0.0, 0.0)
+    ear_in = ear & ~cv2.dilate(ink8, np.ones((5, 5), np.uint8)).astype(bool)
+    col_in = collar & ~cv2.dilate(ink8, np.ones((5, 5), np.uint8)).astype(bool)
+    face_in = face & ~cv2.dilate(ink8, np.ones((9, 9), np.uint8)).astype(bool) & ~cv2.dilate(specks.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+    hx = lambda L, a, b: "#%02X%02X%02X" % tuple(int(round(v * 255)) for v in lab_img(1, 1, L, a, b)[0, 0])
+
+    def pale(mod):
+        r, info = mod.even_pale_areas(out.copy(), ref.copy(), 1.0, late=True, paper=hx(*P), paper_now=hx(96, 0, 3))
+        lab = to_lab(r)
+        fL = lab[..., 0][face_in]
+        fm = np.median(lab[face_in], axis=0)
+        eL = np.median(lab[ear_in], axis=0)
+        cL = float(np.median(lab[..., 0][col_in]))
+        sp = float(np.abs(lab[..., 0][specks] - fm[0]).max())
+        st = float(lab[..., 0][stub].max())
+        return dict(spread=float(np.percentile(fL, 99) - np.percentile(fL, 1)), face=fm, ear=eL, collar=cL, speck=sp, stub=st, info=info)
+    p0 = pale(cc)
+    p_before = float(np.percentile(to_lab(out)[..., 0][face_in], 99) - np.percentile(to_lab(out)[..., 0][face_in], 1))
+    check("v82 pale areas: the blotchy face becomes one even colour (lightness spread %.1f, was %.1f)" % (p0["spread"], p_before), p0["spread"] < 4.5 and p_before > 12, p0["spread"])
+    ear_ok = abs(float(p0["ear"][0]) - float(p0["face"][0]) - 2.0) < 4.0 and float(np.hypot(p0["ear"][1], p0["ear"][2])) > 15.0
+    check("v82 pale areas: the ear's small cells take the face's colour (ear L %.1f C %.1f, face L %.1f)" % (p0["ear"][0], np.hypot(p0["ear"][1], p0["ear"][2]), p0["face"][0]), ear_ok, p0["ear"])
+    check("v82 pale areas: the white collar beside the face stays white (L %.1f)" % p0["collar"], p0["collar"] > 90.0, p0["collar"])
+    check("v82 pale areas: the brown dirt specks in the face go (at most %.1f L from the face)" % p0["speck"], p0["speck"] < 4.0, p0["speck"])
+    check("v82 pale areas: black ink (stubble dots) is kept (lightest L %.1f)" % p0["stub"], p0["stub"] < 25.0, p0["stub"])
+    # ---- 5. Straighten (Willie Williams 27, 'page crooked'): rows of lettering tilted 0.8 deg, the long straight lines mostly drawn art leaning 2 - 4.5 deg one way
+    sk = np.full((2000, 1350, 3), 0.93, np.float32)
+    srng = np.random.default_rng(5)
+    for y in range(150, 1850, 34):
+        for x in range(120, 1230, 90):
+            if srng.random() < 0.8:
+                cv2.rectangle(sk, (x, y), (x + 36, y + 14), (0.1, 0.1, 0.1), -1)
+    for _i in range(30):
+        a_ = np.radians(srng.uniform(2.0, 4.5)) + (np.pi / 2 if srng.random() < 0.5 else 0)
+        cx, cy, L_ = srng.uniform(200, 1150), srng.uniform(200, 1800), srng.uniform(500, 900)
+        cv2.line(sk, (int(cx - L_ / 2 * np.cos(a_)), int(cy - L_ / 2 * np.sin(a_))), (int(cx + L_ / 2 * np.cos(a_)), int(cy + L_ / 2 * np.sin(a_))), (0.05, 0.05, 0.05), 4)
+    sk = cv2.warpAffine(sk, cv2.getRotationMatrix2D((675, 1000), -0.8, 1.0), (1350, 2000), borderValue=(0.93, 0.93, 0.93))
+    ang = cc.estimate_skew(sk, 3.0)[0]
+    check("v82 straighten: a page tilted 0.8 deg whose long lines are mostly leaning art is found tilted (%.2f deg)" % ang, abs(ang - 0.8) < 0.2, ang)
+    m = mutant(("SKEW_PROFILE_STRONG = 2.0 ", "SKEW_PROFILE_STRONG = 1e9 "))
+    ang_m = m.estimate_skew(sk, 3.0)[0]
+    check("v82 straighten (mutant): without the strong-rows rule the page is left tilted (%.2f deg) - the check can fail" % ang_m, abs(ang_m) < 0.2, ang_m)
+
+    # ---- 4. Fill white dots: a white dot inside a deep red (made deep by Ink density) is filled; inside black ink it is kept (a letter's counter)
+    fw = lab_page(1000, 1000, 95, 0, 3)
+    fy, fx = np.mgrid[0:1000, 0:1000]
+    paint(fw, (fy > 100) & (fy < 900) & (fx > 100) & (fx < 450), 33, 55, 35)
+    paint(fw, (fy > 100) & (fy < 900) & (fx > 550) & (fx < 900), 12, 0, 0)
+    fw[498:502, 273:277] = 1.0
+    fw[498:502, 723:727] = 1.0
+
+    def dots(mod):
+        r, _n = mod.fill_white_dots(fw.copy(), box=(0.0, 0.0, 1.0, 1.0))
+        return float(to_lab(r)[500, 275, 0]), float(to_lab(r)[500, 725, 0])
+    d_red, d_ink = dots(cc)
+    check("v82 white dots: a dot in a deep red is filled (L %.1f), a dot in black ink is kept (L %.1f)" % (d_red, d_ink), d_red < 50 and d_ink > 90, (d_red, d_ink))
+    m = mutant(("WHITE_DOT_INK_C = 30.0 ", "WHITE_DOT_INK_C = 1e9 "))
+    d_red_m, _k = dots(m)
+    check("v82 white dots (mutant): with every dark pixel taken for ink the dot in the red stays (L %.1f) - the check can fail" % d_red_m, d_red_m > 90, d_red_m)
+
+    m = mutant(("PALE_SMALL_STEPS = 4 ", "PALE_SMALL_STEPS = 0 "))
+    pm = pale(m)
+    check("v82 pale areas (mutant): without the small-cell fill the ear stays paper-white (L %.1f) - the check can fail" % pm["ear"][0], pm["ear"][0] > 90.0, pm["ear"])
+    m = mutant(("PALE_SMALL_RATIO = 0.7 ", "PALE_SMALL_RATIO = 1e9 "))
+    pm = pale(m)
+    check("v82 pale areas (mutant): without 'nearer the face than the paper' the collar turns skin (L %.1f) - the check can fail" % pm["collar"], pm["collar"] < 85.0, pm["collar"])
+    m = mutant(("PALE_SKIN_DETAIL_MAX = 2.0 ", "PALE_SKIN_DETAIL_MAX = 1e9 "), ("PALE_SKIN_INK_L = (22.0, 40.0)", "PALE_SKIN_INK_L = (30.0, 60.0)"))
+    pm = pale(m)
+    check("v82 pale areas (mutant): with the 0.36.81 detail rule the specks stay as dots (%.1f L from the face) - the check can fail" % pm["speck"], pm["speck"] > 5.0, pm["speck"])
+
+
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
