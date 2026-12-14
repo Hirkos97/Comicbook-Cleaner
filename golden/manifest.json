@@ -501,9 +501,10 @@
    "why": "Page, 1954-55 newsprint (Superior) (U.S._Fighting_Air_Force_016__Superior_1955.09__c2c___WillieW).",
    "from": "U.S._Fighting_Air_Force_016__Superior_1955.09__c2c___WillieWilliams/13-Willie Williams.jpg",
    "cover": false,
+   "max_size_note": "0.36.82 (owner's OK 2026-12-14): 5 px taller than 0.36.39 - Smudges takes the stray halftone fringe under a panel border out of the margin, so Centre art trims 5 px less. Nothing added.",
    "max_size": [
     1332,
-    2029
+    2034
    ]
   },
   "usfaf016_025": {
@@ -631,5 +632,5 @@
    ]
   }
  },
- "accepted_version": "0.36.80"
+ "accepted_version": "0.36.82"
 }

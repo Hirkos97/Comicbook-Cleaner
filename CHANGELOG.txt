@@ -63,7 +63,8 @@ in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Prop
         6. RESULTS. edge_tools_tests 1232 checks ALL PASS; session_tests, tools_tests ALL PASS; cover_tests 18; fuzz_tools 1722 runs, 0 failures;
         window check 15 of 15. Golden: 17 of 80 changed beyond the limits, all of them aged newsprint pages (secrom020-022, usfaf010-017: the
         new look on yellowed paper); usfaf016_013 also 5 px taller than its ceiling (see LIMITS). Every page on white stock, digital page, cover
-        (but secrom020_001: one small spot, 15.7) and the other aged pages within the limits. Not accepted yet: waiting for the owner's OK.
+        (but secrom020_001: one small spot, 15.7) and the other aged pages within the limits. The 17 were accepted with the owner's OK
+        (2026-12-14); usfaf016_013's ceiling raised to 1332x2034 in golden/manifest.json with a note (see LIMITS). Golden now 0 of 80.
 
 0.36.81 THE BAR UNDER THE THUMBNAILS IS EASY TO GRAB: TALLER, A WIDE HANDLE, A CLICK JUMPS THERE, A MARK FOR THE PAGE ON SCREEN.
         1. WHAT WAS WRONG. 'It is difficult at times to grab the slider to scroll between images. The selector is very small below the picture
