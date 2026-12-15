@@ -22,6 +22,8 @@ report pictures (--report DIR), and if they are better, accept them:  python gol
   python golden_tests.py                       check every page (exit code 1 if any page changed too much)
   python golden_tests.py --report DIR          also write DIR/<id>_compare.jpg for each page that failed (all with --all-reports)
   python golden_tests.py --only ID [ID ...]    check some pages only
+  python golden_tests.py --quick               check the QUICK set only (manifest key "quick": about a third of the pages, two or three per book plus
+                                               the pages that caught side effects before) - after each change; all pages before a version goes to GitHub
   python golden_tests.py --accept [ID ...]     take the current results as the new accepted ones (all pages when none named)
   python golden_tests.py --module-dir PATH     test another copy of comic_cleaner.py (e.g. an older version, to see what it would flag)
   python golden_tests.py --other-computer     wider LOCAL limits for a computer other than the one the accepted results were made on
@@ -233,6 +235,7 @@ def write_report(path, sid, rgb, out, exp_thumb, m, problems, width=380):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Golden-page check (see the top of this file).")
     ap.add_argument("--only", nargs="+", metavar="ID")
+    ap.add_argument("--quick", action="store_true", help='only the quick set (manifest key "quick"); run all pages before a version goes to GitHub')
     ap.add_argument("--accept", nargs="*", metavar="ID", help="accept the current results (all pages when none named)")
     ap.add_argument("--report", metavar="DIR", help="write comparison pictures here for the pages that failed")
     ap.add_argument("--all-reports", action="store_true", help="with --report: for every page, not only the failures")
@@ -250,7 +253,10 @@ def main(argv=None):
     cc = load_module(a.module_dir)
     man = manifest()
     ids = list(man["samples"])
-    want = a.only if a.only else (a.accept if a.accept else ids)
+    if a.quick and not man.get("quick"):
+        print('no quick set in golden/manifest.json (key "quick")')
+        return 2
+    want = a.only if a.only else (a.accept if a.accept else (list(man["quick"]) if a.quick else ids))
     for s in want:
         if s not in man["samples"]:
             print("unknown page id: %s (known: %s)" % (s, ", ".join(ids)))
@@ -326,6 +332,8 @@ def main(argv=None):
             et = cv2.imread(str(tp))[..., ::-1] if tp.exists() else None
             write_report(rep_dir / (s + "_compare.jpg"), s, rgb.astype(np.float32) / 255.0, out.astype(np.float32) / 255.0, et, m, problems)
     print("%d of %d page(s) changed too much, %.0fs" % (len(failed), len(ids), time.perf_counter() - t0))
+    if a.quick:
+        print("QUICK SET only (%d of %d pages): run all pages (without --quick) before a version goes to GitHub." % (len(ids), len(man["samples"])))
     if failed:
         print("If the change is deliberate and the pictures look better, accept it:  python golden_tests.py --accept %s" % " ".join(failed))
     return 1 if failed else 0

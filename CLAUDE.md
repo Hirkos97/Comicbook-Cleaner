@@ -20,7 +20,8 @@ Python (OpenCV, Pillow, numpy, tkinter) tool that cleans scanned comic pages. Co
 - `python session_tests.py`, `python edge_tools_tests.py` (run from this folder: real-page tests read `regress_pages/` next to the file), `python tools_tests.py`,
   `python cover_tests.py`, `python fuzz_tools.py`, `python comic_cleaner_gui.py --window-check` (real window, needs a display).
   `gui_smoke.py` tests the flow from before 0.36.71 and no longer runs (see the note at its top).
-- Golden set: `python golden_tests.py --jobs 1` (80 pages, about 35 minutes; --jobs 2 can run out of memory on the big scans). Rebuilt in 0.36.76 from 80 of the person's own pages
+- Golden set: after each change run the QUICK set, `python golden_tests.py --quick --jobs 1` (26 pages, about 8 minutes; v0.36.90, the person's choice);
+  run ALL pages, `python golden_tests.py --jobs 1` (80 pages, about 25-35 minutes; --jobs 2 can run out of memory on the big scans), once before a version goes to GitHub. Rebuilt in 0.36.76 from 80 of the person's own pages
   (H:\Processing) and accepted at 0.36.75 with their OK (the 8 Shadow inside pages re-accepted at 0.36.76); never run `--accept` unless the person says so.
 
 ## Test pages are NOT in git
