@@ -6670,6 +6670,41 @@ def v82_golden_age_colour():
     check("v82 pale areas (mutant): with the 0.36.81 detail rule the specks stay as dots (%.1f L from the face) - the check can fail" % pm["speck"], pm["speck"] > 5.0, pm["speck"])
 
 
+def v90_quick_golden():
+    """v0.36.90: 'Can we trim down the number of images in the golden set?' -> a quick set (golden_tests.py --quick) after each change, all pages before a
+    version goes to GitHub. The quick list must name real pages, cover every book, and keep the pages that caught side effects before; --quick must run
+    exactly that list (golden_tests.main is run with its page cleaning replaced, so nothing is cleaned). A broken copy must fail."""
+    import json, types, io, contextlib
+    here = Path(__file__).resolve().parent
+    man = json.load(open(here / "golden" / "manifest.json", encoding="utf-8"))
+    q = man.get("quick") or []
+    books = lambda ids: {i.rstrip("0123456789_") for i in ids}
+    check("quick golden: %d pages, all real golden pages, no page twice" % len(q), 20 <= len(q) <= 30 and all(i in man["samples"] for i in q) and len(set(q)) == len(q))
+    check("quick golden: every book has a page in it (%d books)" % len(books(man["samples"])), books(q) == books(man["samples"]))
+    caught = {"secrom022_013", "usfaf011_013", "usfaf010_013", "secrom020_013", "usfaf015_013", "usfaf016_013"}
+    check("quick golden: the pages that caught side effects before are in it", caught <= set(q), sorted(caught - set(q)))
+    if not (here / "golden" / "inputs").is_dir():
+        check("quick golden: golden/inputs not here - the run itself is skipped", True); return
+    def ran(src):
+        g = types.ModuleType("gt_q"); g.__file__ = str(here / "golden_tests.py")
+        exec(compile(src, str(here / "golden_tests.py"), "exec"), g.__dict__)
+        seen = []
+        def fake(cc_, man_, sid):
+            seen.append(sid)
+            raise RuntimeError("not cleaned in this test")
+        g.run_one = fake
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            g.main(["--quick", "--jobs", "1"])
+        return seen, buf.getvalue()
+    src = (here / "golden_tests.py").read_text(encoding="utf-8")
+    seen, txt = ran(src)
+    check("quick golden: --quick runs exactly the quick pages (%d)" % len(seen), sorted(seen) == sorted(i for i in q if (here / "golden" / "inputs").exists()) and len(seen) == len(q))
+    check("quick golden: ... and says to run all pages before GitHub", "before a version goes to GitHub" in txt)
+    bad = src.replace('(list(man["quick"]) if a.quick else ids)', "ids")
+    seen_m, _t = ran(bad)
+    check("quick golden (mutant): a --quick that runs every page is noticed - the check can fail", len(seen_m) != len(q))
+
+
 def v89_face_blotches():
     """v0.36.89 'Her face has weird red splotches.' (Willie Williams 03): the late Even pale areas step moves each skin pixel by how far its surroundings (read
     without ink) are from the face's colour. Where the ink step had made a face's halftone dots dark enough to count as ink, almost nothing around was 'not ink':
@@ -7129,7 +7164,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

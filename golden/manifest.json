@@ -632,5 +632,34 @@
    ]
   }
  },
- "accepted_version": "0.36.89"
+ "accepted_version": "0.36.89",
+ "quick_note": "v0.36.90: the quick set (golden_tests.py --quick), run after each change: a cover and an inside page of every book, plus the pages that caught side effects before (secrom022_013 khaki cap and uniform, usfaf011_013 khaki shirt, usfaf010_013 tan ground, secrom020_013 / usfaf015_013 faces, usfaf016_013 size ceiling). All pages are run before a version goes to GitHub.",
+ "quick": [
+  "ad2000_001",
+  "ad2000_129",
+  "avengers_sw_001",
+  "avengers_sw_011",
+  "cag006_001",
+  "cag008_021",
+  "firstxmas_001",
+  "firstxmas_013",
+  "lukecage1_000",
+  "lukecage3_012",
+  "nast1890_0001",
+  "nast1890_0039",
+  "secrom020_013",
+  "secrom021_007",
+  "secrom022_013",
+  "shadow1_000",
+  "shadow2_013",
+  "usfaf010_013",
+  "usfaf011_013",
+  "usfaf015_013",
+  "usfaf016_013",
+  "valhallaw2_000",
+  "valhallaw3_012",
+  "valkyrie1_008",
+  "youngbrides4_001",
+  "youngbrides4_013"
+ ]
 }

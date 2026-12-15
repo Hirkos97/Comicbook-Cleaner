@@ -4,6 +4,22 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.90 QUICK GOLDEN SET: 26 PAGES AFTER EACH CHANGE, ALL 80 BEFORE GITHUB.
+        1. WHAT WAS ASKED. The owner: 'Can we trim down the number of images in the golden set at all or will that cause issues?' Answer chosen:
+           a quick set after each change, the full set once before a version goes to GitHub (the full run takes about 25 minutes and was run
+           three times for 0.36.89; it was also the run that caught the khaki cap, uniform and shirt).
+        2. FIX. golden_tests.py --quick runs only the pages listed under "quick" in golden/manifest.json (26 of 80, about 9 minutes here): a cover
+           and an inside page of every one of the 12 books, plus the pages that caught side effects before (secrom022_013, usfaf011_013,
+           usfaf010_013, secrom020_013, usfaf015_013, usfaf016_013). It ends by saying to run all pages before GitHub. CLAUDE.md says the same.
+        3. NOT CHANGED. The 80 pages, their accepted results and the limits; a run without --quick is as before. The program is unchanged
+           (comic_cleaner.py: version number only).
+        4. LIMITS. A side effect that shows only on a page outside the quick set is found by the full run before GitHub, not after each change.
+        5. TESTS. edge_tools_tests v90_quick_golden (6 checks, 1 mutant): the list names real pages, covers every book, keeps the pages that caught
+           problems; --quick runs exactly that list (golden_tests.main run with its cleaning replaced) and gives the reminder.
+        6. RESULTS. With the Windows character set: edge_tools_tests ALL PASS (1302 checks); session_tests, tools_tests ALL PASS; cover_tests
+           18 pass; fuzz_tools 1722 runs, 0 failures. Golden: quick set 0 of 26 changed (503 s); the cleaning is the same as 0.36.89, whose
+           full run (80 pages) is the one for this version.
+
 0.36.89 NO MORE DARK BLOTCHES ON FACES; ARMS AND NECKS EVENED LIKE THE FACE.
         1. WHAT WAS WRONG. The owner, with a test sample of Willie Williams page 03: 'Her face has weird red splotches.' Both faces on the title
            panel had solid dark red-brown patches (her cheek and neck, his forehead and cheek); the original skin is an even pale peach. Traced
