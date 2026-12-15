@@ -4,6 +4,20 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.87 UNIT TESTS PRINT ON A WINDOWS CONSOLE AGAIN.
+        1. WHAT WAS WRONG. The Windows build (GitHub Actions) stopped in edge_tools_tests: v85_tools_fold printed the Fix tools button text, which
+           holds a triangle (\u25b6); the Windows console uses cp1252, which has no such character (UnicodeEncodeError), and the error report of
+           check() failed the same way. The test file itself also held that character as is.
+        2. FIX (edge_tools_tests.py only). check() prints every line as ASCII (other characters as \uXXXX escapes), so no text can stop the run;
+           the fold check no longer prints the button text; the triangles in the test are written as escapes (the file is ASCII again).
+        3. NOT CHANGED. The program (comic_cleaner.py: version number only; comic_cleaner_gui.py untouched).
+        4. LIMITS. Only edge_tools_tests prints through check(); the other suites were run here with the Windows character set to show they print
+           nothing it lacks.
+        5. TESTS. All suites run with PYTHONIOENCODING=cp1252:strict (as on the Windows build machine). No mutant: this changes how results are
+           printed, not what is checked.
+        6. RESULTS. With the Windows character set: edge_tools_tests ALL PASS (1277 checks); session_tests, tools_tests ALL PASS; cover_tests
+           18 pass; fuzz_tools 1722 runs, 0 failures. Golden set not rerun (nothing in the cleaning or the window changed).
+
 0.36.86 BIGGER PAGES IN THE STRIP: THE PICTURE GIVES BACK THE HEIGHT IT GOT IN 0.36.85.
         1. WHAT WAS ASKED. The owner: 'Can we make the image shorter again and use the space for the slide of images being processed to make those bigger?'
         2. WHAT WAS WRONG. The thumbnails in the strip were 72 px tall: hard to tell pages apart.

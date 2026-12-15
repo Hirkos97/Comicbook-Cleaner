@@ -10,7 +10,8 @@ import comic_cleaner as cc
 FAILS = []
 def check(name, ok, detail=""):
     d = "" if detail is None else str(detail)
-    print(("PASS " if ok else "FAIL ") + name + (("  | " + d) if d else ""))
+    line = ("PASS " if ok else "FAIL ") + name + (("  | " + d) if d else "")
+    print(line.encode("ascii", "backslashreplace").decode("ascii"))     # v0.36.87: a Windows console (cp1252) cannot print every character
     if not ok: FAILS.append(name)
 
 
@@ -6716,11 +6717,11 @@ def v85_tools_fold():
 
     r, saved = rules(gui)
     r.toggle_tools_section()
-    check("fold: F opens the tools", r.tools_open and r._bar2.m == "pack" and "▼" in r.btn_tools.text and saved[-1] == {"tools_open": True})
+    check("fold: F opens the tools", r.tools_open and r._bar2.m == "pack" and "\u25bc" in r.btn_tools.text and saved[-1] == {"tools_open": True})
     r.tool = "specks"; r.brush_row.pack()
     r.toggle_tools_section(False)
     check("fold: folded, the tools and the tool's own row are gone, and that is remembered", not r.tools_open and r._bar2.m == "" and r.brush_row.m == "" and saved[-1] == {"tools_open": False})
-    check("fold: the header says which tool is on while folded", "▶" in r.btn_tools.text and "Specks" in r.btn_tools.text, r.btn_tools.text)
+    check("fold: the header says which tool is on while folded", "\u25b6" in r.btn_tools.text and "Specks" in r.btn_tools.text)
     r.toggle_tools_section(True)
     check("fold: opened again while a tool is on, its row comes back too", r._bar2.m == "pack" and r.brush_row.m == "pack")
     m, _s = rules(gui.replace("            self._bar2.pack_forget()\n            self.brush_row.pack_forget()\n", "            self._bar2.pack_forget()\n"))
