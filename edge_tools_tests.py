@@ -6670,6 +6670,49 @@ def v82_golden_age_colour():
     check("v82 pale areas (mutant): with the 0.36.81 detail rule the specks stay as dots (%.1f L from the face) - the check can fail" % pm["speck"], pm["speck"] > 5.0, pm["speck"])
 
 
+def v91_clean_all_direct():
+    """v0.36.91: 'What is Clean all remaining doing? The tool is cleaning the cover... then stopping. I click "Clean all remaining" and it jumps to the next
+    cover?' It waited for the cover and two inside pages of EVERY book open to be saved with Enter first (3 - 10 books: up to 30 pages). The owner chose:
+    'Just clean and save everything'. clean_all_remaining is taken out of the program text and run with stand-ins: with nothing saved yet it starts the run
+    at once. The old version (put back) must fail."""
+    import ast, types, subprocess
+    here = Path(__file__).resolve().parent
+    def run(text):
+        tree = ast.parse(text)
+        app = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "App")
+        names = {"clean_all_remaining", "_gate"}
+        cls = ast.ClassDef(name="R", bases=[], keywords=[], body=[m for m in app.body if isinstance(m, ast.FunctionDef) and m.name in names],
+                           decorator_list=[], type_params=[])
+        ns = {"GATE_PAGES": 3, "CLEAN_ALL_TEXT": "Clean all remaining"}
+        mod = ast.Module([cls], []); ast.fix_missing_locations(mod); exec(compile(mod, "ca", "exec"), ns)
+        r = ns["R"]()
+        r.jobs = [types.SimpleNamespace(conv=False, state="pending", resave=False, rel=Path(b) / ("p%d.jpg" % k)) for b in ("A", "B", "C") for k in range(5)]
+        r.auto_accept, r._finalizing, r.walk, r._batch_save, r.went, r.ran = False, False, False, False, [], []
+        r._clean_all_next = False
+        r._stash = r._sync_counts = r._save_converts = r._queue_save = lambda *a: None
+        r._page = lambda: None
+        r._saved_now = lambda j: False
+        r._saving = lambda j: False
+        r._due = lambda j: True
+        r._goto = lambda k: r.went.append(k)
+        r.accept_all = lambda ask=True: r.ran.append(ask)
+        r.status = types.SimpleNamespace(configure=lambda **k: None)
+        r.clean_all_remaining()
+        return r.went, r.ran, r._batch_save
+    gui = (here / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("clean all: one click with 3 books open and nothing saved starts the run at once (no pages to look at first)", run(gui) == ([], [False], True))
+    try:
+        old = subprocess.run(["git", "show", "4934d8d:comic_cleaner_gui.py"], cwd=here, capture_output=True, text=True, encoding="utf-8").stdout
+    except Exception:
+        old = ""
+    if "def _gate(self):" not in old:                       # (no git history here: put the old step back from its known text)
+        old = gui.replace("        self._stash(self._page())\n        self.walk = True\n        self._save_converts()\n",
+                          "        if self._gate():\n            self._goto(self._gate()[0])\n            return\n        self._stash(self._page())\n        self.walk = True\n        self._save_converts()\n", 1)
+        old = old.replace("    def clean_all_remaining(self):", "    def _gate(self):\n        return [0, 1, 2, 5, 6, 7, 10, 11, 12]\n\n    def clean_all_remaining(self):", 1)
+    w, r_, b = run(old)
+    check("clean all (mutant): the old version goes to a cover and waits - the check can fail", w and not r_)
+
+
 def v90_quick_golden():
     """v0.36.90: 'Can we trim down the number of images in the golden set?' -> a quick set (golden_tests.py --quick) after each change, all pages before a
     version goes to GitHub. The quick list must name real pages, cover every book, and keep the pages that caught side effects before; --quick must run
@@ -6826,31 +6869,7 @@ def v88_next_unsaved():
     check("next unsaved: on the only page not saved it stays (and says so)", run(gui, True, 3, {3}) == [])
     old = gui.replace("self._next_unsaved(self.idx if going else (self.idx - 1 if self.idx >= 0 else -1))", "self._next_unsaved(self.idx - 1 if self.idx >= 0 else -1)")
     check("next unsaved (mutant): the old search stays on the page on screen - the check can fail", run(old, True, 2, {2, 4}) != [4])
-    # v0.36.88: 'Clean all remaining doesn't work either' (it took you to the cover and waited for a second click). Now one click: the first pages are
-    # saved with Enter, and after the last of them the run starts by itself.
-    def accept(text, gate_left):
-        tree = ast.parse(text)
-        app = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "App")
-        cls = ast.ClassDef(name="R", bases=[], keywords=[], body=[m for m in app.body if isinstance(m, ast.FunctionDef) and m.name == "_walk_accept"],
-                           decorator_list=[], type_params=[])
-        ns = {"CONV_TEXT": "Convert only"}
-        mod = ast.Module([cls], []); ast.fix_missing_locations(mod); exec(compile(mod, "acc", "exec"), ns)
-        r = ns["R"]()
-        r.idx, r._clean_all_next, r.went, r.ran, gate = 0, True, [], [], list(gate_left)
-        r._stash = r.refresh_strip = r._set_controls = lambda *a: None
-        r._queue_save = lambda j: gate.remove(r.idx) if r.idx in gate else None
-        r._gate = lambda: list(gate)
-        r.clean_all_remaining = lambda: r.ran.append(1)
-        r._goto = lambda k: (r.went.append(k), setattr(r, "idx", k))
-        r._next_unsaved = lambda i: i + 1
-        r._cur = lambda: None
-        r.status = types.SimpleNamespace(configure=lambda **k: None)
-        r._walk_accept(types.SimpleNamespace(conv=False, state="saved", resave=False, reviewed=False, review=None))
-        return r.went, r.ran
-    check("clean all: Enter on the first page goes to the next of the first pages (not just the next page)", accept(gui, [0, 5]) == ([5], []))
-    check("clean all: Enter on the last of the first pages starts the run by itself", accept(gui, [0]) == ([], [1]))
-    old = gui.replace("        if self._clean_all_next:                           # v0.36.88", "        if False:                           # v0.36.88")
-    check("clean all (mutant): without it Enter only moves on and the run waits for a second click - the check can fail", accept(old, [0]) == ([1], []))
+    # (v0.36.88 also made Clean all remaining wait for the first pages and then carry on; v0.36.91 took that step out: see v91_clean_all_direct)
 
 
 def v86_strip_size():
@@ -6925,12 +6944,12 @@ def v84_review_flow():
     gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
     px = np.random.default_rng(8).integers(0, 256, (90, 60, 3), np.uint8)
     keep = {"_final_key", "_due", "_out", "_dst", "_dst_o", "_changed_since_save", "_edit_sig", "_submit_final", "_saved_copy", "_saved_now", "_saving", "_left_to_clean",
-            "_next_unsaved", "_gate", "_walk_clean", "_walk_prepare", "_save_converts", "_queue_save", "_needs_reclean", "_reclean", "_drop_stage", "_direct_poll"}
+            "_next_unsaved", "_walk_clean", "_walk_prepare", "_save_converts", "_queue_save", "_needs_reclean", "_reclean", "_drop_stage", "_direct_poll"}
 
     def ns_of(text):
         tree = ast.parse(text)
         ns = {"threading": threading, "queue": queue, "traceback": types.SimpleNamespace(print_exc=lambda: None), "os": os, "Path": Path, "cc": cc, "time": time,
-              "log_error": lambda *_a: None, "json": __import__("json"), "job_sig": lambda j: j.sig, "Image": Image, "GATE_PAGES": 3}
+              "log_error": lambda *_a: None, "json": __import__("json"), "job_sig": lambda j: j.sig, "Image": Image}
         app = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "App")
         cls = ast.ClassDef(name="Rules", bases=[], keywords=[], body=[m for m in app.body if isinstance(m, ast.FunctionDef) and m.name in keep], decorator_list=[], type_params=[])
         mod = ast.Module([n for n in tree.body if getattr(n, "name", None) == "Saver"] + [cls], [])
@@ -7024,12 +7043,6 @@ def v84_review_flow():
 
         w.jobs[3].state = "skipped"
         check("review: Enter goes to the next page not saved; failed and converted pages are passed by", w._next_unsaved(1) == 4 and w._next_unsaved(6) == 4 and js[3] not in w._left_to_clean())
-        g = window(ns, td / "f", n=5, books=("A", "B"))
-        check("review: Clean all remaining first asks for the cover and two inside pages of each book", g._gate() == [0, 1, 2, 5, 6, 7], g._gate())
-        g.jobs[0].conv = True; cleaned(g, g.jobs[1]); g._queue_save(g.jobs[1]); g._save_converts(); settle(g)
-        check("review: ... a converted cover and a saved page count as looked at", g._gate() == [2, 5, 6, 7], g._gate())
-        gb = window(ns_of(gui.replace("            if seen[b] <= GATE_PAGES and not j.conv", "            if False and not j.conv")), td / "g")
-        check("review (mutant): no first pages to look at - the check can fail", gb._gate() == [])
 
 
 def v83_toolbar():
@@ -7164,7 +7177,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
