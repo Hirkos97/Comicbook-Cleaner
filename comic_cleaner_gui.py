@@ -120,9 +120,8 @@ PROCESS_TEXT, STOP_BATCH_TEXT = "Process images", "Stop processing"
 CONV_TEXT, CONV_ALL_TEXT = "Convert only (do not clean)", "Convert all"
 FINAL_TEXT, FINAL_AUTO_TEXT = "Save unsaved pages", "Finalize when done"
 # v0.36.84: review as you go. Start cleaning saves the Convert only pages first, then cleans one page at a time for you to look at; Enter saves it to the output
-# folder at once and goes on (the next page is already being cleaned). Clean all remaining does the rest by itself once the first pages of each book are saved.
+# folder at once and goes on (the next page is already being cleaned). Clean all remaining cleans and saves every page not saved yet, at once (v0.36.91).
 START_TEXT, CLEAN_ALL_TEXT, SAVE_NEXT_TEXT = "Start cleaning", "Clean all remaining", "Save, next page  (Enter)"
-GATE_PAGES = 3                     # the cover and the first two inside pages of each book are looked at before Clean all remaining
 WAITING_TEXT = "Not processed yet. Nothing runs until you click Process."
 WORK_PREFIX, WORK_LOCK = "ComicPageCleaner_work_", "in_use.lock"
 BRUSH_W = 0.0035        # repair brush width, as a fraction of the page width
@@ -4406,7 +4405,6 @@ class App(_TkBase):
         self.walk = False                  # v0.36.84: Start cleaning is on (each page is cleaned when shown, Enter saves it)
         self._want_save, self._direct, self._direct_after = [], [], None    # v0.36.84: pages to save at once [(page, picture or None)], and the ones being written [(page, key, file)]
         self._batch_save = False           # v0.36.84: a Clean all remaining run: each page goes to the output folder as soon as it is cleaned
-        self._clean_all_next = False       # v0.36.88: Clean all remaining was clicked: once the first pages are saved with Enter, the run starts by itself
         self._work, self._work_fh = None, None     # v0.36.71: where processed pages wait for Finalize (a temporary folder, made when first needed)
         self._final = []                   # what Finalize is writing: [(page, key, file)]
         self._final_tok = 0                # a Finalize (or the end of a Process run) that belongs to pages no longer loaded stops
@@ -4850,7 +4848,7 @@ class App(_TkBase):
         self.var_conv_all = tk.BooleanVar(value=False)
         self.btn_conv_all = ttk.Checkbutton(bar, text=CONV_ALL_TEXT, variable=self.var_conv_all, command=self.toggle_conv_all)
         for b_, t_ in ((self.btn_start, "Start cleaning: the Convert only pages are saved first, then the pages are cleaned one at a time for you to look at. Enter saves the page and goes on."),
-                       (self.btn_all, "Clean all remaining: clean and save every page not saved yet, without stopping. The cover and the first two inside pages of each book are looked at first."),
+                       (self.btn_all, "Clean all remaining: clean and save every page not saved yet, in every book open, without stopping (Stop processing stops it)."),
                        (self.btn_final, "Save unsaved pages: save every page that is cleaned (or ticked Convert only) but not in the output folder as it is now."),
                        (self.btn_auto, "Finalize when done: save by itself as soon as Process images has finished."),
                        (self.btn_conv_all, "Convert all: tick (or untick) Convert only on every loaded page.")):
@@ -5088,7 +5086,7 @@ class App(_TkBase):
     # -- v0.36.84: review as you go
     def _walk_off(self):
         """Start cleaning is off again (a new folder, Start over). Saves already handed to the saver finish by themselves."""
-        self.walk, self._batch_save, self._clean_all_next = False, False, False
+        self.walk, self._batch_save = False, False
         self._want_save, self._direct = [], []
         if self._direct_after is not None:
             try:
@@ -5112,16 +5110,6 @@ class App(_TkBase):
         """The next page to look at (wrapping round to the start), or None when every page is saved or being saved."""
         ks = [k for k, j in enumerate(self.jobs) if not j.conv and j.state != "skipped" and not self._saved_now(j) and not self._saving(j)]
         return next((k for k in ks if k > after), ks[0] if ks else None)
-
-    def _gate(self):
-        """The cover and the first two inside pages of each book that are not saved yet (Convert only pages are saved first and count as looked at)."""
-        seen, out = {}, []
-        for k, j in enumerate(self.jobs):
-            b = j.rel.parts[0] if len(j.rel.parts) > 1 else ""
-            seen[b] = seen.get(b, 0) + 1
-            if seen[b] <= GATE_PAGES and not j.conv and j.state != "skipped" and not self._saved_now(j) and not self._saving(j):
-                out.append(k)
-        return out
 
     def _walk_clean(self, job, on_screen):
         """Clean one waiting page now (the page on screen first; the next page behind it)."""
@@ -5184,17 +5172,6 @@ class App(_TkBase):
             job.reviewed = job.reviewed or bool(job.review)
             self._stash(job)                                   # a change made on the page is kept first
         self._queue_save(job)
-        if self._clean_all_next:                           # v0.36.88: Clean all remaining was clicked: the next of the first pages, or the run itself
-            gate = self._gate()
-            if not gate:
-                self._clean_all_next = False
-                self.refresh_strip()
-                self.clean_all_remaining()
-                return
-            self._goto(gate[0])
-            self.status.configure(text="Page %d is being saved. Page %d: look it over, then Enter (%d of the first pages to go; then the rest is cleaned and saved by itself)." % (
-                i + 1, gate[0] + 1, len(gate)))
-            return
         k = self._next_unsaved(i)
         self.refresh_strip()
         if k is None:
@@ -5205,22 +5182,13 @@ class App(_TkBase):
         self.status.configure(text="Page %d is being saved. Page %d: look it over, then Enter." % (i + 1, k + 1))
 
     def clean_all_remaining(self):
-        """Clean and save every page not saved yet, without stopping (Stop processing stops it). The cover and the first two inside pages
-        of each book are looked at and saved first; until they are, this takes you to them."""
+        """Clean and save every page not saved yet, in every book open, without stopping (Stop processing stops it). v0.36.91: no pages to look
+        at first any more ('The tool is cleaning the cover... then stopping. I click Clean all remaining and it jumps to the next cover?')."""
         if self.auto_accept:
             self.accept_all()                                  # (the button is Stop processing while it runs)
             return
         if not self.jobs or self._finalizing:
             return
-        gate = self._gate()
-        if gate:
-            self.walk = True
-            self._clean_all_next = True                    # v0.36.88: no second click; the run starts after the last of these is saved
-            self._save_converts()
-            self._goto(gate[0])
-            self.status.configure(text="First look at the cover and the first two inside pages: %d to go. Enter saves each; after the last one the rest is cleaned and saved by itself." % len(gate))
-            return
-        self._clean_all_next = False
         self._stash(self._page())
         self.walk = True
         self._save_converts()
@@ -9280,10 +9248,8 @@ class WindowCheck:
             box = messagebox.showinfo
             messagebox.showinfo = lambda *a, **k: None
             try:
-                app.btn_all.invoke()                       # page 3 (inside the first three) is not saved: it is shown first
-                gated = not app.auto_accept and app.idx == 2 and not app._batch_save
-                app.accept()                               # v0.36.88: saving the last of the first pages starts the run by itself (no second click)
-                self.pump(lambda: app.auto_accept and app._batch_save, 120)
+                waiting = not app._saved_now(app.jobs[2])  # page 3 (one of the first three) is not saved ...
+                app.btn_all.invoke()                       # ... v0.36.91: one click runs everything at once, nothing to look at first
                 ran = app.auto_accept and app._batch_save
                 self.pump(lambda: not app.auto_accept and not app._finalizing and not app._want_save and not app._direct and not app.saver.pending()
                           and all(app._saved_now(j) for j in app.jobs), 600)
@@ -9291,9 +9257,9 @@ class WindowCheck:
                 messagebox.showinfo = box
             kept = sorted(p.name for p in app._work.glob("*.png")) if app._work is not None and app._work.exists() else []
             got = files(self.out)
-            return (gated and ran and len(got) == 8 and all(p.suffix == ".webp" for p in got) and not kept and set(words()) == {"Saved"},
-                    "waited for page 3 %s, ran %s, %d files (%s), working copies left: %s" % (gated, ran, len(got), sorted({p.suffix for p in got}), kept[:4]))
-        self.step("Clean all remaining: first pages looked at, the rest saved as it goes", cleanall)
+            return (waiting and ran and len(got) == 8 and all(p.suffix == ".webp" for p in got) and not kept and set(words()) == {"Saved"},
+                    "page 3 not saved before %s, ran at once %s, %d files (%s), working copies left: %s" % (waiting, ran, len(got), sorted({p.suffix for p in got}), kept[:4]))
+        self.step("Clean all remaining: one click cleans and saves every page", cleanall)
         return self.finish()
 
     def finish(self):

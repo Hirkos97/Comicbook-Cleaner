@@ -4,6 +4,23 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.91 CLEAN ALL REMAINING CLEANS AND SAVES EVERYTHING AT ONCE.
+        1. WHAT WAS WRONG. The owner: 'What is Clean all remaining doing? The tool is cleaning the cover... then stopping. I click "Clean all
+           remaining" and it jumps to the next cover?' Since 0.36.84 it first wanted the cover and the first two inside pages of EVERY book open
+           saved with Enter (0.36.88: then it carried on by itself); clicking again only went to the next of those pages, often the next book's
+           cover. With 3 - 10 books open that is up to 30 pages, and only the status line said so. The owner chose: 'Just clean and save
+           everything'.
+        2. FIX (comic_cleaner_gui.py). Clean all remaining saves the Convert only pages first, saves pages already cleaned, then cleans and saves
+           every page not saved yet, in every book, without stopping (Stop processing stops it). The first-pages step is gone (_gate, GATE_PAGES,
+           _clean_all_next). Enter keeps working as in 0.36.88 (save, next unsaved page).
+        3. NOT CHANGED. Start cleaning and Enter (look at one page at a time); how pages are saved; the cleaning (comic_cleaner.py: version only).
+        4. LIMITS. Nothing is looked at before the run: to check a book first, use Start cleaning on a few pages, then Clean all remaining.
+        5. TESTS. edge_tools_tests v91_clean_all_direct (1 check, 1 mutant: the old code from git, 4934d8d, or the old step put back). The v84
+           first-pages checks and the v88 carry-on checks are removed with the step. Window check: Clean all remaining clicked once with page 3
+           not saved runs at once and saves all 8 pages.
+        6. RESULTS. With the Windows character set: edge_tools_tests ALL PASS (1298 checks); session_tests, tools_tests ALL PASS; cover_tests
+           18 pass; fuzz_tools 1722 runs, 0 failures; window check 20 of 20; golden quick set 0 of 26 changed (the cleaning is unchanged).
+
 0.36.90 QUICK GOLDEN SET: 26 PAGES AFTER EACH CHANGE, ALL 80 BEFORE GITHUB.
         1. WHAT WAS ASKED. The owner: 'Can we trim down the number of images in the golden set at all or will that cause issues?' Answer chosen:
            a quick set after each change, the full set once before a version goes to GitHub (the full run takes about 25 minutes and was run
