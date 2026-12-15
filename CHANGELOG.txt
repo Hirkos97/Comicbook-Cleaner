@@ -4,6 +4,36 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.93 ALMOST EMPTY PAGES: A BLANK ENDPAPER IS WHITENED, AN INSCRIPTION IS KEPT AND DARKENED.
+        1. WHAT WAS WRONG. The owner, Thomas Nast's Christmas Drawings (1890): 'this image is not whitening at all' (Nast-0002, a blank endpaper) and
+           'This one is not getting the black border trimmed and the handwriting can be darkened' (Nast-0003, 'With complements of the Season - Th: Nast
+           Dec 25th 1892'). Reproduced from the owner's test samples (and the full-size originals):
+           - Nast-0002: the page WAS cleaned, then the safety check put it back unchanged ('fidelity guard: page left UNCHANGED', tone 0.16). Its tone
+             test compares the light/dark layout of the original and the result after removing the page-wide lighting; a blank page has no layout,
+             only the stain the cleaning removes, so the two never agree.
+           - Nast-0003: the black border WAS trimmed (top 95, right 104, bottom 91 px). But the paper step left the writing pale grey on the
+             whitened page, and the Smudges step then painted most of it out: with no printed art on the page, the grey strokes were 'grey smudges
+             outside the art'. Only the darkest strokes stayed ('W', 'Th: Nast', the date).
+           Both are pages with almost no lines: 0.01% and 0.8% of the page has a strong edge; every golden page has 13.6% or more.
+        2. FIX (comic_cleaner.py).
+           - page_line_share(): the share of the page (outer 4% left out) with a strong edge. FIDELITY_EMPTY_LINES = 0.02.
+           - Safety check: on such a page only the line check is made (fidelity_ok(e, t, lines)); report key fidelity_lines.
+           - darken_writing(): on such a page (vintage, smudge step on), every mark more than WRITING_MIN_DL (5) L below the paper is made
+             WRITING_GAIN (2x) deeper, never darker than L 14, hue kept and colour a little stronger; done just before the Smudges step, which then
+             takes the writing for ink and keeps it. Report key writing_darkened, and a note.
+        3. NOT CHANGED. Pages with print or art on them (every golden page): the safety check, the smudge step and the writing are as before.
+           Trimming, whitening and the paper tone are as before.
+        4. LIMITS. Dirt marks darker than the paper by more than 5 L on such a page are darkened too (specks are still removed by the smudge
+           step; a larger faint stain left by the paper step would show more). Where paper is added back to keep the page size, a faint lighter
+           band can show at that edge. A page with a little printed text (a title page) is not 'almost empty' and is unchanged.
+        5. TESTS. edge_tools_tests v93_nearly_empty_pages (9 checks, 2 mutants): a made-up inscription page (almost empty; its strokes darkened,
+           the paper not); the safety-check rule; Nast 0002 whitened (paper L 93, was 80; the old check leaves it unchanged) and Nast 0003 keeps its
+           writing (0.0047 of the page, the scan 0.0040, 0.36.91 0.0025; not darkened first, the smudge step paints it out again). The two pages
+           are new private regress pages (regress_pages/nast_0002, nast_0003; their originals are git-ignored, in the private test zip).
+        6. RESULTS. With the Windows character set: edge_tools_tests ALL PASS (1313 checks; guard_gentle's stand-in for fidelity_ok now takes
+           the new third value); session_tests, tools_tests ALL PASS; cover_tests 18 pass; fuzz_tools 1722 runs, 0 failures; golden quick set
+           0 of 26 changed (the golden pages all have lines: none is an almost empty page).
+
 0.36.92 "FINISH REMAINING IMAGES" IS THE MAIN BUTTON; A CLEANED PAGE SAVED AS ITS ORIGINAL LEAVES NO WORKING COPIES.
         1. WHAT WAS ASKED. The owner: 'Would it make sense to change the blue button in the lower right to "Finish remaining images" and then it would
            convert first (if needed) and clean second'.

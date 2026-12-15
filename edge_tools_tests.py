@@ -493,7 +493,7 @@ def guard_gentle():
     img = np.clip(img + rng.normal(0, 0.01, img.shape).astype(np.float32), 0, 1)
     calls = {"n": 0}
     real = cc.fidelity_ok
-    def stub(e, t, _calls=calls):
+    def stub(e, t, lines=None, _calls=calls):     # (v0.36.93: fidelity_ok also takes the page's share of lines)
         _calls["n"] += 1
         return _calls["n"] >= 3                    # the first check and the first retry fail, the Gentle retry passes
     cc.fidelity_ok = stub
@@ -502,7 +502,7 @@ def guard_gentle():
     finally:
         cc.fidelity_ok = real
     check("guard: after the retries the Gentle strength is tried", "Gentle" in rep.get("notes", ""), rep.get("notes", "")[:120])
-    cc.fidelity_ok = lambda e, t: False
+    cc.fidelity_ok = lambda e, t, lines=None: False
     try:
         out2, rep2 = cc.clean_array(img, cc.Options())
     finally:
@@ -6670,6 +6670,71 @@ def v82_golden_age_colour():
     check("v82 pale areas (mutant): with the 0.36.81 detail rule the specks stay as dots (%.1f L from the face) - the check can fail" % pm["speck"], pm["speck"] > 5.0, pm["speck"])
 
 
+def v93_nearly_empty_pages():
+    """v0.36.93, Nast 1890: 'this image is not whitening at all' (a blank endpaper: the safety check compared the light/dark layout of a page that has none, saw the stain the
+    cleaning removed, and put the page back unchanged) and 'the handwriting can be darkened' (an inscription: the paper step left it pale grey and the smudge step painted
+    most of it out as grey smudges outside the art). An almost empty page (FIDELITY_EMPTY_LINES) gets the line check only, and its marks are darkened before the
+    smudge step (dark, the writing is ink and kept). A made-up page and the two real pages; broken copies must fail."""
+    import json, dataclasses
+    # made-up: a few lines of grey 'handwriting' on cream paper, and some specks
+    H, W = 1400, 1000
+    pap = np.zeros((H, W, 3), np.float32); pap[...] = (0.96, 0.94, 0.88)
+    pg = pap.copy()
+    for k, y in enumerate((300, 420, 540)):
+        xs = np.linspace(150, 800, 60); ys = y + 18 * np.sin(xs / 23.0 + k)
+        pts = np.stack([xs, ys], 1).astype(np.int32).reshape(-1, 1, 2)
+        cv2.polylines(pg, [pts], False, (0.62, 0.62, 0.68), 3, cv2.LINE_AA)
+    for (x, y) in ((120, 900), (700, 1100), (500, 1250), (880, 760)):
+        cv2.circle(pg, (x, y), 2, (0.45, 0.42, 0.38), -1)
+    stroke = np.zeros((H, W), np.uint8)
+    for k, y in enumerate((300, 420, 540)):
+        xs = np.linspace(150, 800, 60); ys = y + 18 * np.sin(xs / 23.0 + k)
+        cv2.polylines(stroke, [np.stack([xs, ys], 1).astype(np.int32).reshape(-1, 1, 2)], False, 1, 2)
+    stroke = stroke > 0
+    L = lambda im: cv2.cvtColor(np.ascontiguousarray(im, np.float32), cv2.COLOR_RGB2LAB)[..., 0]
+    check("nearly empty: the made-up page counts as almost empty (%.4f of it lines)" % cc.page_line_share(pg), cc.page_line_share(pg) < cc.FIDELITY_EMPTY_LINES)
+    dk, share = cc.darken_writing(pg)
+    check("nearly empty: the writing is darkened (stroke L %.0f -> %.0f), the paper is not" % (float(np.median(L(pg)[stroke])), float(np.median(L(dk)[stroke]))),
+          float(np.median(L(dk)[stroke])) < float(np.median(L(pg)[stroke])) - 15 and abs(float(np.median(L(dk))) - float(np.median(L(pg)))) < 0.5 and share > 0)
+    m_dk = mutant(("WRITING_GAIN = 2.0 ", "WRITING_GAIN = 1.0 "))
+    check("nearly empty (mutant): no gain, nothing darker - the check can fail", float(np.median(L(m_dk.darken_writing(pg)[0])[stroke])) > float(np.median(L(pg)[stroke])) - 2)
+    check("nearly empty: the safety check makes only the line check on an almost empty page", cc.fidelity_ok(0.95, 0.2, 0.0001) and not cc.fidelity_ok(0.95, 0.2, 0.2) and not cc.fidelity_ok(0.7, 0.9, 0.0001))
+    m_fid = mutant(("FIDELITY_EMPTY_LINES = 0.02 ", "FIDELITY_EMPTY_LINES = 0.0 "))
+    check("nearly empty (mutant): without it the blank page fails the tone check - the check can fail", not m_fid.fidelity_ok(0.95, 0.2, 0.0001))
+    base = Path(__file__).resolve().parent / "regress_pages"
+    fields = {f.name for f in dataclasses.fields(cc.Options)}
+    def real(mod, name):
+        d = base / name
+        st = json.load(open(d / "settings.json", encoding="utf-8")); prof = json.load(open(d / "profile.json", encoding="utf-8"))
+        o = mod.Options(**{k: v for k, v in st["options"].items() if k in fields})
+        rgb, _ = mod.load_rgb(d / "original.jpg")
+        out, rep = mod.clean_array(rgb, o, profile=prof)
+        return rgb, np.clip(np.asarray(out, np.float32), 0, 1), rep
+    if (base / "nast_0002" / "original.jpg").exists():
+        rgb, out, rep = real(cc, "nast_0002")
+        Lm = float(np.median(L(out)))
+        check("nearly empty: Nast 0002 (blank endpaper) is whitened (paper L %.0f, was %.0f), not left unchanged" % (Lm, float(np.median(L(rgb)))),
+              "UNCHANGED" not in str(rep.get("notes", "")) and Lm > 88)
+        _r, out_m, rep_m = real(m_fid, "nast_0002")
+        check("nearly empty (mutant): with the old check it is left unchanged - the check can fail", "UNCHANGED" in str(rep_m.get("notes", "")))
+    else:
+        check("nearly empty: real page regress_pages/nast_0002 not found - skipped", True)
+    if (base / "nast_0003" / "original.jpg").exists():
+        rgb, out, rep = real(cc, "nast_0003")
+        def ink(im):                                        # writing: 12 L below the paper, in the middle 80% of the page (the scan's black border left out)
+            h_, w_ = im.shape[:2]
+            c = L(im[int(h_ * .1):int(h_ * .9), int(w_ * .1):int(w_ * .9)])
+            return float((c < float(np.percentile(c, 60)) - 12).mean())
+        ink0, ink1 = ink(rgb), ink(out)
+        check("nearly empty: Nast 0003 keeps its inscription (writing %.4f of the page, the scan %.4f; 0.36.91 kept 0.0025) with the border trimmed" % (ink1, ink0),
+              ink1 >= 0.9 * ink0 and rep.get("trim") and sum(rep.get("trim")) > 200)
+        _r, out_m, _rp = real(m_dk, "nast_0003")
+        ink_m = ink(out_m)
+        check("nearly empty (mutant): not darkened first, the smudge step paints much of it out (%.4f) - the check can fail" % ink_m, ink_m <= 0.75 * ink1)
+    else:
+        check("nearly empty: real page regress_pages/nast_0003 not found - skipped", True)
+
+
 def v91_clean_all_direct():
     """v0.36.91: 'What is Clean all remaining doing? The tool is cleaning the cover... then stopping. I click "Clean all remaining" and it jumps to the next
     cover?' It waited for the cover and two inside pages of EVERY book open to be saved with Enter first (3 - 10 books: up to 30 pages). The owner chose:
@@ -7195,7 +7260,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

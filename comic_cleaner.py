@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.36.92"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.36.93"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -1294,6 +1294,34 @@ def mix_back(before: np.ndarray, after: np.ndarray, keep: float) -> np.ndarray:
         return before
     k = float(keep)
     return (before + (after - before) * k).astype(after.dtype)
+
+
+WRITING_GAIN = 2.0            # v0.36.93 ('the handwriting can be darkened'): on an almost empty page (see FIDELITY_EMPTY_LINES) a mark's darkness below the paper is made this
+                              # many times deeper (Lab L) ...
+WRITING_MIN_DL = 5.0          # ... from this much below the paper (fully from twice this): paper grain and the paper step's own unevenness stay as they are
+WRITING_MIN_L = 14.0          # ... never darker than this
+
+
+def darken_writing(img: np.ndarray):
+    """v0.36.93: the paper step turns handwriting in pencil or faded ink pale grey on a whitened page. On an almost empty page (an inscription, a signature) every mark below the
+    paper's own lightness is made WRITING_GAIN times deeper (hue kept, colour a little stronger with it). Returns (image, share of the page darkened)."""
+    f = np.ascontiguousarray(img, dtype=np.float32)
+    P = _page_paper_lab(f)
+    if P is None:
+        return img, 0.0
+    lab = cv2.cvtColor(f, cv2.COLOR_RGB2LAB)
+    d = float(P[0]) - lab[..., 0]
+    w = np.clip((d - WRITING_MIN_DL) / WRITING_MIN_DL, 0.0, 1.0)
+    if not (w > 0).any():
+        return img, 0.0
+    newL = np.maximum(lab[..., 0] - w * (WRITING_GAIN - 1.0) * np.maximum(d, 0.0), WRITING_MIN_L)
+    k = 1.0 + 0.5 * w
+    out = lab.copy()
+    out[..., 0] = np.minimum(lab[..., 0], newL)
+    out[..., 1] = float(P[1]) + (lab[..., 1] - float(P[1])) * k
+    out[..., 2] = float(P[2]) + (lab[..., 2] - float(P[2])) * k
+    res = np.clip(cv2.cvtColor(out, cv2.COLOR_LAB2RGB), 0, 1).astype(img.dtype)
+    return res, float((w > 0.5).mean())
 
 
 def remove_smudges(img: np.ndarray, margins: bool = True, balloons: bool = True, panel_edge: bool = False):
@@ -7379,13 +7407,34 @@ FIDELITY_EDGE_MIN = 0.80     # line/lettering structure agreement
 FIDELITY_TONE_MIN = 0.85     # overall light/dark layout agreement (tone fixes legitimately change this)
 FIDELITY_EDGE_STRONG = 0.93  # when lines and lettering agree this well nothing has moved, ...
 FIDELITY_TONE_FLOOR = 0.60   # ... and the tone check only has to rule out a gross change: white balance can reverse which of paper and a tinted panel is lighter
+FIDELITY_EMPTY_LINES = 0.02   # v0.36.93: a page with less than this share of lines (strong edges; a blank endpaper 0.0001, a page with a short inscription 0.008, every golden
+                              # page 0.136 and more) has no light/dark layout to compare: what the tone check saw there was the stain the cleaning removed, and it put the
+                              # page back unchanged ('this image is not whitening at all', Nast 0002). Only the line check is made on such a page.
+FIDELITY_LINE_STEP = 60.0     # (the edge strength, on the 1000 px grey page, that counts as a line)
 
 
-def fidelity_ok(e: float, t: float) -> bool:
-    """Is the cleaned page convincingly the same picture as the original (see fidelity())."""
+def fidelity_ok(e: float, t: float, lines: float | None = None) -> bool:
+    """Is the cleaned page convincingly the same picture as the original (see fidelity()). `lines` (v0.36.93): the original's share of lines
+    (page_line_share); on a page with almost none the tone comparison is not made."""
     if e < FIDELITY_EDGE_MIN:
         return False
+    if lines is not None and lines < FIDELITY_EMPTY_LINES:
+        return True
     return t >= FIDELITY_TONE_MIN or (e >= FIDELITY_EDGE_STRONG and t >= FIDELITY_TONE_FLOOR)
+
+
+def page_line_share(ref: np.ndarray) -> float:
+    """v0.36.93: share of the page (outer 4% left out, as in fidelity()) with a strong edge: a line, lettering, a picture's outline."""
+    y = cv2.cvtColor(ref, cv2.COLOR_RGB2GRAY)
+    k = min(1.0, 1000.0 / max(y.shape))
+    if k < 1:
+        y = cv2.resize(y, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+    g = cv2.GaussianBlur(y.astype(np.float32) * (255.0 if y.dtype != np.uint8 and float(y.max()) <= 1.0 else 1.0), (0, 0), 1.2)
+    m = cv2.magnitude(cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=3))
+    my, mx = int(0.04 * m.shape[0]), int(0.04 * m.shape[1])
+    if m.shape[0] - 2 * my >= 32 and m.shape[1] - 2 * mx >= 32:
+        m = m[my:m.shape[0] - my, mx:m.shape[1] - mx]
+    return float((m > FIDELITY_LINE_STEP).mean())
 
 
 def _pearson(a, b):
@@ -9230,7 +9279,10 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
         e, t = fidelity(ref, out)
         _p("Safety check", "lettering and lines match the original %d%%" % round(100 * e))
         rep["fidelity_edge"], rep["fidelity_tone"] = round(e, 3), round(t, 3)
-        if not fidelity_ok(e, t):
+        _lines = page_line_share(ref)                       # v0.36.93: a blank page has no layout to compare (see FIDELITY_EMPTY_LINES)
+        if _lines < FIDELITY_EMPTY_LINES:
+            rep["fidelity_lines"] = round(_lines, 4)
+        if not fidelity_ok(e, t, _lines):
             # Not convincingly the same picture: retry with only the gentlest fixes, first without denoise / sharpen,
             # then also without matching the page to the rest of the batch (a book-wide paper / black reference can
             # move the light and dark layout of a heavily shaded page just past the limit).
@@ -9261,7 +9313,7 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
                     if _cs2:
                         ref2 = shift_page(ref2, _cs2["cut"], _cs2["add"])
                     e2, t2 = fidelity(ref2, out2)
-                if fidelity_ok(e2, t2):
+                if fidelity_ok(e2, t2, _lines):
                     rep2.update(fidelity_edge=round(e2, 3), fidelity_tone=round(t2, 3),
                                 notes="fidelity guard: " + _what + "; " + rep2.get("notes", ""))
                     if opts.cover and opts.crop_cover:                   # the cuts were decided on the retry's own paper-corrected page
@@ -9711,6 +9763,21 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
             _p("Smudges")
             _sm = {"margin": 0.0, "balloon": 0.0}
             _pre_sm = out
+            _near_empty = False
+            try:                                                     # v0.36.93: an almost empty page (an endpaper, an inscription): its writing is darkened first. Left pale grey by the
+                                                                     # paper step, handwriting with no printed art around it was taken for grey smudges and painted out ('With complements of
+                                                                     # the', Nast 0003); dark, it is ink, and the smudge step keeps it
+                _near_empty = page_line_share(rgb) < FIDELITY_EMPTY_LINES
+            except Exception:
+                _near_empty = False
+            if _near_empty:
+                try:
+                    out, _wr = darken_writing(out)
+                except Exception:
+                    _wr = 0.0
+                rep["writing_darkened"] = round(_wr, 4)
+                if _wr > 0.0:
+                    notes.append("almost empty page: handwriting / marks darkened (%.2f%% of the page)" % (100 * _wr))
             try:
                 out, _sm = remove_smudges(out, panel_edge=bool(rep.get("pale_margin_kept")))
             except Exception:
