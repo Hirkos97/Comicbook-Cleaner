@@ -4,6 +4,100 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.87 UNIT TESTS PRINT ON A WINDOWS CONSOLE AGAIN.
+        1. WHAT WAS WRONG. The Windows build (GitHub Actions) stopped in edge_tools_tests: v85_tools_fold printed the Fix tools button text, which
+           holds a triangle (\u25b6); the Windows console uses cp1252, which has no such character (UnicodeEncodeError), and the error report of
+           check() failed the same way. The test file itself also held that character as is.
+        2. FIX (edge_tools_tests.py only). check() prints every line as ASCII (other characters as \uXXXX escapes), so no text can stop the run;
+           the fold check no longer prints the button text; the triangles in the test are written as escapes (the file is ASCII again).
+        3. NOT CHANGED. The program (comic_cleaner.py: version number only; comic_cleaner_gui.py untouched).
+        4. LIMITS. Only edge_tools_tests prints through check(); the other suites were run here with the Windows character set to show they print
+           nothing it lacks.
+        5. TESTS. All suites run with PYTHONIOENCODING=cp1252:strict (as on the Windows build machine). No mutant: this changes how results are
+           printed, not what is checked.
+        6. RESULTS. With the Windows character set: edge_tools_tests ALL PASS (1277 checks); session_tests, tools_tests ALL PASS; cover_tests
+           18 pass; fuzz_tools 1722 runs, 0 failures. Golden set not rerun (nothing in the cleaning or the window changed).
+
+0.36.86 BIGGER PAGES IN THE STRIP: THE PICTURE GIVES BACK THE HEIGHT IT GOT IN 0.36.85.
+        1. WHAT WAS ASKED. The owner: 'Can we make the image shorter again and use the space for the slide of images being processed to make those bigger?'
+        2. WHAT WAS WRONG. The thumbnails in the strip were 72 px tall: hard to tell pages apart.
+        3. FIX (comic_cleaner_gui.py only). THUMB_H 72 -> 150 (the strip is drawn from it); page numbers in the strip one point larger. The thumbnails
+           are made 160 px tall (make_thumb), so at 150 px they are shrunk, never blown up: they stay sharp.
+        4. NOT CHANGED. The fold of the fix tools (F), the cleaning (comic_cleaner.py: version number only).
+        5. LIMITS. In the 900 px test window the picture is 466 px tall with the tools folded (544 in 0.36.85, about 430 before that); with the
+           tools open it is about 380. On a taller screen everything gets more room. The strip has no size control of its own.
+        6. TESTS. edge_tools_tests v86_strip_size (2 checks, 2 mutants: the old size, a blown-up size). Window check: new step "bigger pages in the
+           strip" (thumbnails drawn at THUMB_H, the strip tall enough for them, the picture still at least 420 px with the tools folded).
+        7. RESULTS. edge_tools_tests ALL PASS (1277 checks); session_tests, tools_tests ALL PASS; cover_tests 18 pass; fuzz_tools 1722 runs, 0
+           failures; window check 20 of 20; golden set 0 of 80 pages changed.
+
+0.36.85 FIX TOOLS FOLD AWAY (F): THE PICTURES GET THE ROOM.
+        1. WHAT WAS ASKED. The owner: 'Let's hide the Tool section and make the slide window bigger. The tool section can become a pop-out on the left
+           of the image window when the image is cleaned.' Then: 'Would it be easier if it was an expand/contract section and the images in the slide
+           still go bigger?' Answers: an expand/contract section under the picture; it opens by itself when a tool comes on.
+        2. WHAT WAS WRONG. The toolbar (six groups, Select with, Strength, Brush size, Undo) and the row of the tool that is on took about 115 px of
+           height all the time, and the summary under the pictures took two lines: in a 900 px window the picture was about 430 px tall.
+        3. FIX (comic_cleaner_gui.py only).
+           - A "Fix tools (F)" button at the left of the summary line (no row of its own) shows or hides the toolbar (toggle_tools_section). Hidden,
+             the toolbar and the tool's own row are not packed, so the pictures take their height. The choice is remembered (setting "tools_open";
+             hidden at the first start).
+           - A tool that comes on (its key, X, D, C ..., or a group button) opens the section by itself; opened while a tool is on, the tool's row
+             comes back too. While hidden, the button names the tool that is on.
+           - The summary under the pictures is one line (the Changes list and the report have the detail).
+           - A first try put the tools in a column at the left of the picture; the owner chose the fold instead (simpler, no scrolling, and the
+             picture gets more height). That try is not in this version.
+        4. NOT CHANGED. The tools themselves, their keys and layout when shown; the cleaning (comic_cleaner.py: version number only).
+        5. LIMITS. The picture gets the height back (461 -> 544 px in the 900 px test window, about 430 before 0.36.85); in the slider view its width
+           is still set by the panels beside it (steps and report). Opening the section takes that height again. The Test sample / Enrich colour /
+           Match colour buttons stay on the summary line.
+        6. TESTS. edge_tools_tests v85_tools_fold (7 checks, 2 mutants). Window check: new step "fix tools expand and contract" (the picture is at
+           least 80 px taller folded, the setting is kept, a tool key opens the section, F toggles); "toolbar fits the window" opens the section first.
+        7. RESULTS. edge_tools_tests ALL PASS (1273 checks); session_tests, tools_tests ALL PASS; cover_tests 18 pass; fuzz_tools 1722 runs, 0
+           failures; window check 19 of 19; golden set 0 of 80 pages changed.
+
+0.36.84 REVIEW AS YOU GO: CONVERT ONLY PAGES FIRST, ONE PAGE CLEANED AND SHOWN, ENTER SAVES IT, CLEAN ALL REMAINING.
+        1. WHAT WAS ASKED. The owner: '1) Let's always perform the convert items first 2) When we are cleaning items, lets change the flow. I want
+           it to update the image and then present it for review. At this time, it can be further enhanced using the tools, left alone, or otherwise
+           handled. This will also eliminate the need to store a lot of images. After this, I am thinking maybe an option to "clean all remaining
+           images"'. Answers to the questions: an accepted page is saved to the output folder right away; the next page is cleaned in the
+           background while one is looked at; Clean all remaining first lets the owner look at the cover and the first two inside pages.
+        2. WHAT WAS WRONG. Since 0.36.71 every processed page waited in a temporary folder (a full-size working copy plus the original lined up
+           with it, two PNGs per page) until Finalize; a whole book was held there. Nothing was cleaned until Process was clicked, and Process
+           cleaned every page before any could be looked at.
+        3. FIX (comic_cleaner_gui.py only).
+           - New bottom row: Start cleaning (main button), Clean all remaining, Save unsaved pages (was Finalize images; the same command).
+             "Finalize when done" is no longer on the bar (Clean all remaining saves as it goes).
+           - Start cleaning: every page ticked Convert only is handed to the saver first (_save_converts), then the first page not saved is
+             shown and cleaned (show() calls _walk_clean when the walk is on); the next page not saved is cleaned behind it, one page only
+             (_walk_prepare).
+           - Enter ("Save, next page"; "Save original, next" on a Convert only page): what was changed on the page is kept, the page is written
+             to the output folder at once (_queue_save / _direct_poll; from the picture in memory when it is there), and the next page not saved
+             comes up. A page still being cleaned is saved as soon as it is done. A page that could not be cleaned is not saved: the status line
+             says to tick Convert only or go on.
+           - Once a page is in the output folder its two working copies are deleted (_drop_stage, also after Save unsaved pages). Opened again,
+             it is shown from its saved file; a later change (or another file type) cleans it again before it is saved (_needs_reclean /
+             _reclean, also in Save unsaved pages).
+           - Clean all remaining: until the cover and the first two inside pages of each book (GATE_PAGES = 3; Convert only pages count as
+             done) are saved it goes to the first of them and says how many are left. Then it saves the Convert only pages, saves any page
+             already cleaned, and runs the batch with _batch_save: each page is written to the output folder straight from memory (no working
+             copy, _submit(keep=False)). Stop processing stops it; pages saved stay saved. At the end, pages that could not be cleaned are
+             saved as originals, as "Finalize when done" did.
+        4. NOT CHANGED. The cleaning itself (comic_cleaner.py: version number only; golden set unchanged). The command line. Process this page,
+           the Convert only box, the hand-fix tools, Process all again and Save unsaved pages work as before (those still keep their working
+           copies until the page is saved).
+        5. LIMITS. A saved page opened again shows its saved file; the slider has no lined-up original until a fix tool is opened on it (then it is
+           cleaned again). With an era canvas on, that saved file has the canvas. Enter in "Flagged only" view still only moves on (it does not
+           save). The first three pages are counted per top folder (one book per folder). Moving with the arrow keys does not save a page; Enter
+           does. A failed page is never saved by Enter.
+        6. TESTS. edge_tools_tests v84_review_flow (17 checks, 6 mutants): Convert only pages saved first; only the page on screen and one page
+           ahead cleaned; Enter saves at once with the right pixels; working copies deleted; a saved page shown from its file; Clean all remaining
+           saves from memory with no working copy; a changed page with nothing kept is cleaned again first; the next-page and first-pages rules.
+           Window check: two new steps, "Start cleaning: Convert only first, one page at a time, Enter saves" and "Clean all remaining: first pages
+           looked at, the rest saved as it goes" (no working copies left at the end). The older "Process cleans the rest and saves nothing" step
+           now calls the run directly.
+        7. RESULTS. edge_tools_tests ALL PASS (1266 checks); session_tests, tools_tests ALL PASS; cover_tests 18 pass; fuzz_tools 1722 runs, 0
+           failures; window check 18 of 18; golden set 0 of 80 pages changed (the cleaning is not touched).
+
 0.36.83 NEW HAND-FIX TOOLBAR: SIX GROUPS, SELECT WITH BRUSH / BOX / FREE-FORM, STRENGTH, BRUSH SIZE, ADD COLOUR, CONTRAST / LIGHT.
         1. WHAT WAS ASKED. 'I was thinking some of these could be combined ... Have a toggle to turn on remove stain and then a dial or push level
         to select the intensity. The area would be selected either as a pencil, box, or free-form selector.' Worked out on a mockup with the
