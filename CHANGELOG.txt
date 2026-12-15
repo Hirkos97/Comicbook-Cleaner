@@ -4,6 +4,26 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.88 NEXT UNSAVED PAGE MOVES ON; CLEAN ALL REMAINING NEEDS ONE CLICK.
+        1. WHAT WAS WRONG. The owner: 'When I click Next Unsaved Page the image shown stays on the first image not the current next image.' and
+           'Clean all remaining doesn't work either.' (it 'jumps to the first pages and stops').
+           - Next unsaved page is Start cleaning once it has started (start_walk). It looked for a page not saved starting AT the page on screen,
+             so on a page not saved yet it found that same page and stayed.
+           - Clean all remaining took you to the cover and the first two inside pages and then waited for a second click after you had saved
+             them; nothing said so clearly enough, and it looked as if it had stopped.
+        2. FIX (comic_cleaner_gui.py).
+           - Once started, Next unsaved page looks AFTER the page on screen, wrapping round to the start; on the only page not saved it stays and
+             says so. The first press (Start cleaning) still begins at the page on screen.
+           - Clean all remaining is one click: it remembers it was clicked (_clean_all_next); Enter on one of the first pages goes to the next of
+             them (also in the next book), and Enter on the last of them starts the run by itself. The status line says how many are left.
+        3. NOT CHANGED. What gets saved and how; Enter's saving; the cleaning (comic_cleaner.py: version number only).
+        4. LIMITS. Moving away with the arrow keys while the first pages are being looked at does not cancel Clean all remaining: the next Enter
+           on one of them still counts. Opening another folder or Start over cancels it.
+        5. TESTS. edge_tools_tests v88_next_unsaved (7 checks, 2 mutants: the old search, no carry-on). Window check: the Start cleaning step now
+           presses Next unsaved page (page 3 -> page 4); the Clean all remaining step clicks once and checks the run starts after Enter.
+        6. RESULTS. With the Windows character set: edge_tools_tests ALL PASS (1285 checks); session_tests, tools_tests ALL PASS;
+           cover_tests 18 pass; fuzz_tools 1722 runs, 0 failures; window check 20 of 20. Golden set not rerun (the cleaning is untouched).
+
 0.36.87 UNIT TESTS PRINT ON A WINDOWS CONSOLE AGAIN.
         1. WHAT WAS WRONG. The Windows build (GitHub Actions) stopped in edge_tools_tests: v85_tools_fold printed the Fix tools button text, which
            holds a triangle (\u25b6); the Windows console uses cp1252, which has no such character (UnicodeEncodeError), and the error report of

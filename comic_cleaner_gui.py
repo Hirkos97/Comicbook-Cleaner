@@ -4406,6 +4406,7 @@ class App(_TkBase):
         self.walk = False                  # v0.36.84: Start cleaning is on (each page is cleaned when shown, Enter saves it)
         self._want_save, self._direct, self._direct_after = [], [], None    # v0.36.84: pages to save at once [(page, picture or None)], and the ones being written [(page, key, file)]
         self._batch_save = False           # v0.36.84: a Clean all remaining run: each page goes to the output folder as soon as it is cleaned
+        self._clean_all_next = False       # v0.36.88: Clean all remaining was clicked: once the first pages are saved with Enter, the run starts by itself
         self._work, self._work_fh = None, None     # v0.36.71: where processed pages wait for Finalize (a temporary folder, made when first needed)
         self._final = []                   # what Finalize is writing: [(page, key, file)]
         self._final_tok = 0                # a Finalize (or the end of a Process run) that belongs to pages no longer loaded stops
@@ -5087,7 +5088,7 @@ class App(_TkBase):
     # -- v0.36.84: review as you go
     def _walk_off(self):
         """Start cleaning is off again (a new folder, Start over). Saves already handed to the saver finish by themselves."""
-        self.walk, self._batch_save = False, False
+        self.walk, self._batch_save, self._clean_all_next = False, False, False
         self._want_save, self._direct = [], []
         if self._direct_after is not None:
             try:
@@ -5156,12 +5157,14 @@ class App(_TkBase):
         self._tools_off()
         if self.review_only:
             self.exit_review()
+        going = self.walk                                  # v0.36.88: already started, the button is "Next unsaved page": look AFTER this page (wrapping round)
         self.walk = True
         n = self._save_converts()
-        k = self._next_unsaved(self.idx - 1 if self.idx >= 0 else -1)
-        if k is None:
+        k = self._next_unsaved(self.idx if going else (self.idx - 1 if self.idx >= 0 else -1))
+        if k is None or (going and k == self.idx):
             self._sync_counts()
-            self.status.configure(text=("Saving %d Convert only page(s). " % n if n else "") + "Every other page is saved.")
+            self.status.configure(text=("Saving %d Convert only page(s). " % n if n else "") +
+                                  ("This is the only page not saved yet." if k is not None else "Every other page is saved."))
             return
         self._goto(k)
         self.status.configure(text=("%d Convert only page(s) are saved first. " % n if n else "") +
@@ -5181,6 +5184,17 @@ class App(_TkBase):
             job.reviewed = job.reviewed or bool(job.review)
             self._stash(job)                                   # a change made on the page is kept first
         self._queue_save(job)
+        if self._clean_all_next:                           # v0.36.88: Clean all remaining was clicked: the next of the first pages, or the run itself
+            gate = self._gate()
+            if not gate:
+                self._clean_all_next = False
+                self.refresh_strip()
+                self.clean_all_remaining()
+                return
+            self._goto(gate[0])
+            self.status.configure(text="Page %d is being saved. Page %d: look it over, then Enter (%d of the first pages to go; then the rest is cleaned and saved by itself)." % (
+                i + 1, gate[0] + 1, len(gate)))
+            return
         k = self._next_unsaved(i)
         self.refresh_strip()
         if k is None:
@@ -5201,10 +5215,12 @@ class App(_TkBase):
         gate = self._gate()
         if gate:
             self.walk = True
+            self._clean_all_next = True                    # v0.36.88: no second click; the run starts after the last of these is saved
             self._save_converts()
             self._goto(gate[0])
-            self.status.configure(text="First look at the cover and the first two inside pages: %d to go (Enter saves each). Then click %s again." % (len(gate), CLEAN_ALL_TEXT))
+            self.status.configure(text="First look at the cover and the first two inside pages: %d to go. Enter saves each; after the last one the rest is cleaned and saved by itself." % len(gate))
             return
+        self._clean_all_next = False
         self._stash(self._page())
         self.walk = True
         self._save_converts()
@@ -9252,9 +9268,12 @@ class WindowCheck:
             self.pump((lambda t: lambda: time.time() - t > 1.0)(time.time()))
             self.shot("review as you go - page 3 cleaned, Enter saves")
             gone = not app._dst(j1).exists() and not app._dst_o(j1).exists()
-            return (first and ahead and label == SAVE_NEXT_TEXT and len(files(self.out)) == 8 and gone and words()[:2] == ["Saved", "Saved"],
-                    "converted page queued first %s, only one page cleaned ahead %s, Enter reads %r, page 2's working copies %s; %s" % (
-                        first, ahead, label, "gone" if gone else "STILL THERE", words()))
+            app.btn_start.invoke()                         # v0.36.88: "Next unsaved page" goes on to page 4 (it stayed on page 3)
+            self.pump(lambda: app._shown is app.jobs[3], 30)
+            moved = app.idx == 3 and app._shown is app.jobs[3]
+            return (first and ahead and label == SAVE_NEXT_TEXT and len(files(self.out)) == 8 and gone and words()[:2] == ["Saved", "Saved"] and moved,
+                    "converted page queued first %s, only one page cleaned ahead %s, Enter reads %r, page 2's working copies %s, Next unsaved page went to page 4 %s; %s" % (
+                        first, ahead, label, "gone" if gone else "STILL THERE", moved, words()))
         self.step("Start cleaning: Convert only first, one page at a time, Enter saves", walk)
 
         def cleanall():
@@ -9263,9 +9282,8 @@ class WindowCheck:
             try:
                 app.btn_all.invoke()                       # page 3 (inside the first three) is not saved: it is shown first
                 gated = not app.auto_accept and app.idx == 2 and not app._batch_save
-                app.accept()
-                self.pump(lambda: app._saved_now(app.jobs[2]), 180)
-                app.btn_all.invoke()
+                app.accept()                               # v0.36.88: saving the last of the first pages starts the run by itself (no second click)
+                self.pump(lambda: app.auto_accept and app._batch_save, 120)
                 ran = app.auto_accept and app._batch_save
                 self.pump(lambda: not app.auto_accept and not app._finalizing and not app._want_save and not app._direct and not app.saver.pending()
                           and all(app._saved_now(j) for j in app.jobs), 600)

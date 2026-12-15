@@ -6670,6 +6670,67 @@ def v82_golden_age_colour():
     check("v82 pale areas (mutant): with the 0.36.81 detail rule the specks stay as dots (%.1f L from the face) - the check can fail" % pm["speck"], pm["speck"] > 5.0, pm["speck"])
 
 
+def v88_next_unsaved():
+    """v0.36.88: 'When I click Next Unsaved Page the image shown stays on the first image not the current next image.' Once Start cleaning is on, the button
+    looked for the next page not saved starting AT the page on screen, so it found that page again. start_walk is taken out of the program text and run
+    with stand-ins; a broken copy (the old search) must fail."""
+    import ast, types
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+
+    def run(text, walk, idx, unsaved):
+        tree = ast.parse(text)
+        app = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "App")
+        cls = ast.ClassDef(name="R", bases=[], keywords=[], body=[m for m in app.body if isinstance(m, ast.FunctionDef) and m.name in ("start_walk", "_next_unsaved")],
+                           decorator_list=[], type_params=[])
+        ns = {}
+        mod = ast.Module([cls], []); ast.fix_missing_locations(mod); exec(compile(mod, "walk", "exec"), ns)
+        r = ns["R"]()
+        r.jobs = [types.SimpleNamespace(conv=False, state="saved" if k not in unsaved else "pending") for k in range(6)]
+        r.idx, r.walk, r.review_only, r.went = idx, walk, False, []
+        r._busy_now = lambda: False
+        r._stash = r._tools_off = r._sync_counts = lambda *a: None
+        r._page = lambda: None
+        r._save_converts = lambda: 0
+        r._saved_now = lambda j: j.state == "saved"
+        r._saving = lambda j: False
+        r._goto = lambda k: (r.went.append(k), setattr(r, "idx", k))
+        r.status = types.SimpleNamespace(configure=lambda **k: None)
+        r.start_walk()
+        return r.went
+
+    check("next unsaved: the first press (Start cleaning) begins at the page on screen when it is not saved", run(gui, False, 2, {2, 4}) == [2])
+    check("next unsaved: once started, the button goes on to the NEXT page not saved (page 3 -> page 5)", run(gui, True, 2, {2, 4}) == [4])
+    check("next unsaved: ... and wraps round to the start after the last one", run(gui, True, 4, {1, 4}) == [1])
+    check("next unsaved: on the only page not saved it stays (and says so)", run(gui, True, 3, {3}) == [])
+    old = gui.replace("self._next_unsaved(self.idx if going else (self.idx - 1 if self.idx >= 0 else -1))", "self._next_unsaved(self.idx - 1 if self.idx >= 0 else -1)")
+    check("next unsaved (mutant): the old search stays on the page on screen - the check can fail", run(old, True, 2, {2, 4}) != [4])
+    # v0.36.88: 'Clean all remaining doesn't work either' (it took you to the cover and waited for a second click). Now one click: the first pages are
+    # saved with Enter, and after the last of them the run starts by itself.
+    def accept(text, gate_left):
+        tree = ast.parse(text)
+        app = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "App")
+        cls = ast.ClassDef(name="R", bases=[], keywords=[], body=[m for m in app.body if isinstance(m, ast.FunctionDef) and m.name == "_walk_accept"],
+                           decorator_list=[], type_params=[])
+        ns = {"CONV_TEXT": "Convert only"}
+        mod = ast.Module([cls], []); ast.fix_missing_locations(mod); exec(compile(mod, "acc", "exec"), ns)
+        r = ns["R"]()
+        r.idx, r._clean_all_next, r.went, r.ran, gate = 0, True, [], [], list(gate_left)
+        r._stash = r.refresh_strip = r._set_controls = lambda *a: None
+        r._queue_save = lambda j: gate.remove(r.idx) if r.idx in gate else None
+        r._gate = lambda: list(gate)
+        r.clean_all_remaining = lambda: r.ran.append(1)
+        r._goto = lambda k: (r.went.append(k), setattr(r, "idx", k))
+        r._next_unsaved = lambda i: i + 1
+        r._cur = lambda: None
+        r.status = types.SimpleNamespace(configure=lambda **k: None)
+        r._walk_accept(types.SimpleNamespace(conv=False, state="saved", resave=False, reviewed=False, review=None))
+        return r.went, r.ran
+    check("clean all: Enter on the first page goes to the next of the first pages (not just the next page)", accept(gui, [0, 5]) == ([5], []))
+    check("clean all: Enter on the last of the first pages starts the run by itself", accept(gui, [0]) == ([], [1]))
+    old = gui.replace("        if self._clean_all_next:                           # v0.36.88", "        if False:                           # v0.36.88")
+    check("clean all (mutant): without it Enter only moves on and the run waits for a second click - the check can fail", accept(old, [0]) == ([1], []))
+
+
 def v86_strip_size():
     """v0.36.86: 'Can we make the image shorter again and use the space for the slide of images being processed to make those bigger?' The thumbnails are
     about twice as tall (THUMB_H 72 -> 150) and never taller than the pictures they are made from (make_thumb, 160 px), so they stay sharp. A broken copy must fail.
@@ -6981,7 +7042,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
