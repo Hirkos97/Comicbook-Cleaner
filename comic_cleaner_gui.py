@@ -117,11 +117,11 @@ def latest_release(current, token, opener=None):
         pass
     return None
 PROCESS_TEXT, STOP_BATCH_TEXT = "Process images", "Stop processing"
-CONV_TEXT, CONV_ALL_TEXT = "Convert only (do not clean)", "Convert all"
+CONV_TEXT, CONV_ALL_TEXT = "Keep original (no cleaning)", "Keep all as originals (Convert all)"   # (v0.36.94: was "Convert only (do not clean)" / "Convert all")
 FINAL_TEXT, FINAL_AUTO_TEXT = "Save unsaved pages", "Finalize when done"
 # v0.36.84: review as you go. Start cleaning saves the Convert only pages first, then cleans one page at a time for you to look at; Enter saves it to the output
 # folder at once and goes on (the next page is already being cleaned). Clean all remaining cleans and saves every page not saved yet, at once (v0.36.91).
-START_TEXT, CLEAN_ALL_TEXT, SAVE_NEXT_TEXT = "Start cleaning", "Finish remaining images", "Save, next page  (Enter)"   # (v0.36.92: was "Clean all remaining")
+START_TEXT, CLEAN_ALL_TEXT, SAVE_NEXT_TEXT = "Next unsaved", "Finish remaining images", "Save & next  (Enter)"   # (v0.36.92: was "Clean all remaining")
 WAITING_TEXT = "Not processed yet. Nothing runs until you click Process."
 WORK_PREFIX, WORK_LOCK = "ComicPageCleaner_work_", "in_use.lock"
 BRUSH_W = 0.0035        # repair brush width, as a fraction of the page width
@@ -282,6 +282,12 @@ def apply_dark_theme(root):
     st.map("TButton", background=[("disabled", PANEL), ("pressed", SELECT), ("active", BTN_HOT)])
     st.configure("Main.TButton", background=SELECT, foreground=FG, bordercolor=SELECT, padding=(10, 4))             # the one button that saves (v0.36.71)
     st.map("Main.TButton", background=[("disabled", PANEL), ("pressed", BTN_HOT), ("active", ACCENT)])
+    st.configure("Save.TButton", background="#2f7d52", foreground=FG, bordercolor="#2f7d52", padding=(10, 4))      # v0.36.94: Save & next (green)
+    st.map("Save.TButton", background=[("disabled", PANEL), ("pressed", "#25643f"), ("active", "#3a9563")])
+    st.configure("Stop.TButton", background=BTN, foreground="#ff8a80", bordercolor="#8a3b36", padding=(10, 4))     # v0.36.94: Stop (red text)
+    st.map("Stop.TButton", background=[("disabled", PANEL), ("active", BTN_HOT)])
+    st.configure("TMenubutton", background=BTN, foreground=FG, bordercolor=EDGE, arrowcolor=FG, padding=(8, 4))
+    st.map("TMenubutton", background=[("disabled", PANEL), ("active", BTN_HOT)])
     st.configure("Toolbutton", background=BTN, foreground=FG, bordercolor=EDGE, padding=(8, 2))
     st.map("Toolbutton", background=[("selected", SELECT), ("active", BTN_HOT)])
     st.configure("TCheckbutton", background=BG, indicatorbackground=PANEL, indicatorforeground=FG)
@@ -1222,6 +1228,21 @@ STATE_COLOURS = {"saved": "#34c759", "skipped": "#8e8e93", "flag": "#ff3b30", "p
 MARK_COLOURS = {"Saved": "#34c759", "Convert": "#6cb0ff", "Check": "#ff6961", "Failed": "#ff6961", "Cleaned": "#ffffff", "Waiting": "#a0a0a0", "Processing": "#ffcc66"}      # the word under a thumbnail (v0.36.71)
 
 
+def run_time_left(times, t0, left):
+    """v0.36.94: 'about 4 min left' for a run that has finished pages at `times` (time.time() values; started at t0) with `left` pages to go: the average of the last
+    (at most) 8 pages. '' until a page is done; 'under a minute' below 60 s."""
+    if not times or t0 is None or left <= 0:
+        return ""
+    pts = [t0] + list(times)
+    gaps = [b - a for a, b in zip(pts[:-1], pts[1:])][-8:]
+    per = sum(gaps) / float(len(gaps))
+    sec = per * left
+    if sec < 60:
+        return "under a minute left"
+    mins = int(round(sec / 60.0))
+    return "about %d min left (%d s a page)" % (mins, int(round(per)))
+
+
 def needs_check(j):
     """A page the cleaner flagged that has not been looked at (one that is only converted is not cleaned, so there is nothing to check)."""
     return bool(j.review and not j.reviewed and not j.conv)
@@ -1540,7 +1561,7 @@ class ThumbStrip(tk.Frame):
         n_other = sum(1 for k, j in enumerate(jobs) if needs_check(j) and k != idx)
         self.lbl.configure(fg=STATE_COLOURS["flag"])
         if len(self.sel) > 1:
-            self.lbl.configure(fg=ACCENT, text="%d pages selected: Convert only and Process selected act on all of them. Ctrl + click adds or takes off a page, Shift + click a range, Esc clears." % len(self.sel))
+            self.lbl.configure(fg=ACCENT, text="%d pages selected: Keep original and Clean selected act on all of them. Ctrl + click adds or takes off a page, Shift + click a range, Esc clears." % len(self.sel))
         elif n_other:                                          # (other pages to go to: say how many; the page you are ON needs no 'click to open')
             self.lbl.configure(text="%d %spage(s) need attention - outlined in red; click one to open it" % (n_other, "other " if n_need > n_other else ""))
         elif n_need:
@@ -1564,7 +1585,7 @@ class ThumbStrip(tk.Frame):
                 pass
 
 
-SHEET_BUTTON_TEXT = "Show all pages  (A)"
+SHEET_BUTTON_TEXT = "Before / after sheet  (A)"     # (v0.36.94: was "Show all pages"; in the ... menu at the bottom right)
 SHEET_BUTTON_TIP = ("Show all pages (A): the before / after sheet of every saved page, the one that pops up after a batch. Click a page on it to open that page; "
                     "this button brings the sheet back.")
 DONE_QUESTION = "Are you done with these images?"
@@ -4402,6 +4423,8 @@ class App(_TkBase):
         self.jobs: list[Job] = []
         self.idx = -1
         self.auto_accept = False           # Process images is running
+        self._paused = False               # v0.36.94: Finish remaining images was paused (Resume carries on, Stop ends it)
+        self._run = None                   # v0.36.94: the run's clock: {"t0", "times" (when each page was done), "done", "total"} for 'about N min left'
         self.walk = False                  # v0.36.84: Start cleaning is on (each page is cleaned when shown, Enter saves it)
         self._want_save, self._direct, self._direct_after = [], [], None    # v0.36.84: pages to save at once [(page, picture or None)], and the ones being written [(page, key, file)]
         self._batch_save = False           # v0.36.84: a Clean all remaining run: each page goes to the output folder as soon as it is cleaned
@@ -4812,25 +4835,79 @@ class App(_TkBase):
         self.thumbs = ThumbMaker()
         self.thumbs.start()
         self._strip_after = None
-        bar = ttk.Frame(self, padding=(8, 4, 8, 10))
-        bar.pack(fill="x")
-        self.btn_back = icon_button(bar, "back", "\u25c0 Back  (\u2190)", lambda: self.go(-1), self._icons, px=26)
-        self.btn_next = icon_button(bar, "next", "Next \u25b6  (\u2192)", lambda: self.go(1), self._icons, px=26)
-        self.btn_first = icon_button(bar, "first", "|\u25c0\u25c0", self.go_first, self._icons, px=26)
-        self.btn_last = icon_button(bar, "last", "\u25b6\u25b6|", self.go_last, self._icons, px=26)
+        # v0.36.94 ('this is a huge improvement'): the row in three groups - MOVE AROUND | THIS PAGE | WHOLE BOOK - under a progress line. Buttons used rarely are
+        # in the ... menu (their old widgets stay, unshown, in self._spare: the keys and the window check still use them).
+        bottom = ttk.Frame(self, padding=(8, 4, 8, 8))
+        bottom.pack(fill="x")
+        prow = ttk.Frame(bottom)
+        prow.pack(fill="x")
+        self.prog = tk.Canvas(prow, height=6, bg=BG, highlightthickness=0, bd=0)
+        self.prog.pack(side="left", fill="x", expand=True, padx=(0, 10), pady=4)
+        self.prog.bind("<Configure>", lambda e: self._draw_progress())
+        self.lbl_counts = ttk.Label(prow, text="", foreground=MUTED)
+        self.lbl_counts.pack(side="right")
+        bar = ttk.Frame(bottom)
+        bar.pack(fill="x", pady=(4, 0))
+        self._spare = ttk.Frame(self)                                        # (not shown)
+
+        def group(title, side="left"):
+            fr = ttk.Frame(bar)
+            fr.pack(side=side, padx=(0, 0) if side == "left" else (0, 0))
+            lab = ttk.Label(fr, text=title, foreground=MUTED, font=("Segoe UI", 8))
+            lab.pack(anchor="w" if side == "left" else "e")
+            row = ttk.Frame(fr)
+            row.pack(anchor="w" if side == "left" else "e")
+            return row, lab
+
+        g_move, _l = group("MOVE AROUND")
+        self.btn_back = icon_button(g_move, "back", "\u25c0 Back  (\u2190)", lambda: self.go(-1), self._icons, px=26)
+        self.lbl_pos = ttk.Label(g_move, text="", padding=(10, 0), width=16, anchor="center")
+        self.btn_next = icon_button(g_move, "next", "Next \u25b6  (\u2192)", lambda: self.go(1), self._icons, px=26)
+        self.btn_first = icon_button(self._spare, "first", "|\u25c0\u25c0", self.go_first, self._icons, px=26)      # (Home / End keys; not shown)
+        self.btn_last = icon_button(self._spare, "last", "\u25b6\u25b6|", self.go_last, self._icons, px=26)
         hover_text(self.btn_first, lambda s: self.status.configure(text=s), "First page  (Home)", tip=True)
         hover_text(self.btn_last, lambda s: self.status.configure(text=s), "Last page  (End)", tip=True)
         hover_text(self.btn_back, lambda s: self.status.configure(text=s), "Back  (Left arrow key)", tip=True)
         hover_text(self.btn_next, lambda s: self.status.configure(text=s), "Next  (Right arrow key)", tip=True)
-        self.btn_accept = ttk.Button(bar, text="Next page  (Enter)", command=self.accept)
+        self.btn_start = ttk.Button(g_move, text=START_TEXT, command=self.start_walk)
+        self.review_var = tk.BooleanVar(value=False)
+        sw = ttk.Frame(g_move)
+        self.rb_all = ttk.Radiobutton(sw, text="All pages", style="Toolbutton", variable=self.review_var, value=False, command=self.toggle_review, padding=(10, 4))
+        self.btn_review = ttk.Radiobutton(sw, text="Flagged (0)", style="Toolbutton", variable=self.review_var, value=True, command=self.toggle_review, padding=(10, 4))
+        self.rb_all.pack(side="left")
+        self.btn_review.pack(side="left")
+        self.btn_back.pack(side="left")
+        self.lbl_pos.pack(side="left")
+        self.btn_next.pack(side="left")
+        self.btn_start.pack(side="left", padx=(6, 0))
+        sw.pack(side="left", padx=(12, 0))
+        self._div_page = ttk.Separator(bar, orient="vertical")
+        self._div_page.pack(side="left", fill="y", padx=14, pady=2)
+        g_page, self.lbl_page_group = group("THIS PAGE")
+        self._page_group = g_page.master                                    # (hidden while Finish remaining images runs: nothing on it can be used then)
+        self.btn_accept = ttk.Button(g_page, text=SAVE_NEXT_TEXT, command=self.accept, style="Save.TButton")
+        self.var_conv = tk.BooleanVar(value=False)                               # v0.36.71: for the page on screen (kept in job.conv); v0.36.94: in THIS PAGE
+        self.btn_conv = ttk.Checkbutton(g_page, text=CONV_TEXT, variable=self.var_conv, command=self.toggle_conv)
+        self.btn_one = ttk.Button(g_page, text="Clean again", command=self.process_one)
+        self.btn_accept.pack(side="left")
+        self.btn_conv.pack(side="left", padx=(10, 0))
+        self.btn_one.pack(side="left", padx=(10, 0))
+        g_book, _l = group("WHOLE BOOK", side="right")
+        self.btn_more = ttk.Menubutton(g_book, text="\u22ef", width=3)
+        self._more = tk.Menu(self.btn_more, tearoff=0)
+        self.var_conv_all = tk.BooleanVar(value=False)
+        self._more.add_command(label="Before / after sheet of all pages   (A)", command=lambda: self.open_contact_sheet())
+        self._more.add_checkbutton(label=CONV_ALL_TEXT, variable=self.var_conv_all, command=self.toggle_conv_all)
+        self._more.add_command(label="Save unsaved pages", command=lambda: self.finalize())
+        self._more.add_separator()
+        self._more.add_command(label="Start over", command=lambda: self.start_over())
+        self.btn_more.configure(menu=self._more)
+        self.lbl_run = ttk.Label(g_book, text="", justify="right")
+        self.btn_pause = ttk.Button(g_book, text="Pause", command=self.pause_run)
+        self.btn_stop = ttk.Button(g_book, text="Stop", command=self.stop_run, style="Stop.TButton")
         zoom = tk.Frame(info, bg=BG)                                             # right-hand end of the row under the images: this page's own choices
-        self.var_conv = tk.BooleanVar(value=False)                               # v0.36.71: for the page on screen (kept in job.conv)
-        self.btn_conv = ttk.Checkbutton(zoom, text=CONV_TEXT, variable=self.var_conv, command=self.toggle_conv)
-        self.btn_conv.pack(side="left", padx=(0, 10))
-        self.btn_one = ttk.Button(zoom, text="Process this page", command=self.process_one, padding=(8, 2))
-        self.btn_one.pack(side="left", padx=(0, 6))
-        hover_text(self.btn_conv, lambda s: self.status.configure(text=s), "Finalize saves this page's original in the \"Save as\" file type. It is not cleaned; a cleaned version is kept in case you untick it.", tip=True)
-        hover_text(self.btn_one, lambda s: self.status.configure(text=s), "Clean this page, or the pages picked in the strip (Ctrl / Shift + click), with the present settings. Nothing is saved until you click Finalize images.", tip=True)
+        hover_text(self.btn_conv, lambda s: self.status.configure(text=s), "Keep original: this page is saved as its original (in the \"Save as\" file type), not cleaned. A cleaned version is kept in case you untick it.", tip=True)
+        hover_text(self.btn_one, lambda s: self.status.configure(text=s), "Clean this page again (or the pages picked in the strip with Ctrl / Shift + click) with the present settings.", tip=True)
         self._kind_var = tk.StringVar(value="auto")                              # v0.36.49: what kind of page this is (the program's guess, or the person's word)
         self.btn_kind = ttk.Menubutton(zoom, text="Page type: Automatic", padding=(8, 2))
         self._kind_menu = tk.Menu(self.btn_kind, tearoff=0)
@@ -4840,35 +4917,23 @@ class App(_TkBase):
         self.btn_kind.pack(side="left", padx=(6, 0))
         hover_text(self.btn_kind, lambda s: self.status.configure(text=s), "What kind of page this is. Automatic lets the program decide; choose another to tell it (this page only).", tip=True)
         zoom.pack(side="right", padx=(0, 12))                                  # not over the picture
-        self.btn_start = ttk.Button(bar, text=START_TEXT, command=self.start_walk)
-        self.btn_all = ttk.Button(bar, text=CLEAN_ALL_TEXT, command=self.clean_all_remaining, style="Main.TButton")   # v0.36.92: the main button
-        self.btn_final = ttk.Button(bar, text=FINAL_TEXT, command=self.finalize)
+        self.btn_all = ttk.Button(g_book, text=CLEAN_ALL_TEXT, command=self.clean_all_remaining, style="Main.TButton")   # v0.36.92: the main button
+        self.btn_final = ttk.Button(self._spare, text=FINAL_TEXT, command=self.finalize)      # (v0.36.94: in the ... menu)
         self.var_auto = tk.BooleanVar(value=False)                               # off at every start
-        self.btn_auto = ttk.Checkbutton(bar, text=FINAL_AUTO_TEXT, variable=self.var_auto)
-        self.var_conv_all = tk.BooleanVar(value=False)
-        self.btn_conv_all = ttk.Checkbutton(bar, text=CONV_ALL_TEXT, variable=self.var_conv_all, command=self.toggle_conv_all)
-        for b_, t_ in ((self.btn_start, "Start cleaning: the Convert only pages are saved first, then the pages are cleaned one at a time for you to look at. Enter saves the page and goes on."),
-                       (self.btn_all, "Finish remaining images: the Convert only pages are saved first, then every other page not saved yet is cleaned and saved, in every book open, without stopping (Stop processing stops it)."),
-                       (self.btn_final, "Save unsaved pages: save every page that is cleaned (or ticked Convert only) but not in the output folder as it is now."),
+        self.btn_auto = ttk.Checkbutton(self._spare, text=FINAL_AUTO_TEXT, variable=self.var_auto)
+        self.btn_conv_all = ttk.Checkbutton(self._spare, text=CONV_ALL_TEXT, variable=self.var_conv_all, command=self.toggle_conv_all)   # (in the ... menu)
+        self._pack_book()
+        for b_, t_ in ((self.btn_start, "Next unsaved: go to the next page not saved yet (it is cleaned for you to look at). Enter saves the page on screen and goes on."),
+                       (self.btn_all, "Finish remaining images: the Keep original pages are saved first, then every other page not saved yet is cleaned and saved, in every book open, without stopping (Stop processing stops it)."),
+                       (self.btn_final, "Save unsaved pages: save every page that is cleaned (or ticked Keep original) but not in the output folder as it is now."),
                        (self.btn_auto, "Finalize when done: save by itself as soon as Process images has finished."),
-                       (self.btn_conv_all, "Convert all: tick (or untick) Convert only on every loaded page.")):
+                       (self.btn_conv_all, "Keep all as originals: tick (or untick) Keep original on every loaded page."),
+                       (self.btn_more, "More: before / after sheet of all pages (A), keep all as originals, save unsaved pages, start over."),
+                       (self.btn_pause, "Pause: stop after the page being cleaned. Resume carries on where it stopped."),
+                       (self.btn_stop, "Stop: end the run. Pages already saved stay saved; Finish remaining images carries on later.")):
             hover_text(b_, lambda s: self.status.configure(text=s), t_, tip=True)
-        self.btn_sheet = ttk.Button(bar, text=SHEET_BUTTON_TEXT, command=self.open_contact_sheet)       # v0.36.35: beside Back / Next (it was far right, easy to miss, and the first to be pushed off a narrow window)
+        self.btn_sheet = ttk.Button(self._spare, text=SHEET_BUTTON_TEXT, command=self.open_contact_sheet)       # (v0.36.94: in the ... menu, key A)
         hover_text(self.btn_sheet, lambda s: self.status.configure(text=s), SHEET_BUTTON_TIP, tip=True)
-        self.btn_back.pack(side="left")
-        self.btn_first.pack(side="left", padx=(4, 0))
-        self.btn_last.pack(side="left", padx=(4, 0))
-        self.btn_next.pack(side="left", padx=(4, 8))
-        self.btn_sheet.pack(side="left", padx=(0, 6))
-        self.btn_accept.pack(side="left")
-        self.review_var = tk.BooleanVar(value=False)
-        self.btn_review = ttk.Checkbutton(bar, text="Flagged only (0)", style="Toolbutton", variable=self.review_var,
-                                          command=self.toggle_review)
-        self.btn_review.pack(side="left", padx=(6, 0))
-        self.btn_conv_all.pack(side="left", padx=(8, 0))
-        self.btn_all.pack(side="right")                            # v0.36.92: Finish remaining images, the main button, at the right
-        self.btn_start.pack(side="right", padx=(0, 6))
-        self.btn_final.pack(side="right", padx=(0, 6))             # (v0.36.84: Finalize when done is gone from the bar; Clean all remaining saves as it goes)
         self.status = ttk.Label(self, text=ZOOM_HINT,
                                 anchor="w", padding=(8, 2), foreground=MUTED)
         self.status.pack(fill="x", side="bottom")
@@ -4883,7 +4948,7 @@ class App(_TkBase):
         if job is None or not job.conv:
             return False
         if not quiet:
-            self.status.configure(text="This page is set to Convert only, so it is not changed. Untick \"%s\" under the pictures to clean or fix it." % CONV_TEXT)
+            self.status.configure(text="This page is set to Keep original, so it is not changed. Untick \"%s\" (THIS PAGE, at the bottom) to clean or fix it." % CONV_TEXT)
         return True
 
     def _fresh_work(self):
@@ -4970,6 +5035,94 @@ class App(_TkBase):
         self.btn_final.configure(state="normal" if n and due and not self._busy_now() else "disabled")
         self.var_conv_all.set(bool(n) and conv == n)
         self.btn_conv_all.configure(text="%s (%d of %d)" % (CONV_ALL_TEXT, conv, n) if n else CONV_ALL_TEXT, state="normal" if n and not self._busy_now() else "disabled")
+        try:                                                     # v0.36.94: the ... menu, the progress line and the running group
+            busy = "normal" if n and not self._busy_now() else "disabled"
+            self._more.entryconfigure(0, state="normal" if n else "disabled")
+            self._more.entryconfigure(1, label="%s (%d of %d)" % (CONV_ALL_TEXT, conv, n) if n else CONV_ALL_TEXT, state=busy)
+            self._more.entryconfigure(2, state="normal" if n and due and not self._busy_now() else "disabled")
+            self._more.entryconfigure(4, state=busy)
+            self.btn_more.configure(state="normal" if n else "disabled")
+            self._pack_book()
+            self._draw_progress()
+        except Exception:
+            pass
+
+    def _counts(self):
+        """v0.36.94: (saved, waiting, flagged) for the progress line."""
+        saved = sum(1 for j in self.jobs if self._saved_now(j))
+        return saved, len(self.jobs) - saved, len(self.flagged_pending())
+
+    def _draw_progress(self):
+        """v0.36.94: the line over the row: saved (green), flagged (amber), being cleaned now (blue), the rest waiting; and the counts beside it."""
+        c = self.prog
+        c.delete("all")
+        n = len(self.jobs)
+        w, h = max(1, c.winfo_width()), max(1, c.winfo_height())
+        c.create_rectangle(0, 0, w, h, fill="#1d1d21", width=0)
+        if not n:
+            self.lbl_counts.configure(text="")
+            return
+        saved, waiting, flagged = self._counts()
+        x = 0
+        for count, colour in ((saved, "#3fa66b"), (flagged, "#e0a43a"), (1 if self.auto_accept else 0, "#4a85ef")):
+            wd = int(round(w * count / float(n)))
+            if wd > 0:
+                c.create_rectangle(x, 0, x + wd, h, fill=colour, width=0)
+                x += wd
+        self.lbl_counts.configure(text="Saved %d   \u00b7   Waiting %d%s" % (saved, waiting, ("   \u00b7   Flagged %d" % flagged) if flagged else ""))
+
+    def _pack_book(self):
+        """v0.36.94: WHOLE BOOK shows ... and Finish remaining images, or - while a run goes on or is paused - how far it is, Pause / Resume and Stop."""
+        running = bool(self.auto_accept and self._batch_save) or self._paused
+        want = [self.lbl_run, self.btn_pause, self.btn_stop] if running else [self.btn_more, self.btn_all]
+        have = [w for w in (self.btn_more, self.btn_all, self.lbl_run, self.btn_pause, self.btn_stop) if w.winfo_manager()]
+        if running and self._page_group.winfo_manager():
+            self._page_group.pack_forget()
+            self._div_page.pack_forget()
+        elif not running and not self._page_group.winfo_manager():
+            self._div_page.pack(side="left", fill="y", padx=14, pady=2)
+            self._page_group.pack(side="left", after=self._div_page)
+        if have != want:
+            for w in have:
+                w.pack_forget()
+            for k, w in enumerate(want):
+                w.pack(side="left", padx=(0 if k == 0 else 8, 0))
+        if running:
+            self.btn_pause.configure(text="Resume" if self._paused else "Pause")
+            self.lbl_run.configure(text=self._run_text())
+
+    def _run_text(self):
+        """v0.36.94 'I like the 4 minutes left': 'Finishing: page 48 of 106  -  12 of 71 done' and 'about 4 min left' from the pages done so far."""
+        r = self._run or {}
+        done, total = int(r.get("done", 0)), int(r.get("total", 0))
+        head = ("Paused: " if self._paused else "Finishing: ") + ("page %d of %d  \u00b7  " % (self.idx + 1, len(self.jobs)) if 0 <= self.idx < len(self.jobs) and not self._paused else "")
+        head += "%d of %d done" % (done, total)
+        left = run_time_left(r.get("times") or [], r.get("t0"), total - done)
+        return head + ("\n" + left if left and not self._paused else "")
+
+    def pause_run(self):
+        """v0.36.94: Pause stops after the page being cleaned (its result is saved); Resume carries on with the same count and clock."""
+        if self._paused:
+            self.clean_all_remaining()                           # (it keeps the run's count and clock while _paused is set, then clears it)
+            if not self.auto_accept:                             # nothing left to clean
+                self._paused, self._run = False, None
+            self._sync_counts()
+            return
+        if self.auto_accept:
+            self._paused = True
+            self.accept_all()                                    # (stops the run; the pages already done stay saved)
+            self.status.configure(text="Paused. Resume carries on; Stop ends the run.")
+        self._sync_counts()
+
+    def stop_run(self):
+        """v0.36.94: end the run (or a paused one). Pages already saved stay saved."""
+        was = self.auto_accept
+        self._paused = False
+        if was:
+            self.accept_all()
+        self._run = None
+        self._sync_counts()
+        self.status.configure(text="Stopped. Pages already saved stay saved; Finish remaining images carries on later.")
 
     def _targets(self):
         """The pages the row under the pictures acts on: the pages picked in the strip, or the page on screen."""
@@ -4987,11 +5140,11 @@ class App(_TkBase):
                                 state="normal" if ts and not self._busy_now() else "disabled")
         go = [j for j in ts if not j.conv and not j.resave]
         if multi:
-            text = "Process selected (%d)" % len(go)
+            text = "Clean selected (%d)" % len(go)
         elif job is not None and job.resave:
-            text = "Processing..."
+            text = "Cleaning..."
         else:
-            text = "Process this page" if not job or job.state != "saved" else "Process again"
+            text = "Clean this page" if not job or job.state != "saved" else "Clean again"
         self.btn_one.configure(text=text, state="normal" if go and not self._busy_now() else "disabled")
 
     def _strip_select(self, k, mode):
@@ -5045,7 +5198,7 @@ class App(_TkBase):
         elif len(ts) == 1:
             self.status.configure(text="%s: %s" % (what, "the cleaned version is used again." if ts[0].state == "saved" else "waiting to be processed."))
         else:
-            self.status.configure(text="%s: Convert only is off. Cleaned pages use their cleaned version again; the others wait to be processed." % what)
+            self.status.configure(text="%s: Keep original is off. Cleaned pages use their cleaned version again; the others wait to be processed." % what)
 
     def toggle_conv_all(self):
         """'Convert all': tick every page, or untick every page when all are ticked."""
@@ -5061,7 +5214,7 @@ class App(_TkBase):
             self.show(self.idx)
         self._sync_counts()
         self.refresh_strip()
-        self.status.configure(text="All %d page(s) are set to Convert only. You can still untick single pages." % len(self.jobs) if on else "No page is set to Convert only.")
+        self.status.configure(text="All %d page(s) are set to Keep original. You can still untick single pages." % len(self.jobs) if on else "No page is set to Keep original.")
 
     def _stash(self, job):
         """Keep what was changed by hand on a processed page (fixes, steps): into its working copy when the picture is there, else it is cleaned with the change behind the scenes.
@@ -5152,11 +5305,11 @@ class App(_TkBase):
         k = self._next_unsaved(self.idx if going else (self.idx - 1 if self.idx >= 0 else -1))
         if k is None or (going and k == self.idx):
             self._sync_counts()
-            self.status.configure(text=("Saving %d Convert only page(s). " % n if n else "") +
+            self.status.configure(text=("Saving %d Keep original page(s). " % n if n else "") +
                                   ("This is the only page not saved yet." if k is not None else "Every other page is saved."))
             return
         self._goto(k)
-        self.status.configure(text=("%d Convert only page(s) are saved first. " % n if n else "") +
+        self.status.configure(text=("%d Keep original page(s) are saved first. " % n if n else "") +
                               "Page %d is being cleaned. Look it over, fix what needs it, then press Enter to save it and go on." % (k + 1))
 
     def _walk_accept(self, job):
@@ -5201,6 +5354,10 @@ class App(_TkBase):
             self.status.configure(text="Every page is cleaned; the last ones are being saved.")
             return
         self._batch_save = True
+        if not (self._paused and self._run):                   # v0.36.94: a new run starts its clock; Resume keeps it
+            self._run = {"t0": time.time(), "times": [], "done": 0,
+                         "total": sum(1 for j in self.jobs if not j.conv and j.state == "pending")}
+        self._paused = False
         self.accept_all(ask=False)
 
     def _queue_save(self, job, arr=None):
@@ -5508,10 +5665,14 @@ class App(_TkBase):
     def _set_decision_buttons(self):
         """Enter never saves (v0.36.71: only Finalize does): it goes to the next page, and a flagged page counts as looked at."""
         job = self._page()
-        if self.walk and job is not None and (job.conv or job.state == "saved" or job.resave):
-            text = "Save original, next  (Enter)" if job.conv else SAVE_NEXT_TEXT
+        if self.review_only:
+            text = "Looks good, next  (Enter)"
+        elif job is not None and job.conv:
+            text = "Save original & next  (Enter)"
+        elif job is not None and job.state == "pending" and not job.resave:
+            text = "Clean this page  (Enter)"
         else:
-            text = "Looks good, next  (Enter)" if job is not None and job.state == "saved" and not job.conv else "Next page  (Enter)"
+            text = SAVE_NEXT_TEXT
         self.btn_accept.configure(text=text,
                                   state="normal" if job is not None and not self.auto_accept else "disabled")
 
@@ -5574,7 +5735,10 @@ class App(_TkBase):
         for b, on in ((self.btn_back, has_prev), (self.btn_first, has_prev), (self.btn_next, has_next), (self.btn_last, has_next)):
             b.configure(state="normal" if on else "disabled")
         nflag = len(self.flagged_pending())
-        self.btn_review.configure(text="Flagged only (%d)" % nflag, state="normal" if nflag or self.review_only else "disabled")
+        self.btn_review.configure(text="Flagged (%d)" % nflag, state="normal" if nflag or self.review_only else "disabled")
+        self.lbl_pos.configure(text=("Page %d of %d" % (self.idx + 1, n)) if n and 0 <= self.idx < n else "")
+        if self.auto_accept or self._paused:                   # v0.36.94: 'Finishing: page X of N ... about N min left' follows the page on screen
+            self._pack_book()
 
     def _redraw_both(self):
         self.pane_o.redraw()
@@ -7931,7 +8095,7 @@ class App(_TkBase):
         """A page was clicked on the before / after sheet: open it, and say how to get the sheet back (it closes when a page is picked)."""
         if 0 <= k < len(self.jobs):
             self._goto(k)
-            self.after(120, lambda: self.status.configure(text="Page %d opened. To see the before / after sheet of all pages again, click '%s' next to Back / Next or press A."
+            self.after(120, lambda: self.status.configure(text="Page %d opened. To see the before / after sheet of all pages again, press A or use '%s' in the ... menu at the bottom right."
                                                           % (k + 1, SHEET_BUTTON_TEXT.split("  (")[0])))
 
     def _sheet_answer(self, done):
@@ -8422,7 +8586,10 @@ class App(_TkBase):
         job = self._page()
         if job is None or self.auto_accept:
             return
-        if self.walk and not self.review_only:
+        if not self.review_only:                       # v0.36.94: Save & next always saves (the first press also saves the Keep original pages first)
+            if not self.walk:
+                self.walk = True
+                self._save_converts()
             self._walk_accept(job)
             return
         if job.state == "saved" and not job.conv:
@@ -8446,6 +8613,9 @@ class App(_TkBase):
             arr = job.clean
             self._submit(job, arr, "", keep=False)
             self._queue_save(job, arr)
+            if self._run is not None:                # v0.36.94: the run's clock
+                self._run["done"] = int(self._run.get("done", 0)) + 1
+                self._run.setdefault("times", []).append(time.time())
         else:
             self._submit(job, job.clean, "")
         self._release(job)
@@ -8545,6 +8715,8 @@ class App(_TkBase):
         self.show(self.idx)
         if self.var_auto.get() or self._batch_save:
             self._batch_save = False
+            self._run = None
+            self._paused = False
             self._auto_failed = failed
             for j in self._unready():                       # (only pages that could not be cleaned: the original is better than a missing page, as in every batch before)
                 j.conv = True
@@ -8658,7 +8830,7 @@ class App(_TkBase):
                 self.open_contact_sheet(ask_done=True)
             except Exception:
                 log_error("contact sheet: " + traceback.format_exc())
-                self.status.configure(text="The before / after sheet could not be opened. Click '%s' to try again." % SHEET_BUTTON_TEXT.split("  (")[0])
+                self.status.configure(text="The before / after sheet could not be opened. Press A ('%s' in the ... menu) to try again." % SHEET_BUTTON_TEXT.split("  (")[0])
 
     def _after_flags_cleared(self):
         """The last flagged page of a batch was just dealt with: now the contact sheet may open (see _maybe_sheet)."""
@@ -9087,7 +9259,7 @@ class WindowCheck:
             self.pump((lambda t: lambda: time.time() - t > 0.4)(time.time()))
             bad = []
             right = app.winfo_rootx() + app.winfo_width()
-            for nm in ("btn_back", "btn_next", "btn_accept", "btn_start", "btn_all", "btn_final", "btn_conv_all", "btn_conv", "btn_one", "btn_view_slider", "btn_view_side", "btn_sheet", "btn_kind", "btn_review", "btn_match", "btn_enrich", "btn_sample",
+            for nm in ("btn_back", "lbl_pos", "btn_next", "btn_accept", "btn_start", "rb_all", "btn_all", "btn_more", "btn_conv", "btn_one", "btn_view_slider", "btn_view_side", "btn_kind", "btn_review", "btn_match", "btn_enrich", "btn_sample",
                        "rb_brush", "rb_box", "rb_lasso", "btn_str_minus", "btn_str_plus", "btn_size_minus", "btn_size_plus", "btn_undo", "btn_full", "btn_peek",
                        "grp_clean", "grp_repair", "grp_colour", "grp_letter", "grp_shape", "grp_revert"):     # (v0.36.83: the new toolbar)
                 w = getattr(app, nm, None) if not nm.startswith("grp_") else app.group_btns.get(nm[4:])
@@ -9272,6 +9444,41 @@ class WindowCheck:
                     "button %r (expected %d), main button at the right %s, page 3 not saved before %s, ran at once %s, converted page first %s, %d files (%s), working copies left: %s" % (
                         label, left, main, waiting, ran, conv_first, len(got), sorted({p.suffix for p in got}), kept[:4]))
         self.step("Finish remaining images: one click saves the converted pages and cleans and saves every other page", cleanall)
+
+        def pausestop():                                   # v0.36.94: the running row - how far, about N min left, Pause / Resume, Stop
+            box = messagebox.showinfo
+            messagebox.showinfo = lambda *a, **k: None
+            try:
+                work = app._work
+                app._reset_everything()
+                self.pump(lambda: work is None or not work.exists(), 10)
+                app._begin([str(folder)])
+                self.pump((lambda t: lambda: time.time() - t > 1.0)(time.time()))
+                app.btn_all.invoke()
+                self.pump(lambda: app._run is not None and app._run.get("done", 0) >= 2, 300)
+                self.pump((lambda t: lambda: time.time() - t > 0.3)(time.time()))
+                self.shot("Finishing - how far, time left, Pause and Stop")
+                run_txt = str(app.lbl_run.cget("text"))
+                shown = app.lbl_run.winfo_ismapped() and app.btn_pause.winfo_ismapped() and app.btn_stop.winfo_ismapped() and not app.btn_all.winfo_ismapped()
+                right = app.winfo_rootx() + app.winfo_width()
+                fits = all(w.winfo_rootx() + w.winfo_width() <= right + 2 for w in (app.lbl_run, app.btn_pause, app.btn_stop))
+                app.btn_pause.invoke()
+                self.pump(lambda: not app.auto_accept, 120)
+                done_then = int(app._run.get("done", 0)) if app._run else -1
+                paused = app._paused and str(app.btn_pause.cget("text")) == "Resume" and str(app.lbl_run.cget("text")).startswith("Paused")
+                app.btn_pause.invoke()                     # Resume: the same run goes on
+                resumed = app.auto_accept and app._batch_save and app._run is not None and app._run.get("done", 0) == done_then
+                self.pump(lambda: app._run is not None and app._run.get("done", 0) > done_then, 300)
+                app.btn_stop.invoke()
+                self.pump(lambda: not app.auto_accept and not app._want_save and not app._direct and not app.saver.pending(), 120)
+                stopped = app._run is None and not app._paused and app.btn_all.winfo_ismapped() and not app.btn_stop.winfo_ismapped()
+                some = 0 < sum(1 for j in app.jobs if app._saved_now(j)) < len(app.jobs)
+            finally:
+                messagebox.showinfo = box
+            ok = shown and fits and "done" in run_txt and "Finishing" in run_txt and paused and resumed and stopped and some
+            return ok, "running row shown %s and fits %s (%r); paused %s, resumed with the same count %s, stopped %s, some pages saved and some waiting %s" % (
+                shown, fits, run_txt.replace("\n", " | "), paused, resumed, stopped, some)
+        self.step("Finish remaining images: how far, time left, Pause / Resume and Stop", pausestop)
         return self.finish()
 
     def finish(self):

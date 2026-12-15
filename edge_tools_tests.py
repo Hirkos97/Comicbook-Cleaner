@@ -1296,11 +1296,10 @@ def show_all_button():
     app = next((n for n in tree.body if isinstance(n, ast.ClassDef) and any(isinstance(m, ast.FunctionDef) and m.name == "open_contact_sheet" for m in n.body)), None)
     meth = lambda name: next((m for m in app.body if isinstance(m, ast.FunctionDef) and m.name == name), None) if app is not None else None
     seg = lambda name: (lambda f: ast.get_source_segment(text, f) if f is not None else "")(meth(name))
-    check("show all pages: the button is called 'Show all pages (A)' and opens the sheet", 'SHEET_BUTTON_TEXT = "Show all pages  (A)"' in text and "self.btn_sheet = ttk.Button(bar, text=SHEET_BUTTON_TEXT, command=self.open_contact_sheet)" in text, None)
-    lines = text.splitlines()
-    first = lambda pat: next((i for i, l in enumerate(lines) if pat in l), -1)
-    i_next, i_sheet, i_acc = first("self.btn_next.pack("), first("self.btn_sheet.pack("), first("self.btn_accept.pack(")
-    check("show all pages: it sits right after Back / First / Last / Next on the left (not at the far right)", 0 < i_next < i_sheet < i_acc and 'side="left"' in lines[i_sheet] and i_acc - i_sheet <= 2, (i_next, i_sheet, i_acc))
+    # (v0.36.94: the button moved into the ... menu of the new bottom row, first item; the A key is unchanged)
+    check("show all pages: the sheet is the first item of the ... menu at the bottom right and opens the sheet",
+          'self._more.add_command(label="Before / after sheet of all pages   (A)", command=lambda: self.open_contact_sheet())' in text
+          and text.index("self._more = tk.Menu(") < text.index('label="Before / after sheet of all pages') < text.index("self._more.add_checkbutton("), None)
     check("show all pages: the A key brings the sheet back", '("a", self.open_contact_sheet)' in text, None)
     pick = seg("_sheet_pick")
     check("show all pages: after a page is picked on the sheet the status line says how to get it back", "self._goto(k)" in pick and "SHEET_BUTTON_TEXT" in pick and "press A" in pick, pick[:60])
@@ -5519,7 +5518,7 @@ def v72_pick_pages():
     check("pick pages: Shift + click picks from the last plain / Ctrl click, Ctrl + click adds or takes off one, a click picks one; the last page stays picked", got == want, got)
     bad = rule(gui.replace("        a = anchor if anchor is not None else (cur if cur >= 0 else k)\n", "        a = cur\n"))
     check("pick pages (mutant): a Shift + click that starts from the page on screen is caught", walk(bad) != want)
-    check("pick pages: the strip has both clicks, and the page row acts on the picked pages", '"<Control-Button-1>"' in gui and '"<Shift-Button-1>"' in gui and "def _targets(self)" in gui and "Process selected (%d)" in gui and "for j in ts:\n            j.conv = on" in gui)
+    check("pick pages: the strip has both clicks, and the page row acts on the picked pages", '"<Control-Button-1>"' in gui and '"<Shift-Button-1>"' in gui and "def _targets(self)" in gui and "Clean selected (%d)" in gui and "for j in ts:\n            j.conv = on" in gui)
 
 
 def v71_process_then_finalize():
@@ -6735,6 +6734,89 @@ def v93_nearly_empty_pages():
         check("nearly empty: real page regress_pages/nast_0003 not found - skipped", True)
 
 
+def v94_bottom_row():
+    """v0.36.94: 'I would like to improve these buttons'. The row is in three groups (MOVE AROUND | THIS PAGE | WHOLE BOOK) under a progress line; while
+    Finish remaining images runs it says how far it is and 'about N min left' ('I like the 4 minutes left'), with Pause / Resume and Stop. Checked here
+    without a window: the time left (run_time_left), Resume keeping the run's count and clock, Save & next saving the page even when Next unsaved was
+    not pressed first, and the names. Broken copies must fail. The real row is pressed by --window-check (the last step)."""
+    import ast, types, time as _t
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+    here = Path(__file__).resolve().parent
+    gui = (here / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    t0 = 1000.0
+    even = [t0 + 10 * k for k in range(1, 5)]                       # 4 pages, 10 s each
+    check("time left: 24 pages at 10 s a page reads 'about 4 min left (10 s a page)'", g.run_time_left(even, t0, 24) == "about 4 min left (10 s a page)", g.run_time_left(even, t0, 24))
+    check("time left: nothing until the first page is done", g.run_time_left([], t0, 24) == "" and g.run_time_left(even, None, 24) == "")
+    check("time left: under a minute at the end", g.run_time_left(even, t0, 3) == "under a minute left")
+    check("time left: nothing when no page is left", g.run_time_left(even, t0, 0) == "")
+    slow = [t0 + 100] + [t0 + 100 + 10 * k for k in range(1, 9)]       # a slow first page (a cover), then 8 at 10 s
+    check("time left: goes by the last 8 pages, not a slow first one", g.run_time_left(slow, t0, 12) == "about 2 min left (10 s a page)", g.run_time_left(slow, t0, 12))
+    m = gui_mutant(("    gaps = [b - a for a, b in zip(pts[:-1], pts[1:])][-8:]", "    gaps = [b - a for a, b in zip(pts[:-1], pts[1:])]"))
+    check("time left (mutant): averaging every page is noticed - the check can fail", m.run_time_left(slow, t0, 12) != "about 2 min left (10 s a page)")
+
+    def methods(text, names):
+        tree = ast.parse(text)
+        app = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "App")
+        cls = ast.ClassDef(name="R", bases=[], keywords=[], body=[x for x in app.body if isinstance(x, ast.FunctionDef) and x.name in names],
+                           decorator_list=[], type_params=[])
+        ns = {"time": _t, "CLEAN_ALL_TEXT": "Finish remaining images"}
+        mod = ast.Module([cls], []); ast.fix_missing_locations(mod); exec(compile(mod, "row", "exec"), ns)
+        return ns["R"]()
+
+    def resume(text):
+        r = methods(text, {"pause_run", "clean_all_remaining"})
+        r.jobs = [types.SimpleNamespace(conv=False, state="saved" if k < 3 else "pending", resave=False) for k in range(10)]
+        r._finalizing, r.walk, r._batch_save = False, False, False
+        r._stash = r._save_converts = r._queue_save = r._sync_counts = lambda *a: None
+        r._page = lambda: None
+        r._saving = lambda j: False
+        r._due = lambda j: False
+        r.status = types.SimpleNamespace(configure=lambda **k: None)
+        r.auto_accept = False
+        def go(ask=True):
+            r.auto_accept = True
+        r.accept_all = go
+        r._paused, r._run = True, {"t0": 5.0, "times": [15.0, 25.0, 35.0], "done": 3, "total": 10}
+        r.pause_run()                                       # Resume
+        return r._run, r._paused, r.auto_accept
+    run, paused, on = resume(gui)
+    check("pause: Resume carries on the same run (3 of 10 done, the clock kept)", on and not paused and run is not None and run["done"] == 3 and run["total"] == 10 and run["t0"] == 5.0, run)
+    old = gui.replace("""        if self._paused:
+            self.clean_all_remaining()""", """        if self._paused:
+            self._paused = False
+            self.clean_all_remaining()""", 1)
+    run2 = resume(old)[0]
+    check("pause (mutant): a Resume that starts a new count is noticed - the check can fail", run2 is not None and run2["done"] == 0)
+
+    def enter(text):
+        r = methods(text, {"accept"})
+        job = types.SimpleNamespace(conv=False, state="saved", resave=False, review=None, reviewed=False)
+        r._page = lambda: job
+        r.auto_accept, r.walk, r.review_only, r.idx = False, False, False, 2
+        r.did = []
+        r._save_converts = lambda: r.did.append("converts")
+        r._walk_accept = lambda j: r.did.append("save")
+        r._pool = lambda: [0, 1, 2, 3]
+        r.go = lambda d: r.did.append("next")
+        r.refresh_strip = r._after_flags_cleared = lambda: None
+        r.accept()
+        return r.did, r.walk
+    did, walk = enter(gui)
+    check("Save & next: Enter saves the page on screen even when Next unsaved was not pressed (the Keep original pages are saved first)", did == ["converts", "save"] and walk, did)
+    did2 = enter(gui.replace("        if not self.review_only:                       # v0.36.94", "        if self.walk and not self.review_only:                       # v0.36.94", 1))[0]
+    check("Save & next (mutant): the old Enter that only went to the next page is noticed - the check can fail", did2 == ["next"], did2)
+
+    check("names: Save & next, Keep original, Next unsaved, Finish remaining images",
+          g.SAVE_NEXT_TEXT.startswith("Save & next") and g.CONV_TEXT.startswith("Keep original") and g.START_TEXT == "Next unsaved" and g.CLEAN_ALL_TEXT == "Finish remaining images")
+    check("names (mutant): the old Convert only name is noticed - the check can fail",
+          not gui_mutant(('CONV_TEXT, CONV_ALL_TEXT = "Keep original (no cleaning)"', 'CONV_TEXT, CONV_ALL_TEXT = "Convert only (do not clean)"')).CONV_TEXT.startswith("Keep original"))
+    for txt, what in (('text="MOVE AROUND"', "MOVE AROUND"), ('group("THIS PAGE")', "THIS PAGE"), ('group("WHOLE BOOK", side="right")', "WHOLE BOOK"),
+                      ("def pause_run(self)", "Pause"), ("def stop_run(self)", "Stop"), ('label="Before / after sheet of all pages   (A)"', "the sheet in the ... menu")):
+        check("row: %s is there" % what, txt.replace('text="MOVE AROUND"', 'group("MOVE AROUND")') in gui)
+
+
 def v91_clean_all_direct():
     """v0.36.91: 'What is Clean all remaining doing? The tool is cleaning the cover... then stopping. I click "Clean all remaining" and it jumps to the next
     cover?' It waited for the cover and two inside pages of EVERY book open to be saved with Enter first (3 - 10 books: up to 30 pages). The owner chose:
@@ -6748,12 +6830,14 @@ def v91_clean_all_direct():
         names = {"clean_all_remaining", "_gate"}
         cls = ast.ClassDef(name="R", bases=[], keywords=[], body=[m for m in app.body if isinstance(m, ast.FunctionDef) and m.name in names],
                            decorator_list=[], type_params=[])
-        ns = {"GATE_PAGES": 3, "CLEAN_ALL_TEXT": "Clean all remaining"}
+        import time as _time
+        ns = {"GATE_PAGES": 3, "CLEAN_ALL_TEXT": "Clean all remaining", "time": _time}   # (v0.36.94: the run starts its clock)
         mod = ast.Module([cls], []); ast.fix_missing_locations(mod); exec(compile(mod, "ca", "exec"), ns)
         r = ns["R"]()
         r.jobs = [types.SimpleNamespace(conv=False, state="pending", resave=False, rel=Path(b) / ("p%d.jpg" % k)) for b in ("A", "B", "C") for k in range(5)]
         r.auto_accept, r._finalizing, r.walk, r._batch_save, r.went, r.ran = False, False, False, False, [], []
         r._clean_all_next = False
+        r._paused, r._run = False, None                    # (v0.36.94: Pause / Resume keep the run's count here)
         r._stash = r._sync_counts = r._save_converts = r._queue_save = lambda *a: None
         r._page = lambda: None
         r._saved_now = lambda j: False
@@ -6781,7 +6865,7 @@ def v91_clean_all_direct():
     if g is not None:
         named = lambda m: m.CLEAN_ALL_TEXT == "Finish remaining images"
         check("finish: the button is called Finish remaining images", named(g))
-        check("finish (mutant): the old name is noticed - the check can fail", not named(gui_mutant(('"Finish remaining images", "Save, next page', '"Clean all remaining", "Save, next page'))))
+        check("finish (mutant): the old name is noticed - the check can fail", not named(gui_mutant(('"Finish remaining images", "Save & next', '"Clean all remaining", "Save & next'))))
         src = gui
         check("finish: it is the main (blue) button, and Start cleaning is not",
               'command=self.clean_all_remaining, style="Main.TButton")' in src and 'command=self.start_walk)\n' in src)
@@ -7260,7 +7344,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

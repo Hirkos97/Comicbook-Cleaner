@@ -17,13 +17,13 @@ USING IT
   - The app opens empty: choose Open folder... or Add images... when you are ready.
   - Open folder(s)...  loads one folder of pages, or several at once (Ctrl + click them, or add all the sub-folders of a parent
     folder; each folder is cleaned as its own comic).   Add images...  lets you pick any files (Ctrl/Shift).
-  - Opening pages runs nothing. Tick "Convert only" on the pages that should only change their file type ("Convert all" ticks every page).
-  - Process images  cleans the pages that wait and are not ticked ("Process this page" does one). Nothing is saved: you see ORIGINAL and
+  - Opening pages runs nothing. Tick "Keep original (no cleaning)" (bottom row, THIS PAGE) on the pages that should only change their file type ("Keep all as originals" in the ... menu ticks every page).
+  - Process images  cleans the pages that wait and are not ticked ("Clean this page" does one). Nothing is saved: you see ORIGINAL and
     CLEANED side by side, and can check and fix the pages. The word under each thumbnail says where a page stands: Waiting, Cleaned, Check, Convert, Saved.
   - Finalize images  saves: the cleaned pages, and the originals of the ticked pages, in the "Save as" file type. It is the only button that saves.
     Pages that were neither processed nor ticked are converted without cleaning, after a question. "Finalize when done" saves by itself after Process images.
   - Picking several pages: in the thumbnail strip, Ctrl + click adds or takes off a page and Shift + click picks a range (Ctrl + A: all pages,
-    Esc: none). Convert only and "Process selected" then act on all the picked pages.
+    Esc: none). Keep original and "Clean selected" then act on all the picked pages.
   - Enter = looks good, next page (it does not save).  Every page opens fitted to the window. Zoom: click a spot on the picture to zoom in on it
     (click again to go closer), right-click to zoom out, mouse wheel zooms about the cursor, + / - step in and out, F or
     zooming all the way out returns to the whole page. Drag pans. (There are no Fit / 100% buttons any more.)
@@ -120,17 +120,17 @@ Process images cleans every waiting page with ITS OWN settings (the ticked chang
 recommendation). The button turns into "Stop processing" while it runs. Processed pages are kept as exact copies in a temporary folder until you click
 Finalize images. If you close the program, click Start over or open other pages before that, it warns you: cleaned pages that are not finalized are lost
 (hand fixes are remembered). Pages the cleaner flagged for a check are outlined in red, with "Check" under them, until you have looked at them (Enter).
-After Finalize a summary says what was saved, and the before / after sheet of all pages opens once no flagged page is left; the "Show all pages (A)" button or the A key brings it back any time.
+After Finalize a summary says what was saved, and the before / after sheet of all pages opens once no flagged page is left; the ... menu at the bottom right or the A key brings it back any time.
 At the bottom of that sheet it asks "Are you done with these images?" (v0.36.31). "Yes, I'm done - clear them" clears the deck (the loaded pages,
 the strip and the hand edits made to them) so you can open the next folder or add new images; your cleaned pages stay saved, your originals are
 never touched and your Settings are kept. If a page still has changes that were never saved you are asked once more before anything is cleared.
-"No, keep editing" leaves everything open: click a page in the strip, or in the sheet, to carry on; "Show all pages" asks again when you are
+"No, keep editing" leaves everything open: click a page in the strip, or in the sheet, to carry on; the before / after sheet (A) asks again when you are
 finished. Clicking a page in the sheet counts as "No". Closing the sheet that popped up after a batch with the X asks the same question in a message box.
 
 Look: the interface is black with white text; the original / cleaned views sit on light grey so black borders show up. (Windows' own file-chooser and message boxes keep the system style.)
 
 Window helpers (v0.30.0)
-Thumbnail strip (bottom): click any page. Split (S): original | cleaned with a draggable handle. Show all pages (A): before/after
+Thumbnail strip (bottom): click any page. Split (S): original | cleaned with a draggable handle. Before / after sheet (A, or the ... menu): before/after
 sheet of the processed pages. Hand edits are kept between sessions until the page is finalized.
 
 Newsstand colour (v0.34.0)
@@ -211,7 +211,7 @@ Reviewing flagged pages (v0.22.0)
 ---------------------------------
 When a batch ends you are offered a review of just the pages the cleaner flagged. Pages with no issues are hidden;
 Back / Next / First / Last move only between flagged pages. The reason and a suggested fix appear in "Changes made to
-this page", with the likely steps outlined in orange. Save or skip a page to remove it from the list. "Flagged only"
+this page", with the likely steps outlined in orange. Save or skip a page to remove it from the list. "Flagged" (the All pages | Flagged switch)
 in the bottom bar turns this view on or off.
 
 Edge stains vs interior stains (v0.20.0)
@@ -324,6 +324,7 @@ Version 0.36.15 note: a damaged cover loses the straightened corner wedges and a
 Version 0.36.16 note: skin tones and other printed colour that run off the page edge are no longer mistaken for stained paper (they were whitened).
 Version 0.36.17 note: Test sample now includes a step-by-step debug log, the batch profile, problem tags and a "came out right" flag.
 Version 0.36.33 note: CLEAN, VIVID COVERS ARE LEFT ALONE. A yellow cover with no stains and strong colour came out lemon-yellow, blotchy and too dark, with a brown horse crushed to black. Fixed in three places: a page with no paper is no longer stretched until its yellow reaches white (that clipped the red and turned gold into lemon); with no paper and no black read from the lettering, a dark brown is no longer taken for black ink; and a page that is already richly coloured and has no stain or fading to put right gets only a little colour enrichment (10%). Stained, faded or dull pages are cleaned as before. The cover is a new golden page and the 14 earlier ones come out the same. If you still want a clean page richer, pick a higher "Enrich colour" level; to leave colour alone, set it to 0.
+Version 0.36.94 note: The bottom row is redone in three groups (MOVE AROUND | THIS PAGE | WHOLE BOOK) under a progress line; Enter (Save & next) always saves the page; rarely used buttons are in the ... menu; while Finish remaining images runs it shows how far it is and about how many minutes are left, with Pause / Resume and Stop.
 Version 0.36.93 note: Almost empty pages: a blank endpaper is now whitened (the safety check no longer puts it back), and handwriting on an inscription page is darkened and kept instead of being cleaned away as smudges.
 Version 0.36.92 note: The blue button at the bottom right is now Finish remaining images: it saves the Convert only pages first, then cleans and saves every other page not saved yet.
 Version 0.36.91 note: Clean all remaining now cleans and saves every page not saved yet, in all open books, straight away (no pages to look at first). Stop processing stops it.

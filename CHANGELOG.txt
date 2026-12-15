@@ -4,6 +4,44 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.94 THE BOTTOM ROW, REDONE: THREE GROUPS, A PROGRESS LINE, AND 'ABOUT N MIN LEFT' WITH PAUSE AND STOP.
+        1. WHAT WAS WRONG. The owner: 'I would like to improve these buttons... any suggestions?' and 'Nothing in the interface and functionality is
+           sacred. It is 100% about making it easier... more functional... and better.' The row had 10 controls side by side with no order (Back,
+           First, Last, Next, Show all pages, Next page, Flagged only, Convert all, Start cleaning, Finish remaining images), the page's own
+           Convert only / Process this page sat elsewhere under the pictures, and while Finish remaining images ran nothing said how far it was.
+           Of two mockups the owner kept the first ('I think the prior proposal was better lets keep it'), with Pause and Stop as drawn, and
+           'I like the 4 minutes left but do think we can find speed-ups too' (speed-ups: next version).
+        2. FIX (comic_cleaner_gui.py).
+           - A thin progress line over the row (saved green, flagged amber, being cleaned blue) and 'Saved N - Waiting N - Flagged N' beside it.
+           - MOVE AROUND: Back, 'Page X of Y', Next, Next unsaved (was Start cleaning), and an All pages | Flagged (n) switch (was Flagged only).
+             First / Last are gone from the row; Home and End still do them.
+           - THIS PAGE: Save & next (Enter) (green), Keep original (no cleaning) (was Convert only, moved from under the pictures), Clean again
+             (was Process again). Enter now always saves the page on screen and goes on (the first press also saves the Keep original pages,
+             as Next unsaved does); before, Enter without Start cleaning only went to the next page and saved nothing.
+           - WHOLE BOOK: a ... menu (Before / after sheet of all pages (A), Keep all as originals, Save unsaved pages, Start over) and Finish
+             remaining images (N), the main button.
+           - While Finish remaining images runs, WHOLE BOOK shows 'Finishing: page X of N - k of M done' and 'about N min left (s a page)', worked
+             out from the last 8 pages done (run_time_left), with Pause and Stop; THIS PAGE is hidden then (nothing on it can be used during a run).
+             Pause stops after the page being cleaned (it is saved) and turns into Resume, which carries on with the same count and clock;
+             Stop ends the run. Pages already saved stay saved either way.
+           - Messages and tips use the new names.
+        3. NOT CHANGED. The cleaning (comic_cleaner.py: version number only). The keys (Enter, arrows, Home, End, A, F, ...). What Finish remaining
+           images does. The old widgets (Show all pages, Finalize, Convert all, First, Last) still exist, unshown, for the keys and the checks.
+        4. LIMITS. The run still drives the page on screen (Follow is always on): browsing or fixing a saved page while Finish remaining images runs
+           stops the run, as before; that is planned with the speed-ups (0.36.95). The time left is only shown after the first page is done, and
+           a slow page (a cover) moves it for a while. 'k of M done' counts pages cleaned in this run, so it can be one ahead of 'Saved' for a moment
+           while the last page is being written. On a window narrower than about 1450 px the row can still be cut off at the right.
+        5. TESTS. edge_tools_tests v94_bottom_row (18 checks, 4 mutants): the time left (24 pages at 10 s = 'about 4 min left'; nothing before the
+           first page; under a minute; a slow first page does not count after 8 pages; mutant: averaging every page), Resume keeps the run's count
+           (mutant: a Resume that starts a new count), Enter saves without Next unsaved first (mutant: the old Enter), the names (mutant: the old
+           Convert only name), the three groups and Pause / Stop are there. v91 mutant text updated for the new Save & next name.
+           --window-check: the toolbar-fits list now checks the new row; new step 'Finish remaining images: how far, time left, Pause / Resume and
+           Stop' (photographs the running row, checks it fits the window, pauses, resumes with the same count, stops with some pages saved).
+        6. RESULTS. edge_tools_tests: all pass (v94_bottom_row 18/18; show_all_button, v72 pick pages and v91 updated for the new names and
+           the run's clock). session_tests, tools_tests: all pass. cover_tests: 18 pass. fuzz_tools: 1722 runs, 0 failures. --window-check: 21 of 21.
+           Golden set: NOT run - the owner asked to hold it until the cleaning changes ('hold off on the golden check until we make changes to the
+           cleaning process'); this version changes no cleaning (comic_cleaner.py: version number only).
+
 0.36.93 ALMOST EMPTY PAGES: A BLANK ENDPAPER IS WHITENED, AN INSCRIPTION IS KEPT AND DARKENED.
         1. WHAT WAS WRONG. The owner, Thomas Nast's Christmas Drawings (1890): 'this image is not whitening at all' (Nast-0002, a blank endpaper) and
            'This one is not getting the black border trimmed and the handwriting can be darkened' (Nast-0003, 'With complements of the Season - Th: Nast
