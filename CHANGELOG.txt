@@ -4,6 +4,23 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.92 "FINISH REMAINING IMAGES" IS THE MAIN BUTTON; A CLEANED PAGE SAVED AS ITS ORIGINAL LEAVES NO WORKING COPIES.
+        1. WHAT WAS ASKED. The owner: 'Would it make sense to change the blue button in the lower right to "Finish remaining images" and then it would
+           convert first (if needed) and clean second'.
+        2. FIX (comic_cleaner_gui.py).
+           - Clean all remaining is renamed Finish remaining images (CLEAN_ALL_TEXT) and is the main (blue) button, at the right; Start cleaning /
+             Next unsaved page is an ordinary button beside it. It already saved the Convert only pages first (0.36.91); its count now includes
+             them (the pages it will finish), and it is usable when only Convert only pages are left.
+           - Found by the window check: a page cleaned and then ticked Convert only was saved as its original, but its cleaned working copies
+             stayed in the temporary folder (_drop_stage skipped Convert only pages). They are deleted now.
+        3. NOT CHANGED. What the run does; Start cleaning, Enter, Save unsaved pages; the cleaning (comic_cleaner.py: version only).
+        4. LIMITS. Ticking Convert only off again on such a page cleans it again before it is saved (its working copy is gone).
+        5. TESTS. edge_tools_tests v91_clean_all_direct + 4 checks (the name, with a mutant; the main button; Convert only saved before the run);
+           v84_review_flow + 2 (no working copies left for a page saved as its original, with a mutant). Window check: the Finish step ticks page 8
+           Convert only, checks the button's count and place, that page 8 is saved first, and that no working copies are left.
+        6. RESULTS. With the Windows character set: edge_tools_tests ALL PASS (1304 checks); session_tests, tools_tests ALL PASS; cover_tests
+           18 pass; fuzz_tools 1722 runs, 0 failures; window check 20 of 20; golden quick set 0 of 26 changed (the cleaning is unchanged).
+
 0.36.91 CLEAN ALL REMAINING CLEANS AND SAVES EVERYTHING AT ONCE.
         1. WHAT WAS WRONG. The owner: 'What is Clean all remaining doing? The tool is cleaning the cover... then stopping. I click "Clean all
            remaining" and it jumps to the next cover?' Since 0.36.84 it first wanted the cover and the first two inside pages of EVERY book open

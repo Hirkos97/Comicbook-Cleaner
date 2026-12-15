@@ -121,7 +121,7 @@ CONV_TEXT, CONV_ALL_TEXT = "Convert only (do not clean)", "Convert all"
 FINAL_TEXT, FINAL_AUTO_TEXT = "Save unsaved pages", "Finalize when done"
 # v0.36.84: review as you go. Start cleaning saves the Convert only pages first, then cleans one page at a time for you to look at; Enter saves it to the output
 # folder at once and goes on (the next page is already being cleaned). Clean all remaining cleans and saves every page not saved yet, at once (v0.36.91).
-START_TEXT, CLEAN_ALL_TEXT, SAVE_NEXT_TEXT = "Start cleaning", "Clean all remaining", "Save, next page  (Enter)"
+START_TEXT, CLEAN_ALL_TEXT, SAVE_NEXT_TEXT = "Start cleaning", "Finish remaining images", "Save, next page  (Enter)"   # (v0.36.92: was "Clean all remaining")
 WAITING_TEXT = "Not processed yet. Nothing runs until you click Process."
 WORK_PREFIX, WORK_LOCK = "ComicPageCleaner_work_", "in_use.lock"
 BRUSH_W = 0.0035        # repair brush width, as a fraction of the page width
@@ -4840,15 +4840,15 @@ class App(_TkBase):
         self.btn_kind.pack(side="left", padx=(6, 0))
         hover_text(self.btn_kind, lambda s: self.status.configure(text=s), "What kind of page this is. Automatic lets the program decide; choose another to tell it (this page only).", tip=True)
         zoom.pack(side="right", padx=(0, 12))                                  # not over the picture
-        self.btn_start = ttk.Button(bar, text=START_TEXT, command=self.start_walk, style="Main.TButton")
-        self.btn_all = ttk.Button(bar, text=CLEAN_ALL_TEXT, command=self.clean_all_remaining)
+        self.btn_start = ttk.Button(bar, text=START_TEXT, command=self.start_walk)
+        self.btn_all = ttk.Button(bar, text=CLEAN_ALL_TEXT, command=self.clean_all_remaining, style="Main.TButton")   # v0.36.92: the main button
         self.btn_final = ttk.Button(bar, text=FINAL_TEXT, command=self.finalize)
         self.var_auto = tk.BooleanVar(value=False)                               # off at every start
         self.btn_auto = ttk.Checkbutton(bar, text=FINAL_AUTO_TEXT, variable=self.var_auto)
         self.var_conv_all = tk.BooleanVar(value=False)
         self.btn_conv_all = ttk.Checkbutton(bar, text=CONV_ALL_TEXT, variable=self.var_conv_all, command=self.toggle_conv_all)
         for b_, t_ in ((self.btn_start, "Start cleaning: the Convert only pages are saved first, then the pages are cleaned one at a time for you to look at. Enter saves the page and goes on."),
-                       (self.btn_all, "Clean all remaining: clean and save every page not saved yet, in every book open, without stopping (Stop processing stops it)."),
+                       (self.btn_all, "Finish remaining images: the Convert only pages are saved first, then every other page not saved yet is cleaned and saved, in every book open, without stopping (Stop processing stops it)."),
                        (self.btn_final, "Save unsaved pages: save every page that is cleaned (or ticked Convert only) but not in the output folder as it is now."),
                        (self.btn_auto, "Finalize when done: save by itself as soon as Process images has finished."),
                        (self.btn_conv_all, "Convert all: tick (or untick) Convert only on every loaded page.")):
@@ -4866,8 +4866,8 @@ class App(_TkBase):
                                           command=self.toggle_review)
         self.btn_review.pack(side="left", padx=(6, 0))
         self.btn_conv_all.pack(side="left", padx=(8, 0))
-        self.btn_start.pack(side="right")
-        self.btn_all.pack(side="right", padx=(0, 6))
+        self.btn_all.pack(side="right")                            # v0.36.92: Finish remaining images, the main button, at the right
+        self.btn_start.pack(side="right", padx=(0, 6))
         self.btn_final.pack(side="right", padx=(0, 6))             # (v0.36.84: Finalize when done is gone from the bar; Clean all remaining saves as it goes)
         self.status = ttk.Label(self, text=ZOOM_HINT,
                                 anchor="w", padding=(8, 2), foreground=MUTED)
@@ -4959,10 +4959,11 @@ class App(_TkBase):
         for j in self.jobs:
             j.mark = self._mark(j)
         left = len(self._left_to_clean())
+        to_finish = left + sum(1 for j in self.jobs if j.conv and self._due(j) and not self._saving(j))   # v0.36.92: the Convert only pages count too
         if self.auto_accept:
             self.btn_all.configure(text=STOP_BATCH_TEXT, state="normal")
         else:
-            self.btn_all.configure(text="%s (%d)" % (CLEAN_ALL_TEXT, left) if n else CLEAN_ALL_TEXT, state="normal" if left and not self._finalizing else "disabled")
+            self.btn_all.configure(text="%s (%d)" % (CLEAN_ALL_TEXT, to_finish) if n else CLEAN_ALL_TEXT, state="normal" if to_finish and not self._finalizing else "disabled")
         self.btn_start.configure(text="Next unsaved page" if self.walk else START_TEXT,
                                  state="normal" if n and not self._busy_now() and (left or any(j.conv and self._due(j) for j in self.jobs)) else "disabled")
         due = any(self._due(j) for j in self.jobs) or bool(self._unready())
@@ -5224,8 +5225,9 @@ class App(_TkBase):
         self._start_resave()
 
     def _drop_stage(self, job):
-        """Saved and unchanged: its working copies are not needed any more (v0.36.84: few pictures are kept)."""
-        if job.conv or self._due(job) or job.resave:
+        """Saved and unchanged: its working copies are not needed any more (v0.36.84: few pictures are kept). v0.36.92: also when it was saved as
+        the original (ticked Convert only after it was cleaned): its cleaned working copies were left behind in the temporary folder."""
+        if self._due(job) or job.resave:
             return
         for p in (self._dst(job), self._dst_o(job)):
             if self.saver.busy_for(p):
@@ -9248,18 +9250,28 @@ class WindowCheck:
             box = messagebox.showinfo
             messagebox.showinfo = lambda *a, **k: None
             try:
+                app._goto(7)
+                app.btn_conv.invoke()                      # v0.36.92: page 8 ticked Convert only: Finish remaining images saves it first
+                self.pump((lambda t: lambda: time.time() - t > 0.5)(time.time()))
+                app._sync_counts()
+                left = len(app._left_to_clean()) + 1
+                label = str(app.btn_all.cget("text"))
+                main = str(app.btn_all.cget("style")) == "Main.TButton" and app.btn_all.winfo_rootx() > app.btn_start.winfo_rootx()
                 waiting = not app._saved_now(app.jobs[2])  # page 3 (one of the first three) is not saved ...
                 app.btn_all.invoke()                       # ... v0.36.91: one click runs everything at once, nothing to look at first
                 ran = app.auto_accept and app._batch_save
+                conv_first = bool(app._want_save) and app._want_save[0][0] is app.jobs[7] or app._saved_now(app.jobs[7])
                 self.pump(lambda: not app.auto_accept and not app._finalizing and not app._want_save and not app._direct and not app.saver.pending()
                           and all(app._saved_now(j) for j in app.jobs), 600)
             finally:
                 messagebox.showinfo = box
             kept = sorted(p.name for p in app._work.glob("*.png")) if app._work is not None and app._work.exists() else []
             got = files(self.out)
-            return (waiting and ran and len(got) == 8 and all(p.suffix == ".webp" for p in got) and not kept and set(words()) == {"Saved"},
-                    "page 3 not saved before %s, ran at once %s, %d files (%s), working copies left: %s" % (waiting, ran, len(got), sorted({p.suffix for p in got}), kept[:4]))
-        self.step("Clean all remaining: one click cleans and saves every page", cleanall)
+            return (waiting and ran and label == "%s (%d)" % (CLEAN_ALL_TEXT, left) and main and conv_first and len(got) == 8 and all(p.suffix == ".webp" for p in got)
+                    and not kept and set(words()) == {"Saved"},
+                    "button %r (expected %d), main button at the right %s, page 3 not saved before %s, ran at once %s, converted page first %s, %d files (%s), working copies left: %s" % (
+                        label, left, main, waiting, ran, conv_first, len(got), sorted({p.suffix for p in got}), kept[:4]))
+        self.step("Finish remaining images: one click saves the converted pages and cleans and saves every other page", cleanall)
         return self.finish()
 
     def finish(self):

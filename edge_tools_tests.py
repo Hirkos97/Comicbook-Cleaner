@@ -6711,6 +6711,17 @@ def v91_clean_all_direct():
         old = old.replace("    def clean_all_remaining(self):", "    def _gate(self):\n        return [0, 1, 2, 5, 6, 7, 10, 11, 12]\n\n    def clean_all_remaining(self):", 1)
     w, r_, b = run(old)
     check("clean all (mutant): the old version goes to a cover and waits - the check can fail", w and not r_)
+    # v0.36.92: 'change the blue button in the lower right to "Finish remaining images" and then it would convert first (if needed) and clean second'
+    g = gui_mutant()
+    if g is not None:
+        named = lambda m: m.CLEAN_ALL_TEXT == "Finish remaining images"
+        check("finish: the button is called Finish remaining images", named(g))
+        check("finish (mutant): the old name is noticed - the check can fail", not named(gui_mutant(('"Finish remaining images", "Save, next page', '"Clean all remaining", "Save, next page'))))
+        src = gui
+        check("finish: it is the main (blue) button, and Start cleaning is not",
+              'command=self.clean_all_remaining, style="Main.TButton")' in src and 'command=self.start_walk)\n' in src)
+    check("finish: it saves the Convert only pages before it cleans", run(gui)[1] == [False] and gui.index("self._save_converts()", gui.index("    def clean_all_remaining(self):")) <
+          gui.index("self.accept_all(ask=False)", gui.index("    def clean_all_remaining(self):")))
 
 
 def v90_quick_golden():
@@ -7042,6 +7053,13 @@ def v84_review_flow():
         check("review (mutant): saving it from a working copy that is gone fails - the check can fail", not k.resave and wb.saver.errors)
 
         w.jobs[3].state = "skipped"
+        jc = js[4]; cleaned(w, jc); jc.conv = True                # v0.36.92: cleaned, then ticked Convert only and saved as the original
+        w._queue_save(jc); settle(w)
+        check("review: a cleaned page saved as its original (Convert only) leaves no working copies behind", w._saved_now(jc) and not w._dst(jc).exists() and not w._dst_o(jc).exists())
+        wb = window(ns_of(gui.replace("        if self._due(job) or job.resave:\n            return\n", "        if job.conv or self._due(job) or job.resave:\n            return\n")), td / "k")
+        kc = wb.jobs[0]; cleaned(wb, kc); kc.conv = True; wb._queue_save(kc); settle(wb)
+        check("review (mutant): the old rule keeps them - the check can fail", wb._dst(kc).exists())
+        jc.conv = False
         check("review: Enter goes to the next page not saved; failed and converted pages are passed by", w._next_unsaved(1) == 4 and w._next_unsaved(6) == 4 and js[3] not in w._left_to_clean())
 
 
