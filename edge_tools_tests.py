@@ -6670,6 +6670,93 @@ def v82_golden_age_colour():
     check("v82 pale areas (mutant): with the 0.36.81 detail rule the specks stay as dots (%.1f L from the face) - the check can fail" % pm["speck"], pm["speck"] > 5.0, pm["speck"])
 
 
+def v89_face_blotches():
+    """v0.36.89 'Her face has weird red splotches.' (Willie Williams 03): the late Even pale areas step moves each skin pixel by how far its surroundings (read
+    without ink) are from the face's colour. Where the ink step had made a face's halftone dots dark enough to count as ink, almost nothing around was 'not ink':
+    the colour read came out near black (divided by next to nothing) and the face got dark brown blotches. Now the plain surrounding colour is used there
+    (PALE_FLD_MIN_DEN). A made-up face and the real page; a copy with no fallback must fail."""
+    import json, dataclasses
+    def lab2rgb(L, a, b):
+        x = np.zeros((1, 1, 3), np.float32); x[...] = (L, a, b)
+        return cv2.cvtColor(x, cv2.COLOR_LAB2RGB)[0, 0]
+    H = W = 1200
+    ref = np.zeros((H, W, 3), np.float32); ref[...] = lab2rgb(80.0, 4.0, 22.0)            # yellowed paper in the scan
+    face = np.zeros((H, W), np.uint8); cv2.ellipse(face, (600, 600), (260, 330), 0, 0, 360, 1, -1); face = face > 0
+    ref[face] = lab2rgb(70.0, 12.0, 24.0)                                                  # a pale flesh tint in the original
+    cv2.ellipse(ref, (600, 600), (260, 330), 0, 0, 360, (0, 0, 0), 4)
+    out = np.zeros((H, W, 3), np.float32); out[...] = lab2rgb(97.0, 0.0, 2.0)
+    out[face] = lab2rgb(72.0, 16.0, 22.0)
+    yy, xx = np.mgrid[0:H, 0:W]
+    out[face & (((xx // 40) + (yy // 40)) % 2 == 0)] = lab2rgb(66.0, 18.0, 24.0)          # mottle (so the face is evened)
+    dots = face & (xx > 600) & (xx % 4 == 0) & (yy % 4 == 0)                               # right half: halftone dots dark enough to count as ink
+    out[cv2.dilate(dots.astype(np.uint8), np.ones((2, 2), np.uint8)) > 0] = lab2rgb(32.0, 20.0, 20.0)
+    cv2.ellipse(out, (600, 600), (260, 330), 0, 0, 360, (0, 0, 0), 4)
+    lb = cv2.cvtColor(out, cv2.COLOR_RGB2LAB)
+    light = face & (xx > 640) & (xx < 820) & (yy > 450) & (yy < 750) & (lb[..., 0] > 55)
+    def skin_L(mod):
+        r, info = mod.even_pale_areas(out, ref, 1.0, late=True, paper="#E9C99B", paper_now="#F9F7F6")
+        return info.get("skin", 0), float(np.median(cv2.cvtColor(r, cv2.COLOR_RGB2LAB)[light][:, 0]))
+    sk, L = skin_L(cc)
+    check("face blotches: a face whose dots count as ink keeps its skin colour between the dots (L %.0f, was %.0f)" % (L, float(np.median(lb[light][:, 0]))), sk == 1 and L > 55)
+    old = mutant(("conf = np.clip(den / PALE_FLD_MIN_DEN, 0.0, 1.0)[..., None]", "conf = np.ones_like(den)[..., None]"))
+    skm, Lm = skin_L(old)
+    check("face blotches (mutant): read without ink there, the skin goes near black (L %.0f) - the check can fail" % Lm, skm == 1 and Lm < 40)
+    # arm and face ('Take a look at the arm to face issue'): her arm was a shade LESS yellow than the yellowed paper (Lab b -1.2 against it) and so not skin (the
+    # limit was -1.0); it kept a pinker, dotted colour beside the evened face. In the late pass a skin tint up to 2.5 less yellow than the paper is skin now,
+    # unless its cleaned colour is as strong as khaki (a soldier's cap and uniform measure like faded skin in the scan; flattened to flesh they lost their khaki).
+    ref2 = ref.copy(); ref2[face] = lab2rgb(70.0, 12.0, 20.5)                              # 1.5 less yellow than the paper (b 22)
+    cv2.ellipse(ref2, (600, 600), (260, 330), 0, 0, 360, (0, 0, 0), 4)
+    sk2 = cc.even_pale_areas(out, ref2, 1.0, late=True, paper="#E9C99B", paper_now="#F9F7F6")[1].get("skin", 0)
+    old2 = mutant(("PALE_SKIN_DB_LATE = -2.5", "PALE_SKIN_DB_LATE = -1.0"))
+    skm2 = old2.even_pale_areas(out, ref2, 1.0, late=True, paper="#E9C99B", paper_now="#F9F7F6")[1].get("skin", 0)
+    check("arm and face: a skin tint a shade less yellow than the yellowed paper is skin (evened like the face)", sk2 == 1)
+    check("arm and face (mutant): with the old limit it is not - the check can fail", skm2 == 0)
+    out_k = out.copy(); out_k[face] = lab2rgb(55.0, 16.0, 31.0)                            # the same area in the cleaned page, as strong as khaki (chroma 35)
+    out_k[face & (((xx // 40) + (yy // 40)) % 2 == 0)] = lab2rgb(51.0, 18.0, 33.0)
+    cv2.ellipse(out_k, (600, 600), (260, 330), 0, 0, 360, (0, 0, 0), 4)
+    skk = cc.even_pale_areas(out_k, ref2, 1.0, late=True, paper="#E9C99B", paper_now="#F9F7F6")[1].get("skin", 0)
+    loose = mutant(("PALE_SKIN_EXT_C = 30.0", "PALE_SKIN_EXT_C = 99.0"))
+    skk_m = loose.even_pale_areas(out_k, ref2, 1.0, late=True, paper="#E9C99B", paper_now="#F9F7F6")[1].get("skin", 0)
+    check("arm and face: the same area as strong as khaki after the colour steps is not skin (khaki keeps its colour)", skk == 0)
+    check("arm and face (mutant): without the strength limit the khaki is taken for skin - the check can fail", skk_m == 1)
+    ref3 = ref.copy(); ref3[face] = lab2rgb(70.0, 4.0, 20.5)                               # as much less yellow, but NOT pinker than the paper (a khaki shirt, tan ground)
+    cv2.ellipse(ref3, (600, 600), (260, 330), 0, 0, 360, (0, 0, 0), 4)
+    skt = cc.even_pale_areas(out, ref3, 1.0, late=True, paper="#E9C99B", paper_now="#F9F7F6")[1].get("skin", 0)
+    nopink = mutant(("PALE_SKIN_EXT_A = 4.0", "PALE_SKIN_EXT_A = -99.0"))
+    skt_m = nopink.even_pale_areas(out, ref3, 1.0, late=True, paper="#E9C99B", paper_now="#F9F7F6")[1].get("skin", 0)
+    check("arm and face: a tan a shade less yellow than the paper but not pinker (khaki shirt, ground) is not skin", skt == 0)
+    check("arm and face (mutant): without the pinkness condition it is taken for skin - the check can fail", skt_m == 1)
+    base = Path(__file__).resolve().parent / "regress_pages" / "willie_03"
+    if not (base / "original.jpg").exists():
+        check("face blotches: real page regress_pages/willie_03 not found - skipped", True); return
+    fields = {f.name for f in dataclasses.fields(cc.Options)}
+    st = json.load(open(base / "settings.json", encoding="utf-8")); prof = json.load(open(base / "profile.json", encoding="utf-8"))
+    o = cc.Options(**{k: v for k, v in st["options"].items() if k in fields})
+    rgb, _ = cc.load_rgb(base / "original.jpg")
+    seen, real = {}, cc.even_pale_areas
+    def grab(out_, ref_, amount=1.0, late=False, paper=None, paper_now=None):
+        if late:
+            seen.update(out=np.array(out_, np.float32), ref=np.array(ref_, np.float32), paper=paper, paper_now=paper_now)
+        return real(out_, ref_, amount, late, paper, paper_now)
+    cc.even_pale_areas = grab
+    try:
+        cc.clean_array(rgb, o, profile=prof)
+    finally:
+        cc.even_pale_areas = real
+    if "out" not in seen:
+        check("face blotches: the real page reaches the late Even pale areas step", False); return
+    L0 = cv2.cvtColor(seen["out"], cv2.COLOR_RGB2LAB)[..., 0]
+    def dropped(mod):
+        r, _i = mod.even_pale_areas(seen["out"], seen["ref"], 1.0, late=True, paper=seen["paper"], paper_now=seen["paper_now"])
+        return int(((L0 - cv2.cvtColor(r, cv2.COLOR_RGB2LAB)[..., 0]) > 35).sum())
+    n_new, n_old = dropped(cc), dropped(old)
+    sk_new = cc.even_pale_areas(seen["out"], seen["ref"], 1.0, late=True, paper=seen["paper"], paper_now=seen["paper_now"])[1].get("skin", 0)
+    sk_old = old2.even_pale_areas(seen["out"], seen["ref"], 1.0, late=True, paper=seen["paper"], paper_now=seen["paper_now"])[1].get("skin", 0)
+    check("arm and face: Willie Williams 03, %d skin areas evened (her arm and neck, his hand among them; 5 with the old limit: %d)" % (sk_new, sk_old), sk_new >= 9 and sk_old <= 6)
+    check("face blotches: Willie Williams 03, pixels darkened by more than 35 L by the step: %d (no blotches)" % n_new, n_new <= 1500)
+    check("face blotches (mutant): with the old reading, %d - the check can fail" % n_old, n_old >= 4000)
+
+
 def v88_next_unsaved():
     """v0.36.88: 'When I click Next Unsaved Page the image shown stays on the first image not the current next image.' Once Start cleaning is on, the button
     looked for the next page not saved starting AT the page on screen, so it found that page again. start_walk is taken out of the program text and run
@@ -7042,7 +7129,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

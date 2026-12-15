@@ -4,6 +4,41 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.89 NO MORE DARK BLOTCHES ON FACES; ARMS AND NECKS EVENED LIKE THE FACE.
+        1. WHAT WAS WRONG. The owner, with a test sample of Willie Williams page 03: 'Her face has weird red splotches.' Both faces on the title
+           panel had solid dark red-brown patches (her cheek and neck, his forehead and cheek); the original skin is an even pale peach. Traced
+           step by step: every step up to Face tone left the faces one colour; 'Even pale areas (after colour)' made the patches.
+           ROOT CAUSE: in skin, that step moves each pixel by how far its surroundings, read WITHOUT ink (a blur of the non-ink pixels divided by a
+           blur of the non-ink mask), are from the face's colour. Ink density had made the halftone dots of these faces dark enough (L < 40) to count
+           as ink, and ink is widened by a pixel or two, so on parts of a face almost nothing around a pixel was 'not ink'. The division was then by
+           next to nothing (held at 0.001) and the surroundings read as near black (L 7 in a face at 65): the step pulled those pixels toward it.
+           The step's main path already scales its move by how much non-ink there is; the skin path (added in 0.36.82) did not.
+           SECOND ISSUE, then asked for ('Take a look at the arm to face issue'): her face was evened to one flesh colour but her arm and neck kept
+           a pinker colour with its dots and dirt specks. The arm and neck are one area, found correctly, but the skin test said no: it was a
+           shade LESS yellow than the yellowed paper (Lab b -1.2 against it) and the limit was -1.0 (her face was -1.0, just inside).
+        2. FIX (comic_cleaner.py, even_pale_areas).
+           - Late pass, skin only: where less than PALE_FLD_MIN_DEN (0.1) of a pixel's surroundings is non-ink, the plain surrounding colour (ink
+             included) is used instead, blended in smoothly below that share.
+           - Late pass only: a tint up to PALE_SKIN_DB_LATE (-2.5) Lab b less yellow than the paper is skin too, when its cleaned colour is no
+             stronger than PALE_SKIN_EXT_C (chroma 30) and it is clearly pinker than the paper in the scan (Lab a at least PALE_SKIN_EXT_A, 4).
+             Found with the golden set, in two rounds: widened in both passes with no other condition, 8 pages changed and on secrom022_013 a
+             soldier's khaki cap and uniform were flattened to the flesh colour (after the colour steps khaki is stronger: 32 and more, skin 28 and
+             less); with the strength check, a khaki shirt (usfaf011_013) and pale tan ground (usfaf010_013) still turned peach (they are not pinker
+             than the paper at all: a +0.1 / -0.2; the skin found this way is +4.5 to +12). The early pass is as it was.
+        3. NOT CHANGED. The colour a skin area gets; every other area type (balloons, colour areas, pale tints); every other step.
+        4. LIMITS. Skin is evened to the Golden Age flesh hue at its own lightness: on this page that is a deeper tan than the original peach, now
+           the same on face, neck, arm and hand. The khaki / skin line (chroma 30) has a small margin (skin up to 28, khaki from 32 on the pages
+           seen); a strongly printed face a shade less yellow than the paper stays as before (not evened), a weak khaki could be taken for skin.
+        5. TESTS. edge_tools_tests v89_face_blotches: a made-up face whose right half has dots dark enough to count as ink (the skin between them
+           stays at L 67; with the old reading it went to L 20), and the real page (regress_pages/willie_03, new: the page as the step receives it,
+           pixels darkened by more than 35 L: 838, with the old reading 6724). One mutant (no fallback), used for both. Arm: a made-up face 1.5 b less
+           yellow than the paper is skin, the same area as strong as khaki is not; on the real page 11 skin areas are evened (5 with the old limit).
+           A tan not pinker than the paper is not skin either. Three mutants (the old limit; no strength check; no pinkness check).
+           regress_pages/willie_03 is kept from the owner's sample; its original.jpg is git-ignored like the others and is in the private test zip.
+        6. RESULTS. With the Windows character set: edge_tools_tests ALL PASS (1296 checks); session_tests, tools_tests ALL PASS; cover_tests
+           18 pass; fuzz_tools 1722 runs, 0 failures. Golden set: 4 of 80 pages changed (secrom020_013, secrom022_013, usfaf010_025,
+           usfaf015_013: faces and necks evened); accepted at 0.36.89 with the owner's OK; then 0 of those 4 changed.
+
 0.36.88 NEXT UNSAVED PAGE MOVES ON; CLEAN ALL REMAINING NEEDS ONE CLICK.
         1. WHAT WAS WRONG. The owner: 'When I click Next Unsaved Page the image shown stays on the first image not the current next image.' and
            'Clean all remaining doesn't work either.' (it 'jumps to the first pages and stops').

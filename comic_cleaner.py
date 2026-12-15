@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.36.88"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.36.89"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -1571,6 +1571,9 @@ PALE_KEEP_INK_L = 40.0        # at full size, ink (outlines, eyes, lettering) is
 PALE_SKIN_DETAIL = 0.35       # (late pass) the fine variation left inside skin, as a share of what it was (the face's line work is ink and kept whole)
 PALE_SKIN_DETAIL_MAX = 2.0    # ... and never more than this (Lab): blended shading, no lines or dots
 PALE_SKIN_INK_L = (22.0, 40.0)  # (late, skin) a pixel this dark (L) is ink and kept; from the upper value it goes with the face (between: partly)
+PALE_FLD_MIN_DEN = 0.1        # v0.36.89 (late, skin) a pixel's surrounding colour is read without ink only where at least this share of its surroundings is not ink; with less
+                              # (halftone dots the ink step made dark, beside hair) the plain surrounding colour is used: read without ink there it came out near black
+                              # (L 7 in a face at 65) and the face got dark brown blotches ('Her face has weird red splotches', Willie Williams 03)
 FLAT_MAX_AREA = 0.25          # (late pass, 'colour between the lines like a coloring book') areas up to this share of the page are made flat ...
 FLAT_BLACK_DROP = 32.0        # ... except black ink (in the original this much darker than the paper, Lab L)
 FLAT_DETAIL = 0.35            # a coloured area's low-contrast mottle is softened to this share of itself ...
@@ -1593,6 +1596,12 @@ PALE_GAIN_AB = 2.0            # ... and colour x this (ageing faded the tint alo
 PALE_SKIN_DL = (-16.0, -0.5)  # skin, in the ORIGINAL against the paper: a little darker (Lab L) ...
 PALE_SKIN_DA = (-1.5, 14.0)   # ... not greener, at most a little redder (Lab a) ...
 PALE_SKIN_DB = (-1.0, 8.0)    # ... and not much yellower (Lab b; a pale yellow wall or blonde hair is +12 and more)
+PALE_SKIN_DB_LATE = -2.5      # v0.36.89 (late pass) a tint a shade LESS yellow than the yellowed paper, down to this (Lab b), is skin too ... (her arm was -1.2 and kept a pinker,
+                              # dotted colour beside her evened face, Willie Williams 03)
+PALE_SKIN_EXT_C = 30.0        # ... when its cleaned colour is no stronger than this (Lab chroma): khaki (a soldier's cap and uniform, secrom022_013) measures like faded skin in
+                              # the scan but comes out of the colour steps stronger (32 and more; skin 28 and less), and flattened to the flesh colour it lost its khaki
+PALE_SKIN_EXT_A = 4.0         # ... and when it is clearly PINKER than the paper (Lab a, in the scan): the skin found this way was +4.7 to +10; a khaki shirt (usfaf011_013) and
+                              # pale tan ground (usfaf010_013) a shade less yellow than the paper were +0.1 / -0.2 and turned peach
 PALE_SKIN_WARM = 2.5          # ... and warmer than the paper (Lab a + b) by at least this, unless clearly darker (3 L units)
 PALE_FLESH_HUE = 62.0         # after the colour steps (late pass) a skin area gets the flesh hue of the Golden Age inks (peach: the page the owner called right had 60 - 63) ...
 PALE_FLESH_C = (22.0, 38.0)   # ... at a chroma held between these (its own lightness and shading stay)
@@ -1868,8 +1877,12 @@ def even_pale_areas(out: np.ndarray, ref: np.ndarray, amount: float = 1.0, late:
         if balloon or de > PALE_MAX_DE or float(om[0]) < float(P[0]) - PALE_MAX_L_DROP:
             continue                                                         # (early pass) bare paper, a balloon, or strong colour: not a pale tint
         cm = np.median(c[m], axis=0)
-        skin = (PALE_SKIN_DL[0] <= float(dd[0]) <= PALE_SKIN_DL[1] and PALE_SKIN_DA[0] <= float(dd[1]) <= PALE_SKIN_DA[1]
-                and PALE_SKIN_DB[0] <= float(dd[2]) <= PALE_SKIN_DB[1] and (float(dd[1] + dd[2]) >= PALE_SKIN_WARM or float(dd[0]) <= -3.0))
+        skin_rest = (PALE_SKIN_DL[0] <= float(dd[0]) <= PALE_SKIN_DL[1] and PALE_SKIN_DA[0] <= float(dd[1]) <= PALE_SKIN_DA[1]
+                     and float(dd[2]) <= PALE_SKIN_DB[1] and (float(dd[1] + dd[2]) >= PALE_SKIN_WARM or float(dd[0]) <= -3.0))
+        skin = skin_rest and float(dd[2]) >= PALE_SKIN_DB[0]
+        if (late and not skin and skin_rest and float(dd[2]) >= PALE_SKIN_DB_LATE and float(dd[1]) >= PALE_SKIN_EXT_A
+                and float(np.hypot(cm[1], cm[2])) <= PALE_SKIN_EXT_C):
+            skin = True                                                      # (v0.36.89) a shade less yellow than the paper, and not as strong as khaki: skin
         if not late and not skin:
             continue                                                         # the early pass is for skin only (other pale tints are evened after the colour steps; touched early they
                                                                              # changed what the lettering step took for letters beside them)
@@ -1982,9 +1995,12 @@ def even_pale_areas(out: np.ndarray, ref: np.ndarray, amount: float = 1.0, late:
         # v0.36.82 ('smooth them'): only real ink (L PALE_SKIN_INK_L[0] and darker) is kept; a brown speck of dirt or a leftover blotch edge (L 40-50 in a face at 62) goes
         gk = np.clip((labf[..., 0] - PALE_SKIN_INK_L[0]) / float(PALE_SKIN_INK_L[1] - PALE_SKIN_INK_L[0]), 0.0, 1.0)
         sw = sw0 * gk * float(amount)
-        d = d * (1.0 - sw0)[..., None] + (np.clip(t_full - fld, -lim_f, lim_f) * (w_full * float(amount))[..., None]) * (sw0 * gk)[..., None]
+        # (v0.36.89) where almost everything around is ink, the colour read without ink is not to be trusted (divided by next to nothing): the plain one is used there
+        conf = np.clip(den / PALE_FLD_MIN_DEN, 0.0, 1.0)[..., None]
+        fld_s = fld * conf + np.stack([cv2.GaussianBlur(labf[..., c], (0, 0), sg) for c in range(3)], -1) * (1.0 - conf)
+        d = d * (1.0 - sw0)[..., None] + (np.clip(t_full - fld_s, -lim_f, lim_f) * (w_full * float(amount))[..., None]) * (sw0 * gk)[..., None]
         # what is left of the fine variation is also capped at PALE_SKIN_DETAIL_MAX (Lab): the steps between old blotches showed as wavy lines in a neck, and dirt specks as dots
-        dv = labf - fld
+        dv = labf - fld_s
         dvm = np.sqrt((dv * dv).sum(-1, keepdims=True))
         keep_dv = dv * PALE_SKIN_DETAIL * np.minimum(1.0, PALE_SKIN_DETAIL_MAX / np.maximum(dvm * PALE_SKIN_DETAIL, 1e-3))
         d = d + (keep_dv - dv) * sw[..., None]
