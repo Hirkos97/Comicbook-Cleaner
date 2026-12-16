@@ -299,6 +299,7 @@ class RestorationSession:
         self.canon = dict(FALLBACK_CANON, **(canon or {}))
         self.steps: Dict[str, PipelineStep] = {}      # rows that exist (created by a tool, or touched); engine rows are listed by `visible`
         self.switch: Dict[str, bool] = {}             # automatic-step key -> on / off, only for keys the person changed
+        self.force: set = set()                       # v0.36.97: automatic steps forced on by hand (run even where the cleaner thinks the page does not need them)
         self.selected_step_id: Optional[str] = None
         self.selected_edit_id: Optional[str] = None
         self.active_tool_id: Optional[str] = None
@@ -361,6 +362,20 @@ class RestorationSession:
 
     def set_switch(self, key: str, on: bool) -> None:
         self.switch[key] = bool(on)
+        if not on:
+            self.force.discard(key)
+
+    def set_force(self, key: str, on: bool) -> None:
+        """v0.36.97 ('I want to be able to choose to override it if I am not happy with the cleaning'): force an automatic step on for this page (it runs
+        even where its own check finds the page does not need it), or back to automatic (the cleaner decides again)."""
+        if key not in AUTO_OFF:
+            return
+        if on:
+            self.force.add(key)
+            self.switch[key] = True
+        else:
+            self.force.discard(key)
+            self.switch.pop(key, None)
 
     def row_state(self, tool_id: str, base=None) -> Tuple[bool, bool]:
         """(active, partial): a row is active when anything in it is on (an engine switch or a box); partial when only some of it is."""
@@ -553,6 +568,7 @@ class RestorationSession:
         before = (dict(self.switch), {t: (st.enabled, st.params.get("intensity")) for t, st in self.steps.items()}, [dict(e) for e in self._edits()],
                   dict(self.external))
         self.switch, self.external = {}, {}
+        self.force = set()
         for st in self.steps.values():
             st.params["intensity"] = SLOT[st.tool_id].default_pct
             st.params["margin_pad_px"] = 0
@@ -599,6 +615,9 @@ class RestorationSession:
                     ov.update(AUTO_OFF[key])
             elif key in OPT_ON:
                 ov[key] = (_num(getattr(base, key, 0.0), 0.0) or OPT_ON[key]) if on else 0.0
+        forced = tuple(sorted(k for k in self.force if self.switch_on(k, base)))
+        if forced:
+            ov["force"] = forced                                     # v0.36.97: steps forced on by hand
         for tid, st in self.steps.items():                           # layer 2: tuned values
             s = SLOT[tid]
             if not s.fields:
@@ -683,7 +702,7 @@ class RestorationSession:
         rows = []
         tun = {SLOT[t].switches[0]: t for t in ("auto_denoise", "auto_deblur", "auto_light")}
         for key, label, _off in AUTO_STEPS:
-            row = {"key": key, "label": label, "on": self.switch_on(key, base), "available": key in rec, "detail": applied.get(key, ""),
+            row = {"key": key, "label": label, "on": self.switch_on(key, base), "available": key in rec, "detail": applied.get(key, ""), "forced": key in self.force,
                    "owner": SWITCH_OWNER.get(key) if SWITCH_OWNER.get(key) in MAIN_IDS else None, "tune": None}
             if key in tun:
                 s, st = SLOT[tun[key]], self._step(tun[key])
@@ -702,7 +721,7 @@ class RestorationSession:
     # ---- saving
     def to_dict(self) -> dict:
         return {"steps": {t: {"enabled": st.enabled, "params": copy.deepcopy(st.params)} for t, st in self.steps.items()},
-                "switch": dict(self.switch), "selected": self.selected_step_id, "selected_edit": self.selected_edit_id,
+                "switch": dict(self.switch), "force": sorted(self.force), "selected": self.selected_step_id, "selected_edit": self.selected_edit_id,
                 "tool": self.active_tool_id, "next_edit": self.next_edit, "external": dict(self.external)}
 
     @classmethod
@@ -715,6 +734,7 @@ class RestorationSession:
                 st.enabled = bool(v.get("enabled", True))
                 st.params.update(v.get("params") or {})
         s.switch = {k: bool(v) for k, v in (d.get("switch") or {}).items() if k in AUTO_OFF or k in OPT_ON}
+        s.force = {k for k in (d.get("force") or ()) if k in AUTO_OFF}
         s.selected_step_id, s.selected_edit_id = d.get("selected"), d.get("selected_edit")
         s.active_tool_id = d.get("tool")
         s.next_edit = int(d.get("next_edit", 1) or 1)

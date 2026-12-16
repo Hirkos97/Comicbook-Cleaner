@@ -1032,6 +1032,18 @@ def describe_changes(r, opts=None):
 KIND_SHORT = {"paper": "paper", "full_bleed": "full-bleed art", "printed_ground": "printed ground", "digital": "digital", "modern": "modern release", "cover": "cover"}
 
 
+def badge_words(badge):
+    """v0.36.97 ('Also fix this': a row read just 'No box'): what a box-only row's badge means, in words."""
+    b = str(badge or "")
+    if b == "No box":
+        return "only works inside areas you mark with its tool - none marked on this page"
+    m = re.match(r"^(\d+) box(es)?$", b)
+    if m:
+        n = int(m.group(1))
+        return "used in %d area%s you marked" % (n, "" if n == 1 else "s")
+    return b
+
+
 def job_options(base, preset=None, overrides=None):
     """Options for one page: the person's own settings (`base`, never changed by the strength slide), with a strength
     preset on top (Normal = the settings exactly as they are) and then this page's switched-off steps."""
@@ -4100,6 +4112,7 @@ class AssistantPanel(ttk.Frame):
     #    a click on the box takes the step off (or puts it back) and the page is cleaned again; - / + on the line sets its strength. The old step rows and
     #    report are still built (hidden): the keys and the checks use them.
     MERGED_COLS = 3
+    on_force = None                                                   # v0.36.97: set by the App (force a step on / back to automatic)
 
     def use_merged(self):
         self.merged_on = True
@@ -4146,7 +4159,7 @@ class AssistantPanel(ttk.Frame):
         out = []
         for r in rows:
             tune = (r["id"], r["badge"], r["can_up"], r["can_down"]) if (r["pct"] is not None or (r["tool_id"] == "shape_1" and r["tunable"])) else None
-            detail = r["detail"] or ("" if tune else r["badge"])
+            detail = r["detail"] or ("" if tune else badge_words(r["badge"]))
             out.append(dict(kind="row", on=bool(r["active"]), name=r["label"], detail=detail, tune=tune, act=("toggle", r["id"]),
                             flag=self._row_flag(r), partial=bool(r["partial"]), help=r["help"], sel=r["id"]))
             for b in r["boxes"]:
@@ -4161,12 +4174,21 @@ class AssistantPanel(ttk.Frame):
             if g.get("optional"):
                 out.append(dict(kind="switch", on=bool(g["on"]), name=g["label"], detail=g["detail"] or "optional - not recommended automatically",
                                 tune=None, act=("switch", g["key"], not g["on"]), flag=False, partial=False, help=STEP_HELP.get(g["key"], "")))
+            elif avail and g.get("forced"):
+                out.append(dict(kind="switch", on=True, name=g["label"], detail=(g["detail"] or "done") + "  (forced on by you)", tune=tune,
+                                act=("force", g["key"], False), flag=g["key"] in self.highlight, partial=False,
+                                help="You forced this step on. Untick it to let the cleaner decide again."))
             elif avail:
                 out.append(dict(kind="switch", on=bool(g["on"]), name=g["label"], detail=g["detail"] or ("done" if g["on"] else "taken off"), tune=tune,
                                 act=("switch", g["key"], not g["on"]), flag=g["key"] in self.highlight, partial=False, help=STEP_HELP.get(g["key"], "")))
-            else:
-                out.append(dict(kind="switch", on=False, name=g["label"].split(" (")[0], detail="not needed on this page", tune=None, act=None,
-                                flag=False, partial=False, help="The cleaner found nothing for this step to do on this page, so ticking it would change nothing."))
+            elif g.get("forced"):                                     # v0.36.97: forced on, but it found nothing to change on this page
+                out.append(dict(kind="switch", on=True, name=g["label"].split(" (")[0], detail="forced on by you - nothing found to change", tune=None,
+                                act=("force", g["key"], False), flag=False, partial=False,
+                                help="Forced on: the step ran but found nothing on this page to change. Untick it to let the cleaner decide again."))
+            else:                                                     # v0.36.97 ('I want to be able to choose to override it'): tick to force it on
+                out.append(dict(kind="switch", on=False, name=g["label"].split(" (")[0], detail="not needed on this page - tick to force it on", tune=None,
+                                act=("force", g["key"], True), flag=False, partial=False,
+                                help="The cleaner judged this page does not need this step. Tick it to run it anyway (the page is cleaned again)."))
         for on, name, detail in report_rows or ():
             if on == "warn" or name in ("Note", "Safety check"):
                 out.append(dict(kind="note", on=on, name=name, detail=detail, tune=None, act=None, flag=on == "warn", partial=False, help=""))
@@ -4234,6 +4256,8 @@ class AssistantPanel(ttk.Frame):
                 do = lambda ev, i=a[1]: self.on_toggle(i)
             elif a[0] == "box":
                 do = lambda ev, i=a[1]: self.on_box("toggle", i)
+            elif a[0] == "force":
+                do = lambda ev, k=a[1], v=a[2]: self.on_force(k, v) if self.on_force else None
             else:
                 do = lambda ev, k=a[1], v=a[2]: self.on_switch(k, v)
             tick.bind("<Button-1>", do)
@@ -4950,6 +4974,7 @@ class App(_TkBase):
         self._details.pack(fill="x", padx=8)                                 # the page's steps and report (v0.36.95: under the line)
         self.assistant.pack(fill="both", expand=True)
         self.assistant.use_merged()                                          # v0.36.96: one list of every step, done or not
+        self.assistant.on_force = self.force_toggled                         # v0.36.97: tick a 'not needed' step to force it on
         self.btn_match = ttk.Button(about, text="Match colour...", command=self.open_colour_match, padding=(8, 2))
         self.btn_enrich = ttk.Button(about, text="Enrich colour...", command=self.open_colour_enrich, padding=(8, 2))
         self.btn_sample = ttk.Button(about, text="Test sample...", command=self.open_test_sample, padding=(8, 2))
@@ -6682,6 +6707,17 @@ class App(_TkBase):
         self._after_steps(job, b_e, b_o, "Back to the default." if changed else "Already at the default.")
 
     @_after_ready
+    def force_toggled(self, key, on):
+        """v0.36.97: force an automatic step on for the page on screen (or back to automatic); the page is cleaned again."""
+        job = self._step_job()
+        if job is None:
+            return
+        sess = self._sess(job)
+        b_e, b_o = self._edits_key(job), dict(job.overrides)
+        sess.set_force(key, on)
+        lab = (rs.AUTO_LABEL.get(key) or key).split(" (")[0]
+        self._after_steps(job, b_e, b_o, "%s %s." % (lab, "is forced on for this page" if on else "is back to automatic for this page"))
+
     def switch_toggled(self, key, on):
         """A tick box of the 'Other automatic steps' group."""
         job = self._step_job()
@@ -9682,10 +9718,29 @@ class WindowCheck:
             back = app._sess(job).switch_on(key, app.opts)
             self.pump(lambda: job.done.is_set() and not job.resave, 120)
             pause(0.5)
-            return (shown and done_n >= 1 and not_n >= 1 and off and shown_off and back,
-                    "list shown %s with %d lines (%d done, %d not done); clicking '%s' took it off %s (shown unticked %s) and a second click put it back %s" % (
-                        shown, len(items), done_n, not_n, sw["name"][:40], off, shown_off, back))
-        self.step("one list of every step: a click takes a step off and puts it back", merged)
+            # v0.36.97: tick a 'not needed' step: it is forced on, the page is cleaned again, and it shows ticked; unticking puts it back to automatic
+            fz = next((e for e in w.m_items if e["act"] and e["act"][0] == "force" and e["act"][2]), None)
+            forced_ok = False
+            fkey = fz["act"][1] if fz else "-"
+            if fz is not None:
+                fz["w_tick"].event_generate("<Button-1>")
+                self.pump(lambda: fkey in app._sess(job).force, 10)
+                reached = (job.overrides or {}).get("force") is not None and fkey in (job.overrides or {}).get("force", ())
+                self.pump(lambda: job.done.is_set() and not job.resave, 120)
+                pause(0.8)
+                now = next((e for e in w.m_items if e["act"] and e["act"][0] == "force" and e["act"][1] == fkey), None)
+                ticked = now is not None and now["on"]
+                self.shot("one list - a not-needed step forced on")
+                if now is not None:
+                    now["w_tick"].event_generate("<Button-1>")
+                self.pump(lambda: fkey not in app._sess(job).force, 10)
+                self.pump(lambda: job.done.is_set() and not job.resave, 120)
+                forced_ok = reached and ticked and fkey not in app._sess(job).force
+            return (shown and done_n >= 1 and not_n >= 1 and off and shown_off and back and forced_ok,
+                    "list shown %s with %d lines (%d done, %d not done); clicking '%s' took it off %s (shown unticked %s) and a second click put it back %s; "
+                    "ticking not-needed '%s' forced it on, reached the cleaner, showed ticked and went back to automatic %s" % (
+                        shown, len(items), done_n, not_n, sw["name"][:40], off, shown_off, back, fkey, forced_ok))
+        self.step("one list of every step: a click takes a step off and puts it back; a not-needed step can be forced on", merged)
 
         def book():
             def found():
@@ -9873,6 +9928,12 @@ class WindowCheck:
         bad = sum(1 for r in self.rows if not r[1])
         lines += ["", "%d of %d steps passed. Screenshots: %s" % (len(self.rows) - bad, len(self.rows), self.shots)]
         (self.root / "report.txt").write_text("\n".join(lines), encoding="utf-8")
+        try:                                   # v0.36.97: let a page still being cleaned finish first (quitting under it aborted the program: 'terminate called ...')
+            if self.app is not None:
+                self.app.cleaner.stop()
+                self.pump(lambda: self.app.cleaner.current is None, 60)
+        except Exception:
+            pass
         try:
             if self.app is not None:
                 self.app.destroy()
@@ -9893,7 +9954,19 @@ def main():
     if "--window-check" in sys.argv:                       # v0.36.54: the real-window check (see WindowCheck)
         i = sys.argv.index("--window-check")
         sys.exit(1 if WindowCheck(sys.argv[i + 1] if len(sys.argv) > i + 1 else None).run() else 0)
-    App().mainloop()
+    app = App()
+    app.mainloop()
+    wait_for_cleaner(app)
+
+
+def wait_for_cleaner(app, limit=30.0):
+    """v0.36.97: after the window closes, give a page still being cleaned up to `limit` seconds to finish: Python shutting down under a running
+    OpenCV call aborted the program ('terminate called without an active exception'). Returns True when the cleaner was idle in time."""
+    t0 = time.time()
+    c = getattr(app, "cleaner", None)
+    while c is not None and c.current is not None and time.time() - t0 < limit:
+        time.sleep(0.1)
+    return c is None or c.current is None
 
 
 if __name__ == "__main__":

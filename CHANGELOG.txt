@@ -4,6 +4,41 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.97 FORCE A 'NOT NEEDED' STEP ON BY HAND; 'NO BOX' IN WORDS; NO ABORT ON QUITTING DURING A CLEAN.
+        1. WHAT WAS WRONG. In 0.36.96's list a step the cleaner judged 'not needed on this page' could not be ticked. The owner: 'Remove this
+           limit. I want to be able to choose to override it if I am not happy with the cleaning.' And: a box-only row (Halftone Dots) read just
+           'No box' ('Also fix this'). The window check twice ended with 'terminate called without an active exception / Aborted' after all steps
+           passed: Python shut down while a page was still being cleaned in the background (quitting the program during a clean could do the same).
+        2. FIX.
+           - comic_cleaner.py: Options.force (steps forced on by hand, empty by default) and forced(opts, key). A forced step runs past its own
+             'is it needed / is this the kind of page for it' check: Straighten turns from 0.05 deg (FORCE_MIN_ANGLE); the frame trim, Straighten
+             and Centre art also run on a modern release page; Trim the cover's edges on any page; Paper colour on a printed border / full bleed
+             / printed ground; Edge stain on a printed ground; Stain on printed colour everywhere (not only from the edge); Even black level on
+             any page; Reduce noise as if the page had at least sigma 2 (FORCE_MIN_NOISE); Sharpen at least 0.6 px (FORCE_MIN_BLUR); Newsstand
+             colour, Black from lettering, Deep black ink and Enrich colour on a page judged already clean (Enrich at its full lift); Cream newsprint,
+             Remove smudges and Centre art on modern paper; Blend colour on any page. (FORCE_KEYS lists them.)
+           - restoration_session.py: set_force(key, on) per page (kept with the page, cleared by Reset to recommended or by switching the step
+             off); the page's overrides carry 'force' to the cleaner.
+           - comic_cleaner_gui.py: in the list, a 'not needed' step reads 'not needed on this page - tick to force it on'; ticking it forces it on
+             and the page is cleaned again; it then shows ticked with what it did '(forced on by you)', or 'forced on by you - nothing found to
+             change'; unticking puts it back to automatic. badge_words: 'No box' reads 'only works inside areas you mark with its tool - none
+             marked on this page'; 'n boxes' reads 'used in n areas you marked'. wait_for_cleaner: after the window closes (and at the end of the
+             window check) a page still being cleaned gets up to 30 s (60 s in the check) to finish before the program exits.
+        3. NOT CHANGED. Cleaning when nothing is forced (every changed condition is the old one unless the step is in Options.force; the quick
+           golden set shows it). What a forced step does once it runs: its own detection still decides which pixels change.
+        4. LIMITS. A forced step cannot invent work: if its detection finds nothing (no smudges, no stain, no tilt) the line says 'forced on by
+           you - nothing found to change'. Make lettering readable, Strengthen printed colour and Match paper colour to the other pages have no
+           page check to skip (the first two always run; matching needs the other pages): forcing them changes nothing. Forced steps on a cover
+           or a page type they were not made for can look worse: untick to go back.
+        5. TESTS. edge_tools_tests v97_forced_steps (20 checks, 6 mutants) on a clean white made-up page: forced Reduce noise runs, forced Sharpen
+           and forced Cream newsprint change the page, a step that cannot be forced changes nothing; the page memory (reaches the cleaner, saved
+           and loaded, untick / switch off / Reset clear it); badge_words; wait_for_cleaner (waits, gives up after its limit). v96_one_list updated
+           (a 'not needed' step is tickable; a forced one shows so). --window-check: the one-list step also ticks a 'not needed' step, checks it
+           reaches the cleaner and shows ticked, and unticks it.
+        6. RESULTS. edge_tools_tests: all pass (1377 checks; v97_forced_steps 20/20). session_tests, tools_tests: all pass. cover_tests: 18 pass.
+           fuzz_tools: 1722 runs, 0 failures. Quick golden set: 0 of 26 pages changed (the engine change touches forced steps only).
+           --window-check: 22 of 22, and the program now exits cleanly (exit 0; no abort).
+
 0.36.96 ONE LIST OF EVERY STEP: TICKED = DONE, A CLICK TAKES IT OFF OR PUTS IT BACK.
         1. WHAT WAS WRONG. The owner: 'What if we make the what was done list a comprehensive list of everything done and not done. To the left of
            each is a checkbox. If the item was performed, there is a check... if not no check. The checkboxes can then also be used to perform and

@@ -6734,6 +6734,84 @@ def v93_nearly_empty_pages():
         check("nearly empty: real page regress_pages/nast_0003 not found - skipped", True)
 
 
+def v97_forced_steps():
+    """v0.36.97: 'Remove this limit. I want to be able to choose to override it if I am not happy with the cleaning.' A step the cleaner judged
+    'not needed on this page' can be forced on by hand (Options.force): it then runs past its own check. On a clean white made-up page: a forced
+    Reduce noise runs (it is skipped normally), a forced Sharpen changes the page, a forced Cream newsprint tones white paper; nothing changes
+    for a step that cannot be forced. The per-page memory (RestorationSession.set_force) is checked too. Broken copies must fail."""
+    import types
+    H, W = 900, 620
+    img = np.full((H, W, 3), (250, 250, 248), np.float32) / 255.0
+    for k in range(5):
+        y = 60 + k * 160
+        cv2.rectangle(img, (40, y), (580, y + 130), (0.05, 0.05, 0.05), 3)
+        cv2.rectangle(img, (60, y + 20), (300, y + 110), (0.75, 0.2, 0.15), -1)
+        for t in range(4):
+            cv2.line(img, (330, y + 30 + 18 * t), (560, y + 30 + 18 * t), (0.05, 0.05, 0.05), 2)
+    run = lambda mod, force=(): mod.clean_array(img.copy(), mod.Options(force=tuple(force)))
+    check("force: nothing is forced unless asked (Options().force is empty)", cc.Options().force == () and not cc.forced(cc.Options(), "denoise")
+          and cc.forced(cc.Options(force=("denoise",)), "denoise"))
+    o0, r0 = run(cc)
+    check("force: a step that cannot be forced changes nothing", float(np.abs(run(cc, ("lettering",))[0] - o0).max()) == 0.0)
+    o1, r1 = run(cc, ("denoise",))
+    check("force: Reduce noise is skipped on this clean page, and runs when forced", r0.get("denoise_h") is None and r1.get("denoise_h") is not None,
+          (r0.get("denoise_h"), r1.get("denoise_h")))
+    mu = mutant(("        s = max(s, FORCE_MIN_NOISE)                          # v0.36.97", "        pass                          # v0.36.97"))
+    check("force (mutant): a forced Reduce noise that does not run is noticed - the check can fail", run(mu, ("denoise",))[1].get("denoise_h") is None)
+    o2, _ = run(cc, ("deblur",))
+    d2 = float(np.abs(o2 - o0).max())
+    check("force: a forced Sharpen / deblur changes a page measured as sharp", d2 > 0.02, round(d2, 4))
+    mu = mutant(("                sd = max(sd, FORCE_MIN_BLUR)", "                pass"))
+    check("force (mutant): a forced Sharpen that does nothing is noticed - the check can fail", float(np.abs(run(mu, ("deblur",))[0] - run(mu)[0]).max()) <= 0.02)
+    o3, _ = run(cc, ("paper_tone",))
+    check("force: a forced Cream newsprint tones white (modern) paper; normally it is left white", float(o0.mean() - o3.mean()) > 0.01,
+          round(float(o0.mean() - o3.mean()), 4))
+    mu = mutant(('(min(_pb) < PAPER_MODERN_MIN or forced(opts, "paper_tone"))', "min(_pb) < PAPER_MODERN_MIN"))
+    check("force (mutant): a forced Cream newsprint that is skipped is noticed - the check can fail", float(run(mu)[0].mean() - run(mu, ("paper_tone",))[0].mean()) <= 0.01)
+    import restoration_session as rs
+    se = rs.RestorationSession()
+    se.set_force("denoise", True)
+    check("force: a forced step reaches the cleaner's settings", se.overrides().get("force") == ("denoise",) and se.switch_on("denoise"))
+    back = rs.RestorationSession.from_dict(se.to_dict())
+    check("force: a forced step is kept with the page (saved and loaded)", back.overrides().get("force") == ("denoise",))
+    se.set_force("denoise", False)
+    check("force: unticking puts the step back to automatic", "force" not in se.overrides() and "denoise" not in se.switch)
+    se.set_force("deblur", True)
+    se.set_switch("deblur", False)
+    check("force: switching a forced step off clears the force", "force" not in se.overrides() and "deblur" not in se.force)
+    se.set_force("deskew", True)
+    se.reset_all()
+    check("force: Reset to recommended clears forced steps", not se.force and "force" not in se.overrides())
+    bad = Path(rs.__file__).read_text(encoding="utf-8").replace('            ov["force"] = forced', "            pass", 1)
+    m = types.ModuleType("rs_mutant"); m.__file__ = rs.__file__
+    sys.modules["rs_mutant"] = m
+    exec(compile(bad, "rs_mutant", "exec"), m.__dict__)
+    sm = m.RestorationSession()
+    sm.set_force("denoise", True)
+    check("force (mutant): a forced step that never reaches the cleaner is noticed - the check can fail", sm.overrides().get("force") != ("denoise",))
+    g = gui_mutant()
+    if g is not None:
+        check("words: 'No box' reads as what it means", g.badge_words("No box") == "only works inside areas you mark with its tool - none marked on this page"
+              and g.badge_words("2 boxes") == "used in 2 areas you marked" and g.badge_words("1 box") == "used in 1 area you marked" and g.badge_words("50%") == "50%")
+        m2 = gui_mutant(('        return "only works inside areas you mark with its tool - none marked on this page"', "        return b"))
+        check("words (mutant): the old 'No box' text is noticed - the check can fail", m2.badge_words("No box") == "No box")
+        # quitting waits for a page still being cleaned (the window check aborted when Python shut down under a running clean)
+        import time as _t
+        class Busy:
+            def __init__(self, until):
+                self.until = until
+            @property
+            def current(self):
+                return None if _t.time() >= self.until else "page"
+        app_ = types.SimpleNamespace(cleaner=Busy(_t.time() + 0.4))
+        t0 = _t.time()
+        ok = g.wait_for_cleaner(app_, 5.0)
+        check("quit: waits for the page being cleaned to finish", ok and 0.3 <= _t.time() - t0 < 3.0, round(_t.time() - t0, 2))
+        check("quit: gives up after its limit", not g.wait_for_cleaner(types.SimpleNamespace(cleaner=Busy(_t.time() + 60)), 0.3))
+        m3 = gui_mutant(("    while c is not None and c.current is not None and time.time() - t0 < limit:\n        time.sleep(0.1)", "    pass"))
+        check("quit (mutant): not waiting is noticed - the check can fail", not m3.wait_for_cleaner(types.SimpleNamespace(cleaner=Busy(_t.time() + 0.4)), 5.0))
+
+
 def v96_one_list():
     """v0.36.96: 'make the what was done list a comprehensive list of everything done and not done. To the left of each is a checkbox. If the item was
     performed, there is a check... if not no check. The checkboxes can then also be used to perform and remove the setting.' AssistantPanel.merged_entries
@@ -6762,6 +6840,7 @@ def v96_one_list():
                  dict(key="auto_light", label="Auto lighting (y)", on=True, available=True, detail="matched", owner=None,
                       tune=dict(id="light", pct=50, can_up=True, can_down=True)),
                  dict(key="denoise", label="Reduce noise (z)", on=True, available=False, detail="", owner=None, tune=None),
+                 dict(key="deskew", label="Straighten (s)", on=True, available=False, detail="", owner=None, tune=None, forced=True),
                  dict(key="thin", label="Thin lettering", on=False, available=True, detail="", owner=None, tune=None, optional=True)]
         report = [(True, "Page edge", "trimmed"), ("warn", "Check", "a stain was left"), (False, "Note", "colour enriched")]
         return r.merged_entries(rows, group, report)
@@ -6769,14 +6848,16 @@ def v96_one_list():
     names = [e["name"] for e in es]
     by = {e["name"]: e for e in es}
     check("one list: the change rows first, their hand fix under them, then the other steps, then the notes",
-          names == ["Row paper", "Stain fixed", "Row edge", "Auto lighting (y)", "Reduce noise", "Thin lettering", "Check", "Note"], names)
+          names == ["Row paper", "Stain fixed", "Row edge", "Auto lighting (y)", "Reduce noise", "Straighten", "Thin lettering", "Check", "Note"], names)
     check("one list: a row that is on is ticked and has - / + for its strength; a row that is off is unticked",
           by["Row paper"]["on"] and by["Row paper"]["tune"] is not None and not by["Row edge"]["on"] and by["Row edge"]["tune"] is None)
     check("one list: a click on a row's box takes it off (the row's own toggle); on a hand fix it switches that fix",
           by["Row paper"]["act"] == ("toggle", "paper") and by["Stain fixed"]["act"] == ("box", "e1"))
     check("one list: a step that is also a row above is listed once", "Paper colour (x)" not in names and "Paper colour" not in names)
-    check("one list: a step the cleaner did not need is unticked, says so, and cannot be clicked (it would change nothing)",
-          not by["Reduce noise"]["on"] and by["Reduce noise"]["act"] is None and by["Reduce noise"]["detail"] == "not needed on this page")
+    check("one list (v0.36.97): a step the cleaner did not need is unticked, says so, and a tick forces it on",
+          not by["Reduce noise"]["on"] and by["Reduce noise"]["act"] == ("force", "denoise", True) and by["Reduce noise"]["detail"].startswith("not needed on this page"))
+    check("one list (v0.36.97): a forced step that found nothing is ticked, says so, and a click puts it back to automatic",
+          by["Straighten"]["on"] and by["Straighten"]["act"] == ("force", "deskew", False) and "nothing found" in by["Straighten"]["detail"])
     check("one list: a step that was done can be taken off; an optional extra can be switched on",
           by["Auto lighting (y)"]["act"] == ("switch", "auto_light", False) and by["Thin lettering"]["act"] == ("switch", "thin", True) and not by["Thin lettering"]["on"])
     check("one list: a done step with a strength has - / +, and a step to check is marked", by["Auto lighting (y)"]["tune"][0] == "light" and by["Auto lighting (y)"]["flag"])
@@ -6784,12 +6865,12 @@ def v96_one_list():
           by["Check"]["kind"] == "note" and by["Note"]["kind"] == "note" and "Page edge" not in names)
     bad = gui.replace("            if g.get(\"owner\") and avail:\n                continue", "            pass", 1)
     check("one list (mutant): a step listed twice is noticed - the check can fail", "Paper colour (x)" in [e["name"] for e in entries(bad)])
-    bad2 = gui.replace("out.append(dict(kind=\"switch\", on=False, name=g[\"label\"].split(\" (\")[0], detail=\"not needed on this page\", tune=None, act=None,",
-                       "out.append(dict(kind=\"switch\", on=bool(g[\"on\"]), name=g[\"label\"].split(\" (\")[0], detail=\"not needed on this page\", tune=None, act=None,", 1)
+    bad2 = gui.replace("out.append(dict(kind=\"switch\", on=False, name=g[\"label\"].split(\" (\")[0], detail=\"not needed on this page - tick to force it on\"",
+                       "out.append(dict(kind=\"switch\", on=bool(g[\"on\"]), name=g[\"label\"].split(\" (\")[0], detail=\"not needed on this page - tick to force it on\"", 1)
     check("one list (mutant): a step ticked though the cleaner did not do it is noticed - the check can fail",
           next(e for e in entries(bad2) if e["name"] == "Reduce noise")["on"])
     check("one list: the window builds it under the line and the window check clicks it",
-          "self.assistant.use_merged()" in gui and 'self.step("one list of every step: a click takes a step off and puts it back", merged)' in gui)
+          "self.assistant.use_merged()" in gui and 'self.step("one list of every step: a click takes a step off and puts it back; a not-needed step can be forced on", merged)' in gui)
 
 
 def v95_construction_line():
@@ -7456,7 +7537,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
