@@ -4,6 +4,43 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.95 THE CONSTRUCTION LINE: CLEANED | BACK | THE PAGE | NEXT | TO DO | COMPLETED.
+        1. WHAT WAS WRONG. The owner, after 0.36.94's bottom row: 'move the big picture to the middle and have the scrolling images show where
+           unconverted / non-cleaned are to the left of the image and converted / cleaned are to the right. It will be something of a construction
+           line where the images move through as they process', then, from the mockups: lay the pages out horizontally; 'what if the right side is
+           processed and once the images are finalized or approved, they fall off the list and are added to a total completed count'; Flip the belt
+           (so Next and the Right key keep pointing at the next page); Next unsaved 'can go'; the COMPLETED count 'on the right at the end'; the fix
+           tools open again at the bottom, with no Fix button.
+        2. FIX (comic_cleaner_gui.py).
+           - The middle of the window is one line, left to right: CLEANED (pages cleaned or kept as original, waiting for an OK; the newest next to
+             the picture), Back, the page (its name over it; Save & next (Enter), Keep original, Clean again under it), Next, TO DO (pages not
+             cleaned yet; the next one next to the picture), COMPLETED (how many pages are saved; a click opens the before / after sheet).
+             Thumbnails get smaller away from the picture (BELT_SIZES); a click opens a page, Ctrl / Shift + click pick pages as before.
+           - Saved pages leave the line and are counted in COMPLETED; a saved page that still needs a check stays on CLEANED (_line_parts).
+           - Flagged (n) is on the CLEANED belt; the ... menu and Finish remaining images are on the TO DO belt, and while it runs 'Finishing: k of
+             M done, about N min left', Pause and Stop. The page's own buttons give way to a note during a run.
+           - Under the line: the summary line (with Page type and the colour buttons), the page's steps and its report side by side, then the
+             fix tools, open (F still folds them; the first start of this version opens them once).
+           - The picture column is as wide as the page's shape needs at the line's height (twice for side by side), never so narrow that its
+             buttons are cut off, and leaves each belt at least 200 px.
+           - Gone from view (kept, unshown, for the keys and the checks): the page strip, the bottom row, Next unsaved, the All pages switch, the
+             progress line, the Fix tools button. 'Keep original (no cleaning)' is now 'Keep original' (the tip says it is not cleaned).
+        3. NOT CHANGED. The cleaning (comic_cleaner.py: version number only). The keys. What Save & next, Finish remaining images, Pause and Stop do.
+           The steps list and the report are the same widgets as before (merging them into one checkbox list is the next version).
+        4. LIMITS. The run still drives the page on screen: opening another page while Finish remaining images runs stops the run, as before.
+           Pages cleaned ahead of the page on screen also sit on CLEANED (farthest from the picture). On a window under about 1400 x 900 the belts
+           show few pages (scroll them with the mouse wheel). The hover before / after tip of the old strip is not on the belts.
+        5. TESTS. edge_tools_tests v95_construction_line (17 checks, 3 mutants): the belt order (mutant: plain page order), which page is where
+           (TO DO / CLEANED / COMPLETED; every page in one place; mutants: a flagged saved page falling off, saved pages staying on), the layout
+           order. v81 and v94 updated for the moved groups. --window-check: 'thumbnail bar' and 'bigger pages in the strip' replaced by
+           'construction line: CLEANED, picture, TO DO, Completed' (each page in one place, the belts and count show it, left-to-right order,
+           everything inside the window, a click on the next page opens it) and 'belt pages get smaller away from the picture'; the running row
+           must fit inside the TO DO belt; the toolbar list checks the belts and the count.
+        6. RESULTS. edge_tools_tests: all pass (1346 checks; v95_construction_line 17/17). session_tests, tools_tests: all pass. cover_tests: 18
+           pass. fuzz_tools: 1722 runs, 0 failures. --window-check: 21 of 21 (after the time-left text on the TO DO belt was shortened: its
+           seconds a page moved to the hover text, so Pause and Stop fit inside the belt). Golden set: not run here (no cleaning change); the
+           owner runs it on their own PC (quick set: 2.6 min with --jobs 6 --other-computer, 26 of 26 within limits on 0.36.94).
+
 0.36.94 THE BOTTOM ROW, REDONE: THREE GROUPS, A PROGRESS LINE, AND 'ABOUT N MIN LEFT' WITH PAUSE AND STOP.
         1. WHAT WAS WRONG. The owner: 'I would like to improve these buttons... any suggestions?' and 'Nothing in the interface and functionality is
            sacred. It is 100% about making it easier... more functional... and better.' The row had 10 controls side by side with no order (Back,

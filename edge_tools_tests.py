@@ -5212,7 +5212,7 @@ def v81_strip_bar():
     gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
     check("window: the strip uses the new bar, says which page is on screen, and the window check presses it",
           "self.sb = StripBar(self, command=self.canvas.xview)" in gui and '"Page %d of %d" % (idx + 1, len(jobs))' in gui
-          and 'self.step("thumbnail bar: tall, click jumps, page mark", stripbar)' in gui)
+          and 'self.step("construction line: CLEANED, picture, TO DO, Completed", line)' in gui)     # (v0.36.95: the strip gave way to the belts; the window check presses those)
 
 
 def v80_cover_strip():
@@ -6734,6 +6734,58 @@ def v93_nearly_empty_pages():
         check("nearly empty: real page regress_pages/nast_0003 not found - skipped", True)
 
 
+def v95_construction_line():
+    """v0.36.95: the owner's construction line - CLEANED | Back | picture | Next | TO DO | COMPLETED. Pages wait on TO DO (the next one beside the picture),
+    are cleaned in the middle, wait on CLEANED for an OK, and drop off into the COMPLETED count once saved ('once the images are finalized or approved, they
+    fall off the list and are added to a total completed count'); a saved page that still needs a check stays on CLEANED. Checked without a window:
+    belt_order and _line_parts (taken out of the program text and run with stand-ins). Broken copies must fail. The real line is pressed by --window-check."""
+    import ast, types
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+    here = Path(__file__).resolve().parent
+    gui = (here / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    on = lambda ks, n=10: [(k, k in ks) for k in range(n)]
+    check("order: TO DO starts with the page after the one on screen, then the later ones, then any skipped before it",
+          g.belt_order(on({1, 5, 6, 8}), 4, True) == [5, 6, 8, 1], g.belt_order(on({1, 5, 6, 8}), 4, True))
+    check("order: CLEANED starts with the page just before the one on screen (newest first), then pages cleaned ahead",
+          g.belt_order(on({0, 2, 3, 7}), 4, False) == [3, 2, 0, 7], g.belt_order(on({0, 2, 3, 7}), 4, False))
+    check("order: the page on screen is on neither belt", 4 not in g.belt_order(on({3, 4, 5}), 4, True) + g.belt_order(on({3, 4, 5}), 4, False))
+    m = gui_mutant(("        return [k for k in ks if k > idx] + [k for k in ks if k < idx]", "        return sorted(ks)"))
+    check("order (mutant): TO DO in plain page order (page 1 next to the picture) is noticed - the check can fail", m.belt_order(on({1, 5, 6, 8}), 4, True) != [5, 6, 8, 1])
+
+    def parts(text):
+        tree = ast.parse(text)
+        app = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "App")
+        cls = ast.ClassDef(name="R", bases=[], keywords=[], body=[x for x in app.body if isinstance(x, ast.FunctionDef) and x.name == "_line_parts"],
+                           decorator_list=[], type_params=[])
+        ns = {"belt_order": g.belt_order, "needs_check": lambda j: j.check}
+        mod = ast.Module([cls], []); ast.fix_missing_locations(mod); exec(compile(mod, "line", "exec"), ns)
+        r = ns["R"]()
+        J = lambda mark, saved=False, saving=False, check=False: types.SimpleNamespace(mark=mark, saved=saved, saving=saving, check=check)
+        r.jobs = [J("Saved", saved=True), J("Saved", saved=True, check=True), J("Cleaned"), J("Convert"), J("Cleaned", saving=True),
+                  J("Cleaned"), J("Waiting"), J("Processing"), J("Waiting"), J("Failed")]
+        r.idx, r._finished = 5, False
+        r._saved_now = lambda j: j.saved
+        r._saving = lambda j: j.saving
+        return r._line_parts()
+    todo, cleaned, done = parts(gui)
+    check("line: pages waiting or being cleaned are on TO DO, next first", todo == [6, 7, 8], todo)
+    check("line: cleaned, kept-original and failed pages wait on CLEANED; a saved page that still needs a check stays there", cleaned == [3, 2, 1, 9], cleaned)
+    check("line: saved pages (and one being saved) leave the line for the COMPLETED count", done == [0, 4], done)
+    check("line: every page is in one place (the page on screen in the middle)", sorted(todo + cleaned + done + [5]) == list(range(10)))
+    bad = gui.replace("(self._saved_now(j) or self._saving(j)) and not needs_check(j)]", "(self._saved_now(j) or self._saving(j))]", 1)
+    check("line (mutant): a flagged saved page that falls off the line is noticed - the check can fail", 1 not in parts(bad)[1])
+    bad2 = gui.replace("done_now = [k for k, j in enumerate(self.jobs) if (self._saved_now(j) or self._saving(j)) and not needs_check(j)]",
+                       "done_now = []", 1)
+    check("line (mutant): saved pages that stay on CLEANED are noticed - the check can fail", parts(bad2)[1] != [3, 2, 1, 9])
+    for txt, what in (("self.belt_done.grid(row=0, column=0", "CLEANED at the left"), ("self.btn_back.grid(row=0, column=1", "Back beside the picture"),
+                      ("centre.grid(row=0, column=2", "the picture in the middle"), ("self.btn_next.grid(row=0, column=3", "Next beside the picture"),
+                      ("self.belt_todo.grid(row=0, column=4", "TO DO at the right"), ("comp.grid(row=0, column=5", "COMPLETED at the right end"),
+                      ("self.strip = ThumbStrip(self._spare", "the old strip is not shown")):
+        check("layout: %s" % what, txt in gui)
+
+
 def v94_bottom_row():
     """v0.36.94: 'I would like to improve these buttons'. The row is in three groups (MOVE AROUND | THIS PAGE | WHOLE BOOK) under a progress line; while
     Finish remaining images runs it says how far it is and 'about N min left' ('I like the 4 minutes left'), with Pause / Resume and Stop. Checked here
@@ -6811,8 +6863,10 @@ def v94_bottom_row():
     check("names: Save & next, Keep original, Next unsaved, Finish remaining images",
           g.SAVE_NEXT_TEXT.startswith("Save & next") and g.CONV_TEXT.startswith("Keep original") and g.START_TEXT == "Next unsaved" and g.CLEAN_ALL_TEXT == "Finish remaining images")
     check("names (mutant): the old Convert only name is noticed - the check can fail",
-          not gui_mutant(('CONV_TEXT, CONV_ALL_TEXT = "Keep original (no cleaning)"', 'CONV_TEXT, CONV_ALL_TEXT = "Convert only (do not clean)"')).CONV_TEXT.startswith("Keep original"))
-    for txt, what in (('text="MOVE AROUND"', "MOVE AROUND"), ('group("THIS PAGE")', "THIS PAGE"), ('group("WHOLE BOOK", side="right")', "WHOLE BOOK"),
+          not gui_mutant(('CONV_TEXT, CONV_ALL_TEXT = "Keep original"', 'CONV_TEXT, CONV_ALL_TEXT = "Convert only (do not clean)"')).CONV_TEXT.startswith("Keep original"))
+    # (v0.36.95: the groups moved onto the construction line: this page's buttons under the picture, the whole book's on the TO DO belt)
+    for txt, what in (('text="MOVE AROUND"', "MOVE AROUND"), ("g_page, self.lbl_page_group = self._acts", "THIS PAGE (under the picture)"),
+                      ("g_book = self.belt_todo.extra", "WHOLE BOOK (on the TO DO belt)"),
                       ("def pause_run(self)", "Pause"), ("def stop_run(self)", "Stop"), ('label="Before / after sheet of all pages   (A)"', "the sheet in the ... menu")):
         check("row: %s is there" % what, txt.replace('text="MOVE AROUND"', 'group("MOVE AROUND")') in gui)
 
@@ -7344,7 +7398,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

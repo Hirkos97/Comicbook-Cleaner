@@ -117,7 +117,7 @@ def latest_release(current, token, opener=None):
         pass
     return None
 PROCESS_TEXT, STOP_BATCH_TEXT = "Process images", "Stop processing"
-CONV_TEXT, CONV_ALL_TEXT = "Keep original (no cleaning)", "Keep all as originals (Convert all)"   # (v0.36.94: was "Convert only (do not clean)" / "Convert all")
+CONV_TEXT, CONV_ALL_TEXT = "Keep original", "Keep all as originals (Convert all)"   # (v0.36.95: was "Keep original (no cleaning)"; the tip says it is not cleaned)   # (v0.36.94: was "Convert only (do not clean)" / "Convert all")
 FINAL_TEXT, FINAL_AUTO_TEXT = "Save unsaved pages", "Finalize when done"
 # v0.36.84: review as you go. Start cleaning saves the Convert only pages first, then cleans one page at a time for you to look at; Enter saves it to the output
 # folder at once and goes on (the next page is already being cleaned). Clean all remaining cleans and saves every page not saved yet, at once (v0.36.91).
@@ -1418,6 +1418,91 @@ class StripBar(tk.Canvas):
         travel = self.winfo_width() - (x1 - x0)
         if travel > 0:
             self.command("moveto", max(0.0, min(1.0, (e.x - self._grab) / travel)) * (1.0 - (self.hi - self.lo)))
+
+
+BELT_H = 150                       # v0.36.95: the tallest thumbnail on a belt (the one next to the picture); farther ones are smaller (BELT_SIZES)
+BELT_SIZES = (1.0, 0.86, 0.76, 0.68, 0.62, 0.58)
+BELT_BG = "#0f0f11"
+
+
+def belt_order(jobs, idx, todo):
+    """v0.36.95: the pages on a belt, nearest the picture first. TO DO (todo=True): the pages after the one on screen, then any skipped before it.
+    CLEANED: the pages before it, newest (highest) first, then any cleaned ahead of it. `jobs` is a list of (k, on_this_belt)."""
+    ks = [k for k, on in jobs if on and k != idx]
+    if todo:
+        return [k for k in ks if k > idx] + [k for k in ks if k < idx]
+    return sorted([k for k in ks if k < idx], reverse=True) + sorted([k for k in ks if k > idx], reverse=True)
+
+
+class Belt(tk.Frame):
+    """v0.36.95 ('something of a construction line where the images move through as they process'): one side of the line beside the picture.
+    side='right' (TO DO): the page next up sits at the left end, next to the picture; side='left' (CLEANED): the newest at the right end.
+    Thumbnails get smaller away from the picture. Click a page to open it; Ctrl / Shift + click pick pages as in the old strip."""
+
+    def __init__(self, master, title, on_pick, side, on_select=None, empty=""):
+        super().__init__(master, bg=BELT_BG, highlightbackground="#26262b", highlightthickness=1)
+        self.on_pick, self.on_select, self.side, self.empty = on_pick, on_select, side, empty
+        head = tk.Frame(self, bg=BELT_BG)
+        head.pack(fill="x", padx=8, pady=(6, 2))
+        tk.Label(head, text=title, bg=BELT_BG, fg=MUTED, font=("Segoe UI", 8)).pack(side="left")
+        self.lbl_sub = tk.Label(head, text="", bg=BELT_BG, fg=FG, font=("Segoe UI", 9))
+        self.lbl_sub.pack(side="left", padx=(8, 0))
+        self.extra = ttk.Frame(head)                         # the belt's own buttons (Flagged; ... and Finish remaining images)
+        self.extra.pack(side="right")
+        self.canvas = tk.Canvas(self, bg=BELT_BG, height=BELT_H + 40, highlightthickness=0)
+        self.canvas.pack(fill="x", padx=4, pady=(0, 6))
+        self.canvas.bind("<MouseWheel>", lambda e: self.canvas.xview_scroll(-1 if e.delta > 0 else 1, "units"))
+        self.canvas.bind("<Configure>", lambda e: self._place())
+        self._photos, self.items, self.shown = {}, [], []
+
+    def redraw(self, items, sub=""):
+        """items: (k, picture or None, border colour, word under it, picked), nearest the picture first."""
+        self.items = list(items)
+        self.lbl_sub.configure(text=sub)
+        self._place()
+
+    def _place(self):
+        c = self.canvas
+        c.delete("all")
+        self.shown = []
+        W = max(1, c.winfo_width())
+        top = 4
+        if not self.items:
+            c.create_text(W // 2, (BELT_H + 40) // 2, text=self.empty, fill=MUTED, font=("Segoe UI", 9))
+            c.configure(scrollregion=(0, 0, W, BELT_H + 40))
+            return
+        cells, x = [], 6
+        for n, (k, img, col, word, picked) in enumerate(self.items):
+            h = int(BELT_H * BELT_SIZES[min(n, len(BELT_SIZES) - 1)])
+            w = int(h * (img.width / float(img.height))) if img is not None and img.height else int(h * 0.68)
+            cells.append((k, img, col, word, picked, x, w, h))
+            x += w + 12
+        total = max(W, x)
+        y_mid = top + BELT_H // 2
+        c.create_line(0, y_mid, total, y_mid, fill="#2d2d33", width=4, dash=(14, 8))         # the belt
+        for k, img, col, word, picked, x0, w, h in cells:
+            if self.side == "left":                                  # nearest at the right end
+                x0 = total - x0 - w
+            y0 = top + (BELT_H - h) // 2
+            tag = "b%d" % k
+            if img is not None:
+                key = (id(img), w, h)
+                if key not in self._photos:
+                    if len(self._photos) > 600:
+                        self._photos.clear()
+                    self._photos[key] = ImageTk.PhotoImage(img.resize((max(1, w), max(1, h))))
+                c.create_image(x0, y0, image=self._photos[key], anchor="nw", tags=tag)
+            else:
+                c.create_rectangle(x0, y0, x0 + w, y0 + h, fill="#1c1c20", outline="", tags=tag)
+            c.create_rectangle(x0 - 1, y0 - 1, x0 + w + 1, y0 + h + 1, outline=ACCENT if picked else col, width=3 if picked else 2, tags=tag)
+            c.create_text(x0 + w // 2, y0 + h + 12, text=word, fill=col if col not in ("#3a3a3c",) else MUTED, font=("Segoe UI", 8), tags=tag)
+            c.tag_bind(tag, "<Button-1>", lambda e, k=k: self.on_pick(k))
+            if self.on_select:
+                c.tag_bind(tag, "<Control-Button-1>", lambda e, k=k: self.on_select(k, "toggle"))
+                c.tag_bind(tag, "<Shift-Button-1>", lambda e, k=k: self.on_select(k, "range"))
+            self.shown.append(k)
+        c.configure(scrollregion=(0, 0, total, BELT_H + 40))
+        c.xview_moveto(1.0 if self.side == "left" else 0.0)
 
 
 class ThumbStrip(tk.Frame):
@@ -4612,13 +4697,50 @@ class App(_TkBase):
                      (self.btn_startover, "Start over: clear the loaded pages and everything done to them, back to the opening screen")):
             hover_text(b, lambda s, t=t: self.status.configure(text=s), t, tip=True)
 
-        panes = ttk.Frame(self)
-        panes.pack(fill="both", expand=True, padx=8)
+        # v0.36.95 (the owner's construction line): CLEANED | Back | the picture | Next | TO DO | COMPLETED across the middle; under it the summary line,
+        # the details of the page, then the fix tools. The old bottom row and page strip are gone (their widgets live on, unshown, in self._spare).
+        self._spare = ttk.Frame(self)                                        # (not shown)
+        line = ttk.Frame(self, padding=(8, 4, 8, 4))
+        line.pack(fill="both", expand=True)
+        self._line = line
+        line.rowconfigure(0, weight=1)
+        for c_, w_ in ((0, 1), (1, 0), (2, 0), (3, 0), (4, 1), (5, 0)):
+            line.columnconfigure(c_, weight=w_)
+        self.belt_done = Belt(line, "CLEANED", self._goto_page, "left", on_select=self._strip_select, empty="Cleaned pages wait here for your OK")
+        self.belt_done.grid(row=0, column=0, sticky="ew")
+        self.belt_todo = Belt(line, "TO DO", self._goto_page, "right", on_select=self._strip_select, empty="Nothing left to do")
+        self.belt_todo.grid(row=0, column=4, sticky="ew")
+        centre = ttk.Frame(line, width=520)
+        centre.grid(row=0, column=2, sticky="ns", padx=4)
+        centre.pack_propagate(False)
+        self._centre = centre
+        self._pic_head = ttk.Frame(centre)
+        self._pic_head.pack(fill="x", pady=(0, 2))
+        self._acts = ttk.Frame(centre)                                       # this page's own buttons, under the picture
+        self._acts.pack(side="bottom", pady=(6, 0))
+        self.lbl_acts_run = ttk.Label(self._acts, text="Saved by itself when it is done  \u00b7  Pause to look at a page", foreground="#7fb0ff")
+        comp = tk.Frame(line, bg="#10261a", highlightbackground="#2f7d52", highlightthickness=1, width=150, height=BELT_H + 70, cursor="hand2")
+        comp.grid(row=0, column=5, padx=(10, 0))
+        comp.pack_propagate(False)
+        self.comp_box = comp
+        tk.Label(comp, text="COMPLETED", bg="#10261a", fg="#7fd3a0", font=("Segoe UI", 8)).pack(pady=(34, 0))
+        self.lbl_comp = tk.Label(comp, text="0", bg="#10261a", fg="#e9fff1", font=("Segoe UI", 28, "bold"))
+        self.lbl_comp.pack()
+        self.lbl_comp_of = tk.Label(comp, text="", bg="#10261a", fg="#9fcfb3", font=("Segoe UI", 9))
+        self.lbl_comp_of.pack()
+        tk.Label(comp, text="click: before / after\nsheet of saved pages", bg="#10261a", fg="#6fa786", font=("Segoe UI", 8)).pack(pady=(8, 0))
+        for w_ in [comp] + list(comp.winfo_children()):
+            w_.bind("<Button-1>", lambda e: self.open_contact_sheet())
+        line.bind("<Configure>", lambda e: self._fit_centre())
+        self._details = ttk.Frame(self, height=230)                          # (packed under the summary line, below)
+        self._details.pack_propagate(False)
+        panes = ttk.Frame(centre)
+        panes.pack(fill="both", expand=True)
         panes.rowconfigure(0, weight=1)
         self._panes = panes
         self.pane_o = ImagePane(panes, "ORIGINAL", self.view, self._redraw_both)
         self.pane_c = ImagePane(panes, "CLEANED", self.view, self._redraw_both)
-        self.assistant = AssistantPanel(panes, self.step_toggled, self.reset_steps, self.step_selected, self.step_tuned, self.step_default,
+        self.assistant = AssistantPanel(self._details, self.step_toggled, self.reset_steps, self.step_selected, self.step_tuned, self.step_default,
                                         self.switch_toggled, self.box_action)
         msg = ('To begin, click "Open folder" (top right) and choose a folder of comic pages, or click "Add images" to pick individual files.'
                + ("\n\nYou can also drag a folder or images onto this window." if DND_FILES else ""))
@@ -4643,12 +4765,14 @@ class App(_TkBase):
         self.assistant.on_apply = self._apply_now
         self.lbl_busy = tk.Label(self.pane_c, text="", bg="#1a1a1a", fg=FG, font=("Segoe UI", 14), wraplength=420, justify="center", padx=14, pady=8)
 
-        info = ttk.Frame(self, padding=(8, 4))
-        info.pack(fill="x")
+        info = self._pic_head                                                # v0.36.95: the page's name over the picture
         self.lbl_page = ttk.Label(info, text="", font=("Segoe UI", 10, "bold"))
         self.lbl_page.pack(side="left")
-        about = ttk.Frame(self, padding=(8, 0, 8, 2))                        # v0.36.71: on a line of its own: the row above holds this page's own buttons
+        about = ttk.Frame(self, padding=(8, 4, 8, 2))                        # the summary line: what was done, Page type, the colour buttons
         about.pack(fill="x")
+        self._about = about
+        self._details.pack(fill="x", padx=8)                                 # the page's steps and report (v0.36.95: under the line)
+        self.assistant.pack(fill="both", expand=True)
         self.btn_match = ttk.Button(about, text="Match colour...", command=self.open_colour_match, padding=(8, 2))
         self.btn_enrich = ttk.Button(about, text="Enrich colour...", command=self.open_colour_enrich, padding=(8, 2))
         self.btn_sample = ttk.Button(about, text="Test sample...", command=self.open_test_sample, padding=(8, 2))
@@ -4657,15 +4781,20 @@ class App(_TkBase):
         self.lbl_info = ttk.Label(about, text="", foreground=MUTED, justify="left")
         self.lbl_info.pack(side="left")
         about.bind("<Configure>", lambda e: self._fit_info(about))
-        self.progress = ttk.Progressbar(info, length=110)
+        self.progress = ttk.Progressbar(info, length=90)
         self.progress.pack(side="right")
 
         # v0.36.85 ('Let's hide the Tool section and make the slide window bigger' ... 'an expand/contract section and the images in the slide still go bigger'):
         # the tools fold away under a header (F); folded, the pictures get their height. A tool that comes on opens the section by itself.
-        self.tools_open = cc.load_config().get("tools_open") is True         # (folded at the first start)
-        self.tools_head = about                                             # (the header is the first thing on the summary line: no row of its own)
-        self.btn_tools = ttk.Button(about, text="", command=self.toggle_tools_section, padding=(8, 1))
-        self.btn_tools.pack(side="left", padx=(0, 10), before=self.lbl_info)
+        cfg_ = cc.load_config()
+        self.tools_open = cfg_.get("tools_open") is not False if cfg_.get("layout95") else True    # v0.36.95: the tools are open under the details (F folds them)
+        if not cfg_.get("layout95"):
+            try:
+                cc.save_config({"layout95": True, "tools_open": True})
+            except Exception:
+                pass
+        self.tools_head = self._details                                     # (the tools come right under the details)
+        self.btn_tools = ttk.Button(self._spare, text="", command=self.toggle_tools_section, padding=(8, 1))   # (v0.36.95: no button: the tools are open; F folds them)
         hover_text(self.btn_tools, lambda s_: self.status.configure(text=s_), "Show or hide the fix tools (F). Hidden, the pictures are bigger; pressing a tool key shows them again.", tip=True)
         bar2 = ttk.Frame(self, padding=(8, 2, 8, 0))
         self._bar2 = bar2
@@ -4830,15 +4959,13 @@ class App(_TkBase):
             self._tools_head_text()                                     # v0.36.85: the header of the fix tools
         except Exception:
             self.btn_tools.configure(text="\u25bc Fix tools  (F)" if self.tools_open else "\u25b6 Fix tools  (F)")
-        self.strip = ThumbStrip(self, self._goto_page, self._strip_hover, on_select=self._strip_select)
-        self.strip.pack(fill="x", padx=8, pady=(4, 0))
+        self.strip = ThumbStrip(self._spare, self._goto_page, self._strip_hover, on_select=self._strip_select)   # (v0.36.95: not shown; the belts show the pages)
         self.thumbs = ThumbMaker()
         self.thumbs.start()
         self._strip_after = None
         # v0.36.94 ('this is a huge improvement'): the row in three groups - MOVE AROUND | THIS PAGE | WHOLE BOOK - under a progress line. Buttons used rarely are
         # in the ... menu (their old widgets stay, unshown, in self._spare: the keys and the window check still use them).
-        bottom = ttk.Frame(self, padding=(8, 4, 8, 8))
-        bottom.pack(fill="x")
+        bottom = ttk.Frame(self._spare, padding=(8, 4, 8, 8))                # (v0.36.95: not shown; its buttons moved to the line)
         prow = ttk.Frame(bottom)
         prow.pack(fill="x")
         self.prog = tk.Canvas(prow, height=6, bg=BG, highlightthickness=0, bd=0)
@@ -4848,7 +4975,6 @@ class App(_TkBase):
         self.lbl_counts.pack(side="right")
         bar = ttk.Frame(bottom)
         bar.pack(fill="x", pady=(4, 0))
-        self._spare = ttk.Frame(self)                                        # (not shown)
 
         def group(title, side="left"):
             fr = ttk.Frame(bar)
@@ -4860,9 +4986,13 @@ class App(_TkBase):
             return row, lab
 
         g_move, _l = group("MOVE AROUND")
-        self.btn_back = icon_button(g_move, "back", "\u25c0 Back  (\u2190)", lambda: self.go(-1), self._icons, px=26)
+        self.btn_back = icon_button(self._line, "back", "\u25c0 Back  (\u2190)", lambda: self.go(-1), self._icons, px=30, show_text="Back")
         self.lbl_pos = ttk.Label(g_move, text="", padding=(10, 0), width=16, anchor="center")
-        self.btn_next = icon_button(g_move, "next", "Next \u25b6  (\u2192)", lambda: self.go(1), self._icons, px=26)
+        self.btn_next = icon_button(self._line, "next", "Next \u25b6  (\u2192)", lambda: self.go(1), self._icons, px=30, show_text="Next")
+        self.btn_back.configure(compound="top", width=5, padding=(4, 8))
+        self.btn_next.configure(compound="top", width=5, padding=(4, 8))
+        self.btn_back.grid(row=0, column=1, padx=(8, 4))
+        self.btn_next.grid(row=0, column=3, padx=(4, 8))
         self.btn_first = icon_button(self._spare, "first", "|\u25c0\u25c0", self.go_first, self._icons, px=26)      # (Home / End keys; not shown)
         self.btn_last = icon_button(self._spare, "last", "\u25b6\u25b6|", self.go_last, self._icons, px=26)
         hover_text(self.btn_first, lambda s: self.status.configure(text=s), "First page  (Home)", tip=True)
@@ -4873,18 +5003,16 @@ class App(_TkBase):
         self.review_var = tk.BooleanVar(value=False)
         sw = ttk.Frame(g_move)
         self.rb_all = ttk.Radiobutton(sw, text="All pages", style="Toolbutton", variable=self.review_var, value=False, command=self.toggle_review, padding=(10, 4))
-        self.btn_review = ttk.Radiobutton(sw, text="Flagged (0)", style="Toolbutton", variable=self.review_var, value=True, command=self.toggle_review, padding=(10, 4))
+        self.btn_review = ttk.Checkbutton(self.belt_done.extra, text="Flagged (0)", style="Toolbutton", variable=self.review_var, command=self.toggle_review, padding=(10, 3))
         self.rb_all.pack(side="left")
-        self.btn_review.pack(side="left")
-        self.btn_back.pack(side="left")
+        self.btn_review.pack(side="right")                                  # v0.36.95: on the CLEANED belt
         self.lbl_pos.pack(side="left")
-        self.btn_next.pack(side="left")
         self.btn_start.pack(side="left", padx=(6, 0))
         sw.pack(side="left", padx=(12, 0))
         self._div_page = ttk.Separator(bar, orient="vertical")
         self._div_page.pack(side="left", fill="y", padx=14, pady=2)
-        g_page, self.lbl_page_group = group("THIS PAGE")
-        self._page_group = g_page.master                                    # (hidden while Finish remaining images runs: nothing on it can be used then)
+        g_page, self.lbl_page_group = self._acts, ttk.Label(self._spare, text="THIS PAGE")   # v0.36.95: under the picture
+        self._page_group = g_page                                           # (its buttons give way to a note while Finish remaining images runs)
         self.btn_accept = ttk.Button(g_page, text=SAVE_NEXT_TEXT, command=self.accept, style="Save.TButton")
         self.var_conv = tk.BooleanVar(value=False)                               # v0.36.71: for the page on screen (kept in job.conv); v0.36.94: in THIS PAGE
         self.btn_conv = ttk.Checkbutton(g_page, text=CONV_TEXT, variable=self.var_conv, command=self.toggle_conv)
@@ -4892,7 +5020,7 @@ class App(_TkBase):
         self.btn_accept.pack(side="left")
         self.btn_conv.pack(side="left", padx=(10, 0))
         self.btn_one.pack(side="left", padx=(10, 0))
-        g_book, _l = group("WHOLE BOOK", side="right")
+        g_book = self.belt_todo.extra                                       # v0.36.95: on the TO DO belt (it acts on those pages)
         self.btn_more = ttk.Menubutton(g_book, text="\u22ef", width=3)
         self._more = tk.Menu(self.btn_more, tearoff=0)
         self.var_conv_all = tk.BooleanVar(value=False)
@@ -4903,9 +5031,12 @@ class App(_TkBase):
         self._more.add_command(label="Start over", command=lambda: self.start_over())
         self.btn_more.configure(menu=self._more)
         self.lbl_run = ttk.Label(g_book, text="", justify="right")
-        self.btn_pause = ttk.Button(g_book, text="Pause", command=self.pause_run)
-        self.btn_stop = ttk.Button(g_book, text="Stop", command=self.stop_run, style="Stop.TButton")
-        zoom = tk.Frame(info, bg=BG)                                             # right-hand end of the row under the images: this page's own choices
+        self.btn_pause = ttk.Button(g_book, text="Pause", command=self.pause_run, width=7)
+        self.btn_stop = ttk.Button(g_book, text="Stop", command=self.stop_run, style="Stop.TButton", width=6)
+        self.lbl_run.configure(font=("Segoe UI", 9))
+        self.lbl_run.bind("<Enter>", lambda e: self.status.configure(text="Finish remaining images: " + (getattr(self, "_run_rate", "") or "the time left shows after the first page is done")))
+        self.lbl_run.bind("<Leave>", lambda e: self.status.configure(text=""))
+        zoom = tk.Frame(about, bg=BG)                                            # v0.36.95: Page type on the summary line
         hover_text(self.btn_conv, lambda s: self.status.configure(text=s), "Keep original: this page is saved as its original (in the \"Save as\" file type), not cleaned. A cleaned version is kept in case you untick it.", tip=True)
         hover_text(self.btn_one, lambda s: self.status.configure(text=s), "Clean this page again (or the pages picked in the strip with Ctrl / Shift + click) with the present settings.", tip=True)
         self._kind_var = tk.StringVar(value="auto")                              # v0.36.49: what kind of page this is (the program's guess, or the person's word)
@@ -5076,12 +5207,15 @@ class App(_TkBase):
         running = bool(self.auto_accept and self._batch_save) or self._paused
         want = [self.lbl_run, self.btn_pause, self.btn_stop] if running else [self.btn_more, self.btn_all]
         have = [w for w in (self.btn_more, self.btn_all, self.lbl_run, self.btn_pause, self.btn_stop) if w.winfo_manager()]
-        if running and self._page_group.winfo_manager():
-            self._page_group.pack_forget()
-            self._div_page.pack_forget()
-        elif not running and not self._page_group.winfo_manager():
-            self._div_page.pack(side="left", fill="y", padx=14, pady=2)
-            self._page_group.pack(side="left", after=self._div_page)
+        acts = (self.btn_accept, self.btn_conv, self.btn_one)
+        if running and not self.lbl_acts_run.winfo_manager():
+            for w in acts:
+                w.pack_forget()
+            self.lbl_acts_run.pack(side="left")
+        elif not running and not self.btn_accept.winfo_manager():
+            self.lbl_acts_run.pack_forget()
+            for k, w in enumerate(acts):
+                w.pack(side="left", padx=(0 if k == 0 else 10, 0))
         if have != want:
             for w in have:
                 w.pack_forget()
@@ -5095,10 +5229,10 @@ class App(_TkBase):
         """v0.36.94 'I like the 4 minutes left': 'Finishing: page 48 of 106  -  12 of 71 done' and 'about 4 min left' from the pages done so far."""
         r = self._run or {}
         done, total = int(r.get("done", 0)), int(r.get("total", 0))
-        head = ("Paused: " if self._paused else "Finishing: ") + ("page %d of %d  \u00b7  " % (self.idx + 1, len(self.jobs)) if 0 <= self.idx < len(self.jobs) and not self._paused else "")
-        head += "%d of %d done" % (done, total)
+        head = ("Paused: " if self._paused else "Finishing: ") + "%d of %d done" % (done, total)   # (v0.36.95: the page is named over the picture)
         left = run_time_left(r.get("times") or [], r.get("t0"), total - done)
-        return head + ("\n" + left if left and not self._paused else "")
+        self._run_rate = left                                    # (v0.36.95: the seconds a page go to the hover text: the belt has little room)
+        return head + ("\n" + left.split(" (")[0] if left and not self._paused else "")
 
     def pause_run(self):
         """v0.36.94: Pause stops after the page being cleaned (its result is saved); Resume carries on with the same count and clock."""
@@ -5692,7 +5826,7 @@ class App(_TkBase):
         except Exception:
             pass
         if on and self._cur_tool() is not None and not self.brush_row.winfo_manager():
-            self.brush_row.pack(fill="x", before=self.strip)              # (opened again while a tool is on: its row too)
+            self.brush_row.pack(fill="x", after=self._bar2)               # (opened again while a tool is on: its row too)
 
     def _tools_head_text(self):
         cur = self._cur_tool() if hasattr(self, "_group_on") else None
@@ -7605,7 +7739,7 @@ class App(_TkBase):
             if not self.tools_open:
                 self.toggle_tools_section(True)                       # v0.36.85: a tool came on: its controls are shown
             if not self.brush_row.winfo_manager():
-                self.brush_row.pack(fill="x", before=self.strip)
+                self.brush_row.pack(fill="x", after=self._bar2)
             for w_ in (self.pencil_box, self.tone_box, self.chk_guard, self.lbl_tool_hint):
                 w_.pack_forget()
             if self.pencil_mode:
@@ -8075,9 +8209,38 @@ class App(_TkBase):
                     j.thumb = self.thumbs.done[j.path]
             self.strip.sel = set(self.sel)
             self.strip.redraw(self.jobs, -1 if self._finished else self.idx, self.thumbs.done)
+            self._draw_line()
             if any(j.path not in self.thumbs.done for j in self.jobs):          # more thumbnails still coming
                 self._strip_after = self.after(700, lambda: (setattr(self, "_strip_after", None), self.refresh_strip()))
         self._strip_after = self.after(60, go)
+
+    def _line_parts(self):
+        """v0.36.95: (TO DO, CLEANED, completed) page numbers. Saved pages leave the line ('once the images are finalized or approved, they fall off the list
+        and are added to a total completed count'); a saved page that still needs a check stays on CLEANED. The page on screen is in the middle."""
+        idx = -1 if self._finished else self.idx
+        done_now = [k for k, j in enumerate(self.jobs) if (self._saved_now(j) or self._saving(j)) and not needs_check(j)]
+        gone = set(done_now)
+        todo = belt_order([(k, k not in gone and j.mark in ("Waiting", "Processing")) for k, j in enumerate(self.jobs)], idx, True)
+        cleaned = belt_order([(k, k not in gone and j.mark not in ("Waiting", "Processing")) for k, j in enumerate(self.jobs)], idx, False)
+        return todo, cleaned, done_now
+
+    def _draw_line(self):
+        todo, cleaned, done_now = self._line_parts()
+        th = self.thumbs.done
+
+        def item(k):
+            j = self.jobs[k]
+            chk = needs_check(j)
+            img = j.thumb_clean if (not j.conv and j.state == "saved" and j.thumb_clean is not None) else th.get(j.path)
+            word = "Check" if chk else ("Original" if j.conv else j.mark)
+            col = STATE_COLOURS["flag"] if chk else MARK_COLOURS.get("Convert" if j.conv else j.mark, STATE_COLOURS["pending"])
+            if not chk and j.mark == "Waiting":
+                col = STATE_COLOURS["pending"]
+            return (k, img, col, "%d  \u00b7  %s" % (k + 1, word), k in self.sel)
+        self.belt_todo.redraw([item(k) for k in todo], "%d to do" % len(todo))
+        self.belt_done.redraw([item(k) for k in cleaned], "%d waiting for your OK" % len(cleaned) if cleaned else "")
+        self.lbl_comp.configure(text=str(len(done_now)))
+        self.lbl_comp_of.configure(text="of %d pages saved" % len(self.jobs) if self.jobs else "pages saved")
 
     def open_contact_sheet(self, ask_done=False):
         """Every saved page, before and after. The sheet always asks 'Are you done with these images?' at its bottom (Yes clears the
@@ -8429,23 +8592,22 @@ class App(_TkBase):
     def apply_view(self):
         """Lay the pictures and the middle panel out for the present view."""
         p, slider = self._panes, self.view_mode == "slider"
-        for w in (self.pane_o, self.pane_c, self.assistant):
+        for w in (self.pane_o, self.pane_c):
             w.grid_forget()
         if slider:
             p.columnconfigure(0, weight=1, uniform="")
-            p.columnconfigure(1, weight=0, minsize=AssistantPanel.WIDTH, uniform="")
+            p.columnconfigure(1, weight=0, minsize=0, uniform="")
             p.columnconfigure(2, weight=0, minsize=0, uniform="")
             self.pane_o.grid(row=0, column=0, sticky="nsew")
             self.pane_c.grid(row=0, column=0, sticky="nsew")         # the same place: the one with a picture is on top
-            self.assistant.grid(row=0, column=1, sticky="ns", padx=(6, 0))
         else:
             p.columnconfigure(0, weight=1, uniform="p")
-            p.columnconfigure(1, weight=0, minsize=AssistantPanel.WIDTH, uniform="")
+            p.columnconfigure(1, weight=0, minsize=6, uniform="")
             p.columnconfigure(2, weight=1, minsize=0, uniform="p")
             self.pane_o.grid(row=0, column=0, sticky="nsew")
-            self.assistant.grid(row=0, column=1, sticky="ns", padx=3)
             self.pane_c.grid(row=0, column=2, sticky="nsew")
             self.pane_o.title = "ORIGINAL"
+        self._fit_centre()
         try:
             self.btn_view_slider.configure(style="Main.TButton" if slider else "TButton")
             self.btn_view_side.configure(style="TButton" if slider else "Main.TButton")
@@ -8462,18 +8624,33 @@ class App(_TkBase):
     def _fit_report(self):
         """The report goes beside the steps in the slider view when the window has room for it (a picture of at least 520 px is left).
         v0.36.75: the slider view's picture is PICTURE_SHARE of the room it had, and the panel gets the rest."""
+        self.assistant.set_wide(True, 0)                             # v0.36.95: the details band is under the line: the report always beside the steps
+
+    def _fit_centre(self):
+        """v0.36.95: the picture's width in the line: as wide as the page shape needs at the line's height (two pages side by side), never squeezing a belt
+        below 200 px."""
         try:
-            w = self._panes.winfo_width()
+            W, H = self._line.winfo_width(), self._line.winfo_height()
         except Exception:
             return
-        slider = self.view_mode == "slider"
-        wide = slider and w - AssistantPanel.WIDTH - AssistantPanel.REPORT_W >= 520
-        room = w - AssistantPanel.WIDTH - (AssistantPanel.REPORT_W if wide else 0)
-        extra = int(round((1.0 - self.PICTURE_SHARE) * room)) if slider and room > 300 else 0
-        self.assistant.set_wide(wide, extra)
+        if W < 50 or H < 50:
+            return
+        img = self.pane_c.img if self.pane_c.img is not None else self.pane_o.img
+        a = (img.width / float(img.height)) if img is not None and img.height else 0.68
+        pages = 1 if self.view_mode == "slider" else 2
+        want = int((H - 80) * a * pages) + 16 * pages
+        room = W - 2 * 200 - 150 - 2 * 80
+        need = max(self._acts.winfo_reqwidth(), self.lbl_page.winfo_reqwidth() // 2) + 12       # (the page's buttons always fit)
+        w = max(320, need, min(want, room))
+        if abs(int(self._centre.cget("width")) - w) > 2:
+            self._centre.configure(width=w)
 
     def _stack(self):
         """Slider view: the cleaned picture is on top when there is one, else the original."""
+        try:
+            self._fit_centre()
+        except Exception:
+            pass
         if self.view_mode == "slider":
             tk.Misc.tkraise(self.pane_c if self.pane_c.img is not None else self.pane_o)
 
@@ -9216,50 +9393,41 @@ class WindowCheck:
                         "Contrast / light shown %s and applied %s, all undone and off %s" % (grp, subs, lasso_on, fixed, fence, strength, tone_shown, tone, back))
         self.step("toolbar groups, free-form, strength, contrast", groups)
 
-        def stripbar():                                    # v0.36.81: the bar under the thumbnails: tall, wide handle, a click jumps, drag, page mark
-            s, bar, c = app.strip, app.strip.sb, app.strip.canvas
+        def line():                                        # v0.36.95: the construction line - CLEANED | Back | picture | Next | TO DO | COMPLETED
             if len(app.jobs) < 4:
                 return False, "fewer than 4 pages open"
-            self.pump((lambda t: lambda: time.time() - t > 0.2)(time.time()))
-            tall = bar.winfo_height() >= STRIP_BAR_H - 1
-            c.configure(scrollregion=(0, 0, 9000, THUMB_H + 36))         # a long book: the strip is far wider than the window
-            s._strip_w = 9000
-            c.xview_moveto(0.0)
-            self.pump((lambda t: lambda: time.time() - t > 0.2)(time.time()))
-            W = bar.winfo_width()
-            x0, x1 = bar.handle()
-            wide = x1 - x0 >= STRIP_HANDLE_MIN - 1
-            bar.event_generate("<Button-1>", x=int(W * 0.9), y=STRIP_BAR_H // 2)
-            bar.event_generate("<ButtonRelease-1>", x=int(W * 0.9), y=STRIP_BAR_H // 2)
-            self.pump((lambda t: lambda: time.time() - t > 0.2)(time.time()))
-            lo_jump = c.xview()[0]
-            jumped = lo_jump > 0.7
-            x0, x1 = bar.handle()
-            mid = int((x0 + x1) / 2)
-            bar.event_generate("<Button-1>", x=mid, y=STRIP_BAR_H // 2)
-            bar.event_generate("<B1-Motion>", x=mid - W, y=STRIP_BAR_H // 2)
-            bar.event_generate("<ButtonRelease-1>", x=mid - W, y=STRIP_BAR_H // 2)
-            self.pump((lambda t: lambda: time.time() - t > 0.2)(time.time()))
-            dragged = c.xview()[0] < 0.02
-            app._goto(3)                                   # page 4: the strip is drawn again at its real width
-            self.pump((lambda t: lambda: time.time() - t > 0.4)(time.time()))
-            bb = c.bbox("p3")
-            want = strip_marker(bb[0], bb[2], max(s._strip_w, c.winfo_width()), bar.winfo_width()) if bb else None
-            marked = bar.mark is not None and want is not None and abs(bar.mark - want) < 2 and bar.mark > 0
-            label = s.pos_lbl.cget("text") == "Page 4 of %d" % len(app.jobs)
-            app._goto(0)
-            self.pump((lambda t: lambda: time.time() - t > 0.3)(time.time()))
-            return tall and wide and jumped and dragged and marked and label, (
-                "bar %d px high %s, handle %d px wide %s, click near the right end jumped to %.2f %s, dragged back %s, page mark %s, label %r" % (
-                    bar.winfo_height(), tall, x1 - x0, wide, lo_jump, jumped, dragged, marked, s.pos_lbl.cget("text")))
-        self.step("thumbnail bar: tall, click jumps, page mark", stripbar)
+            pause = lambda s_: self.pump((lambda t: lambda: time.time() - t > s_)(time.time()))
+            app.refresh_strip(); pause(0.6)
+            todo, cleaned, done = app._line_parts()
+            idx = app.idx
+            every = sorted(todo + cleaned + done + ([idx] if idx not in done else [])) == list(range(len(app.jobs)))
+            shown = app.belt_todo.shown == todo and app.belt_done.shown == cleaned and app.lbl_comp.cget("text") == str(len(done))
+            x = lambda w: w.winfo_rootx()
+            order = x(app.belt_done) < x(app.btn_back) < x(app._centre) < x(app.btn_next) < x(app.belt_todo) < x(app.comp_box)
+            right = app.winfo_rootx() + app.winfo_width()
+            inside = all(w.winfo_ismapped() and x(w) + w.winfo_width() <= right + 2 for w in (app.belt_done, app.belt_todo, app.comp_box, app.btn_accept, app.btn_conv, app.btn_one))
+            self.shot("construction line")
+            opened = True
+            if todo:                                       # a click on the page next up opens it
+                k = todo[0]
+                c = app.belt_todo.canvas
+                bb = c.bbox("b%d" % k)
+                if bb:
+                    c.event_generate("<Button-1>", x=int((bb[0] + bb[2]) / 2 - c.canvasx(0)), y=int((bb[1] + bb[3]) / 2))
+                    self.pump(lambda: app.idx == k, 30)
+                opened = app.idx == k
+                app._goto(idx); pause(0.4)
+            return (every and shown and order and inside and opened,
+                    "each page in one place %s; belts show TO DO %s, CLEANED %s, COMPLETED %s (%s); left to right in order %s; inside the window %s; a click on the next page opened it %s" % (
+                        every, todo[:6], cleaned[:6], len(done), shown, order, inside, opened))
+        self.step("construction line: CLEANED, picture, TO DO, Completed", line)
 
         def toolbar():
             app.toggle_tools_section(True)                 # (v0.36.85: the tools can be folded away)
             self.pump((lambda t: lambda: time.time() - t > 0.4)(time.time()))
             bad = []
             right = app.winfo_rootx() + app.winfo_width()
-            for nm in ("btn_back", "lbl_pos", "btn_next", "btn_accept", "btn_start", "rb_all", "btn_all", "btn_more", "btn_conv", "btn_one", "btn_view_slider", "btn_view_side", "btn_kind", "btn_review", "btn_match", "btn_enrich", "btn_sample",
+            for nm in ("btn_back", "btn_next", "btn_accept", "btn_all", "btn_more", "btn_conv", "btn_one", "comp_box", "belt_todo", "belt_done", "btn_view_slider", "btn_view_side", "btn_kind", "btn_review", "btn_match", "btn_enrich", "btn_sample",
                        "rb_brush", "rb_box", "rb_lasso", "btn_str_minus", "btn_str_plus", "btn_size_minus", "btn_size_plus", "btn_undo", "btn_full", "btn_peek",
                        "grp_clean", "grp_repair", "grp_colour", "grp_letter", "grp_shape", "grp_revert"):     # (v0.36.83: the new toolbar)
                 w = getattr(app, nm, None) if not nm.startswith("grp_") else app.group_btns.get(nm[4:])
@@ -9290,18 +9458,22 @@ class WindowCheck:
             app.toggle_tools_section(False); pause(0.3)
             app.toggle_tools_section(); pause(0.3)          # F: back and forth
             back = app.tools_open and app._bar2.winfo_ismapped()
-            strip_h = app.strip.canvas.winfo_height()
-            st["fold"] = (h_shut, strip_h)
+            st["fold"] = (h_shut, 0)
             return (gone and saved and h_shut >= h_open + 80 and opened and back,
                     "folded: tools hidden %s, remembered %s, picture %d -> %d px high; a tool key opened them %s; F toggles %s" % (gone, saved, h_open, h_shut, opened, back))
         self.step("fix tools expand and contract", fold)
 
-        def strip_size():                                  # v0.36.86: 'make the image shorter again and use the space for the slide of images being processed to make those bigger'
-            h_pic, strip_h = st.get("fold", (0, 0))
-            sizes = sorted({ph.height() for ph in app.strip._photos.values()})
-            return (strip_h >= THUMB_H + 30 and sizes and sizes[-1] == THUMB_H and h_pic >= 420,
-                    "thumbnails %s px tall (strip %d px), the picture %d px tall with the tools folded" % (sizes, strip_h, h_pic))
-        self.step("bigger pages in the strip", strip_size)
+        def belt_size():                                   # v0.36.95: the page next to the picture is the biggest on its belt; farther ones get smaller
+            h_pic = st.get("fold", (0, 0))[0]
+            hs = []
+            belt = max((app.belt_todo, app.belt_done), key=lambda b_: len(b_.shown))          # (whichever belt has the pages at this point)
+            c = belt.canvas
+            for k in belt.shown:
+                bb = c.bbox("b%d" % k)
+                hs.append(bb[3] - bb[1] if bb else 0)
+            shrinks = len(hs) >= 2 and hs[0] >= hs[-1] + 10 and hs == sorted(hs, reverse=True)
+            return (shrinks and h_pic >= 420, "page heights nearest the picture first %s, the picture %d px tall with the tools folded" % (hs, h_pic))
+        self.step("belt pages get smaller away from the picture", belt_size)
 
         def book():
             def found():
@@ -9461,7 +9633,8 @@ class WindowCheck:
                 run_txt = str(app.lbl_run.cget("text"))
                 shown = app.lbl_run.winfo_ismapped() and app.btn_pause.winfo_ismapped() and app.btn_stop.winfo_ismapped() and not app.btn_all.winfo_ismapped()
                 right = app.winfo_rootx() + app.winfo_width()
-                fits = all(w.winfo_rootx() + w.winfo_width() <= right + 2 for w in (app.lbl_run, app.btn_pause, app.btn_stop))
+                edge = min(right, app.belt_todo.winfo_rootx() + app.belt_todo.winfo_width())     # (v0.36.95: on the TO DO belt: inside it)
+                fits = all(w.winfo_rootx() + w.winfo_width() <= edge + 2 and w.winfo_width() >= w.winfo_reqwidth() - 2 for w in (app.lbl_run, app.btn_pause, app.btn_stop))
                 app.btn_pause.invoke()
                 self.pump(lambda: not app.auto_accept, 120)
                 done_then = int(app._run.get("done", 0)) if app._run else -1
