@@ -1,0 +1,10 @@
+kept from the test sample of Nast-0002.jpg (Thomas Nasts Christmas Drawings For the Human Race (1890)) on 2026-12-15 by comic_cleaner 0.36.91
+--- note / changes ---
+
+
+[x] Check this page: the safety check kept the original, so any stain is still there
+[x] Suggested fix: The page was left unchanged. Try the Gentle strength, or keep the original (Esc).
+[x] Trimmed / rotated by hand: 1 change(s): trimmed left 2.8%, top 2.2%, bottom 2.0% (the page is only cut or turned; nothing is redrawn)
+[ ] Safety check: the cleaned result changed the page too much, so the ORIGINAL is shown unchanged. Nothing was altered.
+hand edit: Page trimmed left 2.8%, top 2.2%, bottom 2.0%
+flagged for review: the safety check kept the original, so any stain is still there

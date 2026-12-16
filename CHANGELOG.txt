@@ -4,6 +4,190 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.97 FORCE A 'NOT NEEDED' STEP ON BY HAND; 'NO BOX' IN WORDS; NO ABORT ON QUITTING DURING A CLEAN.
+        1. WHAT WAS WRONG. In 0.36.96's list a step the cleaner judged 'not needed on this page' could not be ticked. The owner: 'Remove this
+           limit. I want to be able to choose to override it if I am not happy with the cleaning.' And: a box-only row (Halftone Dots) read just
+           'No box' ('Also fix this'). The window check twice ended with 'terminate called without an active exception / Aborted' after all steps
+           passed: Python shut down while a page was still being cleaned in the background (quitting the program during a clean could do the same).
+        2. FIX.
+           - comic_cleaner.py: Options.force (steps forced on by hand, empty by default) and forced(opts, key). A forced step runs past its own
+             'is it needed / is this the kind of page for it' check: Straighten turns from 0.05 deg (FORCE_MIN_ANGLE); the frame trim, Straighten
+             and Centre art also run on a modern release page; Trim the cover's edges on any page; Paper colour on a printed border / full bleed
+             / printed ground; Edge stain on a printed ground; Stain on printed colour everywhere (not only from the edge); Even black level on
+             any page; Reduce noise as if the page had at least sigma 2 (FORCE_MIN_NOISE); Sharpen at least 0.6 px (FORCE_MIN_BLUR); Newsstand
+             colour, Black from lettering, Deep black ink and Enrich colour on a page judged already clean (Enrich at its full lift); Cream newsprint,
+             Remove smudges and Centre art on modern paper; Blend colour on any page. (FORCE_KEYS lists them.)
+           - restoration_session.py: set_force(key, on) per page (kept with the page, cleared by Reset to recommended or by switching the step
+             off); the page's overrides carry 'force' to the cleaner.
+           - comic_cleaner_gui.py: in the list, a 'not needed' step reads 'not needed on this page - tick to force it on'; ticking it forces it on
+             and the page is cleaned again; it then shows ticked with what it did '(forced on by you)', or 'forced on by you - nothing found to
+             change'; unticking puts it back to automatic. badge_words: 'No box' reads 'only works inside areas you mark with its tool - none
+             marked on this page'; 'n boxes' reads 'used in n areas you marked'. wait_for_cleaner: after the window closes (and at the end of the
+             window check) a page still being cleaned gets up to 30 s (60 s in the check) to finish before the program exits.
+        3. NOT CHANGED. Cleaning when nothing is forced (every changed condition is the old one unless the step is in Options.force; the quick
+           golden set shows it). What a forced step does once it runs: its own detection still decides which pixels change.
+        4. LIMITS. A forced step cannot invent work: if its detection finds nothing (no smudges, no stain, no tilt) the line says 'forced on by
+           you - nothing found to change'. Make lettering readable, Strengthen printed colour and Match paper colour to the other pages have no
+           page check to skip (the first two always run; matching needs the other pages): forcing them changes nothing. Forced steps on a cover
+           or a page type they were not made for can look worse: untick to go back.
+        5. TESTS. edge_tools_tests v97_forced_steps (20 checks, 6 mutants) on a clean white made-up page: forced Reduce noise runs, forced Sharpen
+           and forced Cream newsprint change the page, a step that cannot be forced changes nothing; the page memory (reaches the cleaner, saved
+           and loaded, untick / switch off / Reset clear it); badge_words; wait_for_cleaner (waits, gives up after its limit). v96_one_list updated
+           (a 'not needed' step is tickable; a forced one shows so). --window-check: the one-list step also ticks a 'not needed' step, checks it
+           reaches the cleaner and shows ticked, and unticks it.
+        6. RESULTS. edge_tools_tests: all pass (1377 checks; v97_forced_steps 20/20). session_tests, tools_tests: all pass. cover_tests: 18 pass.
+           fuzz_tools: 1722 runs, 0 failures. Quick golden set: 0 of 26 pages changed (the engine change touches forced steps only).
+           --window-check: 22 of 22, and the program now exits cleanly (exit 0; no abort).
+
+0.36.96 ONE LIST OF EVERY STEP: TICKED = DONE, A CLICK TAKES IT OFF OR PUTS IT BACK.
+        1. WHAT WAS WRONG. The owner: 'What if we make the what was done list a comprehensive list of everything done and not done. To the left of
+           each is a checkbox. If the item was performed, there is a check... if not no check. The checkboxes can then also be used to perform and
+           remove the setting?' The page's details were two lists side by side: the change rows (with a folded 'Other automatic steps' group of
+           tick boxes) and a separate read-only report of what was done.
+        2. FIX (comic_cleaner_gui.py, AssistantPanel). Under the construction line, one list in three columns (merged_entries, _m_build, _m_line):
+           - the page's change rows, ticked when on, with - / + for their strength (right-click the value: back to its default) and their hand
+             fixes under them (each with its own box and a cross to take it off);
+           - every other automatic step once (a step that is also a change row is not repeated): ticked and green with what it did when done,
+             unticked when taken off, unticked and grey 'not needed on this page' when the cleaner found nothing for it (not clickable: ticking it
+             would change nothing); the optional extras, clickable to switch on;
+           - the cleaner's warnings and notes at the end, without a box.
+           A click on a box does what the old tick boxes did (the page is cleaned again; 'Clean now (n changes waiting)' shows while changes wait).
+           While a page is being cleaned, or for a page that is waiting / kept as original / failed, the same place shows the live steps or the
+           message, as before. Reset to recommended is on the list's header line.
+        3. NOT CHANGED. The cleaning (comic_cleaner.py: version number only). What each step does and how a change is cleaned again. The number keys
+           1-9 still switch the change rows. The old step rows and report are still built, unshown (the keys and the checks use them); L still
+           opens the report window.
+        4. LIMITS. A step marked 'not needed on this page' cannot be forced on from the list (the cleaner decides that it has nothing to do).
+           Long pages of steps scroll (about 12 lines show in each column on a 1080-line screen). The step names are the cleaner's long names
+           (they wrap to two lines in a narrow window).
+        5. TESTS. edge_tools_tests v96_one_list (11 checks, 2 mutants: a step listed twice; a step ticked that the cleaner did not do).
+           --window-check: new step 'one list of every step: a click takes a step off and puts it back' (clicks a real box: the step goes off and
+           shows unticked, a second click puts it back).
+        6. RESULTS. edge_tools_tests: all pass (1357 checks; v96_one_list 11/11). session_tests, tools_tests: all pass. cover_tests: 18 pass.
+           fuzz_tools: 1722 runs, 0 failures. --window-check: 22 of 22. Golden set: not run here (no cleaning change); the owner runs it on their PC.
+
+0.36.95 THE CONSTRUCTION LINE: CLEANED | BACK | THE PAGE | NEXT | TO DO | COMPLETED.
+        1. WHAT WAS WRONG. The owner, after 0.36.94's bottom row: 'move the big picture to the middle and have the scrolling images show where
+           unconverted / non-cleaned are to the left of the image and converted / cleaned are to the right. It will be something of a construction
+           line where the images move through as they process', then, from the mockups: lay the pages out horizontally; 'what if the right side is
+           processed and once the images are finalized or approved, they fall off the list and are added to a total completed count'; Flip the belt
+           (so Next and the Right key keep pointing at the next page); Next unsaved 'can go'; the COMPLETED count 'on the right at the end'; the fix
+           tools open again at the bottom, with no Fix button.
+        2. FIX (comic_cleaner_gui.py).
+           - The middle of the window is one line, left to right: CLEANED (pages cleaned or kept as original, waiting for an OK; the newest next to
+             the picture), Back, the page (its name over it; Save & next (Enter), Keep original, Clean again under it), Next, TO DO (pages not
+             cleaned yet; the next one next to the picture), COMPLETED (how many pages are saved; a click opens the before / after sheet).
+             Thumbnails get smaller away from the picture (BELT_SIZES); a click opens a page, Ctrl / Shift + click pick pages as before.
+           - Saved pages leave the line and are counted in COMPLETED; a saved page that still needs a check stays on CLEANED (_line_parts).
+           - Flagged (n) is on the CLEANED belt; the ... menu and Finish remaining images are on the TO DO belt, and while it runs 'Finishing: k of
+             M done, about N min left', Pause and Stop. The page's own buttons give way to a note during a run.
+           - Under the line: the summary line (with Page type and the colour buttons), the page's steps and its report side by side, then the
+             fix tools, open (F still folds them; the first start of this version opens them once).
+           - The picture column is as wide as the page's shape needs at the line's height (twice for side by side), never so narrow that its
+             buttons are cut off, and leaves each belt at least 200 px.
+           - Gone from view (kept, unshown, for the keys and the checks): the page strip, the bottom row, Next unsaved, the All pages switch, the
+             progress line, the Fix tools button. 'Keep original (no cleaning)' is now 'Keep original' (the tip says it is not cleaned).
+        3. NOT CHANGED. The cleaning (comic_cleaner.py: version number only). The keys. What Save & next, Finish remaining images, Pause and Stop do.
+           The steps list and the report are the same widgets as before (merging them into one checkbox list is the next version).
+        4. LIMITS. The run still drives the page on screen: opening another page while Finish remaining images runs stops the run, as before.
+           Pages cleaned ahead of the page on screen also sit on CLEANED (farthest from the picture). On a window under about 1400 x 900 the belts
+           show few pages (scroll them with the mouse wheel). The hover before / after tip of the old strip is not on the belts.
+        5. TESTS. edge_tools_tests v95_construction_line (17 checks, 3 mutants): the belt order (mutant: plain page order), which page is where
+           (TO DO / CLEANED / COMPLETED; every page in one place; mutants: a flagged saved page falling off, saved pages staying on), the layout
+           order. v81 and v94 updated for the moved groups. --window-check: 'thumbnail bar' and 'bigger pages in the strip' replaced by
+           'construction line: CLEANED, picture, TO DO, Completed' (each page in one place, the belts and count show it, left-to-right order,
+           everything inside the window, a click on the next page opens it) and 'belt pages get smaller away from the picture'; the running row
+           must fit inside the TO DO belt; the toolbar list checks the belts and the count.
+        6. RESULTS. edge_tools_tests: all pass (1346 checks; v95_construction_line 17/17). session_tests, tools_tests: all pass. cover_tests: 18
+           pass. fuzz_tools: 1722 runs, 0 failures. --window-check: 21 of 21 (after the time-left text on the TO DO belt was shortened: its
+           seconds a page moved to the hover text, so Pause and Stop fit inside the belt). Golden set: not run here (no cleaning change); the
+           owner runs it on their own PC (quick set: 2.6 min with --jobs 6 --other-computer, 26 of 26 within limits on 0.36.94).
+
+0.36.94 THE BOTTOM ROW, REDONE: THREE GROUPS, A PROGRESS LINE, AND 'ABOUT N MIN LEFT' WITH PAUSE AND STOP.
+        1. WHAT WAS WRONG. The owner: 'I would like to improve these buttons... any suggestions?' and 'Nothing in the interface and functionality is
+           sacred. It is 100% about making it easier... more functional... and better.' The row had 10 controls side by side with no order (Back,
+           First, Last, Next, Show all pages, Next page, Flagged only, Convert all, Start cleaning, Finish remaining images), the page's own
+           Convert only / Process this page sat elsewhere under the pictures, and while Finish remaining images ran nothing said how far it was.
+           Of two mockups the owner kept the first ('I think the prior proposal was better lets keep it'), with Pause and Stop as drawn, and
+           'I like the 4 minutes left but do think we can find speed-ups too' (speed-ups: next version).
+        2. FIX (comic_cleaner_gui.py).
+           - A thin progress line over the row (saved green, flagged amber, being cleaned blue) and 'Saved N - Waiting N - Flagged N' beside it.
+           - MOVE AROUND: Back, 'Page X of Y', Next, Next unsaved (was Start cleaning), and an All pages | Flagged (n) switch (was Flagged only).
+             First / Last are gone from the row; Home and End still do them.
+           - THIS PAGE: Save & next (Enter) (green), Keep original (no cleaning) (was Convert only, moved from under the pictures), Clean again
+             (was Process again). Enter now always saves the page on screen and goes on (the first press also saves the Keep original pages,
+             as Next unsaved does); before, Enter without Start cleaning only went to the next page and saved nothing.
+           - WHOLE BOOK: a ... menu (Before / after sheet of all pages (A), Keep all as originals, Save unsaved pages, Start over) and Finish
+             remaining images (N), the main button.
+           - While Finish remaining images runs, WHOLE BOOK shows 'Finishing: page X of N - k of M done' and 'about N min left (s a page)', worked
+             out from the last 8 pages done (run_time_left), with Pause and Stop; THIS PAGE is hidden then (nothing on it can be used during a run).
+             Pause stops after the page being cleaned (it is saved) and turns into Resume, which carries on with the same count and clock;
+             Stop ends the run. Pages already saved stay saved either way.
+           - Messages and tips use the new names.
+        3. NOT CHANGED. The cleaning (comic_cleaner.py: version number only). The keys (Enter, arrows, Home, End, A, F, ...). What Finish remaining
+           images does. The old widgets (Show all pages, Finalize, Convert all, First, Last) still exist, unshown, for the keys and the checks.
+        4. LIMITS. The run still drives the page on screen (Follow is always on): browsing or fixing a saved page while Finish remaining images runs
+           stops the run, as before; that is planned with the speed-ups (0.36.95). The time left is only shown after the first page is done, and
+           a slow page (a cover) moves it for a while. 'k of M done' counts pages cleaned in this run, so it can be one ahead of 'Saved' for a moment
+           while the last page is being written. On a window narrower than about 1450 px the row can still be cut off at the right.
+        5. TESTS. edge_tools_tests v94_bottom_row (18 checks, 4 mutants): the time left (24 pages at 10 s = 'about 4 min left'; nothing before the
+           first page; under a minute; a slow first page does not count after 8 pages; mutant: averaging every page), Resume keeps the run's count
+           (mutant: a Resume that starts a new count), Enter saves without Next unsaved first (mutant: the old Enter), the names (mutant: the old
+           Convert only name), the three groups and Pause / Stop are there. v91 mutant text updated for the new Save & next name.
+           --window-check: the toolbar-fits list now checks the new row; new step 'Finish remaining images: how far, time left, Pause / Resume and
+           Stop' (photographs the running row, checks it fits the window, pauses, resumes with the same count, stops with some pages saved).
+        6. RESULTS. edge_tools_tests: all pass (v94_bottom_row 18/18; show_all_button, v72 pick pages and v91 updated for the new names and
+           the run's clock). session_tests, tools_tests: all pass. cover_tests: 18 pass. fuzz_tools: 1722 runs, 0 failures. --window-check: 21 of 21.
+           Golden set: NOT run - the owner asked to hold it until the cleaning changes ('hold off on the golden check until we make changes to the
+           cleaning process'); this version changes no cleaning (comic_cleaner.py: version number only).
+
+0.36.93 ALMOST EMPTY PAGES: A BLANK ENDPAPER IS WHITENED, AN INSCRIPTION IS KEPT AND DARKENED.
+        1. WHAT WAS WRONG. The owner, Thomas Nast's Christmas Drawings (1890): 'this image is not whitening at all' (Nast-0002, a blank endpaper) and
+           'This one is not getting the black border trimmed and the handwriting can be darkened' (Nast-0003, 'With complements of the Season - Th: Nast
+           Dec 25th 1892'). Reproduced from the owner's test samples (and the full-size originals):
+           - Nast-0002: the page WAS cleaned, then the safety check put it back unchanged ('fidelity guard: page left UNCHANGED', tone 0.16). Its tone
+             test compares the light/dark layout of the original and the result after removing the page-wide lighting; a blank page has no layout,
+             only the stain the cleaning removes, so the two never agree.
+           - Nast-0003: the black border WAS trimmed (top 95, right 104, bottom 91 px). But the paper step left the writing pale grey on the
+             whitened page, and the Smudges step then painted most of it out: with no printed art on the page, the grey strokes were 'grey smudges
+             outside the art'. Only the darkest strokes stayed ('W', 'Th: Nast', the date).
+           Both are pages with almost no lines: 0.01% and 0.8% of the page has a strong edge; every golden page has 13.6% or more.
+        2. FIX (comic_cleaner.py).
+           - page_line_share(): the share of the page (outer 4% left out) with a strong edge. FIDELITY_EMPTY_LINES = 0.02.
+           - Safety check: on such a page only the line check is made (fidelity_ok(e, t, lines)); report key fidelity_lines.
+           - darken_writing(): on such a page (vintage, smudge step on), every mark more than WRITING_MIN_DL (5) L below the paper is made
+             WRITING_GAIN (2x) deeper, never darker than L 14, hue kept and colour a little stronger; done just before the Smudges step, which then
+             takes the writing for ink and keeps it. Report key writing_darkened, and a note.
+        3. NOT CHANGED. Pages with print or art on them (every golden page): the safety check, the smudge step and the writing are as before.
+           Trimming, whitening and the paper tone are as before.
+        4. LIMITS. Dirt marks darker than the paper by more than 5 L on such a page are darkened too (specks are still removed by the smudge
+           step; a larger faint stain left by the paper step would show more). Where paper is added back to keep the page size, a faint lighter
+           band can show at that edge. A page with a little printed text (a title page) is not 'almost empty' and is unchanged.
+        5. TESTS. edge_tools_tests v93_nearly_empty_pages (9 checks, 2 mutants): a made-up inscription page (almost empty; its strokes darkened,
+           the paper not); the safety-check rule; Nast 0002 whitened (paper L 93, was 80; the old check leaves it unchanged) and Nast 0003 keeps its
+           writing (0.0047 of the page, the scan 0.0040, 0.36.91 0.0025; not darkened first, the smudge step paints it out again). The two pages
+           are new private regress pages (regress_pages/nast_0002, nast_0003; their originals are git-ignored, in the private test zip).
+        6. RESULTS. With the Windows character set: edge_tools_tests ALL PASS (1313 checks; guard_gentle's stand-in for fidelity_ok now takes
+           the new third value); session_tests, tools_tests ALL PASS; cover_tests 18 pass; fuzz_tools 1722 runs, 0 failures; golden quick set
+           0 of 26 changed (the golden pages all have lines: none is an almost empty page).
+
+0.36.92 "FINISH REMAINING IMAGES" IS THE MAIN BUTTON; A CLEANED PAGE SAVED AS ITS ORIGINAL LEAVES NO WORKING COPIES.
+        1. WHAT WAS ASKED. The owner: 'Would it make sense to change the blue button in the lower right to "Finish remaining images" and then it would
+           convert first (if needed) and clean second'.
+        2. FIX (comic_cleaner_gui.py).
+           - Clean all remaining is renamed Finish remaining images (CLEAN_ALL_TEXT) and is the main (blue) button, at the right; Start cleaning /
+             Next unsaved page is an ordinary button beside it. It already saved the Convert only pages first (0.36.91); its count now includes
+             them (the pages it will finish), and it is usable when only Convert only pages are left.
+           - Found by the window check: a page cleaned and then ticked Convert only was saved as its original, but its cleaned working copies
+             stayed in the temporary folder (_drop_stage skipped Convert only pages). They are deleted now.
+        3. NOT CHANGED. What the run does; Start cleaning, Enter, Save unsaved pages; the cleaning (comic_cleaner.py: version only).
+        4. LIMITS. Ticking Convert only off again on such a page cleans it again before it is saved (its working copy is gone).
+        5. TESTS. edge_tools_tests v91_clean_all_direct + 4 checks (the name, with a mutant; the main button; Convert only saved before the run);
+           v84_review_flow + 2 (no working copies left for a page saved as its original, with a mutant). Window check: the Finish step ticks page 8
+           Convert only, checks the button's count and place, that page 8 is saved first, and that no working copies are left.
+        6. RESULTS. With the Windows character set: edge_tools_tests ALL PASS (1304 checks); session_tests, tools_tests ALL PASS; cover_tests
+           18 pass; fuzz_tools 1722 runs, 0 failures; window check 20 of 20; golden quick set 0 of 26 changed (the cleaning is unchanged).
+
 0.36.91 CLEAN ALL REMAINING CLEANS AND SAVES EVERYTHING AT ONCE.
         1. WHAT WAS WRONG. The owner: 'What is Clean all remaining doing? The tool is cleaning the cover... then stopping. I click "Clean all
            remaining" and it jumps to the next cover?' Since 0.36.84 it first wanted the cover and the first two inside pages of EVERY book open

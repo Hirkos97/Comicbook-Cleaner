@@ -1,0 +1,26 @@
+kept from the test sample of Nast-0003.jpg (Thomas Nasts Christmas Drawings For the Human Race (1890)) on 2026-12-15 by comic_cleaner 0.36.91
+--- note / changes ---
+
+
+[ ] Straighten: not needed
+[x] Page edge: black scan edge trimmed (top 95 px, right 104 px, bottom 91 px), paper margin added back; damaged edge rebuilt as paper (left 24 px)
+[x] Paper colour: #E1C2A0  ->  #FAF9F8
+[x] Stain / toning: levelled across the page (darkest paper was 18% darker than the cleanest)
+[x] Match to batch: paper colour and black point matched to the other pages
+[ ] Lighting: not needed
+[ ] Noise reduction: not needed (noise 0.7)
+[x] Sharpen / deblur: sharpened (estimated blur 0.9 px), halos limited
+[x] Edge stain on paper: brown/yellow/pink stain cleaned from the page margin and edges (0.3% of the page)
+[ ] Black from lettering: no lettering or balloon outline dark enough to read the page's black from
+[ ] Colour strength: no faded colour
+[ ] Lettering: no lettering found
+[x] Smudges: grey smudges and dotted streaks outside the art (0.9% of the page) and smears in word balloons (0.0%) painted as paper / balloon white; black ink, lettering and printed colour untouched
+[x] Centre art: art centred by trimming 38 px left / right and 420 px top / bottom of empty paper (nothing added; the page is not larger)
+[ ] Note: black scan edge trimmed (left 0, top 95, right 104, bottom 91 px), paper margin added back to keep the page size
+[ ] Note: stain on the page margin / edges cleaned (0.3% of the page)
+[ ] Note: damaged page edge rebuilt as paper (left 24 px)
+[ ] Note: paper toned to cream newsprint (#F2EBD9) as on a vintage page (100% of the page)
+[ ] Note: smudges painted out: smudges and 63 dirt speck(s) outside the art (1.0% of the page) (black ink, lettering and colour untouched)
+[ ] Note: art centred on the page (empty paper trimmed: right 38 px, bottom 420 px
+[ ] Note: nothing was added, the page is not larger than in 0.36.39)
+[x] Safety check: lines and lettering match the original 99%

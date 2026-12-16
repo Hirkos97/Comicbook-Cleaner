@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.36.91"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.36.97"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -121,6 +121,7 @@ class Options:
     stain_spot: float = 0.0       # v0.36.44 (off by default): a small grey-brown blotch inside a flesh area is blended away (0 = off, 1 = on); see fix_stain_spots
     cool_fringe: float = 0.0      # v0.36.44 (off by default): the blue cast left on line fringes, halftone greys and paper is eased back (0 = off, 1 = on); see soften_cool_fringe
     centre_art: bool = True       # older inside pages: move the art to the middle of the page (equal empty paper left / right and top / bottom), same page size
+    force: tuple = ()             # v0.36.97: steps forced on by hand ('I want to be able to choose to override it'): each runs even where its own check says the page does not need it (FORCE_KEYS)
     record: bool = False          # v0.36.56: write a small <page>.cleaning.json next to each cleaned page (what was done, why it was flagged); off unless asked for (--record / Settings)
     page_kind: str = "auto"       # v0.36.49: what kind of page this is. "auto" = the program decides (as in every earlier version); or set by hand: "paper" (an ordinary scanned page on paper), "full_bleed", "printed_ground", "digital", "modern"; see PAGE_KINDS
     blend_colour: float = 1.0     # v0.36.40: older inside pages: even out the colour inside each outlined area (ageing blotches, a face paler on one side); 0 = off, 1 = full
@@ -1294,6 +1295,34 @@ def mix_back(before: np.ndarray, after: np.ndarray, keep: float) -> np.ndarray:
         return before
     k = float(keep)
     return (before + (after - before) * k).astype(after.dtype)
+
+
+WRITING_GAIN = 2.0            # v0.36.93 ('the handwriting can be darkened'): on an almost empty page (see FIDELITY_EMPTY_LINES) a mark's darkness below the paper is made this
+                              # many times deeper (Lab L) ...
+WRITING_MIN_DL = 5.0          # ... from this much below the paper (fully from twice this): paper grain and the paper step's own unevenness stay as they are
+WRITING_MIN_L = 14.0          # ... never darker than this
+
+
+def darken_writing(img: np.ndarray):
+    """v0.36.93: the paper step turns handwriting in pencil or faded ink pale grey on a whitened page. On an almost empty page (an inscription, a signature) every mark below the
+    paper's own lightness is made WRITING_GAIN times deeper (hue kept, colour a little stronger with it). Returns (image, share of the page darkened)."""
+    f = np.ascontiguousarray(img, dtype=np.float32)
+    P = _page_paper_lab(f)
+    if P is None:
+        return img, 0.0
+    lab = cv2.cvtColor(f, cv2.COLOR_RGB2LAB)
+    d = float(P[0]) - lab[..., 0]
+    w = np.clip((d - WRITING_MIN_DL) / WRITING_MIN_DL, 0.0, 1.0)
+    if not (w > 0).any():
+        return img, 0.0
+    newL = np.maximum(lab[..., 0] - w * (WRITING_GAIN - 1.0) * np.maximum(d, 0.0), WRITING_MIN_L)
+    k = 1.0 + 0.5 * w
+    out = lab.copy()
+    out[..., 0] = np.minimum(lab[..., 0], newL)
+    out[..., 1] = float(P[1]) + (lab[..., 1] - float(P[1])) * k
+    out[..., 2] = float(P[2]) + (lab[..., 2] - float(P[2])) * k
+    res = np.clip(cv2.cvtColor(out, cv2.COLOR_LAB2RGB), 0, 1).astype(img.dtype)
+    return res, float((w > 0.5).mean())
 
 
 def remove_smudges(img: np.ndarray, margins: bool = True, balloons: bool = True, panel_edge: bool = False):
@@ -3633,10 +3662,24 @@ def estimate_noise(rgb: np.ndarray, info):
     return float(1.4826 * np.median(np.abs(r)) / 6.0 * 255.0), "global"
 
 
+FORCE_KEYS = ("deskew", "fix_frame", "crop_cover", "color", "edge_paper", "ink_fix", "levels", "denoise", "deblur", "palette", "black_anchor",
+              "deep_black", "enrich", "paper_tone", "remove_smudges", "blend_colour", "centre_art")   # v0.36.97: the steps a hand tick can force on
+FORCE_MIN_NOISE = 2.0          # a forced Reduce noise works as if the page had at least this much noise (sigma, 0-255)
+FORCE_MIN_BLUR = 0.6           # a forced Sharpen / deblur sharpens at least this much (sigma, px)
+FORCE_MIN_ANGLE = 0.05         # a forced Straighten turns the page from this tilt on (degrees)
+
+
+def forced(opts, key):
+    """v0.36.97: True when the step `key` was forced on by hand for this page (Options.force)."""
+    return key in (getattr(opts, "force", None) or ())
+
+
 def denoise(rgb: np.ndarray, sigma255: float, lum_gain: float, opts: Options):
     """Non-local-means denoise applied ONLY to flat areas. Anything with structure
     (linework, lettering, halftone dots, hatching) is left exactly as it was."""
     s = sigma255 * lum_gain
+    if forced(opts, "denoise") and opts.denoise > 0:
+        s = max(s, FORCE_MIN_NOISE)                          # v0.36.97: forced on: denoise even a page measured as clean
     if opts.denoise <= 0 or s < 1.5:
         return rgb, None
     h = float(np.clip(1.0 * s * opts.denoise, 1.0, 12.0))
@@ -7379,13 +7422,34 @@ FIDELITY_EDGE_MIN = 0.80     # line/lettering structure agreement
 FIDELITY_TONE_MIN = 0.85     # overall light/dark layout agreement (tone fixes legitimately change this)
 FIDELITY_EDGE_STRONG = 0.93  # when lines and lettering agree this well nothing has moved, ...
 FIDELITY_TONE_FLOOR = 0.60   # ... and the tone check only has to rule out a gross change: white balance can reverse which of paper and a tinted panel is lighter
+FIDELITY_EMPTY_LINES = 0.02   # v0.36.93: a page with less than this share of lines (strong edges; a blank endpaper 0.0001, a page with a short inscription 0.008, every golden
+                              # page 0.136 and more) has no light/dark layout to compare: what the tone check saw there was the stain the cleaning removed, and it put the
+                              # page back unchanged ('this image is not whitening at all', Nast 0002). Only the line check is made on such a page.
+FIDELITY_LINE_STEP = 60.0     # (the edge strength, on the 1000 px grey page, that counts as a line)
 
 
-def fidelity_ok(e: float, t: float) -> bool:
-    """Is the cleaned page convincingly the same picture as the original (see fidelity())."""
+def fidelity_ok(e: float, t: float, lines: float | None = None) -> bool:
+    """Is the cleaned page convincingly the same picture as the original (see fidelity()). `lines` (v0.36.93): the original's share of lines
+    (page_line_share); on a page with almost none the tone comparison is not made."""
     if e < FIDELITY_EDGE_MIN:
         return False
+    if lines is not None and lines < FIDELITY_EMPTY_LINES:
+        return True
     return t >= FIDELITY_TONE_MIN or (e >= FIDELITY_EDGE_STRONG and t >= FIDELITY_TONE_FLOOR)
+
+
+def page_line_share(ref: np.ndarray) -> float:
+    """v0.36.93: share of the page (outer 4% left out, as in fidelity()) with a strong edge: a line, lettering, a picture's outline."""
+    y = cv2.cvtColor(ref, cv2.COLOR_RGB2GRAY)
+    k = min(1.0, 1000.0 / max(y.shape))
+    if k < 1:
+        y = cv2.resize(y, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+    g = cv2.GaussianBlur(y.astype(np.float32) * (255.0 if y.dtype != np.uint8 and float(y.max()) <= 1.0 else 1.0), (0, 0), 1.2)
+    m = cv2.magnitude(cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=3))
+    my, mx = int(0.04 * m.shape[0]), int(0.04 * m.shape[1])
+    if m.shape[0] - 2 * my >= 32 and m.shape[1] - 2 * mx >= 32:
+        m = m[my:m.shape[0] - my, mx:m.shape[1] - mx]
+    return float((m > FIDELITY_LINE_STEP).mean())
 
 
 def _pearson(a, b):
@@ -8789,8 +8853,11 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
             return rgb, rep
     if not opts.cover and not analyze_only and not _profile_only and _pk in ("auto", "modern") and (_pk == "modern" or modern_release_page(W, H)):
         rep["modern_release"] = True                         # (v0.36.50: marked whatever the trim settings are: the colour steps read it too)
+    if forced(opts, "ink_fix") and opts.color:
+        opts = replace(opts, ink_fix=True, edge_ink_fix=True)                           # v0.36.97: forced: every stain on printed colour, not only those from the edge
     if rep.get("modern_release") and (opts.trim_edges or opts.deskew or opts.centre_art):
-        opts = replace(opts, trim_edges=False, deskew=False, centre_art=False)           # a modern release page: nothing to crop, trim, straighten or centre (v0.36.47)
+        opts = replace(opts, trim_edges=opts.trim_edges and forced(opts, "fix_frame"), deskew=opts.deskew and forced(opts, "deskew"),
+                       centre_art=opts.centre_art and forced(opts, "centre_art"))      # a modern release page: nothing to crop, trim, straighten or centre (v0.36.47), unless forced (v0.36.97)
         notes.append("modern release page (%d x %d px%s): not cropped, trimmed, straightened or centred" % (W, H, ", set by hand" if _pk == "modern" else ", the Modern canvas size"))
     if opts.fix_frame:
         _p("Page edge")
@@ -8854,7 +8921,7 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
         angle, conf, n = estimate_skew(rgb, opts.max_angle)
     rep["angle"] = round(angle, 2)
     rep["skew_conf"] = round(conf, 2)
-    do_rotate = opts.deskew and opts.min_angle <= abs(angle) <= opts.max_angle
+    do_rotate = opts.deskew and (opts.min_angle <= abs(angle) <= opts.max_angle or (forced(opts, "deskew") and FORCE_MIN_ANGLE <= abs(angle) <= opts.max_angle))
     if opts.deskew and not do_rotate:
         if abs(angle) > opts.max_angle:
             notes.append("skew %.1f deg exceeds limit, not rotated" % angle)
@@ -8992,7 +9059,7 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
             out, st_ink = ink
             rep["ink_area"], rep["ink_gain"] = st_ink["ink_area"], st_ink["ink_max_gain"]
             notes.append("stain on printed colour levelled (%d%% of the page)" % max(1, round(st_ink["ink_area"] * 100)))
-    if opts.color and not done and paper0 is not None and not rep.get("printed_border") and not rep.get("full_bleed") and not rep.get("printed_ground"):
+    if opts.color and not done and paper0 is not None and (forced(opts, "color") or (not rep.get("printed_border") and not rep.get("full_bleed") and not rep.get("printed_ground"))):
         paper = analyze_paper(out) if do_rotate else paper0
         if paper is not None and opts.cover and paper_reaches_edges(paper) < COVER_PAPER_EDGE_MIN:
             notes.append("no paper margin on this cover (the pale pixels are inside the art): paper colour left alone")      # v0.36.35
@@ -9002,7 +9069,7 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
             out, st = correct_paper(out, paper, opts, notes)
             rep.update({k: v for k, v in st.items() if k != "lum_gain"})
             lum_gain = st.get("lum_gain", 1.0)
-    if opts.cover and opts.crop_cover and not _profile_only:
+    if (opts.cover or forced(opts, "crop_cover")) and opts.crop_cover and not _profile_only:
         # A cover keeps only real picture. Right after the paper colour is corrected (that needs the scan's own margins to measure
         # the paper, so it runs on the whole straightened scan) everything that is not picture is cut: the empty corner wedges the
         # straightening leaves, and the binding strip with its crease. Every later step then works on the picture only.
@@ -9067,10 +9134,10 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
     if opts.levels:
         _p("Lighting", ", ".join(light) if light else "not needed")
     _dg_ground = "dark_ground" in (rep.get("printed_ground") or {}) or bool((rep.get("printed_ground") or {}).get("set_by_hand"))     # v0.36.47: a printed shaded wall and floor (not paper) keeps its own colour
-    if opts.color and opts.edge_paper and _dg_ground:
+    if opts.color and opts.edge_paper and _dg_ground and not forced(opts, "edge_paper"):
         rep["edge_paper"] = 0.0                                   # v0.36.47: the 'paper' along this page's edges is a printed wall: no stain to clean (it left pale blotches)
         _p("Edge stain on paper", "left alone: the page's ground is printed (shaded wall and floor)")
-    if opts.color and opts.edge_paper and not _dg_ground:
+    if opts.color and opts.edge_paper and (not _dg_ground or forced(opts, "edge_paper")):
         _p("Edge stain on paper")
         try:
             out, efrac = clean_edge_paper(out, opts.edge_zone_in / max(opts.page_width_in, 1.0) * out.shape[1], ref=_rot(rgb))
@@ -9108,6 +9175,8 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
         else:
             sd = math.sqrt(max(bs ** 2 - 0.6 ** 2, 0.0)) * opts.deblur
             sd = min(sd, 1.6)
+            if forced(opts, "deblur"):
+                sd = max(sd, FORCE_MIN_BLUR)                    # v0.36.97: forced on: sharpen even a page measured as sharp
             if sd >= 0.55:
                 iters = int(np.clip(round(8 + 3 * sd), 8, 16))
                 pre = out
@@ -9230,7 +9299,10 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
         e, t = fidelity(ref, out)
         _p("Safety check", "lettering and lines match the original %d%%" % round(100 * e))
         rep["fidelity_edge"], rep["fidelity_tone"] = round(e, 3), round(t, 3)
-        if not fidelity_ok(e, t):
+        _lines = page_line_share(ref)                       # v0.36.93: a blank page has no layout to compare (see FIDELITY_EMPTY_LINES)
+        if _lines < FIDELITY_EMPTY_LINES:
+            rep["fidelity_lines"] = round(_lines, 4)
+        if not fidelity_ok(e, t, _lines):
             # Not convincingly the same picture: retry with only the gentlest fixes, first without denoise / sharpen,
             # then also without matching the page to the rest of the batch (a book-wide paper / black reference can
             # move the light and dark layout of a heavily shaded page just past the limit).
@@ -9261,10 +9333,10 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
                     if _cs2:
                         ref2 = shift_page(ref2, _cs2["cut"], _cs2["add"])
                     e2, t2 = fidelity(ref2, out2)
-                if fidelity_ok(e2, t2):
+                if fidelity_ok(e2, t2, _lines):
                     rep2.update(fidelity_edge=round(e2, 3), fidelity_tone=round(t2, 3),
                                 notes="fidelity guard: " + _what + "; " + rep2.get("notes", ""))
-                    if opts.cover and opts.crop_cover:                   # the cuts were decided on the retry's own paper-corrected page
+                    if (opts.cover or forced(opts, "crop_cover")) and opts.crop_cover:   # the cuts were decided on the retry's own paper-corrected page
                         _cuts = rep2.get("cover_late") or [0, 0, 0, 0]
                         out2, _ = _apply_cover_cut(out2, out2, _cuts)
                         try:
@@ -9291,11 +9363,11 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
         notes.append("page already clean (white paper, black ink and colour need nothing): printed colour, black ink and light were left as scanned")
         _p("Newsstand colour", "page already clean: left as scanned")
     _modern_rel = bool(rep.get("modern_release"))             # v0.36.50: the Golden Age ink palette is for old print, not for a modern release page
-    if opts.palette > 0 and opts.color and not clean_page and _dg_ground:
+    if opts.palette > 0 and opts.color and not clean_page and _dg_ground and not forced(opts, "palette"):
         _p("Newsstand colour", "left alone: the page's ground is printed (shaded wall and floor)")
-    elif opts.palette > 0 and opts.color and not clean_page and _modern_rel:
+    elif opts.palette > 0 and opts.color and not clean_page and _modern_rel and not forced(opts, "palette"):
         _p("Newsstand colour", "left alone: a modern release page (its inks are not Golden Age inks)")
-    if opts.color and opts.blend_colour > 0.0 and not opts.cover and _aged_page(rep):
+    if opts.color and opts.blend_colour > 0.0 and (forced(opts, "blend_colour") or (not opts.cover and _aged_page(rep))):
         _p("Even pale areas")                       # v0.36.82: a pale tint (skin) gets one colour per outlined area before the colour steps multiply its blotches (after the lettering step: changed earlier, a face beside a balloon changed what it took for letters)
         try:
             out, _pa = even_pale_areas(out, _rot(rgb), float(opts.blend_colour), paper=rep.get("paper_before"), paper_now=rep.get("paper_after"))
@@ -9305,7 +9377,7 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
         if _pa.get("areas"):
             notes.append("skin given one even colour in %d outlined area(s) (%.1f%% of the page) before the colour steps" % (_pa["areas"], 100 * _pa["share"]))
         _p("Even pale areas", "%d area(s), %.1f%% of the page" % (_pa.get("areas", 0), 100 * _pa.get("share", 0.0)) if _pa.get("areas") else "nothing to even")
-    if opts.palette > 0 and opts.color and not clean_page and not _dg_ground and not _modern_rel:       # newsstand colour: after the safety check (colour only, no edge moves)
+    if opts.palette > 0 and opts.color and (forced(opts, "palette") or (not clean_page and not _dg_ground and not _modern_rel)):       # newsstand colour: after the safety check (colour only, no edge moves)
         _p("Newsstand colour")
         pf = 0.0
         try:
@@ -9318,7 +9390,7 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
             notes.append("printed colour moved toward the Golden Age comic inks (%.0f%% of the page)" % (100 * pf))
         _p("Newsstand colour", "printed colour moved toward the comic inks on %.0f%% of the page" % (100 * pf) if pf > 0.001 else "colours already match the comic inks")
     review_img = out                           # the checks and the review flag are judged on the page before the black / colour steps below (they move tones, so shadowed paper must still count as paper)
-    if opts.black_anchor > 0 and not clean_page:                   # the lettering is black ink: its black point becomes the page's
+    if opts.black_anchor > 0 and (not clean_page or forced(opts, "black_anchor")):   # the lettering is black ink: its black point becomes the page's
         _p("Black from lettering")
         try:
             if black_info is None:
@@ -9334,7 +9406,7 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
             notes.append("tones set from the page's own black (%s; black point %s)" % (" and ".join(ba["from"]), _bp_txt))
         _p("Black from lettering", "black point %s taken from the page's %s" % (_bp_txt, " and ".join(ba["from"])) if ba and ba.get("bp") and max(ba["bp"]) >= 0.02 else ((ba.get("skipped") if ba and ba.get("skipped") == BLACK_COLOURED_SKIP else None) or "no lettering or balloon outline dark enough to read black from" if ba else "no lettering to measure"))
     pre_deep = out                              # the page after the black point but before Deep black ink (the 'Keep colour' tool puts it back inside a box)
-    if opts.levels and opts.light_strength > 0 and opts.color and not opts.cover and not _profile_only and rep.get("paper_after") and _aged_page(rep):
+    if opts.levels and opts.light_strength > 0 and opts.color and not _profile_only and (forced(opts, "levels") or (not opts.cover and rep.get("paper_after") and _aged_page(rep))):
         _p("Even black level")    # (aged pages only: on a modern or digital page dark greys are drawn shading, and evened region by region they showed as blocks, valkyrie1_016)
                      # v0.36.82: the scanner's uneven light also lifted the INK on one side; Lighting evens the paper only (after Black from lettering: before it, the paper step's lift hides which ink is dark)
         try:
@@ -9345,11 +9417,11 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
         if _bl.get("share", 0) > 0.002:
             notes.append("black level evened: ink on the side the scanner lit lighter taken down to the page's own black (up to %.0f L units, %.1f%% of the page; paper and pale colour unchanged)" % (_bl["max"], 100 * _bl["share"]))
         _p("Even black level", "ink darkened up to %.0f L units on %.1f%% of the page" % (_bl["max"], 100 * _bl["share"]) if _bl.get("share", 0) > 0.002 else "ink already even")
-    if opts.deep_black > 0 and not clean_page:                     # deep neutral black ink (large black areas); thin lines and lettering keep their weight
+    if opts.deep_black > 0 and (not clean_page or forced(opts, "deep_black")):   # deep neutral black ink (large black areas); thin lines and lettering keep their weight
         _p("Deep black ink")
         bf = 0.0
         try:
-            if not _dg_ground:                              # (v0.36.47: not on a printed shaded ground: its dark floor is the picture, it is not black ink)
+            if not _dg_ground or forced(opts, "deep_black"):    # (v0.36.47: not on a printed shaded ground: its dark floor is the picture, it is not black ink)
                 # v0.36.60: paper_clean = the paper step changed nothing (before == after): nothing tinted the darks navy, so a dark colour of real chroma is print (Starfish 40 / 44).
                 # v0.36.75: also when it only brightened the paper without changing its tint (paper_tint_kept)
                 out, bf = deepen_black(out, opts.deep_black, black=(rep.get("black_anchor") or {}).get("black"), paper_found=bool(rep.get("paper_before")), coloured_print=black_coloured, paper_clean=bool(rep.get("paper_before")) and (rep.get("paper_after") == rep.get("paper_before") or paper_tint_kept(rep.get("paper_before"), rep.get("paper_after"))), neutral_print=neutral_print_page(rep))
@@ -9381,11 +9453,13 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
         vib_scale *= NEUTRAL_PRINT_ENRICH                  # v0.36.76: printed on clean neutral paper: the colours are as printed, not faded
         rep["neutral_print"] = True
         notes.append("printed on clean, neutral white paper: its colours are as printed, so they are lifted only gently and the black point is taken at half strength")
+    if forced(opts, "enrich"):
+        vib_scale = max(vib_scale, 1.0)                    # v0.36.97: forced on: the full lift, even on a page judged already rich
     vib = opts.vibrance * vib_scale
     rep["vivid_scale"] = round(vib_scale, 3)
     if clean_page and ref_out is not None:
         ref_out["plain"] = out
-    if opts.vibrance > 0 and not clean_page:
+    if opts.vibrance > 0 and (not clean_page or forced(opts, "enrich")):
         _p("Colour enrichment")
         if ref_out is not None:
             ref_out["plain"] = out                       # the page before enrichment (to compare levels without piling them up)
@@ -9558,7 +9632,7 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
             _p("Straightened edges", "no empty border to trim")
     if opts.cover and cover_info:
         rep["cover_edges"] = {k: dict(v) for k, v in cover_info.items()}
-    if opts.cover and opts.crop_cover:       # judged on the page before the colour steps (paper-corrected, not yet enriched), cut from both
+    if (opts.cover or forced(opts, "crop_cover")) and opts.crop_cover:       # judged on the page before the colour steps (paper-corrected, not yet enriched), cut from both
         _p("Cover edge")
         cc_info = {}
         # the straightened corners and the binding strip were already cut after the paper step (`early`); what is decided here is
@@ -9652,7 +9726,7 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
         _p("Cover ground colour", "pale ground evened in colour on %.0f%% of the page" % (100 * _eg) if _eg > 0.005 else "no uneven ground")
     if opts.color and opts.paper_tone > 0 and not analyze_only:
         _pb = _hex_to_rgb01(rep.get("paper_before"))
-        if _pb is not None and min(_pb) < PAPER_MODERN_MIN and rep.get("paper_after"):          # vintage stock (its paper was tinted): cream newsprint, not white
+        if _pb is not None and (min(_pb) < PAPER_MODERN_MIN or forced(opts, "paper_tone")) and rep.get("paper_after"):          # vintage stock (its paper was tinted): cream newsprint, not white
             _p("Paper tone")
             _pt, _pg = 0.0, None
             try:
@@ -9703,14 +9777,29 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
                 notes.append("%d small blotch(es) on skin blended into the flesh around them (ink untouched)" % len(_sp["spots"]))
             _p("Stain spot", "%d blotch(es) blended away" % len(_sp["spots"]) if _sp else "no isolated blotch on skin found")
     _pre_loose = out                       # the page before the stronger (v0.36.40) steps, to measure how much of the art they changed
-    if opts.remove_smudges and not opts.cover and not analyze_only and not _profile_only and not rep.get("digital_original"):
+    if opts.remove_smudges and not analyze_only and not _profile_only and (forced(opts, "remove_smudges") or (not opts.cover and not rep.get("digital_original"))):
         # v0.36.40: smudges that are not art - the grey dotted streaks beside the art, smears in white word balloons - are painted as the paper / balloon white around them. Before the art is
         # centred (a streak must not count as art). Vintage stock only.
         _pbs = _hex_to_rgb01(rep.get("paper_before"))
-        if _pbs is not None and min(_pbs) < PAPER_MODERN_MIN:
+        if _pbs is not None and (min(_pbs) < PAPER_MODERN_MIN or forced(opts, "remove_smudges")):
             _p("Smudges")
             _sm = {"margin": 0.0, "balloon": 0.0}
             _pre_sm = out
+            _near_empty = False
+            try:                                                     # v0.36.93: an almost empty page (an endpaper, an inscription): its writing is darkened first. Left pale grey by the
+                                                                     # paper step, handwriting with no printed art around it was taken for grey smudges and painted out ('With complements of
+                                                                     # the', Nast 0003); dark, it is ink, and the smudge step keeps it
+                _near_empty = page_line_share(rgb) < FIDELITY_EMPTY_LINES
+            except Exception:
+                _near_empty = False
+            if _near_empty:
+                try:
+                    out, _wr = darken_writing(out)
+                except Exception:
+                    _wr = 0.0
+                rep["writing_darkened"] = round(_wr, 4)
+                if _wr > 0.0:
+                    notes.append("almost empty page: handwriting / marks darkened (%.2f%% of the page)" % (100 * _wr))
             try:
                 out, _sm = remove_smudges(out, panel_edge=bool(rep.get("pale_margin_kept")))
             except Exception:
@@ -9759,11 +9848,11 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
     rep["art_changed"] = _ac
     if _ac["flag"]:
         notes.append("FLAGGED: the art was changed a lot by the stronger steps (%.0f%% of the picture moved by more than %d Lab units, %.1f on average): compare with the original" % (100 * _ac["share"], ART_FLAG_DE, _ac["mean"]))
-    if opts.centre_art and not opts.cover and not analyze_only and not _profile_only and not rep.get("digital_original"):
+    if opts.centre_art and not analyze_only and not _profile_only and (forced(opts, "centre_art") or (not opts.cover and not rep.get("digital_original"))):
         # v0.36.41: on an older inside page the art is put in the middle of the page (equal empty paper left / right and top / bottom) by TRIMMING the wider margin: the page never gets larger
         # (0.36.40 shifted the art and padded the other side). Judged on the finished page, so the dirt that cleaning took out of the margins does not count as art. Vintage stock only.
         _pbv = _hex_to_rgb01(rep.get("paper_before"))
-        if _pbv is not None and min(_pbv) < PAPER_MODERN_MIN:
+        if _pbv is not None and (min(_pbv) < PAPER_MODERN_MIN or forced(opts, "centre_art")):
             _p("Centre art")
             _cut, _add = (0, 0, 0, 0), (0, 0, 0, 0)
             try:
@@ -9784,7 +9873,7 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
                 _p("Centre art", "art centred by trimming the wider empty margin (%s)" % _mv)
             else:
                 _p("Centre art", "already centred")
-    if opts.cover and opts.crop_cover and not _cover_defer and not analyze_only and not _profile_only:
+    if (opts.cover or forced(opts, "crop_cover")) and opts.crop_cover and not _cover_defer and not analyze_only and not _profile_only:
         # v0.36.39: last of all (the paper tone is what turns the unprinted band along the spine solid white), the band is trimmed as far as it can be without cutting picture
         try:
             _pbc = cover_pale_band_cut(out)

@@ -493,7 +493,7 @@ def guard_gentle():
     img = np.clip(img + rng.normal(0, 0.01, img.shape).astype(np.float32), 0, 1)
     calls = {"n": 0}
     real = cc.fidelity_ok
-    def stub(e, t, _calls=calls):
+    def stub(e, t, lines=None, _calls=calls):     # (v0.36.93: fidelity_ok also takes the page's share of lines)
         _calls["n"] += 1
         return _calls["n"] >= 3                    # the first check and the first retry fail, the Gentle retry passes
     cc.fidelity_ok = stub
@@ -502,7 +502,7 @@ def guard_gentle():
     finally:
         cc.fidelity_ok = real
     check("guard: after the retries the Gentle strength is tried", "Gentle" in rep.get("notes", ""), rep.get("notes", "")[:120])
-    cc.fidelity_ok = lambda e, t: False
+    cc.fidelity_ok = lambda e, t, lines=None: False
     try:
         out2, rep2 = cc.clean_array(img, cc.Options())
     finally:
@@ -1296,11 +1296,10 @@ def show_all_button():
     app = next((n for n in tree.body if isinstance(n, ast.ClassDef) and any(isinstance(m, ast.FunctionDef) and m.name == "open_contact_sheet" for m in n.body)), None)
     meth = lambda name: next((m for m in app.body if isinstance(m, ast.FunctionDef) and m.name == name), None) if app is not None else None
     seg = lambda name: (lambda f: ast.get_source_segment(text, f) if f is not None else "")(meth(name))
-    check("show all pages: the button is called 'Show all pages (A)' and opens the sheet", 'SHEET_BUTTON_TEXT = "Show all pages  (A)"' in text and "self.btn_sheet = ttk.Button(bar, text=SHEET_BUTTON_TEXT, command=self.open_contact_sheet)" in text, None)
-    lines = text.splitlines()
-    first = lambda pat: next((i for i, l in enumerate(lines) if pat in l), -1)
-    i_next, i_sheet, i_acc = first("self.btn_next.pack("), first("self.btn_sheet.pack("), first("self.btn_accept.pack(")
-    check("show all pages: it sits right after Back / First / Last / Next on the left (not at the far right)", 0 < i_next < i_sheet < i_acc and 'side="left"' in lines[i_sheet] and i_acc - i_sheet <= 2, (i_next, i_sheet, i_acc))
+    # (v0.36.94: the button moved into the ... menu of the new bottom row, first item; the A key is unchanged)
+    check("show all pages: the sheet is the first item of the ... menu at the bottom right and opens the sheet",
+          'self._more.add_command(label="Before / after sheet of all pages   (A)", command=lambda: self.open_contact_sheet())' in text
+          and text.index("self._more = tk.Menu(") < text.index('label="Before / after sheet of all pages') < text.index("self._more.add_checkbutton("), None)
     check("show all pages: the A key brings the sheet back", '("a", self.open_contact_sheet)' in text, None)
     pick = seg("_sheet_pick")
     check("show all pages: after a page is picked on the sheet the status line says how to get it back", "self._goto(k)" in pick and "SHEET_BUTTON_TEXT" in pick and "press A" in pick, pick[:60])
@@ -5213,7 +5212,7 @@ def v81_strip_bar():
     gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
     check("window: the strip uses the new bar, says which page is on screen, and the window check presses it",
           "self.sb = StripBar(self, command=self.canvas.xview)" in gui and '"Page %d of %d" % (idx + 1, len(jobs))' in gui
-          and 'self.step("thumbnail bar: tall, click jumps, page mark", stripbar)' in gui)
+          and 'self.step("construction line: CLEANED, picture, TO DO, Completed", line)' in gui)     # (v0.36.95: the strip gave way to the belts; the window check presses those)
 
 
 def v80_cover_strip():
@@ -5519,7 +5518,7 @@ def v72_pick_pages():
     check("pick pages: Shift + click picks from the last plain / Ctrl click, Ctrl + click adds or takes off one, a click picks one; the last page stays picked", got == want, got)
     bad = rule(gui.replace("        a = anchor if anchor is not None else (cur if cur >= 0 else k)\n", "        a = cur\n"))
     check("pick pages (mutant): a Shift + click that starts from the page on screen is caught", walk(bad) != want)
-    check("pick pages: the strip has both clicks, and the page row acts on the picked pages", '"<Control-Button-1>"' in gui and '"<Shift-Button-1>"' in gui and "def _targets(self)" in gui and "Process selected (%d)" in gui and "for j in ts:\n            j.conv = on" in gui)
+    check("pick pages: the strip has both clicks, and the page row acts on the picked pages", '"<Control-Button-1>"' in gui and '"<Shift-Button-1>"' in gui and "def _targets(self)" in gui and "Clean selected (%d)" in gui and "for j in ts:\n            j.conv = on" in gui)
 
 
 def v71_process_then_finalize():
@@ -6670,6 +6669,347 @@ def v82_golden_age_colour():
     check("v82 pale areas (mutant): with the 0.36.81 detail rule the specks stay as dots (%.1f L from the face) - the check can fail" % pm["speck"], pm["speck"] > 5.0, pm["speck"])
 
 
+def v93_nearly_empty_pages():
+    """v0.36.93, Nast 1890: 'this image is not whitening at all' (a blank endpaper: the safety check compared the light/dark layout of a page that has none, saw the stain the
+    cleaning removed, and put the page back unchanged) and 'the handwriting can be darkened' (an inscription: the paper step left it pale grey and the smudge step painted
+    most of it out as grey smudges outside the art). An almost empty page (FIDELITY_EMPTY_LINES) gets the line check only, and its marks are darkened before the
+    smudge step (dark, the writing is ink and kept). A made-up page and the two real pages; broken copies must fail."""
+    import json, dataclasses
+    # made-up: a few lines of grey 'handwriting' on cream paper, and some specks
+    H, W = 1400, 1000
+    pap = np.zeros((H, W, 3), np.float32); pap[...] = (0.96, 0.94, 0.88)
+    pg = pap.copy()
+    for k, y in enumerate((300, 420, 540)):
+        xs = np.linspace(150, 800, 60); ys = y + 18 * np.sin(xs / 23.0 + k)
+        pts = np.stack([xs, ys], 1).astype(np.int32).reshape(-1, 1, 2)
+        cv2.polylines(pg, [pts], False, (0.62, 0.62, 0.68), 3, cv2.LINE_AA)
+    for (x, y) in ((120, 900), (700, 1100), (500, 1250), (880, 760)):
+        cv2.circle(pg, (x, y), 2, (0.45, 0.42, 0.38), -1)
+    stroke = np.zeros((H, W), np.uint8)
+    for k, y in enumerate((300, 420, 540)):
+        xs = np.linspace(150, 800, 60); ys = y + 18 * np.sin(xs / 23.0 + k)
+        cv2.polylines(stroke, [np.stack([xs, ys], 1).astype(np.int32).reshape(-1, 1, 2)], False, 1, 2)
+    stroke = stroke > 0
+    L = lambda im: cv2.cvtColor(np.ascontiguousarray(im, np.float32), cv2.COLOR_RGB2LAB)[..., 0]
+    check("nearly empty: the made-up page counts as almost empty (%.4f of it lines)" % cc.page_line_share(pg), cc.page_line_share(pg) < cc.FIDELITY_EMPTY_LINES)
+    dk, share = cc.darken_writing(pg)
+    check("nearly empty: the writing is darkened (stroke L %.0f -> %.0f), the paper is not" % (float(np.median(L(pg)[stroke])), float(np.median(L(dk)[stroke]))),
+          float(np.median(L(dk)[stroke])) < float(np.median(L(pg)[stroke])) - 15 and abs(float(np.median(L(dk))) - float(np.median(L(pg)))) < 0.5 and share > 0)
+    m_dk = mutant(("WRITING_GAIN = 2.0 ", "WRITING_GAIN = 1.0 "))
+    check("nearly empty (mutant): no gain, nothing darker - the check can fail", float(np.median(L(m_dk.darken_writing(pg)[0])[stroke])) > float(np.median(L(pg)[stroke])) - 2)
+    check("nearly empty: the safety check makes only the line check on an almost empty page", cc.fidelity_ok(0.95, 0.2, 0.0001) and not cc.fidelity_ok(0.95, 0.2, 0.2) and not cc.fidelity_ok(0.7, 0.9, 0.0001))
+    m_fid = mutant(("FIDELITY_EMPTY_LINES = 0.02 ", "FIDELITY_EMPTY_LINES = 0.0 "))
+    check("nearly empty (mutant): without it the blank page fails the tone check - the check can fail", not m_fid.fidelity_ok(0.95, 0.2, 0.0001))
+    base = Path(__file__).resolve().parent / "regress_pages"
+    fields = {f.name for f in dataclasses.fields(cc.Options)}
+    def real(mod, name):
+        d = base / name
+        st = json.load(open(d / "settings.json", encoding="utf-8")); prof = json.load(open(d / "profile.json", encoding="utf-8"))
+        o = mod.Options(**{k: v for k, v in st["options"].items() if k in fields})
+        rgb, _ = mod.load_rgb(d / "original.jpg")
+        out, rep = mod.clean_array(rgb, o, profile=prof)
+        return rgb, np.clip(np.asarray(out, np.float32), 0, 1), rep
+    if (base / "nast_0002" / "original.jpg").exists():
+        rgb, out, rep = real(cc, "nast_0002")
+        Lm = float(np.median(L(out)))
+        check("nearly empty: Nast 0002 (blank endpaper) is whitened (paper L %.0f, was %.0f), not left unchanged" % (Lm, float(np.median(L(rgb)))),
+              "UNCHANGED" not in str(rep.get("notes", "")) and Lm > 88)
+        _r, out_m, rep_m = real(m_fid, "nast_0002")
+        check("nearly empty (mutant): with the old check it is left unchanged - the check can fail", "UNCHANGED" in str(rep_m.get("notes", "")))
+    else:
+        check("nearly empty: real page regress_pages/nast_0002 not found - skipped", True)
+    if (base / "nast_0003" / "original.jpg").exists():
+        rgb, out, rep = real(cc, "nast_0003")
+        def ink(im):                                        # writing: 12 L below the paper, in the middle 80% of the page (the scan's black border left out)
+            h_, w_ = im.shape[:2]
+            c = L(im[int(h_ * .1):int(h_ * .9), int(w_ * .1):int(w_ * .9)])
+            return float((c < float(np.percentile(c, 60)) - 12).mean())
+        ink0, ink1 = ink(rgb), ink(out)
+        check("nearly empty: Nast 0003 keeps its inscription (writing %.4f of the page, the scan %.4f; 0.36.91 kept 0.0025) with the border trimmed" % (ink1, ink0),
+              ink1 >= 0.9 * ink0 and rep.get("trim") and sum(rep.get("trim")) > 200)
+        _r, out_m, _rp = real(m_dk, "nast_0003")
+        ink_m = ink(out_m)
+        check("nearly empty (mutant): not darkened first, the smudge step paints much of it out (%.4f) - the check can fail" % ink_m, ink_m <= 0.75 * ink1)
+    else:
+        check("nearly empty: real page regress_pages/nast_0003 not found - skipped", True)
+
+
+def v97_forced_steps():
+    """v0.36.97: 'Remove this limit. I want to be able to choose to override it if I am not happy with the cleaning.' A step the cleaner judged
+    'not needed on this page' can be forced on by hand (Options.force): it then runs past its own check. On a clean white made-up page: a forced
+    Reduce noise runs (it is skipped normally), a forced Sharpen changes the page, a forced Cream newsprint tones white paper; nothing changes
+    for a step that cannot be forced. The per-page memory (RestorationSession.set_force) is checked too. Broken copies must fail."""
+    import types
+    H, W = 900, 620
+    img = np.full((H, W, 3), (250, 250, 248), np.float32) / 255.0
+    for k in range(5):
+        y = 60 + k * 160
+        cv2.rectangle(img, (40, y), (580, y + 130), (0.05, 0.05, 0.05), 3)
+        cv2.rectangle(img, (60, y + 20), (300, y + 110), (0.75, 0.2, 0.15), -1)
+        for t in range(4):
+            cv2.line(img, (330, y + 30 + 18 * t), (560, y + 30 + 18 * t), (0.05, 0.05, 0.05), 2)
+    run = lambda mod, force=(): mod.clean_array(img.copy(), mod.Options(force=tuple(force)))
+    check("force: nothing is forced unless asked (Options().force is empty)", cc.Options().force == () and not cc.forced(cc.Options(), "denoise")
+          and cc.forced(cc.Options(force=("denoise",)), "denoise"))
+    o0, r0 = run(cc)
+    check("force: a step that cannot be forced changes nothing", float(np.abs(run(cc, ("lettering",))[0] - o0).max()) == 0.0)
+    o1, r1 = run(cc, ("denoise",))
+    check("force: Reduce noise is skipped on this clean page, and runs when forced", r0.get("denoise_h") is None and r1.get("denoise_h") is not None,
+          (r0.get("denoise_h"), r1.get("denoise_h")))
+    mu = mutant(("        s = max(s, FORCE_MIN_NOISE)                          # v0.36.97", "        pass                          # v0.36.97"))
+    check("force (mutant): a forced Reduce noise that does not run is noticed - the check can fail", run(mu, ("denoise",))[1].get("denoise_h") is None)
+    o2, _ = run(cc, ("deblur",))
+    d2 = float(np.abs(o2 - o0).max())
+    check("force: a forced Sharpen / deblur changes a page measured as sharp", d2 > 0.02, round(d2, 4))
+    mu = mutant(("                sd = max(sd, FORCE_MIN_BLUR)", "                pass"))
+    check("force (mutant): a forced Sharpen that does nothing is noticed - the check can fail", float(np.abs(run(mu, ("deblur",))[0] - run(mu)[0]).max()) <= 0.02)
+    o3, _ = run(cc, ("paper_tone",))
+    check("force: a forced Cream newsprint tones white (modern) paper; normally it is left white", float(o0.mean() - o3.mean()) > 0.01,
+          round(float(o0.mean() - o3.mean()), 4))
+    mu = mutant(('(min(_pb) < PAPER_MODERN_MIN or forced(opts, "paper_tone"))', "min(_pb) < PAPER_MODERN_MIN"))
+    check("force (mutant): a forced Cream newsprint that is skipped is noticed - the check can fail", float(run(mu)[0].mean() - run(mu, ("paper_tone",))[0].mean()) <= 0.01)
+    import restoration_session as rs
+    se = rs.RestorationSession()
+    se.set_force("denoise", True)
+    check("force: a forced step reaches the cleaner's settings", se.overrides().get("force") == ("denoise",) and se.switch_on("denoise"))
+    back = rs.RestorationSession.from_dict(se.to_dict())
+    check("force: a forced step is kept with the page (saved and loaded)", back.overrides().get("force") == ("denoise",))
+    se.set_force("denoise", False)
+    check("force: unticking puts the step back to automatic", "force" not in se.overrides() and "denoise" not in se.switch)
+    se.set_force("deblur", True)
+    se.set_switch("deblur", False)
+    check("force: switching a forced step off clears the force", "force" not in se.overrides() and "deblur" not in se.force)
+    se.set_force("deskew", True)
+    se.reset_all()
+    check("force: Reset to recommended clears forced steps", not se.force and "force" not in se.overrides())
+    bad = Path(rs.__file__).read_text(encoding="utf-8").replace('            ov["force"] = forced', "            pass", 1)
+    m = types.ModuleType("rs_mutant"); m.__file__ = rs.__file__
+    sys.modules["rs_mutant"] = m
+    exec(compile(bad, "rs_mutant", "exec"), m.__dict__)
+    sm = m.RestorationSession()
+    sm.set_force("denoise", True)
+    check("force (mutant): a forced step that never reaches the cleaner is noticed - the check can fail", sm.overrides().get("force") != ("denoise",))
+    g = gui_mutant()
+    if g is not None:
+        check("words: 'No box' reads as what it means", g.badge_words("No box") == "only works inside areas you mark with its tool - none marked on this page"
+              and g.badge_words("2 boxes") == "used in 2 areas you marked" and g.badge_words("1 box") == "used in 1 area you marked" and g.badge_words("50%") == "50%")
+        m2 = gui_mutant(('        return "only works inside areas you mark with its tool - none marked on this page"', "        return b"))
+        check("words (mutant): the old 'No box' text is noticed - the check can fail", m2.badge_words("No box") == "No box")
+        # quitting waits for a page still being cleaned (the window check aborted when Python shut down under a running clean)
+        import time as _t
+        class Busy:
+            def __init__(self, until):
+                self.until = until
+            @property
+            def current(self):
+                return None if _t.time() >= self.until else "page"
+        app_ = types.SimpleNamespace(cleaner=Busy(_t.time() + 0.4))
+        t0 = _t.time()
+        ok = g.wait_for_cleaner(app_, 5.0)
+        check("quit: waits for the page being cleaned to finish", ok and 0.3 <= _t.time() - t0 < 3.0, round(_t.time() - t0, 2))
+        check("quit: gives up after its limit", not g.wait_for_cleaner(types.SimpleNamespace(cleaner=Busy(_t.time() + 60)), 0.3))
+        m3 = gui_mutant(("    while c is not None and c.current is not None and time.time() - t0 < limit:\n        time.sleep(0.1)", "    pass"))
+        check("quit (mutant): not waiting is noticed - the check can fail", not m3.wait_for_cleaner(types.SimpleNamespace(cleaner=Busy(_t.time() + 0.4)), 5.0))
+
+
+def v96_one_list():
+    """v0.36.96: 'make the what was done list a comprehensive list of everything done and not done. To the left of each is a checkbox. If the item was
+    performed, there is a check... if not no check. The checkboxes can then also be used to perform and remove the setting.' AssistantPanel.merged_entries
+    (taken out of the program text, run with stand-ins) must give: the page's change rows (ticked when on, with - / + when they have a strength, their hand
+    fixes under them), every other step once (a step that is also a row above is not repeated), a step the cleaner did not need unticked and not
+    clickable, an optional extra clickable to switch on, and the cleaner's warnings as notes. Broken copies must fail. The real list is clicked by
+    --window-check ('one list of every step')."""
+    import ast
+    here = Path(__file__).resolve().parent
+    gui = (here / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+
+    def entries(text):
+        tree = ast.parse(text)
+        panel = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "AssistantPanel")
+        cls = ast.ClassDef(name="R", bases=[], keywords=[], body=[x for x in panel.body if isinstance(x, ast.FunctionDef) and x.name == "merged_entries"],
+                           decorator_list=[], type_params=[])
+        ns = {"STEP_HELP": {}}
+        mod = ast.Module([cls], []); ast.fix_missing_locations(mod); exec(compile(mod, "one", "exec"), ns)
+        r = ns["R"]()
+        r.highlight = {"auto_light"}
+        r._row_flag = lambda row: False
+        row = lambda i, active, pct, boxes=(): dict(id=i, active=active, label="Row %s" % i, detail="did %s" % i, badge="50%%", pct=pct, tool_id="t", tunable=True,
+                                                   can_up=True, can_down=True, partial=False, help="", boxes=list(boxes))
+        rows = [row("paper", True, 50, [dict(edit_id="e1", on=True, label="Stain fixed", index=0)]), row("edge", False, None)]
+        group = [dict(key="paper_sw", label="Paper colour (x)", on=True, available=True, detail="done x", owner="paper", tune=None),
+                 dict(key="auto_light", label="Auto lighting (y)", on=True, available=True, detail="matched", owner=None,
+                      tune=dict(id="light", pct=50, can_up=True, can_down=True)),
+                 dict(key="denoise", label="Reduce noise (z)", on=True, available=False, detail="", owner=None, tune=None),
+                 dict(key="deskew", label="Straighten (s)", on=True, available=False, detail="", owner=None, tune=None, forced=True),
+                 dict(key="thin", label="Thin lettering", on=False, available=True, detail="", owner=None, tune=None, optional=True)]
+        report = [(True, "Page edge", "trimmed"), ("warn", "Check", "a stain was left"), (False, "Note", "colour enriched")]
+        return r.merged_entries(rows, group, report)
+    es = entries(gui)
+    names = [e["name"] for e in es]
+    by = {e["name"]: e for e in es}
+    check("one list: the change rows first, their hand fix under them, then the other steps, then the notes",
+          names == ["Row paper", "Stain fixed", "Row edge", "Auto lighting (y)", "Reduce noise", "Straighten", "Thin lettering", "Check", "Note"], names)
+    check("one list: a row that is on is ticked and has - / + for its strength; a row that is off is unticked",
+          by["Row paper"]["on"] and by["Row paper"]["tune"] is not None and not by["Row edge"]["on"] and by["Row edge"]["tune"] is None)
+    check("one list: a click on a row's box takes it off (the row's own toggle); on a hand fix it switches that fix",
+          by["Row paper"]["act"] == ("toggle", "paper") and by["Stain fixed"]["act"] == ("box", "e1"))
+    check("one list: a step that is also a row above is listed once", "Paper colour (x)" not in names and "Paper colour" not in names)
+    check("one list (v0.36.97): a step the cleaner did not need is unticked, says so, and a tick forces it on",
+          not by["Reduce noise"]["on"] and by["Reduce noise"]["act"] == ("force", "denoise", True) and by["Reduce noise"]["detail"].startswith("not needed on this page"))
+    check("one list (v0.36.97): a forced step that found nothing is ticked, says so, and a click puts it back to automatic",
+          by["Straighten"]["on"] and by["Straighten"]["act"] == ("force", "deskew", False) and "nothing found" in by["Straighten"]["detail"])
+    check("one list: a step that was done can be taken off; an optional extra can be switched on",
+          by["Auto lighting (y)"]["act"] == ("switch", "auto_light", False) and by["Thin lettering"]["act"] == ("switch", "thin", True) and not by["Thin lettering"]["on"])
+    check("one list: a done step with a strength has - / +, and a step to check is marked", by["Auto lighting (y)"]["tune"][0] == "light" and by["Auto lighting (y)"]["flag"])
+    check("one list: the cleaner's warnings and notes are listed without a box; a plain report line is not repeated",
+          by["Check"]["kind"] == "note" and by["Note"]["kind"] == "note" and "Page edge" not in names)
+    bad = gui.replace("            if g.get(\"owner\") and avail:\n                continue", "            pass", 1)
+    check("one list (mutant): a step listed twice is noticed - the check can fail", "Paper colour (x)" in [e["name"] for e in entries(bad)])
+    bad2 = gui.replace("out.append(dict(kind=\"switch\", on=False, name=g[\"label\"].split(\" (\")[0], detail=\"not needed on this page - tick to force it on\"",
+                       "out.append(dict(kind=\"switch\", on=bool(g[\"on\"]), name=g[\"label\"].split(\" (\")[0], detail=\"not needed on this page - tick to force it on\"", 1)
+    check("one list (mutant): a step ticked though the cleaner did not do it is noticed - the check can fail",
+          next(e for e in entries(bad2) if e["name"] == "Reduce noise")["on"])
+    check("one list: the window builds it under the line and the window check clicks it",
+          "self.assistant.use_merged()" in gui and 'self.step("one list of every step: a click takes a step off and puts it back; a not-needed step can be forced on", merged)' in gui)
+
+
+def v95_construction_line():
+    """v0.36.95: the owner's construction line - CLEANED | Back | picture | Next | TO DO | COMPLETED. Pages wait on TO DO (the next one beside the picture),
+    are cleaned in the middle, wait on CLEANED for an OK, and drop off into the COMPLETED count once saved ('once the images are finalized or approved, they
+    fall off the list and are added to a total completed count'); a saved page that still needs a check stays on CLEANED. Checked without a window:
+    belt_order and _line_parts (taken out of the program text and run with stand-ins). Broken copies must fail. The real line is pressed by --window-check."""
+    import ast, types
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+    here = Path(__file__).resolve().parent
+    gui = (here / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    on = lambda ks, n=10: [(k, k in ks) for k in range(n)]
+    check("order: TO DO starts with the page after the one on screen, then the later ones, then any skipped before it",
+          g.belt_order(on({1, 5, 6, 8}), 4, True) == [5, 6, 8, 1], g.belt_order(on({1, 5, 6, 8}), 4, True))
+    check("order: CLEANED starts with the page just before the one on screen (newest first), then pages cleaned ahead",
+          g.belt_order(on({0, 2, 3, 7}), 4, False) == [3, 2, 0, 7], g.belt_order(on({0, 2, 3, 7}), 4, False))
+    check("order: the page on screen is on neither belt", 4 not in g.belt_order(on({3, 4, 5}), 4, True) + g.belt_order(on({3, 4, 5}), 4, False))
+    m = gui_mutant(("        return [k for k in ks if k > idx] + [k for k in ks if k < idx]", "        return sorted(ks)"))
+    check("order (mutant): TO DO in plain page order (page 1 next to the picture) is noticed - the check can fail", m.belt_order(on({1, 5, 6, 8}), 4, True) != [5, 6, 8, 1])
+
+    def parts(text):
+        tree = ast.parse(text)
+        app = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "App")
+        cls = ast.ClassDef(name="R", bases=[], keywords=[], body=[x for x in app.body if isinstance(x, ast.FunctionDef) and x.name == "_line_parts"],
+                           decorator_list=[], type_params=[])
+        ns = {"belt_order": g.belt_order, "needs_check": lambda j: j.check}
+        mod = ast.Module([cls], []); ast.fix_missing_locations(mod); exec(compile(mod, "line", "exec"), ns)
+        r = ns["R"]()
+        J = lambda mark, saved=False, saving=False, check=False: types.SimpleNamespace(mark=mark, saved=saved, saving=saving, check=check)
+        r.jobs = [J("Saved", saved=True), J("Saved", saved=True, check=True), J("Cleaned"), J("Convert"), J("Cleaned", saving=True),
+                  J("Cleaned"), J("Waiting"), J("Processing"), J("Waiting"), J("Failed")]
+        r.idx, r._finished = 5, False
+        r._saved_now = lambda j: j.saved
+        r._saving = lambda j: j.saving
+        return r._line_parts()
+    todo, cleaned, done = parts(gui)
+    check("line: pages waiting or being cleaned are on TO DO, next first", todo == [6, 7, 8], todo)
+    check("line: cleaned, kept-original and failed pages wait on CLEANED; a saved page that still needs a check stays there", cleaned == [3, 2, 1, 9], cleaned)
+    check("line: saved pages (and one being saved) leave the line for the COMPLETED count", done == [0, 4], done)
+    check("line: every page is in one place (the page on screen in the middle)", sorted(todo + cleaned + done + [5]) == list(range(10)))
+    bad = gui.replace("(self._saved_now(j) or self._saving(j)) and not needs_check(j)]", "(self._saved_now(j) or self._saving(j))]", 1)
+    check("line (mutant): a flagged saved page that falls off the line is noticed - the check can fail", 1 not in parts(bad)[1])
+    bad2 = gui.replace("done_now = [k for k, j in enumerate(self.jobs) if (self._saved_now(j) or self._saving(j)) and not needs_check(j)]",
+                       "done_now = []", 1)
+    check("line (mutant): saved pages that stay on CLEANED are noticed - the check can fail", parts(bad2)[1] != [3, 2, 1, 9])
+    for txt, what in (("self.belt_done.grid(row=0, column=0", "CLEANED at the left"), ("self.btn_back.grid(row=0, column=1", "Back beside the picture"),
+                      ("centre.grid(row=0, column=2", "the picture in the middle"), ("self.btn_next.grid(row=0, column=3", "Next beside the picture"),
+                      ("self.belt_todo.grid(row=0, column=4", "TO DO at the right"), ("comp.grid(row=0, column=5", "COMPLETED at the right end"),
+                      ("self.strip = ThumbStrip(self._spare", "the old strip is not shown")):
+        check("layout: %s" % what, txt in gui)
+
+
+def v94_bottom_row():
+    """v0.36.94: 'I would like to improve these buttons'. The row is in three groups (MOVE AROUND | THIS PAGE | WHOLE BOOK) under a progress line; while
+    Finish remaining images runs it says how far it is and 'about N min left' ('I like the 4 minutes left'), with Pause / Resume and Stop. Checked here
+    without a window: the time left (run_time_left), Resume keeping the run's count and clock, Save & next saving the page even when Next unsaved was
+    not pressed first, and the names. Broken copies must fail. The real row is pressed by --window-check (the last step)."""
+    import ast, types, time as _t
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+    here = Path(__file__).resolve().parent
+    gui = (here / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    t0 = 1000.0
+    even = [t0 + 10 * k for k in range(1, 5)]                       # 4 pages, 10 s each
+    check("time left: 24 pages at 10 s a page reads 'about 4 min left (10 s a page)'", g.run_time_left(even, t0, 24) == "about 4 min left (10 s a page)", g.run_time_left(even, t0, 24))
+    check("time left: nothing until the first page is done", g.run_time_left([], t0, 24) == "" and g.run_time_left(even, None, 24) == "")
+    check("time left: under a minute at the end", g.run_time_left(even, t0, 3) == "under a minute left")
+    check("time left: nothing when no page is left", g.run_time_left(even, t0, 0) == "")
+    slow = [t0 + 100] + [t0 + 100 + 10 * k for k in range(1, 9)]       # a slow first page (a cover), then 8 at 10 s
+    check("time left: goes by the last 8 pages, not a slow first one", g.run_time_left(slow, t0, 12) == "about 2 min left (10 s a page)", g.run_time_left(slow, t0, 12))
+    m = gui_mutant(("    gaps = [b - a for a, b in zip(pts[:-1], pts[1:])][-8:]", "    gaps = [b - a for a, b in zip(pts[:-1], pts[1:])]"))
+    check("time left (mutant): averaging every page is noticed - the check can fail", m.run_time_left(slow, t0, 12) != "about 2 min left (10 s a page)")
+
+    def methods(text, names):
+        tree = ast.parse(text)
+        app = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "App")
+        cls = ast.ClassDef(name="R", bases=[], keywords=[], body=[x for x in app.body if isinstance(x, ast.FunctionDef) and x.name in names],
+                           decorator_list=[], type_params=[])
+        ns = {"time": _t, "CLEAN_ALL_TEXT": "Finish remaining images"}
+        mod = ast.Module([cls], []); ast.fix_missing_locations(mod); exec(compile(mod, "row", "exec"), ns)
+        return ns["R"]()
+
+    def resume(text):
+        r = methods(text, {"pause_run", "clean_all_remaining"})
+        r.jobs = [types.SimpleNamespace(conv=False, state="saved" if k < 3 else "pending", resave=False) for k in range(10)]
+        r._finalizing, r.walk, r._batch_save = False, False, False
+        r._stash = r._save_converts = r._queue_save = r._sync_counts = lambda *a: None
+        r._page = lambda: None
+        r._saving = lambda j: False
+        r._due = lambda j: False
+        r.status = types.SimpleNamespace(configure=lambda **k: None)
+        r.auto_accept = False
+        def go(ask=True):
+            r.auto_accept = True
+        r.accept_all = go
+        r._paused, r._run = True, {"t0": 5.0, "times": [15.0, 25.0, 35.0], "done": 3, "total": 10}
+        r.pause_run()                                       # Resume
+        return r._run, r._paused, r.auto_accept
+    run, paused, on = resume(gui)
+    check("pause: Resume carries on the same run (3 of 10 done, the clock kept)", on and not paused and run is not None and run["done"] == 3 and run["total"] == 10 and run["t0"] == 5.0, run)
+    old = gui.replace("""        if self._paused:
+            self.clean_all_remaining()""", """        if self._paused:
+            self._paused = False
+            self.clean_all_remaining()""", 1)
+    run2 = resume(old)[0]
+    check("pause (mutant): a Resume that starts a new count is noticed - the check can fail", run2 is not None and run2["done"] == 0)
+
+    def enter(text):
+        r = methods(text, {"accept"})
+        job = types.SimpleNamespace(conv=False, state="saved", resave=False, review=None, reviewed=False)
+        r._page = lambda: job
+        r.auto_accept, r.walk, r.review_only, r.idx = False, False, False, 2
+        r.did = []
+        r._save_converts = lambda: r.did.append("converts")
+        r._walk_accept = lambda j: r.did.append("save")
+        r._pool = lambda: [0, 1, 2, 3]
+        r.go = lambda d: r.did.append("next")
+        r.refresh_strip = r._after_flags_cleared = lambda: None
+        r.accept()
+        return r.did, r.walk
+    did, walk = enter(gui)
+    check("Save & next: Enter saves the page on screen even when Next unsaved was not pressed (the Keep original pages are saved first)", did == ["converts", "save"] and walk, did)
+    did2 = enter(gui.replace("        if not self.review_only:                       # v0.36.94", "        if self.walk and not self.review_only:                       # v0.36.94", 1))[0]
+    check("Save & next (mutant): the old Enter that only went to the next page is noticed - the check can fail", did2 == ["next"], did2)
+
+    check("names: Save & next, Keep original, Next unsaved, Finish remaining images",
+          g.SAVE_NEXT_TEXT.startswith("Save & next") and g.CONV_TEXT.startswith("Keep original") and g.START_TEXT == "Next unsaved" and g.CLEAN_ALL_TEXT == "Finish remaining images")
+    check("names (mutant): the old Convert only name is noticed - the check can fail",
+          not gui_mutant(('CONV_TEXT, CONV_ALL_TEXT = "Keep original"', 'CONV_TEXT, CONV_ALL_TEXT = "Convert only (do not clean)"')).CONV_TEXT.startswith("Keep original"))
+    # (v0.36.95: the groups moved onto the construction line: this page's buttons under the picture, the whole book's on the TO DO belt)
+    for txt, what in (('text="MOVE AROUND"', "MOVE AROUND"), ("g_page, self.lbl_page_group = self._acts", "THIS PAGE (under the picture)"),
+                      ("g_book = self.belt_todo.extra", "WHOLE BOOK (on the TO DO belt)"),
+                      ("def pause_run(self)", "Pause"), ("def stop_run(self)", "Stop"), ('label="Before / after sheet of all pages   (A)"', "the sheet in the ... menu")):
+        check("row: %s is there" % what, txt.replace('text="MOVE AROUND"', 'group("MOVE AROUND")') in gui)
+
+
 def v91_clean_all_direct():
     """v0.36.91: 'What is Clean all remaining doing? The tool is cleaning the cover... then stopping. I click "Clean all remaining" and it jumps to the next
     cover?' It waited for the cover and two inside pages of EVERY book open to be saved with Enter first (3 - 10 books: up to 30 pages). The owner chose:
@@ -6683,12 +7023,14 @@ def v91_clean_all_direct():
         names = {"clean_all_remaining", "_gate"}
         cls = ast.ClassDef(name="R", bases=[], keywords=[], body=[m for m in app.body if isinstance(m, ast.FunctionDef) and m.name in names],
                            decorator_list=[], type_params=[])
-        ns = {"GATE_PAGES": 3, "CLEAN_ALL_TEXT": "Clean all remaining"}
+        import time as _time
+        ns = {"GATE_PAGES": 3, "CLEAN_ALL_TEXT": "Clean all remaining", "time": _time}   # (v0.36.94: the run starts its clock)
         mod = ast.Module([cls], []); ast.fix_missing_locations(mod); exec(compile(mod, "ca", "exec"), ns)
         r = ns["R"]()
         r.jobs = [types.SimpleNamespace(conv=False, state="pending", resave=False, rel=Path(b) / ("p%d.jpg" % k)) for b in ("A", "B", "C") for k in range(5)]
         r.auto_accept, r._finalizing, r.walk, r._batch_save, r.went, r.ran = False, False, False, False, [], []
         r._clean_all_next = False
+        r._paused, r._run = False, None                    # (v0.36.94: Pause / Resume keep the run's count here)
         r._stash = r._sync_counts = r._save_converts = r._queue_save = lambda *a: None
         r._page = lambda: None
         r._saved_now = lambda j: False
@@ -6711,6 +7053,17 @@ def v91_clean_all_direct():
         old = old.replace("    def clean_all_remaining(self):", "    def _gate(self):\n        return [0, 1, 2, 5, 6, 7, 10, 11, 12]\n\n    def clean_all_remaining(self):", 1)
     w, r_, b = run(old)
     check("clean all (mutant): the old version goes to a cover and waits - the check can fail", w and not r_)
+    # v0.36.92: 'change the blue button in the lower right to "Finish remaining images" and then it would convert first (if needed) and clean second'
+    g = gui_mutant()
+    if g is not None:
+        named = lambda m: m.CLEAN_ALL_TEXT == "Finish remaining images"
+        check("finish: the button is called Finish remaining images", named(g))
+        check("finish (mutant): the old name is noticed - the check can fail", not named(gui_mutant(('"Finish remaining images", "Save & next', '"Clean all remaining", "Save & next'))))
+        src = gui
+        check("finish: it is the main (blue) button, and Start cleaning is not",
+              'command=self.clean_all_remaining, style="Main.TButton")' in src and 'command=self.start_walk)\n' in src)
+    check("finish: it saves the Convert only pages before it cleans", run(gui)[1] == [False] and gui.index("self._save_converts()", gui.index("    def clean_all_remaining(self):")) <
+          gui.index("self.accept_all(ask=False)", gui.index("    def clean_all_remaining(self):")))
 
 
 def v90_quick_golden():
@@ -7042,6 +7395,13 @@ def v84_review_flow():
         check("review (mutant): saving it from a working copy that is gone fails - the check can fail", not k.resave and wb.saver.errors)
 
         w.jobs[3].state = "skipped"
+        jc = js[4]; cleaned(w, jc); jc.conv = True                # v0.36.92: cleaned, then ticked Convert only and saved as the original
+        w._queue_save(jc); settle(w)
+        check("review: a cleaned page saved as its original (Convert only) leaves no working copies behind", w._saved_now(jc) and not w._dst(jc).exists() and not w._dst_o(jc).exists())
+        wb = window(ns_of(gui.replace("        if self._due(job) or job.resave:\n            return\n", "        if job.conv or self._due(job) or job.resave:\n            return\n")), td / "k")
+        kc = wb.jobs[0]; cleaned(wb, kc); kc.conv = True; wb._queue_save(kc); settle(wb)
+        check("review (mutant): the old rule keeps them - the check can fail", wb._dst(kc).exists())
+        jc.conv = False
         check("review: Enter goes to the next page not saved; failed and converted pages are passed by", w._next_unsaved(1) == 4 and w._next_unsaved(6) == 4 and js[3] not in w._left_to_clean())
 
 
@@ -7177,7 +7537,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
