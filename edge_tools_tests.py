@@ -6734,6 +6734,64 @@ def v93_nearly_empty_pages():
         check("nearly empty: real page regress_pages/nast_0003 not found - skipped", True)
 
 
+def v96_one_list():
+    """v0.36.96: 'make the what was done list a comprehensive list of everything done and not done. To the left of each is a checkbox. If the item was
+    performed, there is a check... if not no check. The checkboxes can then also be used to perform and remove the setting.' AssistantPanel.merged_entries
+    (taken out of the program text, run with stand-ins) must give: the page's change rows (ticked when on, with - / + when they have a strength, their hand
+    fixes under them), every other step once (a step that is also a row above is not repeated), a step the cleaner did not need unticked and not
+    clickable, an optional extra clickable to switch on, and the cleaner's warnings as notes. Broken copies must fail. The real list is clicked by
+    --window-check ('one list of every step')."""
+    import ast
+    here = Path(__file__).resolve().parent
+    gui = (here / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+
+    def entries(text):
+        tree = ast.parse(text)
+        panel = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "AssistantPanel")
+        cls = ast.ClassDef(name="R", bases=[], keywords=[], body=[x for x in panel.body if isinstance(x, ast.FunctionDef) and x.name == "merged_entries"],
+                           decorator_list=[], type_params=[])
+        ns = {"STEP_HELP": {}}
+        mod = ast.Module([cls], []); ast.fix_missing_locations(mod); exec(compile(mod, "one", "exec"), ns)
+        r = ns["R"]()
+        r.highlight = {"auto_light"}
+        r._row_flag = lambda row: False
+        row = lambda i, active, pct, boxes=(): dict(id=i, active=active, label="Row %s" % i, detail="did %s" % i, badge="50%%", pct=pct, tool_id="t", tunable=True,
+                                                   can_up=True, can_down=True, partial=False, help="", boxes=list(boxes))
+        rows = [row("paper", True, 50, [dict(edit_id="e1", on=True, label="Stain fixed", index=0)]), row("edge", False, None)]
+        group = [dict(key="paper_sw", label="Paper colour (x)", on=True, available=True, detail="done x", owner="paper", tune=None),
+                 dict(key="auto_light", label="Auto lighting (y)", on=True, available=True, detail="matched", owner=None,
+                      tune=dict(id="light", pct=50, can_up=True, can_down=True)),
+                 dict(key="denoise", label="Reduce noise (z)", on=True, available=False, detail="", owner=None, tune=None),
+                 dict(key="thin", label="Thin lettering", on=False, available=True, detail="", owner=None, tune=None, optional=True)]
+        report = [(True, "Page edge", "trimmed"), ("warn", "Check", "a stain was left"), (False, "Note", "colour enriched")]
+        return r.merged_entries(rows, group, report)
+    es = entries(gui)
+    names = [e["name"] for e in es]
+    by = {e["name"]: e for e in es}
+    check("one list: the change rows first, their hand fix under them, then the other steps, then the notes",
+          names == ["Row paper", "Stain fixed", "Row edge", "Auto lighting (y)", "Reduce noise", "Thin lettering", "Check", "Note"], names)
+    check("one list: a row that is on is ticked and has - / + for its strength; a row that is off is unticked",
+          by["Row paper"]["on"] and by["Row paper"]["tune"] is not None and not by["Row edge"]["on"] and by["Row edge"]["tune"] is None)
+    check("one list: a click on a row's box takes it off (the row's own toggle); on a hand fix it switches that fix",
+          by["Row paper"]["act"] == ("toggle", "paper") and by["Stain fixed"]["act"] == ("box", "e1"))
+    check("one list: a step that is also a row above is listed once", "Paper colour (x)" not in names and "Paper colour" not in names)
+    check("one list: a step the cleaner did not need is unticked, says so, and cannot be clicked (it would change nothing)",
+          not by["Reduce noise"]["on"] and by["Reduce noise"]["act"] is None and by["Reduce noise"]["detail"] == "not needed on this page")
+    check("one list: a step that was done can be taken off; an optional extra can be switched on",
+          by["Auto lighting (y)"]["act"] == ("switch", "auto_light", False) and by["Thin lettering"]["act"] == ("switch", "thin", True) and not by["Thin lettering"]["on"])
+    check("one list: a done step with a strength has - / +, and a step to check is marked", by["Auto lighting (y)"]["tune"][0] == "light" and by["Auto lighting (y)"]["flag"])
+    check("one list: the cleaner's warnings and notes are listed without a box; a plain report line is not repeated",
+          by["Check"]["kind"] == "note" and by["Note"]["kind"] == "note" and "Page edge" not in names)
+    bad = gui.replace("            if g.get(\"owner\") and avail:\n                continue", "            pass", 1)
+    check("one list (mutant): a step listed twice is noticed - the check can fail", "Paper colour (x)" in [e["name"] for e in entries(bad)])
+    bad2 = gui.replace("out.append(dict(kind=\"switch\", on=False, name=g[\"label\"].split(\" (\")[0], detail=\"not needed on this page\", tune=None, act=None,",
+                       "out.append(dict(kind=\"switch\", on=bool(g[\"on\"]), name=g[\"label\"].split(\" (\")[0], detail=\"not needed on this page\", tune=None, act=None,", 1)
+    check("one list (mutant): a step ticked though the cleaner did not do it is noticed - the check can fail",
+          next(e for e in entries(bad2) if e["name"] == "Reduce noise")["on"])
+    check("one list: the window builds it under the line and the window check clicks it",
+          "self.assistant.use_merged()" in gui and 'self.step("one list of every step: a click takes a step off and puts it back", merged)' in gui)
+
+
 def v95_construction_line():
     """v0.36.95: the owner's construction line - CLEANED | Back | picture | Next | TO DO | COMPLETED. Pages wait on TO DO (the next one beside the picture),
     are cleaned in the middle, wait on CLEANED for an OK, and drop off into the COMPLETED count once saved ('once the images are finalized or approved, they
@@ -7398,7 +7456,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

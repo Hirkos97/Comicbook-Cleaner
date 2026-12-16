@@ -4,6 +4,33 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.96 ONE LIST OF EVERY STEP: TICKED = DONE, A CLICK TAKES IT OFF OR PUTS IT BACK.
+        1. WHAT WAS WRONG. The owner: 'What if we make the what was done list a comprehensive list of everything done and not done. To the left of
+           each is a checkbox. If the item was performed, there is a check... if not no check. The checkboxes can then also be used to perform and
+           remove the setting?' The page's details were two lists side by side: the change rows (with a folded 'Other automatic steps' group of
+           tick boxes) and a separate read-only report of what was done.
+        2. FIX (comic_cleaner_gui.py, AssistantPanel). Under the construction line, one list in three columns (merged_entries, _m_build, _m_line):
+           - the page's change rows, ticked when on, with - / + for their strength (right-click the value: back to its default) and their hand
+             fixes under them (each with its own box and a cross to take it off);
+           - every other automatic step once (a step that is also a change row is not repeated): ticked and green with what it did when done,
+             unticked when taken off, unticked and grey 'not needed on this page' when the cleaner found nothing for it (not clickable: ticking it
+             would change nothing); the optional extras, clickable to switch on;
+           - the cleaner's warnings and notes at the end, without a box.
+           A click on a box does what the old tick boxes did (the page is cleaned again; 'Clean now (n changes waiting)' shows while changes wait).
+           While a page is being cleaned, or for a page that is waiting / kept as original / failed, the same place shows the live steps or the
+           message, as before. Reset to recommended is on the list's header line.
+        3. NOT CHANGED. The cleaning (comic_cleaner.py: version number only). What each step does and how a change is cleaned again. The number keys
+           1-9 still switch the change rows. The old step rows and report are still built, unshown (the keys and the checks use them); L still
+           opens the report window.
+        4. LIMITS. A step marked 'not needed on this page' cannot be forced on from the list (the cleaner decides that it has nothing to do).
+           Long pages of steps scroll (about 12 lines show in each column on a 1080-line screen). The step names are the cleaner's long names
+           (they wrap to two lines in a narrow window).
+        5. TESTS. edge_tools_tests v96_one_list (11 checks, 2 mutants: a step listed twice; a step ticked that the cleaner did not do).
+           --window-check: new step 'one list of every step: a click takes a step off and puts it back' (clicks a real box: the step goes off and
+           shows unticked, a second click puts it back).
+        6. RESULTS. edge_tools_tests: all pass (1357 checks; v96_one_list 11/11). session_tests, tools_tests: all pass. cover_tests: 18 pass.
+           fuzz_tools: 1722 runs, 0 failures. --window-check: 22 of 22. Golden set: not run here (no cleaning change); the owner runs it on their PC.
+
 0.36.95 THE CONSTRUCTION LINE: CLEANED | BACK | THE PAGE | NEXT | TO DO | COMPLETED.
         1. WHAT WAS WRONG. The owner, after 0.36.94's bottom row: 'move the big picture to the middle and have the scrolling images show where
            unconverted / non-cleaned are to the left of the image and converted / cleaned are to the right. It will be something of a construction

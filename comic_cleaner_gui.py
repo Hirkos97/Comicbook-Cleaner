@@ -4095,8 +4095,164 @@ class AssistantPanel(ttk.Frame):
                        (self.btn_dflt, "Back to the default value of the selected step")):
             hover_text(b_, lambda s, t=t_: self.hint.configure(text=t if s else ""), "on")
 
+    # -- v0.36.96 ('make the what was done list a comprehensive list of everything done and not done. To the left of each is a checkbox ... The checkboxes
+    #    can then also be used to perform and remove the setting'): one list of every step in three columns under the construction line. Ticked = done;
+    #    a click on the box takes the step off (or puts it back) and the page is cleaned again; - / + on the line sets its strength. The old step rows and
+    #    report are still built (hidden): the keys and the checks use them.
+    MERGED_COLS = 3
+
+    def use_merged(self):
+        self.merged_on = True
+        self._top.pack_forget()
+        self._side.pack_forget()
+        self.btn_changes.pack_forget()
+        mf = ttk.Frame(self)
+        self.m_frame = mf
+        head = ttk.Frame(mf)
+        head.pack(fill="x", pady=(2, 4))
+        self.m_title = ttk.Label(head, text="WHAT WAS DONE ON THIS PAGE", foreground=MUTED, font=("Segoe UI", 8))
+        self.m_title.pack(side="left")
+        self.m_hint = ttk.Label(head, text="ticked = done  \u00b7  click a box to take a step off or put it back (the page is cleaned again)  \u00b7  \u2212 / + sets the strength",
+                                foreground=MUTED, font=("Segoe UI", 9))
+        self.m_hint.pack(side="left", padx=(12, 0))
+        self.m_reset = ttk.Button(head, text="Reset to recommended", command=self.on_reset, padding=(8, 1))
+        self.m_reset.pack(side="right")
+        self.m_apply = ttk.Button(head, text="Clean now", command=lambda: self.on_apply() if self.on_apply else None, padding=(8, 1), style="Main.TButton")
+        self.m_status = ttk.Label(head, text="", foreground=MUTED)
+        self.m_status.pack(side="right", padx=(0, 12))
+        self.m_scroll = ScrollFrame(mf)
+        self.m_scroll.pack(fill="both", expand=True)
+        self.m_live = ttk.Frame(mf)                                   # while a page is being cleaned: the live steps (the report text)
+        self.m_items = []
+        mf.pack(fill="both", expand=True)
+        self._side.pack(in_=self.m_live, fill="both", expand=True)   # (the live steps / message text, shown while cleaning)
+        self._m_show("list")
+
+    def _m_show(self, which):
+        """'list' (the merged list) or 'text' (live steps while cleaning, or a message such as 'Waiting')."""
+        if which == "list":
+            self.m_live.pack_forget()
+            if not self.m_scroll.winfo_manager():
+                self.m_scroll.pack(fill="both", expand=True)
+        else:
+            self.m_scroll.pack_forget()
+            if not self.m_live.winfo_manager():
+                self.m_live.pack(fill="both", expand=True)
+        self._m_which = which
+
+    def merged_entries(self, rows, group, report_rows=()):
+        """v0.36.96: the lines of the merged list, in order: the page's change rows (with their hand fixes under them), every other automatic step, the
+        optional extras, then the cleaner's notes (no box). Each: dict(kind, on, name, detail, tune, act, flag, partial, edit)."""
+        out = []
+        for r in rows:
+            tune = (r["id"], r["badge"], r["can_up"], r["can_down"]) if (r["pct"] is not None or (r["tool_id"] == "shape_1" and r["tunable"])) else None
+            detail = r["detail"] or ("" if tune else r["badge"])
+            out.append(dict(kind="row", on=bool(r["active"]), name=r["label"], detail=detail, tune=tune, act=("toggle", r["id"]),
+                            flag=self._row_flag(r), partial=bool(r["partial"]), help=r["help"], sel=r["id"]))
+            for b in r["boxes"]:
+                out.append(dict(kind="edit", on=bool(b["on"]), name=b.get("label", b.get("kind", "")), detail="", tune=None, act=("box", b["edit_id"]),
+                                flag=False, partial=False, help="Your hand fix. Untick to leave it out; \u2716 takes it off.", remove=b.get("index")))
+        for g in group or ():
+            avail = g["available"]
+            if g.get("owner") and avail:
+                continue                                              # (the same step is a row above)
+            t = g.get("tune")
+            tune = (t["id"], "%d%%" % t["pct"], t["can_up"], t["can_down"]) if (t and avail) else None
+            if g.get("optional"):
+                out.append(dict(kind="switch", on=bool(g["on"]), name=g["label"], detail=g["detail"] or "optional - not recommended automatically",
+                                tune=None, act=("switch", g["key"], not g["on"]), flag=False, partial=False, help=STEP_HELP.get(g["key"], "")))
+            elif avail:
+                out.append(dict(kind="switch", on=bool(g["on"]), name=g["label"], detail=g["detail"] or ("done" if g["on"] else "taken off"), tune=tune,
+                                act=("switch", g["key"], not g["on"]), flag=g["key"] in self.highlight, partial=False, help=STEP_HELP.get(g["key"], "")))
+            else:
+                out.append(dict(kind="switch", on=False, name=g["label"].split(" (")[0], detail="not needed on this page", tune=None, act=None,
+                                flag=False, partial=False, help="The cleaner found nothing for this step to do on this page, so ticking it would change nothing."))
+        for on, name, detail in report_rows or ():
+            if on == "warn" or name in ("Note", "Safety check"):
+                out.append(dict(kind="note", on=on, name=name, detail=detail, tune=None, act=None, flag=on == "warn", partial=False, help=""))
+        return out
+
+    def _m_build(self, entries):
+        box = self.m_scroll.inner
+        for w in box.winfo_children():
+            w.destroy()
+        self.m_items = entries
+        if not entries:
+            return
+        cols = [ttk.Frame(box) for _ in range(self.MERGED_COLS)]
+        for k, c in enumerate(cols):
+            c.grid(row=0, column=k, sticky="new", padx=(0 if k == 0 else 14, 0))
+            box.columnconfigure(k, weight=1, uniform="m")
+        main = [e for e in entries if e["kind"] != "note"]
+        per = max(1, -(-len(main) // self.MERGED_COLS))
+        for n, e in enumerate(main):
+            self._m_line(cols[min(n // per, self.MERGED_COLS - 1)], e)
+        notes = [e for e in entries if e["kind"] == "note"]
+        if notes:
+            nf = ttk.Frame(box)
+            nf.grid(row=1, column=0, columnspan=self.MERGED_COLS, sticky="w", pady=(6, 0))
+            for e in notes:
+                ttk.Label(nf, text=("\u26a0 " if e["on"] == "warn" else "\u2022 ") + e["name"] + "  " + e["detail"], foreground="#ffb340" if e["on"] == "warn" else MUTED,
+                          wraplength=1400, justify="left").pack(anchor="w")
+
+    def _m_line(self, parent, e):
+        on, en = bool(e["on"]), self.enabled
+        bg = "#1a2233" if e.get("changed") else BG
+        fr = tk.Frame(parent, bg=bg, highlightthickness=2 if e["flag"] else 0, highlightbackground=CHANGED_DOT)
+        fr.pack(fill="x", pady=1, padx=(22 if e["kind"] == "edit" else 0, 0))
+        clickable = en and e["act"] is not None
+        mark = "\u25a3" if e["partial"] else ("\u2611" if on else "\u2610")
+        tick = tk.Label(fr, text=mark, bg=bg, fg="#3fa66b" if on else MUTED, font=("Segoe UI", 13), width=2, cursor="hand2" if clickable else "arrow")
+        tick.pack(side="left")
+        e["w_tick"] = tick                                            # (the window check clicks it)
+        kids = [fr, tick]
+        if e["kind"] == "edit" and e.get("remove") is not None:
+            x = tk.Label(fr, text="\u2716", bg=bg, fg="#ff6b6b", font=("Segoe UI", 9, "bold"), cursor="hand2" if en else "arrow")
+            x.pack(side="right", padx=4)
+            if en:
+                x.bind("<Button-1>", lambda ev, i=e["remove"]: self.on_remove_edit and self.on_remove_edit(i))
+        if e["tune"] is not None and on:
+            ident, badge, up, down = e["tune"]
+            kids += self._tuner(fr, bg, ident, badge, up, down, FG, size=9)
+            kids[-2].bind("<Button-3>", lambda ev, i=ident: (self.on_default(i) if self.enabled else None))     # right-click the value: back to its default
+        txt = tk.Frame(fr, bg=bg)                                     # the name, and under it what the step did (or why not)
+        txt.pack(side="left", fill="x", expand=True, pady=1)
+        name = tk.Label(txt, text=e["name"], bg=bg, fg=FG if on else MUTED, font=("Segoe UI", 9, "bold"), anchor="w", justify="left")
+        name.pack(fill="x")
+        det = tk.Label(txt, text=e["detail"], bg=bg, fg="#6fd39a" if on else "#7c7c85", font=("Segoe UI", 8), anchor="w", justify="left")
+        if e["detail"]:
+            det.pack(fill="x")
+        kids += [txt, name, det]
+        txt.bind("<Configure>", lambda ev, a_=name, b_=det: (a_.configure(wraplength=max(80, ev.width - 4)), b_.configure(wraplength=max(80, ev.width - 4))))
+        tick.pack_configure(anchor="n")
+        for w in kids:
+            w.bind("<Enter>", lambda ev, h=e.get("help", ""): self.hint.configure(text=h), add="+")
+            w.bind("<Leave>", lambda ev: self.hint.configure(text=""), add="+")
+        if clickable:
+            a = e["act"]
+            if a[0] == "toggle":
+                do = lambda ev, i=a[1]: self.on_toggle(i)
+            elif a[0] == "box":
+                do = lambda ev, i=a[1]: self.on_box("toggle", i)
+            else:
+                do = lambda ev, k=a[1], v=a[2]: self.on_switch(k, v)
+            tick.bind("<Button-1>", do)
+            if e.get("sel"):
+                for w in (name, det):
+                    w.bind("<Button-1>", lambda ev, i=e["sel"]: self.on_select(i))
+
     def set_pending(self, n):
         """v0.36.62: n changes are made and waiting to be cleaned (0: none). Shows / hides the 'Clean now' button."""
+        try:
+            if getattr(self, "merged_on", False):
+                if n:
+                    self.m_apply.configure(text="Clean now  (%d change%s waiting)" % (n, "" if n == 1 else "s"))
+                    if not self.m_apply.winfo_manager():
+                        self.m_apply.pack(side="right", padx=(0, 8), before=self.m_status)
+                elif self.m_apply.winfo_manager():
+                    self.m_apply.pack_forget()
+        except Exception:
+            pass
         try:
             if n:
                 self.btn_apply.configure(text="Clean now  (%d change%s waiting)" % (n, "" if n == 1 else "s"))
@@ -4110,6 +4266,8 @@ class AssistantPanel(ttk.Frame):
     def set_wide(self, on, extra=0):
         """v0.36.73: the report beside the steps (True), or behind the 'Report...' button as before. v0.36.75: `extra` px more room for the panel
         (the slider view gives it a quarter of the picture's width): the report gets it when it is beside the steps, else the steps do."""
+        if getattr(self, "merged_on", False):
+            return                                                   # (v0.36.96: the merged list fills the band)
         on, extra = bool(on), max(0, int(extra))
         if on == self.wide and extra == getattr(self, "extra", 0):
             return
@@ -4164,6 +4322,10 @@ class AssistantPanel(ttk.Frame):
 
     def show_live(self, title, status, stages):
         """Steps of the page being cleaned right now, each marked as it starts and finishes."""
+        self._live = True
+        if getattr(self, "merged_on", False):
+            self._m_show("text")
+            self.m_status.configure(text=status)
         self.head.configure(text=title)
         self.status.configure(text=status)
         self.head2.configure(text=title)
@@ -4185,6 +4347,11 @@ class AssistantPanel(ttk.Frame):
         self._set_text(pieces or [("Starting...\n", "run")])
 
     def show_report(self, title, rows, message=None, status="", edits=None):
+        self._live = False
+        self._report_rows = list(rows or [])
+        if getattr(self, "merged_on", False):
+            self.m_status.configure(text=status)
+            self._m_show("text" if message and not rows else "list")
         self.bar.stop()
         self.bar.pack_forget()
         self.head.configure(text=title)
@@ -4241,6 +4408,15 @@ class AssistantPanel(ttk.Frame):
         if group:
             self._group(group)
         self.btn_reset.configure(state="normal" if enabled else "disabled")
+        if getattr(self, "merged_on", False):
+            self.m_reset.configure(state="normal" if enabled else "disabled")
+            if not getattr(self, "_live", False) and (rows or group):
+                self._m_build(self.merged_entries(rows, group, getattr(self, "_report_rows", ())))
+                self._m_show("list")
+            elif not (rows or group):
+                self._m_build([])
+                if not getattr(self, "_live", False):
+                    self._m_show("text")
         flagged = sum(1 for r in rows if self._row_flag(r)) + sum(1 for g in group or () if g.get("key") in self.highlight and g.get("available"))
         self.btn_changes.configure(text="Report%s..." % ("  -  %d to check" % flagged if flagged else ""))
         self._tune_state(target)
@@ -4773,6 +4949,7 @@ class App(_TkBase):
         self._about = about
         self._details.pack(fill="x", padx=8)                                 # the page's steps and report (v0.36.95: under the line)
         self.assistant.pack(fill="both", expand=True)
+        self.assistant.use_merged()                                          # v0.36.96: one list of every step, done or not
         self.btn_match = ttk.Button(about, text="Match colour...", command=self.open_colour_match, padding=(8, 2))
         self.btn_enrich = ttk.Button(about, text="Enrich colour...", command=self.open_colour_enrich, padding=(8, 2))
         self.btn_sample = ttk.Button(about, text="Test sample...", command=self.open_test_sample, padding=(8, 2))
@@ -9474,6 +9651,41 @@ class WindowCheck:
             shrinks = len(hs) >= 2 and hs[0] >= hs[-1] + 10 and hs == sorted(hs, reverse=True)
             return (shrinks and h_pic >= 420, "page heights nearest the picture first %s, the picture %d px tall with the tools folded" % (hs, h_pic))
         self.step("belt pages get smaller away from the picture", belt_size)
+
+        def merged():                                      # v0.36.96: one list of every step; a click on a box takes a step off and puts it back
+            pause = lambda s_: self.pump((lambda t: lambda: time.time() - t > s_)(time.time()))
+            job = app._page()
+            if job is None or job.state != "saved":
+                app.process_one()
+                self.pump(lambda: app._page() is not None and app._page().state == "saved" and app._page().done.is_set(), 120)
+                job = app._page()
+            pause(0.8)
+            w = app.assistant
+            items = list(w.m_items)
+            shown = w.m_scroll.winfo_ismapped() and len(items) >= 10
+            done_n = sum(1 for e in items if e["on"] and e["kind"] != "note")
+            not_n = sum(1 for e in items if not e["on"] and e["kind"] != "note")
+            sw = next((e for e in items if e["kind"] == "switch" and e["on"] and e["act"]), None)
+            if sw is None:
+                return False, "no step that can be taken off (%d lines)" % len(items)
+            key = sw["act"][1]
+            self.shot("one list - every step, ticked = done")
+            sw["w_tick"].event_generate("<Button-1>")
+            self.pump(lambda: not app._sess(job).switch_on(key, app.opts), 10)
+            off = not app._sess(job).switch_on(key, app.opts)
+            pause(0.5)
+            now = next((e for e in w.m_items if e["kind"] == "switch" and e["act"] and e["act"][1] == key), None)
+            shown_off = now is not None and not now["on"]
+            if now is not None:
+                now["w_tick"].event_generate("<Button-1>")         # back on
+            self.pump(lambda: app._sess(job).switch_on(key, app.opts), 10)
+            back = app._sess(job).switch_on(key, app.opts)
+            self.pump(lambda: job.done.is_set() and not job.resave, 120)
+            pause(0.5)
+            return (shown and done_n >= 1 and not_n >= 1 and off and shown_off and back,
+                    "list shown %s with %d lines (%d done, %d not done); clicking '%s' took it off %s (shown unticked %s) and a second click put it back %s" % (
+                        shown, len(items), done_n, not_n, sw["name"][:40], off, shown_off, back))
+        self.step("one list of every step: a click takes a step off and puts it back", merged)
 
         def book():
             def found():
