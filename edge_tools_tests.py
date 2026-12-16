@@ -6734,6 +6734,97 @@ def v93_nearly_empty_pages():
         check("nearly empty: real page regress_pages/nast_0003 not found - skipped", True)
 
 
+def v98_white_gap():
+    """v0.36.98: 'For specks... what if the white is between a black line and a color? I think it should take on the color rather than ignore it.'
+    fill_white_dots (the White dots tool, H) now fills a white gap that touches coloured print on one side and black ink on the other (the colour
+    plate printed off the line) with the colour it touches, never black, and without tinting the line. Kept as before: a white touching only ink
+    (an eye white inside its outline, a letter's counter), white texture (halftone), white open to paper. Broken copies must fail."""
+    H = W = 1500
+    red, skin, blk = (0.80, 0.18, 0.15), (0.93, 0.72, 0.58), (0.04, 0.04, 0.04)
+
+    def page():
+        img = np.full((H, W, 3), (0.97, 0.96, 0.93), np.float32)
+        img[300:600, 300:700] = red
+        img[300:600, 300:310] = blk                                  # the outline ...
+        img[400:420, 310:313] = 1.0                                  # ... and a white 3 x 20 px gap between it and the red
+        img[200:260, 800:1000] = red
+        img[200:260, 800:806] = blk
+        img[215:218, 806:809] = 1.0                                  # a small round gap (3 x 3) beside a line
+        img[620:760, 300:700] = red
+        img[620:760, 300:308] = blk
+        img[640:700, 308:311] = 1.0                                  # a long gap (3 x 60 px) along the line
+        img[660:663, 450:530] = 1.0                                  # a white highlight streak inside the red, no line near: kept
+        img[800:1100, 300:700] = skin                                # a face with a small black-outlined white eye
+        cv2.ellipse(img, (500, 950), (7, 5), 0, 0, 360, (1.0, 1.0, 1.0), -1)
+        cv2.ellipse(img, (500, 950), (7, 5), 0, 0, 360, blk, 2)      # (the white touches its outline all round)
+        cv2.circle(img, (1000, 450), 6, blk, 2)                      # a letter O: white counter inside ink
+        img[500:503, 600:603] = 1.0                                  # an old-style white dot inside the red
+        y, x = np.mgrid[0:200, 0:200]                                # halftone: red with black dots and white gaps that touch both
+        tile = np.empty((200, 200, 3), np.float32); tile[:] = red
+        tile[(y % 6 < 2) & (x % 6 < 2)] = blk
+        tile[(y % 6 >= 2) & (y % 6 < 4) & (x % 6 >= 2) & (x % 6 < 4)] = 1.0
+        img[1150:1350, 900:1100] = tile
+        return img
+    img = page()
+
+    def run(mod):
+        info = {}
+        out, n = mod.fill_white_dots(img.copy(), None, None, info)
+        return out, info
+    out, info = run(cc)
+    near = lambda a, b: float(np.abs(np.asarray(a) - np.asarray(b)).max()) < 0.04
+    check("gap: a white gap between a black line and red takes the red", near(out[410, 311], red) and near(out[405, 312], red), out[410, 311])
+    check("gap: a small round gap beside a line takes the red", near(out[216, 807], red), out[216, 807])
+    check("gap: a long thin gap along a line takes the red", near(out[650, 309], red) and near(out[695, 309], red), out[670, 309])
+    check("kept: a white highlight streak inside colour, with no line beside it, stays white", out[661, 490].min() > 0.95, out[661, 490])
+    check("gap: the black line beside it stays black (no tint)", near(out[410, 309], blk) and near(out[216, 805], blk), (out[410, 309], out[216, 805]))
+    check("kept: an eye white inside its black outline stays white", out[950, 500].min() > 0.95, out[950, 500])
+    check("kept: a letter's counter stays paper", near(out[450, 1000], (0.97, 0.96, 0.93)), out[450, 1000])
+    check("kept: an ordinary white dot inside colour is still filled", near(out[501, 601], red))
+    ht0 = int((img[1150:1350, 900:1100].min(axis=2) > 0.95).sum())
+    ht1 = int((out[1150:1350, 900:1100].min(axis=2) > 0.95).sum())
+    check("kept: halftone (white between colour and black dots) is left alone", ht1 >= 0.97 * ht0, (ht0, ht1))
+    check("report: the gaps are counted", info.get("gaps", 0) >= 2, info)
+    mu = mutant(('    gap_fill=True,     # v0.36.98', '    gap_fill=False,     # v0.36.98'))
+    o2, _ = run(mu)
+    check("gap (mutant): the old rule that left the gap white is noticed - the check can fail", o2[410, 311].min() > 0.95)
+    mu = mutant(("            grown *= ~((L[ya:yb, xa:xb] < 35.0) & (C[ya:yb, xa:xb] < WHITE_DOT_INK_C))", "            pass"))
+    o3, _ = run(mu)
+    check("gap (mutant): a fill that tints the line is noticed - the check can fail", not (near(o3[410, 309], blk) and near(o3[216, 805], blk)))
+    mu = mutant(('    gap_ink=0.10,', '    gap_ink=0.0,'))
+    o6, _ = run(mu)
+    check("kept (mutant): filling a highlight streak that touches no line is noticed - the check can fail", o6[661, 490].min() <= 0.95)
+    mu = mutant(('    gap_width=0.5,', '    gap_width=0.0,'))
+    o7, _ = run(mu)
+    check("gap (mutant): leaving the long gap white is noticed - the check can fail", o7[670, 309].min() > 0.95)
+    mu = mutant(('    gap_closed=0.85,', '    gap_closed=0.0,'), ('    touch_colour=0.25,', '    touch_colour=0.0,'), ('    gap_ink=0.10,', '    gap_ink=0.0,'))
+    o4, _ = run(mu)
+    check("kept (mutant): filling every white beside ink (eye, counter) is noticed - the check can fail",
+          o4[950, 500].min() <= 0.95 or not near(o4[450, 1000], (0.97, 0.96, 0.93)))
+    # v0.36.98 ('Let's merge white dots and specks'): the Spots tool does both in one mark
+    g = gui_mutant()
+    if g is None:
+        return
+    sp = img.copy()
+    sp[350:353, 500:503] = blk                                       # a dark dust speck in the flat red
+    box = (0.15, 0.1, 0.5, 0.45)
+    inf = {}
+    o5, n5 = g.spots_fix(sp, box, None, inf)
+    check("spots: one mark removes a dark speck and fills the white gap beside the line", near(o5[351, 501], red) and near(o5[410, 311], red) and n5 >= 2
+          and inf.get("specks", 0) >= 1 and inf.get("gaps", 0) >= 1, inf)
+    e = {"kind": "spots", "box": box}
+    u8 = cc.to_u8(sp)
+    r = g.apply_edit(u8, None, None, e)
+    direct = cc.to_u8(g.spots_fix(u8.astype(np.float32) / 255.0, box)[0])          # (the saved page is 8-bit: compare like with like)
+    check("spots: the fix is replayed the same way when the page is cleaned again", r is not None and np.abs(r[0].astype(int) - direct.astype(int)).max() <= 1)
+    m = gui_mutant(("    out, n2 = cc.fill_white_dots(out, box, dots_params(s), di)", "    n2, di = 0, {}"))
+    check("spots (mutant): Spots that only removes specks is noticed - the check can fail", m.spots_fix(sp, box)[0][410, 311].min() > 0.95)
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("spots: the Clean group is Stain, Spots, Eraser; D and H both open Spots",
+          [t for t, _l, _k in g.GROUP_TOOLS["clean"]] == ["fix", "specks", "eraser"] and g.TOOL_LABEL["specks"] == "Spots"
+          and '("h", self.toggle_specks_mode)' in gui and '("d", self.toggle_specks_mode)' in gui)
+
+
 def v97_forced_steps():
     """v0.36.97: 'Remove this limit. I want to be able to choose to override it if I am not happy with the cleaning.' A step the cleaner judged
     'not needed on this page' can be forced on by hand (Options.force): it then runs past its own check. On a clean white made-up page: a forced
@@ -7537,7 +7628,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.36.97"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.36.98"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -5949,6 +5949,13 @@ WHITE_DOT_PARAMS = dict(
     ink_max=0.12,      # at most this share of the ring may be black ink: a dot beside linework or inside a letter is left alone (v0.36.41: back to 12%; 0.36.40 had 18%)
     crowd=0.05,        # more white than this share of the neighbourhood (a 7-dot-wide window) = halftone / texture / paper, not a stray dot: left alone (v0.36.41: back to 5%; 0.36.40 had 7%)
     margin=0.03,       # on a whole page, the outer 3 % (paper margin, scan edge) is never touched
+    gap_fill=True,     # v0.36.98: a white gap between black ink and colour (the colour plate printed off the line) takes the colour it touches
+    touch_colour=0.25, # ... when at least this share of its one-pixel border is coloured print (an eye white or a letter's counter touches only ink: kept)
+    gap_closed=0.85,   # ... and at least this share of that border is ink or colour (a gap opening into white paper or a balloon is kept)
+    gap_len=15.0,      # ... a sliver along a line may be this many times the biggest dot long ...
+    gap_width=0.5,     # ... when it is no wider than this share of the biggest dot (measured inside it: a long curved gap too) ...
+    gap_area=12.0,     # ... and covers at most this many biggest-dot squares
+    gap_ink=0.10,      # a gap touches black ink for at least this share of its border: a white streak inside colour with no line (a highlight) is kept
 )
 
 
@@ -5963,7 +5970,7 @@ def fill_white_dots(out: np.ndarray, box=None, params: dict = None, info_out: di
     Returns (image, number of dots filled)."""
     P = dict(WHITE_DOT_PARAMS, **(params or {}))
     info = info_out if info_out is not None else {}
-    info.update({"filled": 0, "found": 0, "skipped": {"too big": 0, "not in colour": 0, "beside ink": 0, "crowded": 0, "margin": 0}})
+    info.update({"filled": 0, "found": 0, "gaps": 0, "skipped": {"too big": 0, "not in colour": 0, "beside ink": 0, "crowded": 0, "margin": 0, "thin": 0}})
     out0 = out
     out, back = _as_float(out)
     if out is None or min(out.shape[:2]) < 64:
@@ -5986,16 +5993,29 @@ def fill_white_dots(out: np.ndarray, box=None, params: dict = None, info_out: di
     area_max = math.pi * (d_max / 2.0) ** 2 * 1.6
     cand = []
     big = 0
+    sliver = set()                                                 # v0.36.98: long thin white along a line (judged as a possible gap only)
+    dist = None
     for i in range(1, n):
         x, y, w, h, a = (int(v) for v in st[i])
         if not (x0 <= x and y0 <= y and x + w <= x1 and y + h <= y1):
             continue
+        thin = max(w, h) > 2.2 * min(w, h) + 1                      # a thin white line, not a dot (v0.36.98: kept unless it is a gap between ink and colour)
         if a > area_max or max(w, h) > 1.8 * d_max:
-            if a > 0.2 * area_max:
-                big += 1
+            ok = False
+            if P["gap_fill"] and a <= P["gap_area"] * d_max * d_max and max(w, h) <= P["gap_len"] * d_max:
+                if dist is None:
+                    dist = cv2.distanceTransform(white.astype(np.uint8), cv2.DIST_L2, 3)
+                r_in = float(dist[y:y + h, x:x + w][lb[y:y + h, x:x + w] == i].max())
+                ok = 2.0 * r_in <= max(2.0, P["gap_width"] * d_max)
+            if not ok:
+                if a > 0.2 * area_max:
+                    big += 1
+                continue
+            sliver.add(i)
+        elif thin and not P["gap_fill"]:
             continue
-        if max(w, h) > 2.2 * min(w, h) + 1:                          # a thin white line, not a dot
-            continue
+        elif thin:
+            sliver.add(i)
         cand.append(i)
     info["found"] = len(cand)
     info["skipped"]["too big"] = big
@@ -6004,6 +6024,8 @@ def fill_white_dots(out: np.ndarray, box=None, params: dict = None, info_out: di
     # crowding: white dots everywhere (halftone gaps, paper texture) are not stray dots
     win = max(15, int(round(7 * d_max)))
     dens = cv2.blur(white.astype(np.float32), (win, win))              # how much of the neighbourhood is white at all
+    _small = white & (st[:, 4][lb] <= area_max) if P["gap_fill"] else None
+    dens_s = cv2.blur(_small.astype(np.float32), (win, win)) if _small is not None else dens   # v0.36.98: for a gap, only small white counts (open paper past the line does not)
     rr = max(2, int(round(0.6 * d_max)))
     k_ring = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * rr + 1, 2 * rr + 1))
     if len(cand) > 400:                                                # halftone / texture: thousands of white gaps. Settle the crowded ones in one go
@@ -6011,6 +6033,8 @@ def fill_white_dots(out: np.ndarray, box=None, params: dict = None, info_out: di
         cyy = np.clip(cent[ci, 1].round().astype(int), 0, H - 1)
         cxx = np.clip(cent[ci, 0].round().astype(int), 0, W - 1)
         crowded = (dens[cyy, cxx] - st[ci, 4] / float(win * win)) > P["crowd"]
+        if P["gap_fill"]:                                              # v0.36.98: open paper past a line is not texture: a gap is crowded only by small white
+            crowded &= (dens_s[cyy, cxx] - st[ci, 4] / float(win * win)) > P["crowd"]
         info["skipped"]["crowded"] += int(crowded.sum())
         cand = [int(c) for c in ci[~crowded]]
     res = f.copy()
@@ -6029,19 +6053,35 @@ def fill_white_dots(out: np.ndarray, box=None, params: dict = None, info_out: di
         lw, lcc, lwh = L[ya:yb, xa:xb][ringm], C[ya:yb, xa:xb][ringm], white[ya:yb, xa:xb][ringm]
         ink = (lw < 35.0) & (lcc < WHITE_DOT_INK_C)                    # v0.36.82: black ink is dark AND nearly colourless: a deep red (Ink density on a Golden Age page) is print
         coloured = ~lwh & ~ink
-        if float(ink.mean()) > P["ink_max"]:
-            info["skipped"]["beside ink"] += 1
-            continue
-        if float((~lwh).mean()) < P["ring_cover"] or not coloured.any() or float(lcc[coloured].mean()) < P["ring_chroma"]:
+        thin = i in sliver
+        gap_col = None
+        if float(ink.mean()) > P["ink_max"] or thin:
+            # v0.36.98 ('what if the white is between a black line and a color? I think it should take on the color rather than ignore it'):
+            # judged on the pixels the white touches. Touching coloured print (and closed in by ink and colour): it takes that colour.
+            touch = (cv2.dilate(comp, np.ones((3, 3), np.uint8)) > 0) & (comp == 0)
+            tl, tcc, tw = L[ya:yb, xa:xb][touch], C[ya:yb, xa:xb][touch], white[ya:yb, xa:xb][touch]
+            tink = (tl < 35.0) & (tcc < WHITE_DOT_INK_C)
+            tcol = ~tw & ~tink & (tcc >= P["ring_chroma"])
+            if (P["gap_fill"] and tcol.size and float(tcol.mean()) >= P["touch_colour"] and float((tink | tcol).mean()) >= P["gap_closed"]
+                    and float(tink.mean()) >= P["gap_ink"]):
+                gap_col = np.median(lab[ya:yb, xa:xb][touch][tcol], axis=0)
+            else:
+                info["skipped"]["thin" if (thin and float(ink.mean()) <= P["ink_max"]) else "beside ink"] += 1
+                continue
+        elif float((~lwh).mean()) < P["ring_cover"] or not coloured.any() or float(lcc[coloured].mean()) < P["ring_chroma"]:
             info["skipped"]["not in colour"] += 1
             continue
-        if float(dens[y:y + h, x:x + w].mean()) - float(comp.sum()) / float(win * win) > P["crowd"]:
+        if float((dens if gap_col is None else dens_s)[y:y + h, x:x + w].mean()) - float(comp.sum()) / float(win * win) > P["crowd"]:
             info["skipped"]["crowded"] += 1
             continue
         _rl = lab[ya:yb, xa:xb][ringm]
-        med = np.median(_rl[coloured], axis=0)                          # the print round the dot (0.36.82: a deep red under L 35 counts; black ink does not)
+        med = np.median(_rl[coloured], axis=0) if gap_col is None else gap_col   # the print round the dot (0.36.82: a deep red under L 35 counts; black ink does not)
+        if gap_col is not None:
+            info["gaps"] += 1
         rgb = cv2.cvtColor(med.reshape(1, 1, 3).astype(np.float32), cv2.COLOR_LAB2RGB).reshape(3)
         grown = cv2.dilate(comp, np.ones((3, 3), np.uint8)).astype(np.float32)           # one pixel more: the dot's soft fringe
+        if gap_col is not None:                                                          # v0.36.98: a gap's fringe never tints the black line beside it
+            grown *= ~((L[ya:yb, xa:xb] < 35.0) & (C[ya:yb, xa:xb] < WHITE_DOT_INK_C))
         a_ = cv2.GaussianBlur(grown, (0, 0), 0.6)[..., None]
         a_ = np.clip(a_ * 1.15, 0, 1) * (grown[..., None] > 0)
         res[ya:yb, xa:xb] = res[ya:yb, xa:xb] * (1 - a_) + rgb[None, None, :] * a_

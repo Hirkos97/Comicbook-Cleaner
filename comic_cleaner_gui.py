@@ -143,9 +143,11 @@ KEEPCOL_OFF_TEXT, KEEPCOL_ON_TEXT = "Keep colour  (N)", "Keeping colour - click 
 KEEPCOL_HINT = ("Keep colour: drag a box round a dark area that should keep its own colour (a navy jacket turned black). Inside the box Deep "
                 "black ink is undone, so it shows the colour it had before that step; nothing outside the box changes. "
                 "Z undoes, V compares. Right-drag pans.")
-SPECKS_OFF_TEXT, SPECKS_ON_TEXT = "Remove specks  (D)", "Removing specks - click to stop  (D)"
-SPECKS_HINT = ("Remove specks: drag a box. Dust dots in flat colour or on blank paper are filled in from around them; dots near "
-               "lettering, lines or halftone are left alone. Z undoes. Right-drag pans.")
+SPECKS_OFF_TEXT, SPECKS_ON_TEXT = "Spots  (D)", "Removing spots - click to stop  (D)"   # v0.36.98: Specks and White dots are one tool
+SPECKS_HINT = ("Spots: drag a box, paint, or draw round the area. Dust specks (dark or light) in flat colour or on blank paper are filled in from "
+               "around them, and white dots inside coloured print take that colour - a white gap between a black line and its colour too. "
+               "Lettering, eye whites inside their outline, lines and halftone are left alone. Strength: higher takes bigger and fainter spots. "
+               "Z undoes, V compares. Right-drag pans.")
 REPAIR_OFF_TEXT, REPAIR_ON_TEXT = "Repair tear / crease  (B)", "Repairing - click to stop  (B)"
 REPAIR_HINT = ("Repair tear / crease: paint along the crease, scratch or tear line. Only the painted pixels are replaced, filled in "
                "from the colours and lines right around them - nothing new is drawn. Z undoes. Right-drag pans.")
@@ -157,7 +159,7 @@ ERASER_OFF_TEXT, ERASER_ON_TEXT = "Eraser  (O)", "Eraser on - click to stop  (O)
 ERASER_HINT = ("Eraser: rub out smudges and marks on the paper. The rubbed pixels take the cleaned paper colour from right around them. "
                "With 'Leave black lines alone' on, black linework and printed colour are kept, so only the smudge goes. "
                "[ and ] change the brush size. Z undoes. Right-drag pans.")
-PAINTABLE = {"fix": "fix", "specks": "specks", "tape": "tape", "colour": "colour", "recover": "recover", "keepcol": "keepcol", "dots": "whitedots"}
+PAINTABLE = {"fix": "fix", "specks": "spots", "tape": "tape", "colour": "colour", "recover": "recover", "keepcol": "keepcol", "dots": "whitedots"}
 """v0.36.79: the box tools that can also be painted on with the brush (Mark with: Box / Brush), and the edit kind each records."""
 PAINT_KINDS = set(PAINTABLE.values())
 PAINT_UNGUARDED = {"keepcol"}       # Keep colour brings back dark colour that turned black: 'Leave black lines alone' would keep exactly that out
@@ -167,7 +169,7 @@ PAINT_RING = "#5ac8fa"              # the brush circle while a box tool is paint
 PAINT_BANNER = "paint over the area (Tab: next way to select)"
 TOOL_BANNER = {"pencil": "Alt + click to pick a colour, then paint", "eraser": "rub over smudges on the paper", "fix": "drag a box round the stain (click a clean spot to pick the colour)",
                "text": "drag a box round the caption", "keep": "drag a box to undo a hand fix / show the original",
-               "colour": "drag a box round pale colour", "recover": "drag a box round the washed-out area", "keepcol": "drag a box round the dark colour that turned black", "specks": "drag a box round the dust",
+               "colour": "drag a box round pale colour", "recover": "drag a box round the washed-out area", "keepcol": "drag a box round the dark colour that turned black", "specks": "drag a box round the dust and white dots",
                "repair": "paint along the tear or crease", "redraw": "drag a box round the caption, then type its words",
                "tape": "drag a box just round the smudge", "dots": "drag a box round the area with white dots",
                "black": "click a spot that should be true black"}
@@ -181,12 +183,12 @@ TOOL_BANNER["tone"] = "set Contrast / Light, then drag a box or draw round the a
 # pencil, box, or free-form selector'): the toolbar shows six groups; the row under it the tools of the group that is on (each keeps its key)
 TOOL_GROUPS = (("clean", "Clean", "fix_stain"), ("repair", "Repair", "repair"), ("colour", "Colour", "colour"),
                ("letter", "Lettering", "clean_text"), ("shape", "Shape", "trim"), ("revert", "Revert", "reset"))
-GROUP_TIPS = {"clean": "Clean: dirt on the page - Stain (X), Specks (D), White dots (H), Eraser (O)",
+GROUP_TIPS = {"clean": "Clean: dirt on the page - Stain (X), Spots (D or H), Eraser (O)",
               "repair": "Repair: damage to the paper - Tear / crease (B), Tape smudge (G)",
               "colour": "Colour: Strengthen (C), Recover faded (E), Keep colour (N), True black (P), Add colour (I), Contrast / light (Q)",
               "letter": "Lettering: Clean text (T), Redraw (W)", "shape": "Shape: Trim / rotate (M) - opens its window",
               "revert": "Revert (R): undo hand fixes in an area, or show the original scan there"}
-GROUP_TOOLS = {"clean": (("fix", "Stain", "X"), ("specks", "Specks", "D"), ("dots", "White dots", "H"), ("eraser", "Eraser", "O")),
+GROUP_TOOLS = {"clean": (("fix", "Stain", "X"), ("specks", "Spots", "D"), ("eraser", "Eraser", "O")),   # v0.36.98: Specks + White dots = Spots (H opens it too)
                "repair": (("repair", "Tear / crease", "B"), ("tape", "Tape smudge", "G")),
                "colour": (("colour", "Strengthen", "C"), ("recover", "Recover faded", "E"), ("keepcol", "Keep colour", "N"),
                           ("black", "True black", "P"), ("pencil", "Add colour", "I"), ("tone", "Contrast / light", "Q")),
@@ -208,7 +210,8 @@ STRENGTH_UI = {"fix": (10, 100, "strength"), "keepcol": (10, 100, "strength"), "
 big a mark still counts. Tools not listed have none."""
 BLEND_KINDS = {"fix": "fix", "keepcol": "keepcol", "setblack": "black", "text": "text"}   # edit kind -> the tool whose Strength keeps that share of its result
 SUB_HINT = {"fix": "the stain is replaced with the clean colour of the same ink found next to it; lines stay. Click a clean spot to choose the colour.",
-            "specks": "dust dots in flat colour or on blank paper are filled in from around them; dots near lettering, lines or printing stay.",
+            "specks": "dust specks (dark or light) are filled in from around them, and white dots or gaps inside coloured print take that colour - a white gap "
+                      "between a black line and its colour too. Lettering, eye whites inside their outline, linework and halftone stay.",
             "dots": "tiny white dots inside coloured print are filled with the colour around them.",
             "eraser": "marks on the bare paper go back to paper colour; lines and printed colour stay.",
             "repair": "Brush: only what you paint is filled in from its surroundings. Free-form: the crease or tear lines inside the outline are found and filled.",
@@ -1074,6 +1077,19 @@ def tape_params(sens):
     return {"dL": cc.TAPE_PARAMS["dL"] / float(sens), "db": cc.TAPE_PARAMS["db"] / float(sens)}
 
 
+def spots_fix(f, box, sens=None, info=None):
+    """v0.36.98 ('Let's merge white dots and specks'): the Spots tool. Dust specks (dark or light, on a flat surround) are removed, then white dots
+    and white gaps inside coloured print are filled (fill_white_dots, a gap beside a black line included). `sens` is the toolbar's Strength (1 = as
+    the two tools worked before). Returns (image, how many spots were changed); `info` gets 'specks', 'dots', 'gaps' and the dots' 'skipped'."""
+    s = 1.0 if sens is None else float(sens)
+    out, n1 = cc.remove_specks(f, box, s)
+    di = {}
+    out, n2 = cc.fill_white_dots(out, box, dots_params(s), di)
+    if info is not None:
+        info.update({"specks": int(n1), "dots": int(n2) - int(di.get("gaps", 0)), "gaps": int(di.get("gaps", 0)), "skipped": di.get("skipped") or {}})
+    return out, int(n1) + int(n2)
+
+
 def dots_params(sens):
     """v0.36.83: Fill white dots' parameters for the toolbar's Strength (`sens` 1 = as before; higher takes bigger dots), or None."""
     if sens is None or abs(float(sens) - 1.0) < 1e-6:
@@ -1144,6 +1160,9 @@ def _apply_edit_box(clean, ref, base, e, aux=None):
         return (cc.to_u8(out), {"kept_colours": 1}) if n and float(np.abs(out - f).max()) > 0.004 else None
     if k == "specks":
         out, n = cc.remove_specks(f, e["box"], float(e.get("sens", 1.0)))
+        return (cc.to_u8(out), {"specks_removed": n}) if n else None
+    if k == "spots":                                          # v0.36.98: Spots = specks, then white dots and gaps, in the same place
+        out, n = spots_fix(f, e["box"], e.get("sens"))
         return (cc.to_u8(out), {"specks_removed": n}) if n else None
     if k == "repair" and e.get("poly"):                       # v0.36.83: crease / tear lines found inside a free-form outline
         out, n = cc.repair_area(f, e["poly"], float(e.get("sens", 1.0)))
@@ -1822,7 +1841,7 @@ def _edit_label(e):
         cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
     where = "%s %s" % ("top" if cy < 0.34 else ("bottom" if cy > 0.66 else "middle"),
                        "left" if cx < 0.34 else ("right" if cx > 0.66 else "centre"))
-    what = {"fix": "Stain fixed", "text": "Text box cleaned", "colour": "Colour strengthened", "recover": "Faded colour recovered", "keepcol": "Colour kept", "specks": "Specks removed",
+    what = {"fix": "Stain fixed", "text": "Text box cleaned", "colour": "Colour strengthened", "recover": "Faded colour recovered", "keepcol": "Colour kept", "specks": "Specks removed", "spots": "Spots removed",
             "repair": "Tear / crease repaired", "redraw": "Lettering redrawn", "keep": "Reverted", "eraser": "Erased to paper",
             "pencil": "Pencil, texture" if e.get("src") else "Pencil, %s" % ("#%02X%02X%02X" % tuple(e["rgb"][:3]) if e.get("rgb") else "colour"),
             "tape": "Tape smudge removed", "whitedots": "White dots filled", "setblack": "True black set",
@@ -4784,7 +4803,7 @@ class App(_TkBase):
         for key, fn in (("x", self.toggle_fix_mode), ("k", self.toggle_keep_mode), ("r", self.toggle_keep_mode), ("t", self.toggle_text_mode),
                         ("c", self.toggle_colour_mode), ("e", self.toggle_recover_mode), ("n", self.toggle_keepcol_mode),
                         ("d", self.toggle_specks_mode), ("b", self.toggle_repair_mode), ("w", self.toggle_redraw_mode),
-                        ("g", self.toggle_tape_mode), ("h", self.toggle_dots_mode), ("p", self.toggle_black_mode),
+                        ("g", self.toggle_tape_mode), ("h", self.toggle_specks_mode), ("p", self.toggle_black_mode),   # (v0.36.98: H opens Spots too)
                         ("m", self.open_trim_rotate), ("s", self.toggle_view), ("a", self.open_contact_sheet),
                         ("i", self.toggle_pencil_mode), ("o", self.toggle_eraser_mode), ("u", self.toggle_pencil_texture), ("q", self.toggle_tone_mode),
                         ("bracketleft", lambda: self.brush_size(-1)), ("bracketright", lambda: self.brush_size(1)), ("f", self.toggle_tools_section)):
@@ -5057,7 +5076,7 @@ class App(_TkBase):
         self.lbl_str_val.pack(side="left", padx=(6, 0))
         hover_text(self.str_box, lambda s_: self.status.configure(text=s_),
                    "Strength of the tool that is on (100% = as it always worked). For Stain, Keep colour, True black and Clean text: how much of the fix is "
-                   "kept; Strengthen / Recover: how strong the colour gets; Specks, White dots, Tape smudge, Tear / crease: how faint or big a mark still "
+                   "kept; Strengthen / Recover: how strong the colour gets; Spots, Tape smudge, Tear / crease: how faint or big a mark still "
                    "counts; Add colour: coverage. Each tool remembers its own.", tip=True)
         g_size = group("Brush size  ([ ])")
         self.brush_box = ttk.Frame(g_size)
@@ -5102,7 +5121,7 @@ class App(_TkBase):
                       (self.btn_keepcol, "Keep colour (N): drag a box round a dark area that turned black but should keep its colour (a navy jacket)"),
                       (self.btn_black, "Set true black (P): click a spot that should be pure black (a grey black is deepened; a dark blue / purple / brown ink is turned black)"),
                       (self.btn_trim, "Trim / rotate (M): cut a strip off the left, top, right or bottom, turn the page 90 degrees, or straighten it"),
-                      (self.btn_specks, "Remove specks (D): drag a box; dust dots in flat areas are removed"),
+                      (self.btn_specks, "Spots (D or H): dust specks are removed and white dots / gaps in colour take that colour"),
                       (self.btn_repair, "Repair tear / crease (B): paint along the damage to fill it in from its surroundings"),
                       (self.btn_pencil, "Pencil (I): Alt + click to take a colour from the page, then paint spots in; Texture (U) copies the printing dots too"),
                       (self.btn_eraser, "Eraser (O): rub smudges and marks on the paper back to the paper colour (black lines and printed colour are kept)"),
@@ -7148,7 +7167,7 @@ class App(_TkBase):
         return None
 
     TOOL_HINTS = {"black": (BLACK_HINT, "Set true black"), "fix": (FIX_HINT, "Fix stain on art"), "text": (TEXT_HINT, "Clean text box"), "keep": (KEEP_HINT, "Revert"),
-                  "colour": (COLOUR_HINT, "Strengthen colour"), "recover": (RECOVER_HINT, "Recover faded colour"), "keepcol": (KEEPCOL_HINT, "Keep colour"), "specks": (SPECKS_HINT, "Remove specks"),
+                  "colour": (COLOUR_HINT, "Strengthen colour"), "recover": (RECOVER_HINT, "Recover faded colour"), "keepcol": (KEEPCOL_HINT, "Keep colour"), "specks": (SPECKS_HINT, "Spots"),
                   "repair": (REPAIR_HINT, "Repair tear / crease"), "redraw": (REDRAW_HINT, "Redraw lettering"),
                   "tape": (TAPE_HINT, "Remove tape smudge"), "dots": (DOTS_HINT, "Fill white dots"),
                   "pencil": (PENCIL_HINT, "Add colour"), "eraser": (ERASER_HINT, "Eraser"), "tone": (TONE_HINT, "Contrast / light")}
@@ -7683,18 +7702,21 @@ class App(_TkBase):
         self._commit_edit(out, "kept_colours", "Colour kept inside that box (Deep black ink is undone there). Z undoes, V compares.",
                           {"kind": "keepcol", "box": tuple(box)})
 
-    @safe_tool("Remove specks")
+    @safe_tool("Spots")
     def specks_marked(self, box):
         job = self._cur()
         if job is None or job.clean is None:
             return
         sens = self._pct_of("specks") / 100.0
-        out, n = cc.remove_specks(job.clean.astype(np.float32) / 255.0, box, sens)
+        info = {}
+        out, n = spots_fix(job.clean.astype(np.float32) / 255.0, box, sens, info)
         if not n:
-            self.status.configure(text="No specks found in that box (dots near lettering, lines or halftone are left alone).")
+            self.status.configure(text="No spots found in that box (lettering, eye whites inside their outline, lines and halftone are left alone).")
             return
-        self._commit_edit(out, "specks_removed", "%d speck(s) removed. Z undoes, V compares." % n,
-                          dict({"kind": "specks", "box": tuple(box)}, **({"sens": round(sens, 2)} if sens != 1.0 else {})), amount=n)
+        bits = [t % v for t, v in (("%d speck(s) removed", info.get("specks", 0)), ("%d white dot(s) filled", info.get("dots", 0)),
+                                   ("%d white gap(s) beside a line filled with its colour", info.get("gaps", 0))) if v]
+        self._commit_edit(out, "specks_removed", "%s. Z undoes, V compares." % "; ".join(bits).capitalize(),
+                          dict({"kind": "spots", "box": tuple(box)}, **({"sens": round(sens, 2)} if sens != 1.0 else {})), amount=n)
 
     @safe_tool("Repair")
     def repair_stroke(self, pts):
@@ -9565,7 +9587,7 @@ class WindowCheck:
             app.pick_group("clean")
             self.pump((lambda t: lambda: time.time() - t > 0.3)(time.time()))
             grp = app._cur_tool() is not None and TOOL_GROUP.get(app._cur_tool()) == "clean" and app.var_group.get() == "clean"
-            subs = bool(app.brush_row.winfo_manager()) and len(app.sub_btns) == 4
+            subs = bool(app.brush_row.winfo_manager()) and len(app.sub_btns) == len(GROUP_TOOLS["clean"]) == 3   # (v0.36.98: Stain, Spots, Eraser)
             app.pick_sub("specks")
             app.var_mark.set("lasso")
             self.pump((lambda t: lambda: time.time() - t > 0.3)(time.time()))
@@ -9574,7 +9596,7 @@ class WindowCheck:
             poly = [((cx) / W, (cy - d) / H), ((cx + d) / W, cy / H), (cx / W, (cy + d) / H), ((cx - d) / W, cy / H)]
             app._lasso_done(poly)
             e_ = job.edits[-1] if len(job.edits) > n0 else {}
-            fixed = e_.get("kind") == "specks" and bool(e_.get("poly")) and int(job.clean[cy, cx].min()) < 150
+            fixed = e_.get("kind") == "spots" and bool(e_.get("poly")) and int(job.clean[cy, cx].min()) < 150      # (v0.36.98: Spots records 'spots')
             fence = int(job.clean[cy, ox].min()) >= 225
             app.pick_sub("specks")
             p0 = app._pct_of("specks")

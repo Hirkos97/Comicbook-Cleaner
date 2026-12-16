@@ -4,6 +4,38 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.36.98 SPOTS: SPECKS AND WHITE DOTS ARE ONE TOOL; A WHITE GAP BESIDE A LINE TAKES THE COLOUR.
+        1. WHAT WAS WRONG. The owner: 'For specks... what if the white is between a black line and a color? I think it should take on the color
+           rather than ignore it', then 'Let's merge white dots and specks and decide whether to keep the strengthen tools for clean'. White dots
+           (fill_white_dots) skipped any white with more than 12 % black ink in the ring round it ('beside ink') and every thin white sliver, so a
+           white gap between an outline and its colour (the colour plate printed off the line) stayed white; Specks skips anything near a line.
+        2. FIX.
+           - comic_cleaner.py, fill_white_dots: a white spot or thin sliver that has black ink round it, or is thin, is judged on the pixels it
+             TOUCHES (its one-pixel border): when at least 25 % of that border is coloured print (touch_colour) and at least 85 % is ink or colour
+             (gap_closed: not open to paper or a balloon) and at least 10 % black ink (gap_ink: a white streak inside colour with no line - a
+             highlight - is kept), it is filled with the median of the coloured pixels it touches (never black), and its soft fringe is kept off
+             the black line. A long sliver along a line counts when it is no wider than half the biggest dot (measured inside it, so a curved
+             gap counts too), up to 15 dot-widths long (gap_len, gap_width, gap_area). Crowding (halftone) is judged
+             on small white only for gaps, so open paper past the line does not count as texture (also in the many-candidates shortcut).
+             Kept as before: a white touching only ink (an eye white inside its outline, a letter's counter), halftone, white open to paper.
+           - comic_cleaner_gui.py: the Clean group is Stain (X), Spots (D; H opens it too), Eraser (O). Spots (spots_fix) removes dust specks
+             (remove_specks), then fills white dots and gaps (fill_white_dots) in the same box, brush or outline; one Z undoes it; the edit kind
+             'spots' replays both. Old 'specks' / 'whitedots' edits still replay. Strength stays for Stain (how much of the fix is kept) and Spots
+             (sensitivity: bigger and fainter spots); the Eraser has none (as before).
+        3. NOT CHANGED. Automatic cleaning (neither tool runs in it: the golden set cannot move). The White dots tool itself is still in the program
+           (unshown) for its key handling and checks; its edits replay.
+        4. LIMITS. A white eye or highlight drawn without an outline, touching skin or colour directly, now counts as a gap and takes the colour:
+           mark round such areas carefully, or Z undoes. A gap longer than about 15 dot-widths, or wider than half a dot, is still left.
+           Checked on made-up pages; please try it on a real page with a misregistered colour plate.
+        5. TESTS. edge_tools_tests v98_white_gap (19 checks, 6 mutants): a white gap, a small round gap and a long gap beside a line take the red
+           (mutant: long gaps not allowed), a highlight streak in colour with no line stays white (mutant: no ink needed), the line
+           stays black, an outlined eye white and a letter's counter stay, an ordinary dot in colour is still filled, halftone is left alone,
+           gaps are counted (mutants: the old rule; a fill that tints the line; filling every white beside ink); Spots removes a speck and fills
+           the gap in one mark, replays the same, Clean group and keys (mutant: Spots without white dots).
+        6. RESULTS. edge_tools_tests: all pass (1396 checks; v98_white_gap 19/19). session_tests, tools_tests: all pass. cover_tests: 18 pass.
+           fuzz_tools: 1722 runs, 0 failures. --window-check: 22 of 22 (its 'toolbar groups' step now expects Stain, Spots, Eraser and a 'spots'
+           fix). Golden set: not needed (neither tool runs in automatic cleaning).
+
 0.36.97 FORCE A 'NOT NEEDED' STEP ON BY HAND; 'NO BOX' IN WORDS; NO ABORT ON QUITTING DURING A CLEAN.
         1. WHAT WAS WRONG. In 0.36.96's list a step the cleaner judged 'not needed on this page' could not be ticked. The owner: 'Remove this
            limit. I want to be able to choose to override it if I am not happy with the cleaning.' And: a box-only row (Halftone Dots) read just
