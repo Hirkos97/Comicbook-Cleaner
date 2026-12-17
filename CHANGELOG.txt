@@ -4,6 +4,32 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.37.6 NEW LAYOUT: THE STEP LIST DOWN THE RIGHT SIDE, THIS PAGE UNDER THE PICTURE, CLEANED UNDER TO DO.
+        1. WHAT WAS WRONG. The owner's layout request: 'what if the What was done went down the full right side. Then to the right of that was
+           the Completed box. Then the This page would go under the large picture'; 'Cleaned/Flagged would go below To do'; 'This page can be
+           shorter to allow more image. The image is going to show the last image cleaned or converted.' In 0.37.5 the step list ran across the
+           bottom (about a quarter of the window's height, three columns), THIS PAGE sat beside the picture with CLEANED under it, and a run
+           showed only cleaned pages in the big picture (Convert only pages were saved without being shown).
+        2. FIX. comic_cleaner_gui.py: the line of pictures is now: left side - FIX TOOLS, TO DO, CLEANED / Flagged (newest page at the right end,
+           by the picture); Next; the page's name, the picture, its buttons (Save & next ... / Pause and Stop in a run) and THIS PAGE; Back; the step
+           list (one column, the window's height: 'What the cleaner did' at its top, then WHAT WAS DONE ON THIS PAGE, its hint and Reset on lines of
+           their own); COMPLETED (the window's height). The left side is as wide as its tools need; the step list gets the rest (at least
+           DETAILS_COL_MIN 300 px); the picture is as wide as the page shape needs at the height left over. THIS PAGE is two lines: THIS PAGE, where
+           the page stands (a flagged page: 'Check this page: <why>', what to do as its hover text) and page n; then Page type, Test sample...,
+           Enrich..., Match... (shorter names). When that line is wider than the picture (small windows), Page type goes on a line of its own.
+           During Finish remaining images the Convert only pages saved at its start are shown first: the last one in the big picture, 'LAST
+           CONVERTED', name line 'Last converted: <page>', until the first cleaned page is done.
+        3. NOT CHANGED. The cleaning; what each button and belt does; the run, Pause, Stop and Finalize; the keys.
+        4. LIMITS. NOT CHECKED YET, by the owner's choice ('don't do all the post image tests though... I want to test the interface before we do'):
+           the edge, session, tools, cover and fuzz tests and the window check were not run for this version. The window check's layout steps
+           (left-to-right order, the step list's height, 'belts nearest the picture') expect the 0.37.5 layout and will need updating; DETAILS_SHARE /
+           details_height are no longer used for the step list. The COMPLETED column is mostly empty below its count. The step list is narrow in a
+           1560 px window: long step names wrap to two lines. A Convert only page is shown as its original read from disk (a very large scan, over
+           60 MB, is not shown).
+        5. TESTS. None added yet (see LIMITS); screenshots were taken at 1918x1100 (scaling 1.67) and 1560x900: a page opened, a page cleaned, a run
+           with a converted page, a run showing the last cleaned page.
+        6. RESULTS. Screenshots only.
+
 0.37.5 NOTHING IS CLEANED UNTIL YOU ASK; CONVERT ISSUE; THE LAST CLEANED PAGE STAYS IN THE PICTURE DURING A RUN.
         1. WHAT WAS WRONG. (a) 'Images are cleaned before I can tell it to clean or convert. Should we stop that and only clean when a clean
            remaining is selected?' - since 0.36.84 opening a page (once Next unsaved page had been pressed) cleaned it and the next page ahead,
