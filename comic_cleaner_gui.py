@@ -117,7 +117,7 @@ def latest_release(current, token, opener=None):
         pass
     return None
 PROCESS_TEXT, STOP_BATCH_TEXT = "Process images", "Stop processing"
-CONV_TEXT, CONV_ALL_TEXT = "Keep original", "Keep all as originals (Convert all)"   # (v0.36.95: was "Keep original (no cleaning)"; the tip says it is not cleaned)   # (v0.36.94: was "Convert only (do not clean)" / "Convert all")
+CONV_TEXT, CONV_ALL_TEXT = "Convert only", "Convert all"   # (v0.36.99: the owner's words again - 'I am not seeing where to do a convert only'; 0.36.94-98 said "Keep original")
 FINAL_TEXT, FINAL_AUTO_TEXT = "Save unsaved pages", "Finalize when done"
 # v0.36.84: review as you go. Start cleaning saves the Convert only pages first, then cleans one page at a time for you to look at; Enter saves it to the output
 # folder at once and goes on (the next page is already being cleaned). Clean all remaining cleans and saves every page not saved yet, at once (v0.36.91).
@@ -1677,7 +1677,7 @@ class ThumbStrip(tk.Frame):
         n_other = sum(1 for k, j in enumerate(jobs) if needs_check(j) and k != idx)
         self.lbl.configure(fg=STATE_COLOURS["flag"])
         if len(self.sel) > 1:
-            self.lbl.configure(fg=ACCENT, text="%d pages selected: Keep original and Clean selected act on all of them. Ctrl + click adds or takes off a page, Shift + click a range, Esc clears." % len(self.sel))
+            self.lbl.configure(fg=ACCENT, text="%d pages selected: Convert only and Clean selected act on all of them. Ctrl + click adds or takes off a page, Shift + click a range, Esc clears." % len(self.sel))
         elif n_other:                                          # (other pages to go to: say how many; the page you are ON needs no 'click to open')
             self.lbl.configure(text="%d %spage(s) need attention - outlined in red; click one to open it" % (n_other, "other " if n_need > n_other else ""))
         elif n_need:
@@ -5258,7 +5258,7 @@ class App(_TkBase):
         self.lbl_run.bind("<Enter>", lambda e: self.status.configure(text="Finish remaining images: " + (getattr(self, "_run_rate", "") or "the time left shows after the first page is done")))
         self.lbl_run.bind("<Leave>", lambda e: self.status.configure(text=""))
         zoom = tk.Frame(about, bg=BG)                                            # v0.36.95: Page type on the summary line
-        hover_text(self.btn_conv, lambda s: self.status.configure(text=s), "Keep original: this page is saved as its original (in the \"Save as\" file type), not cleaned. A cleaned version is kept in case you untick it.", tip=True)
+        hover_text(self.btn_conv, lambda s: self.status.configure(text=s), "Convert only: this page is saved as its original (in the \"Save as\" file type), not cleaned. A cleaned version is kept in case you untick it.", tip=True)
         hover_text(self.btn_one, lambda s: self.status.configure(text=s), "Clean this page again (or the pages picked in the strip with Ctrl / Shift + click) with the present settings.", tip=True)
         self._kind_var = tk.StringVar(value="auto")                              # v0.36.49: what kind of page this is (the program's guess, or the person's word)
         self.btn_kind = ttk.Menubutton(zoom, text="Page type: Automatic", padding=(8, 2))
@@ -5276,10 +5276,10 @@ class App(_TkBase):
         self.btn_conv_all = ttk.Checkbutton(self._spare, text=CONV_ALL_TEXT, variable=self.var_conv_all, command=self.toggle_conv_all)   # (in the ... menu)
         self._pack_book()
         for b_, t_ in ((self.btn_start, "Next unsaved: go to the next page not saved yet (it is cleaned for you to look at). Enter saves the page on screen and goes on."),
-                       (self.btn_all, "Finish remaining images: the Keep original pages are saved first, then every other page not saved yet is cleaned and saved, in every book open, without stopping (Stop processing stops it)."),
-                       (self.btn_final, "Save unsaved pages: save every page that is cleaned (or ticked Keep original) but not in the output folder as it is now."),
+                       (self.btn_all, "Finish remaining images: the Convert only pages are saved first, then every other page not saved yet is cleaned and saved, in every book open, without stopping (Stop processing stops it)."),
+                       (self.btn_final, "Save unsaved pages: save every page that is cleaned (or ticked Convert only) but not in the output folder as it is now."),
                        (self.btn_auto, "Finalize when done: save by itself as soon as Process images has finished."),
-                       (self.btn_conv_all, "Keep all as originals: tick (or untick) Keep original on every loaded page."),
+                       (self.btn_conv_all, "Convert all: tick (or untick) Convert only on every loaded page."),
                        (self.btn_more, "More: before / after sheet of all pages (A), keep all as originals, save unsaved pages, start over."),
                        (self.btn_pause, "Pause: stop after the page being cleaned. Resume carries on where it stopped."),
                        (self.btn_stop, "Stop: end the run. Pages already saved stay saved; Finish remaining images carries on later.")):
@@ -5300,7 +5300,7 @@ class App(_TkBase):
         if job is None or not job.conv:
             return False
         if not quiet:
-            self.status.configure(text="This page is set to Keep original, so it is not changed. Untick \"%s\" (THIS PAGE, at the bottom) to clean or fix it." % CONV_TEXT)
+            self.status.configure(text="This page is set to Convert only, so it is not changed. Untick \"%s\" (under the picture) to clean or fix it." % CONV_TEXT)
         return True
 
     def _fresh_work(self):
@@ -5428,15 +5428,7 @@ class App(_TkBase):
         running = bool(self.auto_accept and self._batch_save) or self._paused
         want = [self.lbl_run, self.btn_pause, self.btn_stop] if running else [self.btn_more, self.btn_all]
         have = [w for w in (self.btn_more, self.btn_all, self.lbl_run, self.btn_pause, self.btn_stop) if w.winfo_manager()]
-        acts = (self.btn_accept, self.btn_conv, self.btn_one)
-        if running and not self.lbl_acts_run.winfo_manager():
-            for w in acts:
-                w.pack_forget()
-            self.lbl_acts_run.pack(side="left")
-        elif not running and not self.btn_accept.winfo_manager():
-            self.lbl_acts_run.pack_forget()
-            for k, w in enumerate(acts):
-                w.pack(side="left", padx=(0 if k == 0 else 10, 0))
+        self._place_acts(running)
         if have != want:
             for w in have:
                 w.pack_forget()
@@ -5445,6 +5437,23 @@ class App(_TkBase):
         if running:
             self.btn_pause.configure(text="Resume" if self._paused else "Pause")
             self.lbl_run.configure(text=self._run_text())
+
+    def _place_acts(self, running=None):
+        """v0.36.95 / 0.36.99: the page's buttons under the picture: Save & next, Convert only, and Clean again / Clean selected (only when it differs
+        from what Enter does); during Finish remaining images a note instead."""
+        if running is None:
+            running = bool(self.auto_accept and self._batch_save) or self._paused
+        want = [self.lbl_acts_run] if running else [self.btn_accept, self.btn_conv] + ([self.btn_one] if getattr(self, "_one_shown", True) else [])
+        have = [w for w in (self.btn_accept, self.btn_conv, self.btn_one, self.lbl_acts_run) if w.winfo_manager()]
+        if have != want:
+            for w in have:
+                w.pack_forget()
+            for k, w in enumerate(want):
+                w.pack(side="left", padx=(0 if k == 0 else 10, 0))
+            try:
+                self._fit_centre()
+            except Exception:
+                pass
 
     def _run_text(self):
         """v0.36.94 'I like the 4 minutes left': 'Finishing: page 48 of 106  -  12 of 71 done' and 'about 4 min left' from the pages done so far."""
@@ -5501,6 +5510,8 @@ class App(_TkBase):
         else:
             text = "Clean this page" if not job or job.state != "saved" else "Clean again"
         self.btn_one.configure(text=text, state="normal" if go and not self._busy_now() else "disabled")
+        self._one_shown = text != "Clean this page"            # v0.36.99: on a page not cleaned yet Enter already says 'Clean this page': no second button
+        self._place_acts()
 
     def _strip_select(self, k, mode):
         """Ctrl / Shift + click in the thumbnail strip (v0.36.72): pick pages for Convert only and Process selected."""
@@ -5553,7 +5564,7 @@ class App(_TkBase):
         elif len(ts) == 1:
             self.status.configure(text="%s: %s" % (what, "the cleaned version is used again." if ts[0].state == "saved" else "waiting to be processed."))
         else:
-            self.status.configure(text="%s: Keep original is off. Cleaned pages use their cleaned version again; the others wait to be processed." % what)
+            self.status.configure(text="%s: Convert only is off. Cleaned pages use their cleaned version again; the others wait to be processed." % what)
 
     def toggle_conv_all(self):
         """'Convert all': tick every page, or untick every page when all are ticked."""
@@ -5569,7 +5580,7 @@ class App(_TkBase):
             self.show(self.idx)
         self._sync_counts()
         self.refresh_strip()
-        self.status.configure(text="All %d page(s) are set to Keep original. You can still untick single pages." % len(self.jobs) if on else "No page is set to Keep original.")
+        self.status.configure(text="All %d page(s) are set to Convert only. You can still untick single pages." % len(self.jobs) if on else "No page is set to Convert only.")
 
     def _stash(self, job):
         """Keep what was changed by hand on a processed page (fixes, steps): into its working copy when the picture is there, else it is cleaned with the change behind the scenes.
@@ -5660,11 +5671,11 @@ class App(_TkBase):
         k = self._next_unsaved(self.idx if going else (self.idx - 1 if self.idx >= 0 else -1))
         if k is None or (going and k == self.idx):
             self._sync_counts()
-            self.status.configure(text=("Saving %d Keep original page(s). " % n if n else "") +
+            self.status.configure(text=("Saving %d Convert only page(s). " % n if n else "") +
                                   ("This is the only page not saved yet." if k is not None else "Every other page is saved."))
             return
         self._goto(k)
-        self.status.configure(text=("%d Keep original page(s) are saved first. " % n if n else "") +
+        self.status.configure(text=("%d Convert only page(s) are saved first. " % n if n else "") +
                               "Page %d is being cleaned. Look it over, fix what needs it, then press Enter to save it and go on." % (k + 1))
 
     def _walk_accept(self, job):
@@ -6186,7 +6197,8 @@ class App(_TkBase):
         self._sample0 = self.sampler.count()               # this run's automatic test samples are counted from here
         self._set_folder("%s   ->   %s" % (desc, out))
         self.show(0)                           # v0.36.71: the original only; nothing is cleaned until Process is clicked
-        self.status.configure(text="%d page(s) loaded, nothing is running. Tick the pages that should only be converted, then click %s." % (len(self.jobs), PROCESS_TEXT))
+        self.status.configure(text="%d page(s) loaded, nothing is running. Tick %s on pages that should only change file type, then press Enter on each page, "
+                                   "or click %s to do them all." % (len(self.jobs), CONV_TEXT, CLEAN_ALL_TEXT))
 
     def _ok_to_drop(self, title, go):
         """Asked before the loaded pages are let go of (other pages, Start over): True when no cleaned page would be lost, or the person agrees."""
@@ -8875,10 +8887,12 @@ class App(_TkBase):
         pages = 1 if self.view_mode == "slider" else 2
         want = int((H - 80) * a * pages) + 16 * pages
         room = W - 2 * 200 - 150 - 2 * 80
-        need = max(self._acts.winfo_reqwidth(), self.lbl_page.winfo_reqwidth() // 2) + 12       # (the page's buttons always fit)
+        self._acts.update_idletasks()
+        need = self._acts.winfo_reqwidth() + 12                          # (the page's buttons always fit)
         w = max(320, need, min(want, room))
         if abs(int(self._centre.cget("width")) - w) > 2:
             self._centre.configure(width=w)
+        self.lbl_page.configure(wraplength=max(200, w - 8))      # v0.36.99: a long page name wraps under the first line instead of being cut
 
     def _stack(self):
         """Slider view: the cleaned picture is on top when there is one, else the original."""
@@ -9014,8 +9028,8 @@ class App(_TkBase):
             self._stash(job)
             self._set_controls(self._cur() is not None)
             wait = len(self._unready())
-            self.status.configure(text="This is the last page. " + ("%d page(s) still wait: click %s." % (wait, PROCESS_TEXT) if wait else
-                                  "Click %s to save the pages." % FINAL_TEXT if any(self._due(j) for j in self.jobs) else "Every page is saved."))
+            self.status.configure(text="This is the last page. " + ("%d page(s) still wait: click %s." % (wait, CLEAN_ALL_TEXT) if wait else
+                                  "Click %s to save the pages." % CLEAN_ALL_TEXT if any(self._due(j) for j in self.jobs) else "Every page is saved."))
         self.refresh_strip()
         self._after_flags_cleared()
 

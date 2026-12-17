@@ -6960,6 +6960,40 @@ def v96_one_list():
                        "out.append(dict(kind=\"switch\", on=bool(g[\"on\"]), name=g[\"label\"].split(\" (\")[0], detail=\"not needed on this page - tick to force it on\"", 1)
     check("one list (mutant): a step ticked though the cleaner did not do it is noticed - the check can fail",
           next(e for e in entries(bad2) if e["name"] == "Reduce noise")["on"])
+    # v0.36.99 ('some buttons and words are cut off'): under the picture, the second button shows only when it differs from what Enter does
+    import ast as _ast
+    tree = _ast.parse(gui)
+    app = next(n for n in tree.body if isinstance(n, _ast.ClassDef) and n.name == "App")
+    fn = next(x for x in app.body if isinstance(x, _ast.FunctionDef) and x.name == "_place_acts")
+    cls = _ast.ClassDef(name="R", bases=[], keywords=[], body=[fn], decorator_list=[], type_params=[])
+    ns = {}
+    mod = _ast.Module([cls], []); _ast.fix_missing_locations(mod); exec(compile(mod, "acts", "exec"), ns)
+
+    class W:
+        def __init__(self, name):
+            self.name, self.on = name, False
+        def winfo_manager(self):
+            return "pack" if self.on else ""
+        def pack(self, **k):
+            self.on = True
+        def pack_forget(self):
+            self.on = False
+    r = ns["R"]()
+    r.btn_accept, r.btn_conv, r.btn_one, r.lbl_acts_run = W("enter"), W("convert"), W("one"), W("note")
+    r.auto_accept = r._batch_save = r._paused = False
+    r._fit_centre = lambda: None
+    r._one_shown = False
+    r._place_acts()
+    shown = [w.name for w in (r.btn_accept, r.btn_conv, r.btn_one, r.lbl_acts_run) if w.on]
+    check("page buttons: a page not cleaned yet shows Enter's 'Clean this page' and Convert only - no second 'Clean this page'", shown == ["enter", "convert"], shown)
+    r._one_shown = True
+    r._place_acts()
+    shown = [w.name for w in (r.btn_accept, r.btn_conv, r.btn_one, r.lbl_acts_run) if w.on]
+    check("page buttons: a cleaned page also shows Clean again", shown == ["enter", "convert", "one"], shown)
+    r._place_acts(True)
+    shown = [w.name for w in (r.btn_accept, r.btn_conv, r.btn_one, r.lbl_acts_run) if w.on]
+    check("page buttons: during Finish remaining images only the note shows", shown == ["note"], shown)
+    check("page buttons: the label decides it ('Clean this page' hides the second button)", 'self._one_shown = text != "Clean this page"' in gui)
     check("one list: the window builds it under the line and the window check clicks it",
           "self.assistant.use_merged()" in gui and 'self.step("one list of every step: a click takes a step off and puts it back; a not-needed step can be forced on", merged)' in gui)
 
@@ -7090,10 +7124,10 @@ def v94_bottom_row():
     did2 = enter(gui.replace("        if not self.review_only:                       # v0.36.94", "        if self.walk and not self.review_only:                       # v0.36.94", 1))[0]
     check("Save & next (mutant): the old Enter that only went to the next page is noticed - the check can fail", did2 == ["next"], did2)
 
-    check("names: Save & next, Keep original, Next unsaved, Finish remaining images",
-          g.SAVE_NEXT_TEXT.startswith("Save & next") and g.CONV_TEXT.startswith("Keep original") and g.START_TEXT == "Next unsaved" and g.CLEAN_ALL_TEXT == "Finish remaining images")
-    check("names (mutant): the old Convert only name is noticed - the check can fail",
-          not gui_mutant(('CONV_TEXT, CONV_ALL_TEXT = "Keep original"', 'CONV_TEXT, CONV_ALL_TEXT = "Convert only (do not clean)"')).CONV_TEXT.startswith("Keep original"))
+    check("names: Save & next, Convert only (v0.36.99: the owner's word again), Next unsaved, Finish remaining images",
+          g.SAVE_NEXT_TEXT.startswith("Save & next") and g.CONV_TEXT == "Convert only" and g.START_TEXT == "Next unsaved" and g.CLEAN_ALL_TEXT == "Finish remaining images")
+    check("names (mutant): the 0.36.94-98 name Keep original is noticed - the check can fail",
+          gui_mutant(('CONV_TEXT, CONV_ALL_TEXT = "Convert only"', 'CONV_TEXT, CONV_ALL_TEXT = "Keep original"')).CONV_TEXT != "Convert only")
     # (v0.36.95: the groups moved onto the construction line: this page's buttons under the picture, the whole book's on the TO DO belt)
     for txt, what in (('text="MOVE AROUND"', "MOVE AROUND"), ("g_page, self.lbl_page_group = self._acts", "THIS PAGE (under the picture)"),
                       ("g_book = self.belt_todo.extra", "WHOLE BOOK (on the TO DO belt)"),

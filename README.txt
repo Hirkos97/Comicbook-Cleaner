@@ -17,13 +17,13 @@ USING IT
   - The app opens empty: choose Open folder... or Add images... when you are ready.
   - Open folder(s)...  loads one folder of pages, or several at once (Ctrl + click them, or add all the sub-folders of a parent
     folder; each folder is cleaned as its own comic).   Add images...  lets you pick any files (Ctrl/Shift).
-  - Opening pages runs nothing. Tick "Keep original" (under the picture) on the pages that should only change their file type ("Keep all as originals" in the ... menu ticks every page).
+  - Opening pages runs nothing. Tick "Convert only" (under the picture) on the pages that should only change their file type ("Convert all" in the ... menu ticks every page).
   - Process images  cleans the pages that wait and are not ticked ("Clean this page" does one). Nothing is saved: you see ORIGINAL and
     CLEANED side by side, and can check and fix the pages. The word under each thumbnail says where a page stands: Waiting, Cleaned, Check, Convert, Saved.
   - Finalize images  saves: the cleaned pages, and the originals of the ticked pages, in the "Save as" file type. It is the only button that saves.
     Pages that were neither processed nor ticked are converted without cleaning, after a question. "Finalize when done" saves by itself after Process images.
   - Picking several pages: in the thumbnail strip, Ctrl + click adds or takes off a page and Shift + click picks a range (Ctrl + A: all pages,
-    Esc: none). Keep original and "Clean selected" then act on all the picked pages.
+    Esc: none). Convert only and "Clean selected" then act on all the picked pages.
   - Enter = looks good, next page (it does not save).  Every page opens fitted to the window. Zoom: click a spot on the picture to zoom in on it
     (click again to go closer), right-click to zoom out, mouse wheel zooms about the cursor, + / - step in and out, F or
     zooming all the way out returns to the whole page. Drag pans. (There are no Fit / 100% buttons any more.)
@@ -324,6 +324,7 @@ Version 0.36.15 note: a damaged cover loses the straightened corner wedges and a
 Version 0.36.16 note: skin tones and other printed colour that run off the page edge are no longer mistaken for stained paper (they were whitened).
 Version 0.36.17 note: Test sample now includes a step-by-step debug log, the batch profile, problem tags and a "came out right" flag.
 Version 0.36.33 note: CLEAN, VIVID COVERS ARE LEFT ALONE. A yellow cover with no stains and strong colour came out lemon-yellow, blotchy and too dark, with a brown horse crushed to black. Fixed in three places: a page with no paper is no longer stretched until its yellow reaches white (that clipped the red and turned gold into lemon); with no paper and no black read from the lettering, a dark brown is no longer taken for black ink; and a page that is already richly coloured and has no stain or fading to put right gets only a little colour enrichment (10%). Stained, faded or dull pages are cleaned as before. The cover is a new golden page and the 14 earlier ones come out the same. If you still want a clean page richer, pick a higher "Enrich colour" level; to leave colour alone, set it to 0.
+Version 0.36.99 note: 'Convert only' (under the picture) and 'Convert all' (in the ... menu on the TO DO belt) have their old names back; a page not cleaned yet shows one Clean button.
 Version 0.36.98 note: Specks and White dots are now one Clean tool, Spots (D or H). A white gap between a black line and its colour now takes the colour.
 Version 0.36.97 note: In the step list, a step marked 'not needed on this page' can now be ticked to force it on for that page (untick to let the cleaner decide again).
 Version 0.36.96 note: Under the picture, one list of every cleaning step: ticked = done (with what it did), unticked = not done (with why); click a box to take a step off or put it back, and - / + to set its strength.
