@@ -6734,6 +6734,67 @@ def v93_nearly_empty_pages():
         check("nearly empty: real page regress_pages/nast_0003 not found - skipped", True)
 
 
+def v102_fewer_counts():
+    """v0.37.2 ('There are several places where it shows # of X images as things process. I do not think this is needed so much'): each number has one
+    home - COMPLETED (pages saved of all), TO DO (pages left), CLEANED (waiting for your OK); the running line says Finishing / Paused and the time left,
+    not 'x of n done'; the page's name has no 'Page 7 of 108'; Finish remaining images and Convert all carry no count; the bar beside the name is not
+    shown. Broken copies must fail."""
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+    import time as _t
+
+    class R:
+        pass
+    t0 = _t.time() - 12 * 20
+    r = R()
+    r._paused, r._run = False, {"done": 12, "total": 71, "t0": t0, "times": [t0 + 20 * (k + 1) for k in range(12)]}
+    txt = g.App._run_text(r)
+    check("running line: 'Finishing' and the time left, no 'of 71' count (%r)" % txt, txt.startswith("Finishing") and "min left" in txt and "71" not in txt and "12" not in txt, txt)
+    r._paused = True
+    txt_p = g.App._run_text(r)
+    check("running line, paused: just 'Paused' (%r)" % txt_p, txt_p == "Paused", txt_p)
+    m = gui_mutant(('        head = "Paused" if self._paused else "Finishing"', '        head = ("Paused: " if self._paused else "Finishing: ") + "%d of %d done" % (done, total)'))
+    r._paused = False
+    txt_m = m.App._run_text(r)
+    check("running line (mutant): the old count comes back and the check sees it (%r)" % txt_m.split("\n")[0], "71" in txt_m)
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    for txt_, what in (('self.lbl_page.configure(text="%s   [%s]" % (job.rel, self.save_status(job)))', "the page's name without 'Page 7 of 108'"),
+                       ("self.btn_all.configure(text=CLEAN_ALL_TEXT, state=", "Finish remaining images without a count"),
+                       ("self.btn_conv_all.configure(text=CONV_ALL_TEXT,", "Convert all without '(3 of 8)'"),
+                       ('"%d to do" % len(todo)', "TO DO keeps the pages left"),
+                       ('"of %d pages saved" % len(self.jobs)', "COMPLETED keeps pages saved of all"),
+                       ('"%d waiting for your OK" % len(cleaned)', "CLEANED keeps the pages waiting")):
+        check("counts: " + what, txt_ in gui)
+    check("counts: no 'Page x of n:' over the picture", 'text="Page %d of %d:  %s   [%s]"' not in gui)
+    check("counts: the bar beside the page's name is not shown", "self.progress.pack(" not in gui)
+    # v0.37.2 design review: the step list keeps its room (a share of the window), the belts give way, the folder path fits
+    check("step list: 28%% of a 1140 px window, capped at %d (%d)" % (g.DETAILS_MAX, g.details_height(1140)), g.details_height(1140) == 319, g.details_height(1140))
+    check("step list: a 900 px window gives it 252 px, not 320 (%d)" % g.details_height(900), g.details_height(900) == 252, g.details_height(900))
+    check("step list: never under %d px or over %d" % (g.DETAILS_MIN, g.DETAILS_MAX), g.details_height(300) == g.DETAILS_MIN and g.details_height(3000) == g.DETAILS_MAX)
+    m2 = gui_mutant(("    return int(max(DETAILS_MIN, min(DETAILS_MAX, window_h * DETAILS_SHARE)))", "    return DETAILS_MAX"))
+    check("step list (mutant): a fixed 320 px is noticed in a short window", m2.details_height(900) != 252)
+    check("belts: room for the full size gives BELT_H (%d)" % g.belt_height(400), g.belt_height(400) == g.BELT_H)
+    check("belts: a squeezed belt shows smaller pages, not under 40 px (%d, %d)" % (g.belt_height(120), g.belt_height(50)), g.belt_height(120) == 80 and g.belt_height(50) == 40)
+    m3 = gui_mutant(("    return int(max(40, min(BELT_H, canvas_h - 40)))", "    return BELT_H"))
+    check("belts (mutant): pages that never shrink are noticed", m3.belt_height(120) != 80)
+    p_ = "3 folders  ->  H:\\Processing\\Cleaned\\U.S. Fighting Air Force 0010"
+    cut_ = g.middle_cut(p_, 30)
+    check("path: shortened in the middle, its start and the folder's own name kept (%r)" % cut_, len(cut_) <= 30 and cut_.startswith("3 folders") and cut_.endswith("0010") and "..." in cut_, cut_)
+    m4 = gui_mutant(("    return text[:head] + \"...\" + text[len(text) - (keep - head):]", "    return text[:keep]"))
+    check("path (mutant): cutting the end off loses the folder's name - noticed", not m4.middle_cut(p_, 30).endswith("0010"))
+    for txt_, what in (("self.status.pack_configure(before=self._line)", "the status line keeps its place"),
+                       ('self._details.pack_configure(side="bottom", before=self._line)', "the step list is packed before the pictures (keeps its height)"),
+                       ('self.belt_todo.grid(row=2, column=0, sticky="nsew")', "the TO DO belt gives way to the tools"),
+                       ("self.lbl_run = ttk.Label(self._pc_run,", "the run's progress in THIS PAGE"),
+                       ('if job.resave or (job.state == "pending" and self._cleaning_shown(job)):', "a page being cleaned says so (not 'waiting')"),
+                       ('st.configure("Main.TButton", background="#2f7d52"', "green = go (Finish remaining images)"),
+                       ('style="Sel.TButton" if slider else "TButton"', "blue = the view that is on"),
+                       ('st.map("Toolbutton", background=[("disabled", PANEL), ("selected", SELECT)', "a greyed choice is never lit blue"),
+                       ('if word == "Waiting":', "TO DO pages show their number only")):
+        check("design review: " + what, txt_ in gui)
+
+
 def v98_white_gap():
     """v0.36.98: 'For specks... what if the white is between a black line and a color? I think it should take on the color rather than ignore it.'
     fill_white_dots (the White dots tool, H) now fills a white gap that touches coloured print on one side and black ink on the other (the colour
@@ -7045,19 +7106,19 @@ def v95_construction_line():
     check("line (mutant): saved pages that stay on CLEANED are noticed - the check can fail", parts(bad2)[1] != [3, 2, 1, 9])
     # (v0.37.0: left to right - TO DO | Next | the page | Back | CLEANED | COMPLETED; the tools under the belts)
     for txt, what in (("self.belt_todo.grid(row=2, column=0", "TO DO at the left"), ("self._ltools.grid(row=1, column=0", "the tools above it"),
-                      ("self.btn_next.grid(row=2, column=1", "Next beside TO DO"), ("centre.grid(row=1, column=2, rowspan=2", "the picture in the middle"),
-                      ("self.btn_back.grid(row=2, column=3", "Back beside CLEANED"), ("self.belt_done.grid(row=2, column=4", "CLEANED at the right, as high as TO DO"),
+                      ("self.btn_next.grid(row=1, column=1, rowspan=2", "Next beside TO DO, at the picture's middle (v0.37.2)"), ("centre.grid(row=1, column=2, rowspan=2", "the picture in the middle"),
+                      ("self.btn_back.grid(row=1, column=3, rowspan=2", "Back beside CLEANED, at the picture's middle (v0.37.2)"), ("self.belt_done.grid(row=2, column=4", "CLEANED at the right, as high as TO DO"),
                       ("self._rtools.grid(row=1, column=4", "the right side's tool row (empty now)"), ("comp.grid(row=2, column=5", "COMPLETED at the right end"),
                       ("bar2 = tk.Frame(self._ltools, bg=BG, highlightbackground=CARD_EDGE", "the tools in one card above TO DO (v0.37.1)"), ('g_undo = group("Undo", l4_)', "Strength, Brush size and Undo on the left too"),
                       ('self._acts.grid(row=3, column=0, columnspan=5', "the page's buttons centred on the picture"),
                       ('self._pic_head.grid(row=0, column=0, columnspan=5', "the page's name centred on the picture"),
                       ("self.btn_conv_all = ttk.Checkbutton(g_book,", "Convert all as a button on the TO DO belt"),
-                      ('g_sel = group("Select with", l2_, "Tab")', "Select with on the left, under the tool buttons"),
-                      ("rb.grid(row=n_ // per + (0 if wide else 1), column=1 + n_ % per", "a group's tools three (or two) to a line (v0.37.1)"),
+                      ('g_sel = group("Select with", l2_, "(Tab)")', "Select with on the left, under the tool buttons"),
+                      ("rb.grid(row=n_ // per, column=1 + n_ % per", "a group's tools three (or two) to a line (v0.37.1)"),
                       ("self._card_layout(W - 2 * self._card_w_wide - 150 - 2 * 80 >= 480)", "a narrow card in a small window (v0.37.1)"),
                       ("self.brush_row = ttk.Frame(bar2,", "the tool's own controls inside the card (v0.37.1)"),
                       ('self._ltools.grid(row=1, column=0, sticky="new"', "the card as wide as TO DO (v0.37.1)"),
-                      ('tk.Frame(self, height=2, bg="#4a4a52").pack(fill="x"', "a line between the pictures and the details"),
+                      ('self._details = tk.Frame(self, height=320, bg=BG, highlightbackground=CARD_EDGE', "the details in a card of their own under the pictures (v0.37.2)"),
                       ("m = 2 * FIT_MARGIN if self.img.width > 4 * FIT_MARGIN else 0", "a grey frame round the fitted page"),
                       ("self.strip = ThumbStrip(self._spare", "the old strip is not shown")):
         check("layout: %s" % what, txt in gui)
@@ -7676,7 +7737,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

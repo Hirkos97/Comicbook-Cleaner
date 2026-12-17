@@ -4,6 +4,53 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.37.2 FEWER COUNTS; A 'THIS PAGE' PANEL; THE DESIGN REVIEW'S FIVE CHANGES (ONE LOOK, ONE STATUS, ONE MEANING PER COLOUR).
+        1. WHAT WAS WRONG. The owner, on 0.37.1: (a) 'There are several places where it shows # of X images as things process. I do not think
+           this is needed so much' - during a run the same numbers showed up to four times (Page 7 of 108, a bar beside it, 'Finishing: 12 of 71
+           done', 'Finish remaining images (59)', 'Convert all (3 of 8)', the belts' counts). (b) 'How can we better utilize this space?' - the
+           empty space above CLEANED. (c) 'It seems to be a highly functional hodgepodge'; a design critique of four screenshots (idle, a tool
+           open, a flagged page, a run) found: with Colour > Add colour open the step list fell off the bottom of the window; during a run the
+           page said 'waiting, not processed' while the picture said CLEANING...; six panels in four styles; blue meant both 'selected' and
+           'main action', green both 'save' and 'progress'; Brush lit blue with grey letters while no tool was on; the folder path cut against
+           Start over; 'Waiting' under every TO DO page; 8 pt labels; four ways of writing a key.
+        2. FIX (comic_cleaner_gui.py; the owner chose each: 'Make the cuts', 'Let's go with 1', 'Do all five').
+           - Counts: each number has one home - COMPLETED (pages saved of all), TO DO (pages left), CLEANED (waiting for your OK), Flagged (n),
+             the saving window. Cut: 'Page 7 of 108:' before the name; 'x of n done' in the running line (Finishing / Paused and the time left);
+             the counts on Finish remaining images and Convert all (and in the ... menu); the small bar beside the name (kept, unshown).
+           - THIS PAGE, a card above CLEANED mirroring FIX TOOLS: where the page stands (large; red 'Check this page' when flagged, with why and
+             what to do); during a run the run itself (Finishing / Paused, time left, Pause / Resume, Stop - moved from the TO DO belt); what the
+             cleaner did, one item a line (6 lines, 3 in a window under 1000 px, then '... and n more'); Page type, Test sample, Enrich colour,
+             Match colour (moved from the summary line, which is gone - the step list gets its height).
+           - The step list keeps its room: packed from the bottom before the pictures, DETAILS_SHARE (28 %) of the window's height, 180-320 px.
+             A tall FIX TOOLS card squeezes the belts instead: their pages shrink to the room (belt_height, 40 px at least) and a small page shows
+             its number only. The FIX TOOLS card is shorter: no names on Tool and Undo in the narrow card, the names on the left in both cards,
+             what Strength means on the slider's line, the pencil in two lines, a group's name beside its tools. Next and Back sit at the
+             picture's middle, so they do not move when the tools open.
+           - One status: the page's name and THIS PAGE are set together (_set_page_label) and say 'being cleaned' while the picture is the
+             CLEANING... stand-in.
+           - One card look for all six panels (FIX TOOLS, THIS PAGE, TO DO, CLEANED, COMPLETED, the step list): black, a CARD_EDGE border
+             (#3a3a42, lighter than before), the title in 9 pt grey capitals; COMPLETED is such a card with a green number, its contents centred;
+             the line above the step list gave way to the step list's own card edge. Sections inside a card in sentence case, no colon.
+           - One meaning per colour: green = go / save (Finish remaining images and Clean now are green like Save & next), blue = selected / on
+             (the View button in use: Sel.TButton; a lit tool), red = Stop and flagged pages. A greyed choice is never lit blue; the note under
+             the picture during a run is grey; a Convert only page is lavender on the belt (was blue).
+           - Small fixes: the folder path is fitted by measuring its letters (was a 7 px guess) and shortened in the middle (middle_cut); TO DO
+             pages show their number only; 8 pt labels read in the window are 9 pt; keys written one way, '(key)' after the name ('(Tab)', 'hide
+             (F)'); the Save as box in the window's text size.
+        3. NOT CHANGED. What any button, tool or step does; the keys; the cleaning. No cleaning change.
+        4. LIMITS. With a tall tool open (Colour > Add colour) the belts are squeezed to small pages or, on a short window, to their titles - the
+           step list and the page's buttons win. THIS PAGE's notes are cut after 6 (3) lines - the rest is in the step list. The live progress
+           over the picture ('Cleaning... Safety check') and the step list's own 'Cleaning this page...' are still there beside THIS PAGE.
+           Convert all no longer says how many pages are ticked.
+        5. TESTS. edge_tools_tests v102_fewer_counts (32 checks): the running line has no count (mutant caught); the step list's height in a 1140
+           and a 900 px window (mutant: a fixed 320 - caught); belt pages shrink to fit (mutant: never shrink - caught); the path is cut in the
+           middle (mutant: the end cut off - caught); each design change is in the window. v95: Next / Back at the picture's middle, the step list
+           in its own card. --window-check: the run's controls inside THIS PAGE and its line with no count; every control in the FIX TOOLS card.
+        6. RESULTS. edge_tools_tests, session_tests, tools_tests: all pass. cover_tests: 18 pass. fuzz_tools: 1722 runs, 0 failures.
+           --window-check: 22 of 22 (its 1560 x 900 window first showed the belts squeezed out by a fixed 320 px step list, Finish remaining
+           images hidden, and 'none for this tool' past the card's edge - the step list's height now follows the window's). Golden set: not
+           needed (no cleaning change).
+
 0.37.1 THE FIX TOOLS IN ONE TIDY CARD.
         1. WHAT WAS WRONG. The owner, on 0.37.0: 'Let's make the tool buttons look better and more aesthetic in their new location'. Each line of
            tools (Tool, Select with, Strength, Brush size, Undo) was centred on its own, so their left edges zigzagged; the buttons were of mixed
