@@ -6734,6 +6734,100 @@ def v93_nearly_empty_pages():
         check("nearly empty: real page regress_pages/nast_0003 not found - skipped", True)
 
 
+def v104_clean_only_when_asked():
+    """v0.37.5 ('Images are cleaned before I can tell it to clean or convert ... only clean when a clean remaining is selected'; 'convert all for that
+    issue (all images in that particular folder)'; 'Last cleaned page in the big picture with the one being cleaned noted in the left incoming to do
+    section'; 'the pause and stop button should be here'): opening a page cleans nothing and Enter on a waiting page moves on; 'Convert issue' ticks the
+    pages of the folder on screen only, 'Convert all issues' (the ... menu) every page; during a run the page being cleaned is first on TO DO.
+    Broken copies must fail."""
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+    from pathlib import PurePosixPath as PP
+
+    class J:
+        def __init__(self, rel, state="pending"):
+            self.rel, self.state, self.conv, self.resave, self.mark = PP(rel), state, False, False, "Waiting"
+
+    class St:
+        def __init__(self): self.text = ""
+        def configure(self, text=""): self.text = text
+
+    def fake(mod, jobs, idx):
+        r = type("R", (), {})()
+        r.jobs, r.idx, r.status, r.log = jobs, idx, St(), []
+        r._next_unsaved = lambda i: next((k for k in list(range(i + 1, len(jobs))) + list(range(0, i)) if jobs[k].state != "saved"), None)
+        r._goto = lambda k: (r.log.append(("goto", k)), setattr(r, "idx", k))
+        r._walk_clean = lambda j, now: r.log.append(("clean", jobs.index(j)))
+        r.show = lambda i: r.log.append(("show", i))
+        r._busy_now = lambda: False
+        r._sync_counts = r._tools_off = r.refresh_strip = lambda *a: None
+        r._stash = lambda j: None
+        r._page = lambda: jobs[r.idx]
+        for name in ("_issue_key", "_many_issues", "_issue_jobs", "_set_conv"):
+            fn = getattr(mod.App, name)
+            setattr(r, name, (lambda f: (lambda *a: f(*a)))(fn) if name == "_issue_key" else (lambda f: (lambda *a: f(r, *a)))(fn))
+        return r
+
+    jobs = [J("Book/p1.png"), J("Book/p2.png"), J("Book/p3.png")]
+    r = fake(g, jobs, 0)
+    g.App._walk_accept(r, jobs[0])
+    check("Enter on a page not cleaned yet goes to the next page and cleans nothing (%s)" % r.log, ("goto", 1) in r.log and not any(x[0] == "clean" for x in r.log), r.log)
+    check("... and says what cleans it (%r)" % r.status.text, g.CLEAN_ALL_TEXT in r.status.text, r.status.text)
+    check("opening a page does not clean it (CLEAN_ON_OPEN is off)", g.CLEAN_ON_OPEN is False)
+    put = with_consts(g, CLEAN_ON_OPEN=True)
+    try:
+        r2 = fake(g, [J("Book/p1.png"), J("Book/p2.png")], 0)
+        g.App._walk_accept(r2, r2.jobs[0])
+    finally:
+        put()
+    check("mutant: the 0.37.4 way (clean on Enter) is noticed (%s)" % r2.log, ("clean", 0) in r2.log and ("goto", 1) not in r2.log, r2.log)
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("show(): the clean-on-open is behind CLEAN_ON_OPEN", "        if CLEAN_ON_OPEN and self.walk and not self.auto_accept:" in gui)
+    check("Enter on a waiting page reads 'Next  (Enter)'", 'text = "Clean this page  (Enter)" if CLEAN_ON_OPEN else "Next  (Enter)"' in gui)
+
+    # Convert issue: the pages of the folder on screen; Convert all issues: every page
+    jobs = [J("Issue 1/p1.png"), J("Issue 1/p2.png"), J("Issue 2/p1.png"), J("Issue 2/p2.png"), J("Issue 2/p3.png")]
+    r = fake(g, jobs, 3)
+    check("two issues open: the belt button says 'Convert issue'", g.App._many_issues(r) and g.CONV_ISSUE_TEXT == "Convert issue")
+    g.App.toggle_conv_issue(r)
+    got = [j.conv for j in jobs]
+    check("Convert issue ticks Issue 2's three pages only (%s)" % got, got == [False, False, True, True, True], got)
+    check("... and the status names the issue (%r)" % r.status.text, "Issue 2" in r.status.text and "3 page" in r.status.text, r.status.text)
+    g.App.toggle_conv_issue(r)
+    check("Convert issue again unticks them (%s)" % [j.conv for j in jobs], not any(j.conv for j in jobs))
+    g.App.toggle_conv_every(r)
+    check("Convert all issues ticks every page", all(j.conv for j in jobs))
+    one = [J("Book/p1.png"), J("Book/p2.png")]
+    check("one issue open: not 'many issues' (the button says just 'Convert all')", not g.App._many_issues(fake(g, one, 0)))
+    loose = [J("p1.png"), J("p2.png")]
+    check("loose pages (no folder) are one issue", not g.App._many_issues(fake(g, loose, 0)))
+    m = gui_mutant(('        return parts[0] if len(parts) > 1 else ""', '        return ""'))
+    jobs_m = [J("Issue 1/p1.png"), J("Issue 2/p1.png"), J("Issue 2/p2.png")]
+    rm = fake(m, jobs_m, 1)
+    m.App.toggle_conv_issue(rm)
+    check("mutant: an issue key that ignores the folder ticks the other issue too - noticed", jobs_m[0].conv)
+
+    # during a run: the page being cleaned first on TO DO, Pause / Stop under the picture, THIS PAGE without them
+    check("run: the page being cleaned goes first on TO DO", "todo = [idx] + [k for k in todo if k != idx]" in gui)
+    check("run: it is marked Processing", '"%d  \\u00b7  Processing" % (k + 1)' in gui)
+    check("run: the big picture keeps the page cleaned last", 'self.pane_c.title = "LAST CLEANED"' in gui and 'text="Last cleaned:  %s" % job.rel' in gui)
+    check("run: Pause and Stop sit in the row under the picture",
+          "self.btn_pause = ttk.Button(self.lbl_acts_run," in gui and "self.btn_stop = ttk.Button(self.lbl_acts_run," in gui and "self._pc_run" not in gui)
+    class V:
+        pass
+    v = V()
+    v.auto_accept, v._batch_save, v._run_view = True, True, object()
+    check("run view on: a run that saves, with a page cleaned", g.App._run_view_on(v))
+    v._run_view = None
+    check("run view off before the first page is done (the page being cleaned is shown as before)", not g.App._run_view_on(v))
+    v._run_view, v.auto_accept = object(), False
+    check("run view off once the run stops", not g.App._run_view_on(v))
+    m2 = gui_mutant(('        return bool(self.auto_accept and getattr(self, "_batch_save", False) and getattr(self, "_run_view", None) is not None)',
+                     '        return getattr(self, "_run_view", None) is not None'))
+    check("mutant: a run view that outlives the run is noticed", m2.App._run_view_on(v))
+
+
 def v102_fewer_counts():
     """v0.37.2 ('There are several places where it shows # of X images as things process. I do not think this is needed so much'): each number has one
     home - COMPLETED (pages saved of all), TO DO (pages left), CLEANED (waiting for your OK); the running line says Finishing / Paused and the time left,
@@ -6761,7 +6855,7 @@ def v102_fewer_counts():
     gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
     for txt_, what in (('self.lbl_page.configure(text="%s   [%s]" % (job.rel, self.save_status(job)))', "the page's name without 'Page 7 of 108'"),
                        ("self.btn_all.configure(text=CLEAN_ALL_TEXT, state=", "Finish remaining images without a count"),
-                       ("self.btn_conv_all.configure(text=CONV_ALL_TEXT,", "Convert all without '(3 of 8)'"),
+                       ("self.btn_conv_all.configure(text=CONV_ISSUE_TEXT if self._many_issues() else CONV_ALL_TEXT,", "Convert issue / Convert all without '(3 of 8)'"),
                        ('"%d to do" % len(todo)', "TO DO keeps the pages left"),
                        ('"of %d pages saved" % len(self.jobs)', "COMPLETED keeps pages saved of all"),
                        ('"%d waiting for your OK" % len(cleaned)', "CLEANED keeps the pages waiting")):
@@ -6786,7 +6880,7 @@ def v102_fewer_counts():
     for txt_, what in (("self.status.pack_configure(before=self._line)", "the status line keeps its place"),
                        ('self._details.pack_configure(side="bottom", before=self._line)', "the step list is packed before the pictures (keeps its height)"),
                        ('self.belt_todo.grid(row=2, column=0, sticky="nsew")', "the TO DO belt gives way to the tools"),
-                       ("self.lbl_run = ttk.Label(self._pc_run,", "the run's progress in THIS PAGE"),
+                       ("self.lbl_run = ttk.Label(self.lbl_acts_run,", "the run's progress, Pause and Stop under the picture (v0.37.5)"),
                        ('if job.resave or (job.state == "pending" and self._cleaning_shown(job)):', "a page being cleaned says so (not 'waiting')"),
                        ('st.configure("Main.TButton", background="#2f7d52"', "green = go (Finish remaining images)"),
                        ('style="Sel.TButton" if slider else "TButton"', "blue = the view that is on"),
@@ -7176,6 +7270,7 @@ def v95_construction_line():
         r.jobs = [J("Saved", saved=True), J("Saved", saved=True, check=True), J("Cleaned"), J("Convert"), J("Cleaned", saving=True),
                   J("Cleaned"), J("Waiting"), J("Processing"), J("Waiting"), J("Failed")]
         r.idx, r._finished = 5, False
+        r._run_view_on = lambda: False                     # (v0.37.5: no run going on)
         r._saved_now = lambda j: j.saved
         r._saving = lambda j: j.saving
         return r._line_parts()
@@ -7484,7 +7579,7 @@ def v88_next_unsaved():
         app = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "App")
         cls = ast.ClassDef(name="R", bases=[], keywords=[], body=[m for m in app.body if isinstance(m, ast.FunctionDef) and m.name in ("start_walk", "_next_unsaved")],
                            decorator_list=[], type_params=[])
-        ns = {}
+        ns = {"CLEAN_ON_OPEN": False, "CLEAN_ALL_TEXT": "Finish remaining images"}   # (v0.37.5)
         mod = ast.Module([cls], []); ast.fix_missing_locations(mod); exec(compile(mod, "walk", "exec"), ns)
         r = ns["R"]()
         r.jobs = [types.SimpleNamespace(conv=False, state="saved" if k not in unsaved else "pending") for k in range(6)]
@@ -7822,7 +7917,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

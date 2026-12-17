@@ -117,10 +117,14 @@ def latest_release(current, token, opener=None):
         pass
     return None
 PROCESS_TEXT, STOP_BATCH_TEXT = "Process images", "Stop processing"
+CONV_ISSUE_TEXT, CONV_EVERY_TEXT = "Convert issue", "Convert all issues"   # v0.37.5 ('allow convert all for that issue (all images in that particular folder)')
 CONV_TEXT, CONV_ALL_TEXT = "Convert only", "Convert all"   # (v0.36.99: the owner's words again - 'I am not seeing where to do a convert only'; 0.36.94-98 said "Keep original")
 FINAL_TEXT, FINAL_AUTO_TEXT = "Save unsaved pages", "Finalize when done"
 # v0.36.84: review as you go. Start cleaning saves the Convert only pages first, then cleans one page at a time for you to look at; Enter saves it to the output
 # folder at once and goes on (the next page is already being cleaned). Clean all remaining cleans and saves every page not saved yet, at once (v0.36.91).
+CLEAN_ON_OPEN = False      # v0.37.5 ('Images are cleaned before I can tell it to clean or convert ... only clean when a clean remaining is selected' - the owner chose
+                           # 'Only Finish remaining'): opening a page shows its original; nothing is cleaned on opening it or ahead of it; Enter on such a page moves on.
+                           # A cleaned page is still cleaned again when one of its steps is changed (else the change could not be seen). True = the 0.36.84-0.37.4 way.
 START_TEXT, CLEAN_ALL_TEXT, SAVE_NEXT_TEXT = "Next unsaved", "Finish remaining images", "Save & next  (Enter)"   # (v0.36.92: was "Clean all remaining")
 WAITING_TEXT = "Not processed yet. Nothing runs until you click Process."
 WORK_PREFIX, WORK_LOCK = "ComicPageCleaner_work_", "in_use.lock"
@@ -4988,7 +4992,8 @@ class App(_TkBase):
         self._pic_head.grid(row=0, column=0, columnspan=5, pady=(0, 2))      # (columns 0-4: centred on the picture, not on the window - COMPLETED sits outside)
         self._acts = ttk.Frame(line)                                         # this page's own buttons, under the picture (across the window)
         self._acts.grid(row=3, column=0, columnspan=5, pady=(6, 0))         # (v0.37.0: 'Why are these buttons off center?' - centred on the picture)
-        self.lbl_acts_run = ttk.Label(self._acts, text="Saved by itself when it is done  \u00b7  Pause to look at a page", foreground=MUTED)   # (v0.37.2: grey - blue means 'selected')
+        self.lbl_acts_run = ttk.Frame(self._acts)                          # v0.37.5 ('the pause and stop button should be here and it should replace the text'):
+                                                                            # during a run, under the picture: how far, Pause / Resume, Stop
         comp = tk.Frame(line, bg=BG, highlightbackground=CARD_EDGE, highlightthickness=1, width=150, height=BELT_H + 70, cursor="hand2")
         comp.grid(row=2, column=5, padx=(10, 0), sticky="ns")              # (v0.37.2: a card like the others, as tall as the belts)
         comp.grid_propagate(False)
@@ -5061,8 +5066,6 @@ class App(_TkBase):
         self.lbl_pc_tip = ttk.Label(pc_body, text="", foreground=MUTED, justify="left", font=("Segoe UI", 9), wraplength=300)  # what to do about it
         self._pc_after_state = ttk.Frame(pc_body)                          # (the flag lines go before this)
         self._pc_after_state.pack(fill="x")
-        self._pc_run = ttk.Frame(pc_body)                                  # v0.37.2: during Finish remaining images - how far, Pause / Resume, Stop
-        self._pc_run_btns = ttk.Frame(self._pc_run)                        # (were on the TO DO belt; shown by _pack_book)
         ttk.Separator(pc_body, orient="horizontal").pack(fill="x", pady=(8, 6))
         ttk.Label(pc_body, text="What the cleaner did", foreground=MUTED, font=("Segoe UI", 9)).pack(anchor="w")
         self.lbl_pc_info = ttk.Label(pc_body, text="", justify="left", wraplength=300)
@@ -5354,18 +5357,18 @@ class App(_TkBase):
         g_book = self.belt_todo.extra                                       # v0.36.95: on the TO DO belt (it acts on those pages)
         self.btn_more = ttk.Menubutton(g_book, text="\u22ef", width=3)
         self._more = tk.Menu(self.btn_more, tearoff=0)
-        self.var_conv_all = tk.BooleanVar(value=False)
+        self.var_conv_all = tk.BooleanVar(value=False)                    # (v0.37.5: the belt button - every page of the issue on screen)
+        self.var_conv_every = tk.BooleanVar(value=False)                  # (v0.37.5: the ... menu - every page of every issue)
         self._more.add_command(label="Before / after sheet of all pages   (A)", command=lambda: self.open_contact_sheet())
-        self._more.add_checkbutton(label=CONV_ALL_TEXT, variable=self.var_conv_all, command=self.toggle_conv_all)
+        self._more.add_checkbutton(label=CONV_EVERY_TEXT, variable=self.var_conv_every, command=self.toggle_conv_every)
         self._more.add_command(label="Save unsaved pages", command=lambda: self.finalize())
         self._more.add_separator()
         self._more.add_command(label="Start over", command=lambda: self.start_over())
         self.btn_more.configure(menu=self._more)
-        self.lbl_run = ttk.Label(self._pc_run, text="", justify="left")   # (v0.37.2: in THIS PAGE)
-        self.lbl_run.pack(anchor="w")
-        self._pc_run_btns.pack(anchor="w", pady=(6, 0))
-        self.btn_pause = ttk.Button(self._pc_run_btns, text="Pause", command=self.pause_run, width=9)
-        self.btn_stop = ttk.Button(self._pc_run_btns, text="Stop", command=self.stop_run, style="Stop.TButton", width=8)
+        self.lbl_run = ttk.Label(self.lbl_acts_run, text="", justify="right", foreground=MUTED)   # (v0.37.5: under the picture, beside Pause / Stop)
+        self.lbl_run.pack(side="left", padx=(0, 14))
+        self.btn_pause = ttk.Button(self.lbl_acts_run, text="Pause", command=self.pause_run, width=9)
+        self.btn_stop = ttk.Button(self.lbl_acts_run, text="Stop", command=self.stop_run, style="Stop.TButton", width=8)
         self.btn_pause.pack(side="left")
         self.btn_stop.pack(side="left", padx=(8, 0))
         self.lbl_run.configure(font=("Segoe UI", 10))
@@ -5387,7 +5390,7 @@ class App(_TkBase):
         self.btn_final = ttk.Button(self._spare, text=FINAL_TEXT, command=self.finalize)      # (v0.36.94: in the ... menu)
         self.var_auto = tk.BooleanVar(value=False)                               # off at every start
         self.btn_auto = ttk.Checkbutton(self._spare, text=FINAL_AUTO_TEXT, variable=self.var_auto)
-        self.btn_conv_all = ttk.Checkbutton(g_book, text=CONV_ALL_TEXT, variable=self.var_conv_all, command=self.toggle_conv_all, style="Toolbutton",
+        self.btn_conv_all = ttk.Checkbutton(g_book, text=CONV_ALL_TEXT, variable=self.var_conv_all, command=self.toggle_conv_issue, style="Toolbutton",
                                             padding=(10, 4))                 # v0.37.0: 'Add the select all to convert back to an action button' (on the TO DO belt)
         self._pack_book()
         for b_, t_ in ((self.btn_start, "Next unsaved: go to the next page not saved yet (it is cleaned for you to look at). Enter saves the page on screen and goes on."),
@@ -5507,13 +5510,15 @@ class App(_TkBase):
                                  state="normal" if n and not self._busy_now() and (left or any(j.conv and self._due(j) for j in self.jobs)) else "disabled")
         due = any(self._due(j) for j in self.jobs) or bool(self._unready())
         self.btn_final.configure(state="normal" if n and due and not self._busy_now() else "disabled")
-        self.var_conv_all.set(bool(n) and conv == n)
-        self.btn_conv_all.configure(text=CONV_ALL_TEXT,                 # (v0.37.2: no '(3 of 8)' - the ticked pages show on the belt)
+        issue = self._issue_jobs()
+        self.var_conv_all.set(bool(issue) and all(j.conv for j in issue))
+        self.var_conv_every.set(bool(n) and conv == n)
+        self.btn_conv_all.configure(text=CONV_ISSUE_TEXT if self._many_issues() else CONV_ALL_TEXT,   # (v0.37.5: one issue open - just 'Convert all')                 # (v0.37.2: no '(3 of 8)' - the ticked pages show on the belt)
                                     state="normal" if n and not self._busy_now() else "disabled")   # (v0.37.0: on the TO DO belt: short unless only some pages are ticked)
         try:                                                     # v0.36.94: the ... menu, the progress line and the running group
             busy = "normal" if n and not self._busy_now() else "disabled"
             self._more.entryconfigure(0, state="normal" if n else "disabled")
-            self._more.entryconfigure(1, label=CONV_ALL_TEXT, state=busy)
+            self._more.entryconfigure(1, label=CONV_EVERY_TEXT if self._many_issues() else CONV_ALL_TEXT, state=busy)
             self._more.entryconfigure(2, state="normal" if n and due and not self._busy_now() else "disabled")
             self._more.entryconfigure(4, state=busy)
             self.btn_more.configure(state="normal" if n else "disabled")
@@ -5562,10 +5567,7 @@ class App(_TkBase):
             ex_.pack_forget()                                    # (no empty strip on the belt)
         elif not running and not ex_.winfo_manager():
             ex_.pack(padx=8, pady=(0, 4), before=self.belt_todo.canvas)
-        if running and not self._pc_run.winfo_manager():
-            self._pc_run.pack(fill="x", pady=(8, 0), before=self._pc_after_state)
-        elif not running and self._pc_run.winfo_manager():
-            self._pc_run.pack_forget()
+        # (v0.37.5: the run's progress, Pause and Stop are under the picture - lbl_acts_run, placed by _place_acts)
         if running:
             self.btn_pause.configure(text="Resume" if self._paused else "Pause")
             self.lbl_run.configure(text=self._run_text())
@@ -5594,7 +5596,7 @@ class App(_TkBase):
         head = "Paused" if self._paused else "Finishing"        # (v0.37.2: no 'x of n done' - TO DO and COMPLETED count the pages)
         left = run_time_left(r.get("times") or [], r.get("t0"), total - done)
         self._run_rate = left                                    # (v0.36.95: the seconds a page go to the hover text: the belt has little room)
-        return head + ("\n" + left.split(" (")[0] if left and not self._paused else "")
+        return head + ("  \u00b7  " + left.split(" (")[0] if left and not self._paused else "")   # (v0.37.5: one line, under the picture)
 
     def pause_run(self):
         """v0.36.94: Pause stops after the page being cleaned (its result is saved); Resume carries on with the same count and clock."""
@@ -5642,7 +5644,7 @@ class App(_TkBase):
         else:
             text = "Clean this page" if not job or job.state != "saved" else "Clean again"
         self.btn_one.configure(text=text, state="normal" if go and not self._busy_now() else "disabled")
-        self._one_shown = text != "Clean this page"            # v0.36.99: on a page not cleaned yet Enter already says 'Clean this page': no second button
+        self._one_shown = text != "Clean this page" or not CLEAN_ON_OPEN   # (v0.37.5: Enter no longer cleans: the button is the way to clean one page) v0.36.99: on a page not cleaned yet Enter already says 'Clean this page': no second button
         self._place_acts()
 
     def _strip_select(self, k, mode):
@@ -5698,21 +5700,55 @@ class App(_TkBase):
         else:
             self.status.configure(text="%s: Convert only is off. Cleaned pages use their cleaned version again; the others wait to be processed." % what)
 
+    @staticmethod
+    def _issue_key(job):
+        """v0.37.5: the issue (folder) a page belongs to: the first folder of its path inside what was opened ('' for loose pages)."""
+        parts = job.rel.parts
+        return parts[0] if len(parts) > 1 else ""
+
+    def _many_issues(self):
+        return len({self._issue_key(j) for j in self.jobs}) > 1
+
+    def _issue_jobs(self):
+        """The pages of the issue on screen (every page when only one issue is open)."""
+        job = self.jobs[self.idx] if 0 <= self.idx < len(self.jobs) else (self.jobs[0] if self.jobs else None)
+        if job is None:
+            return []
+        key = self._issue_key(job)
+        return [j for j in self.jobs if self._issue_key(j) == key]
+
+    def toggle_conv_issue(self):
+        """v0.37.5 'Convert issue' (on the TO DO belt): tick every page of the issue on screen, or untick them when all are ticked."""
+        pages = self._issue_jobs()
+        what = ("issue %s" % self._issue_key(pages[0])) if pages and self._many_issues() else "all"
+        self._set_conv(pages, what)
+
+    def toggle_conv_every(self):
+        """'Convert all issues' (the ... menu): every page of every issue."""
+        self._set_conv(list(self.jobs), "all")
+
     def toggle_conv_all(self):
-        """'Convert all': tick every page, or untick every page when all are ticked."""
-        if not self.jobs or self._busy_now():
+        """'Convert all': tick every page, or untick every page when all are ticked (kept for the tests and older calls)."""
+        self._set_conv(list(self.jobs), "all")
+
+    def _set_conv(self, pages, what):
+        if not pages or self._busy_now():
             self._sync_counts()
             return
-        on = not all(j.conv for j in self.jobs)
+        on = not all(j.conv for j in pages)
         self._stash(self._page())
         self._tools_off()
-        for j in self.jobs:
+        for j in pages:
             j.conv = on
         if self._page() is not None:
             self.show(self.idx)
         self._sync_counts()
         self.refresh_strip()
-        self.status.configure(text="All %d page(s) are set to Convert only. You can still untick single pages." % len(self.jobs) if on else "No page is set to Convert only.")
+        if what == "all":
+            self.status.configure(text="All %d page(s) are set to Convert only. You can still untick single pages." % len(pages) if on else "No page is set to Convert only.")
+        else:
+            self.status.configure(text=("The %d page(s) of %s are set to Convert only. You can still untick single pages." if on else
+                                        "The %d page(s) of %s are no longer set to Convert only.") % (len(pages), what))
 
     def _stash(self, job):
         """Keep what was changed by hand on a processed page (fixes, steps): into its working copy when the picture is there, else it is cleaned with the change behind the scenes.
@@ -5808,7 +5844,8 @@ class App(_TkBase):
             return
         self._goto(k)
         self.status.configure(text=("%d Convert only page(s) are saved first. " % n if n else "") +
-                              "Page %d is being cleaned. Look it over, fix what needs it, then press Enter to save it and go on." % (k + 1))
+                              ("Page %d is being cleaned. Look it over, fix what needs it, then press Enter to save it and go on." % (k + 1) if CLEAN_ON_OPEN else
+                               "Page %d is shown as it is. %s cleans the pages that wait; a cleaned page is saved with Enter." % (k + 1, CLEAN_ALL_TEXT)))
 
     def _walk_accept(self, job):
         """Enter while Start cleaning is on: save this page to the output folder now (cleaned, or the original if ticked Convert only) and go to the next page not saved."""
@@ -5817,8 +5854,14 @@ class App(_TkBase):
             self.status.configure(text="This page could not be cleaned. Tick \"%s\" to save the original, or go on with the arrow keys." % CONV_TEXT)
             return
         if not job.conv and job.state == "pending" and not job.resave:
-            self._walk_clean(job, True)
-            self.show(i)
+            if CLEAN_ON_OPEN:
+                self._walk_clean(job, True)
+                self.show(i)
+                return
+            k = self._next_unsaved(i)                          # v0.37.5: a page not cleaned yet is cleaned by Finish remaining images only: Enter moves on
+            if k is not None and k != i:
+                self._goto(k)
+            self.status.configure(text="Page %d is not cleaned yet: %s cleans every page that waits." % (i + 1, CLEAN_ALL_TEXT))
             return
         if not job.conv:
             job.reviewed = job.reviewed or bool(job.review)
@@ -5831,7 +5874,10 @@ class App(_TkBase):
             self.status.configure(text="Saving page %d. That was the last page not saved." % (i + 1))
             return
         self._goto(k)
-        self.status.configure(text="Page %d is being saved. Page %d: look it over, then Enter." % (i + 1, k + 1))
+        nxt = self.jobs[k] if 0 <= k < len(self.jobs) else None
+        waits = nxt is not None and nxt.state == "pending" and not nxt.conv and not nxt.resave and not CLEAN_ON_OPEN
+        self.status.configure(text=("Page %d is being saved. Page %d waits: %s cleans it, or 'Clean this page'." % (i + 1, k + 1, CLEAN_ALL_TEXT)) if waits else
+                              "Page %d is being saved. Page %d: look it over, then Enter." % (i + 1, k + 1))
 
     def clean_all_remaining(self):
         """Clean and save every page not saved yet, in every book open, without stopping (Stop processing stops it). v0.36.91: no pages to look
@@ -6148,13 +6194,15 @@ class App(_TkBase):
         if not hasattr(self, "lbl_pc_state"):
             return
         job = self.jobs[self.idx] if 0 <= self.idx < len(self.jobs) else None
+        if self._run_view_on():
+            job = self._run_view                       # (v0.37.5: the page in the big picture)
         for w_ in (self.lbl_pc_why, self.lbl_pc_tip):
             w_.pack_forget()
         if job is None:
             self.lbl_pc_state.configure(text="No page open", foreground=MUTED)
             self.lbl_pc_num.configure(text="")
             return
-        self.lbl_pc_num.configure(text="page %d" % (self.idx + 1))
+        self.lbl_pc_num.configure(text="page %d" % (self.jobs.index(job) + 1))
         st = self.save_status(job)
         if needs_check(job):
             self.lbl_pc_state.configure(text="Check this page", foreground=STATE_COLOURS["flag"])
@@ -6214,7 +6262,7 @@ class App(_TkBase):
         elif job is not None and job.conv:
             text = "Save original & next  (Enter)"
         elif job is not None and job.state == "pending" and not job.resave:
-            text = "Clean this page  (Enter)"
+            text = "Clean this page  (Enter)" if CLEAN_ON_OPEN else "Next  (Enter)"   # (v0.37.5: Finish remaining images cleans it)
         else:
             text = SAVE_NEXT_TEXT
         self.btn_accept.configure(text=text,
@@ -7058,11 +7106,24 @@ class App(_TkBase):
         self._shown = job
         if self._folder_key:
             self._last_pages[self._folder_key] = i
-        if self.walk and not self.auto_accept:          # v0.36.84: review as you go
+        if CLEAN_ON_OPEN and self.walk and not self.auto_accept:   # v0.36.84: review as you go (v0.37.5: off - see CLEAN_ON_OPEN)
             if not job.conv and job.state == "pending" and not job.resave and not job.error:
                 self._walk_clean(job, True)
             self._walk_prepare(i)
         self._set_controls(False)
+        if self._run_view_on():
+            # v0.37.5 ('Last cleaned page in the big picture with the one being cleaned noted in the left incoming to do section'): during Finish
+            # remaining images the big picture, its name and THIS PAGE stay on the page cleaned last; the page being cleaned is first on TO DO.
+            self.lbl_busy.place_forget()
+            try:
+                self.cleaner.front(job)
+            except Exception:
+                log_error("Cleaner.front: " + traceback.format_exc())
+            self._prefetch(i, self._lookahead() + 1)
+            self._remember_page(i)
+            self._sync_counts()
+            self._wait(job, i)
+            return
         self.pane_c.set_marks(job.spot_box, job.spot_ref)
         self.pane_c.title = "CLEANED"
         self.pane_o.title = "ORIGINAL"
@@ -7284,9 +7345,9 @@ class App(_TkBase):
             except Exception:
                 pass
             self._busy_progress(job)
-            if len(job.stages) != self._shown_stages:       # live: show each step as it happens
+            if len(job.stages) != self._shown_stages and not self._run_view_on():   # live: show each step as it happens (not under the last cleaned page)
                 self._refresh_changes(job, i)
-            if getattr(self, "_blank", False) and job.orig is not None:
+            if getattr(self, "_blank", False) and job.orig is not None and not self._run_view_on():
                 self._blank = False                         # something to look at while the page is cleaned
                 shown = Image.fromarray(job.orig)
                 self.pane_o.set_image(shown)
@@ -7333,6 +7394,12 @@ class App(_TkBase):
                 self.status.configure(text="Cover edges: " + _ce + ".")        # brief, only when an edge was trimmed or held back
         if not self.auto_accept:
             self._set_page_label(job)   # (v0.37.2: no 'Page 7 of 108')
+        else:                                                         # v0.37.5: this page is now the one in the big picture until the next is done
+            self._run_view = job
+            self.pane_c.title = "LAST CLEANED"
+            self.lbl_page.configure(text="Last cleaned:  %s" % job.rel)
+            self._sync_page_card()
+            self._refresh_belts_soon()
         if needs_check(job):
             extra = ""
             if self.review_only:
@@ -8702,6 +8769,8 @@ class App(_TkBase):
         done_now = [k for k, j in enumerate(self.jobs) if (self._saved_now(j) or self._saving(j)) and not needs_check(j)]
         gone = set(done_now)
         todo = belt_order([(k, k not in gone and j.mark in ("Waiting", "Processing")) for k, j in enumerate(self.jobs)], idx, True)
+        if self._run_view_on() and 0 <= idx < len(self.jobs) and idx not in gone:
+            todo = [idx] + [k for k in todo if k != idx]            # v0.37.5: the page being cleaned, next to the picture
         cleaned = belt_order([(k, k not in gone and j.mark not in ("Waiting", "Processing")) for k, j in enumerate(self.jobs)], idx, False)
         return todo, cleaned, done_now
 
@@ -8714,6 +8783,8 @@ class App(_TkBase):
             chk = needs_check(j)
             img = j.thumb_clean if (not j.conv and j.state == "saved" and j.thumb_clean is not None) else th.get(j.path)
             word = "Check" if chk else ("Original" if j.conv else j.mark)
+            if self._run_view_on() and k == self.idx:
+                return (k, img, MARK_COLOURS["Processing"], "%d  \u00b7  Processing" % (k + 1), False)
             if word == "Waiting":                                # v0.37.2: the TO DO belt says it already - only the page's number
                 return (k, img, STATE_COLOURS["pending"], "%d" % (k + 1), k in self.sel)
             col = STATE_COLOURS["flag"] if chk else MARK_COLOURS.get("Convert" if j.conv else j.mark, STATE_COLOURS["pending"])
@@ -9338,8 +9409,32 @@ class App(_TkBase):
         self.refresh_strip()
         self.next_page()
 
+    def _page_card_has_run(self):
+        """(window check) True if the run's progress or buttons sit in THIS PAGE (they moved under the picture in v0.37.5)."""
+        w, card = self.btn_pause, self._page_card
+        while w is not None:
+            if w is card:
+                return True
+            w = w.master
+        return False
+
+    def _run_view_on(self):
+        """v0.37.5: a Finish remaining images run is going on and a page has been cleaned in it: that page stays in the big picture."""
+        return bool(self.auto_accept and getattr(self, "_batch_save", False) and getattr(self, "_run_view", None) is not None)
+
+    def _refresh_belts_soon(self):
+        try:
+            self.refresh_strip()
+        except Exception:
+            pass
+
     def _set_batch(self, on, message=None):
         self.auto_accept = on
+        view = getattr(self, "_run_view", None)
+        if not on and view is not None:                # v0.37.5: the run is over (stopped, paused, finished): the picture goes back to the page on
+            self._run_view = None                      # TO DO's first place, as before 0.37.5 (Pause lets that page finish and keeps its result)
+            self.pane_c.title = "CLEANED"
+            self.after(0, lambda: (0 <= self.idx < len(self.jobs)) and not self.auto_accept and self.show(self.idx))
         self._sync_counts()
         if message:
             self.status.configure(text=message)
@@ -10131,7 +10226,7 @@ class WindowCheck:
             return not app.jobs and not app.var_conv.get() and not app.var_conv_all.get() and len(files(self.out)) == 8, "back at the start; the temporary copies are gone, the saved pages are not"
         self.step("Start over", over)
 
-        def walk():                                        # v0.36.84: review as you go
+        def walk():                                        # v0.36.84: review as you go; v0.37.5: nothing is cleaned by opening a page
             app._begin([str(folder)])
             t0 = time.time()
             self.pump(lambda: time.time() - t0 > 1.0)
@@ -10139,23 +10234,29 @@ class WindowCheck:
             app.btn_conv.invoke()                          # page 1: Convert only
             app.btn_start.invoke()
             first = app._saving(app.jobs[0]) or app._saved_now(app.jobs[0])
-            j0, j1, j2 = app.jobs[:3]
-            self.pump(lambda: app._saved_now(j0) and app.idx == 1 and j1.state == "saved" and not j1.resave and (j2.resave or j2.state == "saved"), 180)
-            ahead = set(words()[3:]) == {"Waiting"}
+            j0, j1, j2, j3 = app.jobs[:4]
+            self.pump(lambda: app._saved_now(j0) and app.idx == 1, 60)
+            self.pump((lambda t: lambda: time.time() - t > 2.0)(time.time()))
+            untouched = all(j.state == "pending" for j in app.jobs[1:]) and set(words()[1:]) == {"Waiting"}
             label = str(app.btn_accept.cget("text"))
-            app.accept()                                   # Enter: page 2 is saved, page 3 comes up
-            self.pump(lambda: app._saved_now(j1) and app.idx == 2 and not app._direct and not app._want_save, 180)
-            self.pump(lambda: app.jobs[2].state == "saved" and not app.jobs[2].resave, 180)
+            app.accept()                                   # Enter on a page not cleaned yet: goes on, cleans nothing
+            self.pump(lambda: app.idx == 2 and app._shown is j2, 30)
             self.pump((lambda t: lambda: time.time() - t > 1.0)(time.time()))
-            self.shot("review as you go - page 3 cleaned, Enter saves")
-            gone = not app._dst(j1).exists() and not app._dst_o(j1).exists()
-            app.btn_start.invoke()                         # v0.36.88: "Next unsaved page" goes on to page 4 (it stayed on page 3)
-            self.pump(lambda: app._shown is app.jobs[3], 30)
-            moved = app.idx == 3 and app._shown is app.jobs[3]
-            return (first and ahead and label == SAVE_NEXT_TEXT and len(files(self.out)) == 8 and gone and words()[:2] == ["Saved", "Saved"] and moved,
-                    "converted page queued first %s, only one page cleaned ahead %s, Enter reads %r, page 2's working copies %s, Next unsaved page went to page 4 %s; %s" % (
-                        first, ahead, label, "gone" if gone else "STILL THERE", moved, words()))
-        self.step("Start cleaning: Convert only first, one page at a time, Enter saves", walk)
+            moved = app.idx == 2 and j1.state == "pending" and j2.state == "pending" and not files(self.out)[8:]
+            app.btn_one.invoke()                           # 'Clean this page' still cleans the page on screen when asked
+            self.pump(lambda: j2.state == "saved" and not j2.resave and app._shown is j2 and j2.done.is_set(), 180)
+            label2 = str(app.btn_accept.cget("text"))
+            st["img2"] = app.pane_o.img
+            app.accept()                                   # Enter on a cleaned page: saved, and the NEXT page's picture comes up (v0.37.5 report)
+            self.pump(lambda: (app._saved_now(j2) or app._saving(j2)) and app.idx == 3 and app._shown is j3, 60)
+            self.pump((lambda t: lambda: time.time() - t > 1.0)(time.time()))
+            self.shot("nothing cleaned ahead - page 4 shows its original after Save and next")
+            pic = (app._shown is j3 and app.pane_o.img is not None and app.pane_o.img is not st.get("img2") and j3.rel.name in str(app.lbl_page.cget("text"))
+                   and j3.state == "pending")
+            return (first and untouched and label != SAVE_NEXT_TEXT and moved and label2 == SAVE_NEXT_TEXT and pic and words()[0] == "Saved" and words()[1] == "Waiting" and (app._saved_now(j2) or app._saving(j2)),
+                    "converted page saved first %s, nothing cleaned on opening %s, Enter on a waiting page reads %r and went on cleaning nothing %s, "
+                    "Clean this page then Enter (%r) saved it and showed page 4's picture %s; %s" % (first, untouched, label, moved, label2, pic, words()))
+        self.step("Opening pages cleans nothing; Enter goes on; Save and next shows the next picture", walk)
 
         def cleanall():
             box = messagebox.showinfo
@@ -10168,7 +10269,7 @@ class WindowCheck:
                 left = len(app._left_to_clean()) + 1
                 label = str(app.btn_all.cget("text"))
                 main = str(app.btn_all.cget("style")) == "Main.TButton" and app.btn_all.winfo_rootx() > app.btn_start.winfo_rootx()
-                waiting = not app._saved_now(app.jobs[2])  # page 3 (one of the first three) is not saved ...
+                waiting = not app._saved_now(app.jobs[1])  # page 2 (left waiting by the step before) is not saved ...
                 app.btn_all.invoke()                       # ... v0.36.91: one click runs everything at once, nothing to look at first
                 ran = app.auto_accept and app._batch_save
                 conv_first = bool(app._want_save) and app._want_save[0][0] is app.jobs[7] or app._saved_now(app.jobs[7])
@@ -10180,7 +10281,7 @@ class WindowCheck:
             got = files(self.out)
             return (waiting and ran and label == CLEAN_ALL_TEXT and left > 0 and main and conv_first and len(got) == 8 and all(p.suffix == ".webp" for p in got)
                     and not kept and set(words()) == {"Saved"},
-                    "button %r (expected %d), main button at the right %s, page 3 not saved before %s, ran at once %s, converted page first %s, %d files (%s), working copies left: %s" % (
+                    "button %r (expected %d), main button at the right %s, page 2 not saved before %s, ran at once %s, converted page first %s, %d files (%s), working copies left: %s" % (
                         label, left, main, waiting, ran, conv_first, len(got), sorted({p.suffix for p in got}), kept[:4]))
         self.step("Finish remaining images: one click saves the converted pages and cleans and saves every other page", cleanall)
 
@@ -10196,15 +10297,23 @@ class WindowCheck:
                 app.btn_all.invoke()
                 self.pump(lambda: app._run is not None and app._run.get("done", 0) >= 2, 300)
                 self.pump((lambda t: lambda: time.time() - t > 0.3)(time.time()))
-                self.shot("Finishing - how far, time left, Pause and Stop")
+                self.shot("Finishing - last cleaned page in the picture, Pause and Stop under it")
                 run_txt = str(app.lbl_run.cget("text"))
+                last = app._run_view                       # v0.37.5: the big picture keeps the page cleaned last; the page being cleaned is first on TO DO
+                todo = app._line_parts()[0]
+                view = (last is not None and last is not app.jobs[app.idx] and app.pane_c.title == "LAST CLEANED"
+                        and str(app.lbl_page.cget("text")).startswith("Last cleaned") and last.rel.name in str(app.lbl_page.cget("text"))
+                        and bool(todo) and todo[0] == app.idx and app.btn_pause.master is app.lbl_acts_run and app.lbl_acts_run.winfo_ismapped()
+                        and not app._page_card_has_run())
                 shown = app.lbl_run.winfo_ismapped() and app.btn_pause.winfo_ismapped() and app.btn_stop.winfo_ismapped() and not app.btn_all.winfo_ismapped()
                 right = app.winfo_rootx() + app.winfo_width()
-                edge = min(right, app._page_card.winfo_rootx() + app._page_card.winfo_width())   # (v0.37.2: in THIS PAGE: inside it)
+                edge = right                                                                     # (v0.37.5: under the picture, inside the window)
                 fits = all(w.winfo_rootx() + w.winfo_width() <= edge + 2 and w.winfo_width() >= w.winfo_reqwidth() - 2 for w in (app.lbl_run, app.btn_pause, app.btn_stop))
                 app.btn_pause.invoke()
                 self.pump(lambda: not app.auto_accept, 120)
                 done_then = int(app._run.get("done", 0)) if app._run else -1
+                self.pump(lambda: app._run_view is None and not str(app.lbl_page.cget("text")).startswith("Last cleaned"), 30)
+                opened = app._run_view is None and app.pane_c.title != "LAST CLEANED" and not str(app.lbl_page.cget("text")).startswith("Last cleaned")
                 paused = app._paused and str(app.btn_pause.cget("text")) == "Resume" and str(app.lbl_run.cget("text")).startswith("Paused")
                 app.btn_pause.invoke()                     # Resume: the same run goes on
                 resumed = app.auto_accept and app._batch_save and app._run is not None and app._run.get("done", 0) == done_then
@@ -10215,9 +10324,10 @@ class WindowCheck:
                 some = 0 < sum(1 for j in app.jobs if app._saved_now(j)) < len(app.jobs)
             finally:
                 messagebox.showinfo = box
-            ok = shown and fits and "Finishing" in run_txt and "of" not in run_txt.split("\n")[0] and paused and resumed and stopped and some
-            return ok, "running row shown %s and fits %s (%r); paused %s, resumed with the same count %s, stopped %s, some pages saved and some waiting %s" % (
-                shown, fits, run_txt.replace("\n", " | "), paused, resumed, stopped, some)
+            ok = shown and fits and "Finishing" in run_txt and "of" not in run_txt and view and opened and paused and resumed and stopped and some
+            return ok, ("running row under the picture shown %s and fits %s (%r); last cleaned page in the picture, the page being cleaned first on TO DO %s; "
+                        "Pause went back to the page being cleaned %s; paused %s, resumed with the same count %s, stopped %s, some pages saved and some waiting %s") % (
+                shown, fits, run_txt, view, opened, paused, resumed, stopped, some)
         self.step("Finish remaining images: how far, time left, Pause / Resume and Stop", pausestop)
         return self.finish()
 

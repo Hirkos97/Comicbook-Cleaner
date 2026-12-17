@@ -4,6 +4,49 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.37.5 NOTHING IS CLEANED UNTIL YOU ASK; CONVERT ISSUE; THE LAST CLEANED PAGE STAYS IN THE PICTURE DURING A RUN.
+        1. WHAT WAS WRONG. (a) 'Images are cleaned before I can tell it to clean or convert. Should we stop that and only clean when a clean
+           remaining is selected?' - since 0.36.84 opening a page (once Next unsaved page had been pressed) cleaned it and the next page ahead,
+           and Enter on a page not cleaned yet cleaned it. (b) 'can we set it to allow convert all for that issue (all images in that particular
+           folder)? ... If there is a mix of clean and convert, I need to touch each image vs. the full folder' - Convert all ticked every page of
+           every folder open. (c) During Finish remaining images the big picture showed each page as it was being cleaned (blank, then
+           'CLEANING...'), so there was nothing finished to look at; the owner asked for 'Last cleaned page in the big picture with the one being
+           cleaned noted in the left incoming to do section'. (d) Under the picture a run showed only the note 'Saved by itself when it is done -
+           Pause to look at a page' while Pause and Stop were in THIS PAGE: 'the pause and stop button should be here and it should replace the
+           text'. (e) 'When I hit Save & Next, the large image does not automatically change to the next image' - not reproduced here (the next
+           page came up each time); the new window check step now checks it (below).
+        2. FIX. (a) CLEAN_ON_OPEN = False (comic_cleaner_gui.py): show() no longer cleans the page on screen or the one ahead; a waiting page shows
+           its original ('ORIGINAL - NOT PROCESSED YET'). Enter on a waiting page reads 'Next  (Enter)' and goes to the next page not saved, cleaning
+           nothing; the status line says Finish remaining images cleans it. The 'Clean this page' button is now always beside Enter on a waiting
+           page (before, Enter did that job and the button was hidden), so one page can still be cleaned by hand. (b) The TO DO belt button is
+           'Convert issue' when pages of more than one folder are open: it ticks (or, when all are ticked, unticks) the pages of the folder of the
+           page on screen. With one folder (or loose pages) it says just 'Convert all'. The ... menu has 'Convert all issues' for every page.
+           (c) During a run, once a page is cleaned it stays in the big picture (title 'LAST CLEANED', name line 'Last cleaned: <page>', THIS PAGE
+           describes it, the slider works) until the next one is done; the page being cleaned is first on the TO DO belt, next to the picture,
+           marked '<n> - Processing'. Clicking another page during a run still shows the last cleaned page (Pause to look at another page).
+           (d) The row under the picture holds 'Finishing - about N min left' (one line), Pause / Resume and Stop during a run; THIS PAGE no longer
+           holds them. After Pause or Stop the picture goes back to the page that was being cleaned, as before (Pause lets that page finish and
+           keeps its result).
+        3. NOT CHANGED. The cleaning itself (comic_cleaner.py has only the version number changed); Finish remaining images (it saves the Convert
+           only pages first, then cleans and saves the rest); a page that is cleaned is still cleaned again when one of its steps is changed (the
+           change could not be seen otherwise); clicking a fix tool on a page still gets the tools ready (which cleans that page); Finalize.
+        4. LIMITS. (e) is not reproduced: if the picture still stays on the old page after Save & next, a screenshot with the page name line and the
+           status line will help. 'Convert issue' goes by the first folder of each page's path inside what was opened: an issue split over
+           sub-folders of one folder counts as one issue. During a run the page shown is the last one finished, so a flagged page further back is
+           seen only after the run (CLEANED belt) or with Pause. CLEAN_ON_OPEN = True brings back the 0.36.84-0.37.4 way.
+        5. TESTS. edge_tools_tests.py v104_clean_only_when_asked (17 checks): Enter on a waiting page moves on and cleans nothing (mutant: the
+           0.37.4 way, CLEAN_ON_OPEN=True, cleans - noticed); Convert issue ticks only the folder on screen, again unticks, Convert all issues ticks
+           every page, one folder / loose pages count as one issue (mutant: an issue key without the folder ticks the other issue - noticed); the
+           run view is on only during a saving run with a page done and off when it stops (mutant: a view that outlives the run - noticed); source
+           checks for Processing first on TO DO, LAST CLEANED, Pause / Stop under the picture. v102 updated (Convert issue / Convert all).
+           Window check: the step 'Start cleaning: Convert only first, one page at a time, Enter saves' is replaced by 'Opening pages cleans
+           nothing; Enter goes on; Save and next shows the next picture' (Enter on a waiting page goes on, nothing cleaned; Clean this page cleans
+           it; Enter then saves it and page 4's picture and name come up); the Pause / Stop step now also checks the last cleaned page is in the
+           picture with LAST CLEANED, the page being cleaned is first on TO DO, Pause / Stop are under the picture and not in THIS PAGE, and Pause
+           goes back to the page being cleaned.
+        6. RESULTS. See the checks run for this version (all window check steps, edge, session, tools, cover, fuzz). No golden run: the engine is
+           unchanged since 0.37.4.
+
 0.37.4 THE 0.37.3 RULES NARROWED: THEY HAD MOVED 4 PAGES OF THE FULL GOLDEN SET FOR THE WORSE.
         1. WHAT WAS WRONG. The owner's full golden run of 0.37.3 (80 pages, his computer): 6 pages beyond the limits. Two were the intended change
            (cag006_001, usfaf015_013); four were not in the quick set and were made worse, all by the two 0.37.3 rules: cag006_020 (a text page:
