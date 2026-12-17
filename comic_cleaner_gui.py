@@ -1455,6 +1455,7 @@ class StripBar(tk.Canvas):
 BELT_H = 150                       # v0.36.95: the tallest thumbnail on a belt (the one next to the picture); farther ones are smaller (BELT_SIZES)
 BELT_SIZES = (1.0, 0.86, 0.76, 0.68, 0.62, 0.58)
 BELT_BG = "#0f0f11"
+CARD_EDGE = "#2c2c33"          # v0.37.1: the edge of the FIX TOOLS card
 
 
 def belt_order(jobs, idx, todo):
@@ -4939,7 +4940,7 @@ class App(_TkBase):
         for c_, w_ in ((0, 1), (1, 0), (2, 0), (3, 0), (4, 1), (5, 0)):
             line.columnconfigure(c_, weight=w_, uniform="side" if c_ in (0, 4) else "")       # (the two sides as wide as each other)
         self._ltools, self._rtools = ttk.Frame(line), ttk.Frame(line)
-        self._ltools.grid(row=1, column=0, sticky="n", pady=(4, 10))      # v0.37.0: the tools above the belts, centred ('move the to do downward')
+        self._ltools.grid(row=1, column=0, sticky="new", pady=(4, 10))    # v0.37.0: the tools above the belts (v0.37.1: as wide as TO DO) ('move the to do downward')
         self._rtools.grid(row=1, column=4, sticky="n", pady=(4, 10))
         self.belt_todo = Belt(line, "TO DO", self._goto_page, "left", on_select=self._strip_select, empty="Nothing left to do", extra_below=True)
         self.belt_todo.grid(row=2, column=0, sticky="ew")
@@ -5035,20 +5036,20 @@ class App(_TkBase):
         self.tools_head = self._details                                     # (the tools come right under the details)
         self.btn_tools = ttk.Button(self._spare, text="", command=self.toggle_tools_section, padding=(8, 1))   # (v0.36.95: no button: the tools are open; F folds them)
         hover_text(self.btn_tools, lambda s_: self.status.configure(text=s_), "Show or hide the fix tools (F). Hidden, the pictures are bigger; pressing a tool key shows them again.", tip=True)
-        bar2 = ttk.Frame(self._ltools)                                      # v0.37.0: Tool under TO DO ...
+        # v0.37.1 ('make the tool buttons look better and more aesthetic in their new location'): one card with a border like the belts, titled
+        # FIX TOOLS; the names in one column on the left, the controls lined up in a second column, buttons of one width, longer sliders
+        bar2 = tk.Frame(self._ltools, bg=BG, highlightbackground=CARD_EDGE, highlightthickness=1)   # v0.37.0: every tool above TO DO
         self._bar2 = bar2
-        bar2r = ttk.Frame(self._rtools)                                     # ... Select with, Strength, Brush size, Undo under CLEANED (two rows)
+        bar2r = ttk.Frame(self._rtools)                                     # (v0.37.0: the right side's tool row - empty now)
         self._bar2r = bar2r
-        r1_, r2_, r3_ = ttk.Frame(bar2r), ttk.Frame(bar2r), ttk.Frame(bar2r)
-        r1_.pack()
-        r2_.pack(pady=(4, 0))
-        r3_.pack(pady=(4, 0))
-        l1_, l2_, l3_, l3b_, l4_ = ttk.Frame(bar2), ttk.Frame(bar2), ttk.Frame(bar2), ttk.Frame(bar2), ttk.Frame(bar2)   # v0.37.0: every tool on the left
-        l1_.pack()                                                          # ('move the select tools to the left under the tool bar', then
-        l2_.pack(pady=(4, 0))                                               #  'move strength, brush, and undo over too.. we can lower the to do images')
-        l3_.pack(pady=(4, 0))
-        l3b_.pack(pady=(4, 0))
-        l4_.pack(pady=(4, 0))
+        card_head = ttk.Frame(bar2)
+        card_head.pack(fill="x", padx=10, pady=(6, 2))
+        ttk.Label(card_head, text="FIX TOOLS", foreground=MUTED, font=("Segoe UI", 8)).pack(side="left")
+        ttk.Label(card_head, text="F hides them", foreground=DISABLED_FG, font=("Segoe UI", 8)).pack(side="right")
+        card = ttk.Frame(bar2)
+        card.pack(padx=12, pady=(0, 10))                                   # (the grid centred in the card)
+        self._card, self._card_rows, self._card_wide, self._card_w_wide = card, [], None, 0
+        l1_, l2_, l3_, l3b_, l4_ = (ttk.Frame(card) for _ in range(5))   # the lines: Tool, Select with, Strength, Brush size, Undo (placed by _card_layout)
         if self.tools_open:
             bar2.pack(fill="x")
             bar2r.pack(fill="x")
@@ -5059,16 +5060,14 @@ class App(_TkBase):
         self.var_keepcol = tk.BooleanVar(value=False)
         self.var_black = tk.BooleanVar(value=False)
 
-        def group(title, where=None):          # a small captioned group of buttons, with a divider before it
+        def group(title, where=None, key=""):   # v0.37.1: one line of the card - its name (and key), its controls (placed by _card_layout)
             where = bar2 if where is None else where
-            if [c_ for c_ in where.winfo_children() if c_ is not getattr(self, "_old_tools", None)]:
-                ttk.Separator(where, orient="vertical").pack(side="left", fill="y", padx=6, pady=2)
-            fr = ttk.Frame(where)
-            fr.pack(side="left")
-            ttk.Label(fr, text=title, foreground=MUTED, font=("Segoe UI", 9)).pack(anchor="w")
-            row = ttk.Frame(fr)
-            row.pack(anchor="w")
-            return row
+            fr = ttk.Frame(card)
+            names_ = [ttk.Label(fr, text=title, foreground=MUTED, font=("Segoe UI", 9))]
+            if key:
+                names_.append(ttk.Label(fr, text=key, foreground=DISABLED_FG, font=("Segoe UI", 8)))
+            self._card_rows.append((fr, names_, where))
+            return where
         # v0.36.83: the 15 separate tool buttons are still made (their state, hover text and tuning are read elsewhere) but not shown: the toolbar has
         # the six groups (TOOL_GROUPS), Select with, Strength and Brush size, and the row under it (brush_row) the tools of the group that is on
         self._old_tools = ttk.Frame(bar2)
@@ -5079,49 +5078,51 @@ class App(_TkBase):
         self.group_btns = {}
         for gk, glabel, gicon in TOOL_GROUPS:
             b_ = group_button(g_tool, gicon, glabel, self.var_group, gk, lambda gk=gk: self.pick_group(gk), self._icons)
-            b_.pack(side="left", padx=(0 if not self.group_btns else 4, 0))
+            b_.configure(width=7)                                         # (v0.37.1: six buttons of one width)
+            b_.pack(side="left", padx=(0 if not self.group_btns else 3, 0))
             self.group_btns[gk] = b_
             hover_text(b_, lambda s_: self.status.configure(text=s_), GROUP_TIPS[gk], tip=True)
-        g_sel = group("Select with  (Tab)", l2_)
+        g_sel = group("Select with", l2_, "Tab")
         self.mark_box = ttk.Frame(g_sel)
         self.mark_box.pack(side="left")
-        self.rb_brush = ttk.Radiobutton(self.mark_box, text="Brush", value="brush", variable=self.var_mark, style="Toolbutton", padding=(8, 8))
-        self.rb_box = ttk.Radiobutton(self.mark_box, text="Box", value="box", variable=self.var_mark, style="Toolbutton", padding=(8, 8))
-        self.rb_lasso = ttk.Radiobutton(self.mark_box, text="Free-form", value="lasso", variable=self.var_mark, style="Toolbutton", padding=(8, 8))
+        self.rb_brush = ttk.Radiobutton(self.mark_box, text="Brush", width=9, value="brush", variable=self.var_mark, style="Toolbutton", padding=(8, 5))
+        self.rb_box = ttk.Radiobutton(self.mark_box, text="Box", width=9, value="box", variable=self.var_mark, style="Toolbutton", padding=(8, 5))
+        self.rb_lasso = ttk.Radiobutton(self.mark_box, text="Free-form", width=9, value="lasso", variable=self.var_mark, style="Toolbutton", padding=(8, 5))
         for i_, rb_ in enumerate((self.rb_brush, self.rb_box, self.rb_lasso)):
-            rb_.pack(side="left", padx=(0 if i_ == 0 else 2, 0))
+            rb_.pack(side="left", padx=(0 if i_ == 0 else 3, 0))
         hover_text(self.mark_box, lambda s_: self.status.configure(text=s_),
                    "Brush: paint over it; only the painted pixels change. Box: drag a box round the area. Free-form: draw a rough outline round the "
                    "area; the tool finds what to fix inside it and nothing outside it changes. Tab switches.", tip=True)
         g_str = group("Strength", l3_)
-        self.lbl_str = g_str.master.winfo_children()[0]               # the heading: 'Stain: strength' while a tool is on
         self.str_box = ttk.Frame(g_str)
-        self.str_box.pack(side="left")
+        self.str_box.pack(anchor="w")
+        self.lbl_str = ttk.Label(g_str, text="", foreground=DISABLED_FG, font=("Segoe UI", 8))   # what Strength means for the tool that is on ('Stain: blend %')
+        self.lbl_str.pack(anchor="w", padx=(2, 0))
         self.btn_str_minus = ttk.Button(self.str_box, text="\u2212", width=3, command=lambda: self.step_strength(-1))
         self.btn_str_minus.pack(side="left")
         self.var_pct = tk.DoubleVar(value=100.0)
-        self.scl_str = ttk.Scale(self.str_box, from_=10, to=100, variable=self.var_pct, length=80, command=self._strength_moved)
-        self.scl_str.pack(side="left", padx=4)
+        self.scl_str = ttk.Scale(self.str_box, from_=10, to=100, variable=self.var_pct, length=150, command=self._strength_moved)
+        self.scl_str.pack(side="left", padx=6)
         self.btn_str_plus = ttk.Button(self.str_box, text="+", width=3, command=lambda: self.step_strength(1))
         self.btn_str_plus.pack(side="left")
-        self.lbl_str_val = ttk.Label(self.str_box, text="", width=4)
-        self.lbl_str_val.pack(side="left", padx=(6, 0))
+        self.lbl_str_val = ttk.Label(self.str_box, text="", width=6)
+        self.lbl_str_val.pack(side="left", padx=(8, 0))
         hover_text(self.str_box, lambda s_: self.status.configure(text=s_),
                    "Strength of the tool that is on (100% = as it always worked). For Stain, Keep colour, True black and Clean text: how much of the fix is "
                    "kept; Strengthen / Recover: how strong the colour gets; Spots, Tape smudge, Tear / crease: how faint or big a mark still "
                    "counts; Add colour: coverage. Each tool remembers its own.", tip=True)
-        g_size = group("Brush size  ([ ])", l3b_)
+        g_size = group("Brush size", l3b_, "[  ]")
         self.brush_box = ttk.Frame(g_size)
         self.brush_box.pack(side="left")
         self.btn_size_minus = ttk.Button(self.brush_box, text="\u2212", width=3, command=lambda: self.brush_size(-1))
         self.btn_size_minus.pack(side="left")
         self.var_brush = tk.DoubleVar(value=BRUSH_W * 1000)
-        self.scl_brush = ttk.Scale(self.brush_box, from_=1.5, to=30.0, variable=self.var_brush, length=60, command=self._brush_moved)
-        self.scl_brush.pack(side="left", padx=4)
+        self.scl_brush = ttk.Scale(self.brush_box, from_=1.5, to=30.0, variable=self.var_brush, length=150, command=self._brush_moved)
+        self.scl_brush.pack(side="left", padx=6)
         self.btn_size_plus = ttk.Button(self.brush_box, text="+", width=3, command=lambda: self.brush_size(1))
         self.btn_size_plus.pack(side="left")
         self.lbl_size = ttk.Label(self.brush_box, text="", width=6)
-        self.lbl_size.pack(side="left", padx=(6, 0))
+        self.lbl_size.pack(side="left", padx=(8, 0))
         g_undo = group("Undo", l4_)
         self.btn_fix = tool_button(g_page, "fix_stain", FIX_OFF_TEXT, self.toggle_fix_mode, self.var_fix, self._icons)
         self.btn_specks = tool_button(g_page, "specks", SPECKS_OFF_TEXT, self.toggle_specks_mode, self.var_specks, self._icons)
@@ -5167,37 +5168,48 @@ class App(_TkBase):
                    "Reset page: take every hand fix and every step / strength change off this page and show it as first cleaned. "
                    "Undo (Z) brings it all back.", tip=True)
         self.btn_peek = ttk.Button(g_undo, text="Show before (V)", command=self.peek_before)
-        self.btn_undo.pack(side="left", padx=(0, 0))
-        self.btn_full.pack(side="left", padx=4)
-        self.btn_peek.pack(side="left", padx=(0, 4))
-        self.brush_row = ttk.Frame(self._ltools, padding=(0, 4, 0, 0))   # v0.36.74: a line of its own under the tools while a brush is on (v0.37.0: under TO DO)
+        for i_, b_ in enumerate((self.btn_undo, self.btn_full, self.btn_peek)):
+            b_.configure(width=14)                                        # (v0.37.1: three buttons of one width)
+            b_.pack(side="left", padx=(0 if i_ == 0 else 3, 0))
+        self._card_layout(True)
+        self.brush_row = ttk.Frame(bar2, padding=(12, 0, 12, 10))        # v0.36.74: a line of its own under the tools while a brush is on (v0.37.1: in the card)
+        ttk.Separator(self.brush_row, orient="horizontal").pack(side="top", fill="x", pady=(0, 8))
+        self.brush_row.bind("<Configure>", lambda e: self.lbl_tool_hint.configure(wraplength=max(240, e.width - 30)), add="+")
         self.sub_box = ttk.Frame(self.brush_row)                       # v0.36.83: the tools of the group that is on
-        self.sub_box.pack(side="left")
-        self.lbl_group = ttk.Label(self.sub_box, text="", foreground=MUTED, width=10)
-        self.lbl_group.pack(side="left")
+        self.sub_box.pack(side="top", anchor="w")
+        self.lbl_group = ttk.Label(self.sub_box, text="", foreground=MUTED, width=8, anchor="e")
+        # (v0.37.1: the group's tools three to a line, one width - placed by _sub_layout)
+        for c_ in (1, 2, 3):
+            self.sub_box.columnconfigure(c_, uniform="sub")
         self.var_sub = tk.StringVar(value="")
         self.sub_btns = []
         self.tone_box = ttk.Frame(self.brush_row)                      # v0.36.83: Contrast / light
         self.lbl_con, self.lbl_light = {}, {}
-        for key_, title_ in (("contrast", "Contrast"), ("light", "Light")):
-            ttk.Label(self.tone_box, text=title_, foreground=MUTED).pack(side="left", padx=(16, 6))
-            ttk.Button(self.tone_box, text="\u2212", width=3, command=lambda k=key_: self.step_tone(k, -1)).pack(side="left")
-            lb_ = ttk.Label(self.tone_box, text="0", width=4, anchor="center")
-            lb_.pack(side="left", padx=4)
+        tone_a = ttk.Frame(self.tone_box)
+        tone_a.pack(anchor="w")
+        for r_, (key_, title_) in enumerate((("contrast", "Contrast"), ("light", "Light"))):   # (v0.37.1: one under the other, lined up)
+            ttk.Label(tone_a, text=title_, foreground=MUTED).grid(row=r_, column=0, sticky="w", padx=(0, 8), pady=(0 if r_ == 0 else 4, 0))
+            ttk.Button(tone_a, text="\u2212", width=3, command=lambda k=key_: self.step_tone(k, -1)).grid(row=r_, column=1, pady=(0 if r_ == 0 else 4, 0))
+            lb_ = ttk.Label(tone_a, text="0", width=4, anchor="center")
+            lb_.grid(row=r_, column=2, padx=4, pady=(0 if r_ == 0 else 4, 0))
             (self.lbl_con if key_ == "contrast" else self.lbl_light)["v"] = lb_
-            ttk.Button(self.tone_box, text="+", width=3, command=lambda k=key_: self.step_tone(k, 1)).pack(side="left")
-        ttk.Button(self.tone_box, text="Apply to whole page", command=lambda: self.tone_marked(whole=True), padding=(8, 1)).pack(side="left", padx=(16, 0))
+            ttk.Button(tone_a, text="+", width=3, command=lambda k=key_: self.step_tone(k, 1)).grid(row=r_, column=3, pady=(0 if r_ == 0 else 4, 0))
+        ttk.Button(self.tone_box, text="Apply to whole page", command=lambda: self.tone_marked(whole=True), padding=(8, 1)).pack(anchor="w", pady=(6, 0))
         self.pencil_box = ttk.Frame(self.brush_row)                    # the pencil's colour and Flat / Texture
-        ttk.Label(self.pencil_box, text="Colour", foreground=MUTED).pack(side="left", padx=(16, 6))
-        self.swatch = tk.Label(self.pencil_box, width=3, bg=VIEW_BG, relief="solid", bd=1)
+        pen_a, pen_c, pen_b = ttk.Frame(self.pencil_box), ttk.Frame(self.pencil_box), ttk.Frame(self.pencil_box)   # (v0.37.1: three short lines, so it fits the card)
+        pen_a.pack(anchor="w")
+        pen_c.pack(anchor="w", pady=(6, 0))
+        pen_b.pack(anchor="w", pady=(6, 0))
+        ttk.Label(pen_a, text="Colour", foreground=MUTED).pack(side="left", padx=(0, 6))
+        self.swatch = tk.Label(pen_a, width=3, bg=VIEW_BG, relief="solid", bd=1)
         self.swatch.pack(side="left")
-        self.lbl_pencil = ttk.Label(self.pencil_box, text="none yet", foreground=MUTED, width=9)
+        self.lbl_pencil = ttk.Label(pen_a, text="none yet", foreground=MUTED, width=9)
         self.lbl_pencil.pack(side="left", padx=(6, 6))
-        ttk.Button(self.pencil_box, text="Pick colour  (Alt + click)", command=self.start_pick, padding=(6, 1)).pack(side="left")
-        ttk.Button(self.pencil_box, text="Paper", command=self.pencil_paper, padding=(6, 1)).pack(side="left", padx=(4, 0))
+        ttk.Button(pen_c, text="Pick colour  (Alt + click)", command=self.start_pick, padding=(6, 1)).pack(side="left")
+        ttk.Button(pen_c, text="Paper", command=self.pencil_paper, padding=(6, 1)).pack(side="left", padx=(4, 0))
         self.var_tex = tk.BooleanVar(value=False)
-        ttk.Radiobutton(self.pencil_box, text="Flat colour", value=False, variable=self.var_tex, command=self._tex_changed).pack(side="left", padx=(14, 0))
-        ttk.Radiobutton(self.pencil_box, text="Texture  (U)", value=True, variable=self.var_tex, command=self._tex_changed).pack(side="left", padx=(6, 0))
+        ttk.Radiobutton(pen_b, text="Flat colour", value=False, variable=self.var_tex, command=self._tex_changed).pack(side="left")
+        ttk.Radiobutton(pen_b, text="Texture  (U)", value=True, variable=self.var_tex, command=self._tex_changed).pack(side="left", padx=(14, 0))
         self.var_guard = tk.BooleanVar(value=True)
         self.chk_guard = ttk.Checkbutton(self.brush_row, text="Leave black lines alone", variable=self.var_guard)
         hover_text(self.chk_guard, lambda s: self.status.configure(text=s),
@@ -5207,7 +5219,7 @@ class App(_TkBase):
         self.var_recover_strength = tk.DoubleVar(value=RECOVER_DEFAULT)
         ttk.Scale(self.recover_box, from_=STRENGTH_MIN, to=STRENGTH_MAX, variable=self.var_recover_strength, length=120).pack(side="left")
         ttk.Label(self.recover_box, text="Strong", foreground=MUTED).pack(side="left", padx=(6, 0))
-        self.lbl_tool_hint = ttk.Label(self.brush_row, foreground=MUTED, text="", wraplength=400)   # what the tool that is on does (v0.36.83: in the row under the tools)
+        self.lbl_tool_hint = ttk.Label(self.brush_row, foreground=MUTED, text="", wraplength=520)   # what the tool that is on does (v0.36.83: in the row under the tools)
         try:
             self._tools_head_text()                                     # v0.36.85: the header of the fix tools
         except Exception:
@@ -6076,16 +6088,56 @@ class App(_TkBase):
         self.btn_accept.configure(text=text,
                                   state="normal" if job is not None and not self.auto_accept else "disabled")
 
+    def _card_layout(self, wide):
+        """v0.37.1: the FIX TOOLS card. Wide: the names in a column on the left, the controls lined up beside them, buttons of one width, a group's
+        tools three to a line. Narrow (a small window, where that would not fit beside the picture): each name above its controls, buttons at their own
+        width, a group's tools two to a line."""
+        if wide == self._card_wide:
+            return
+        self._card_wide = wide
+        card = self._card
+        card.columnconfigure(0, minsize=80 if wide else 0)
+        for i_, (fr, names_, where) in enumerate(self._card_rows):
+            top = 0 if i_ == 0 else 8
+            for n_ in names_:
+                n_.pack_forget()
+            if wide:
+                fr.grid(row=i_, column=0, columnspan=1, sticky="ne", padx=(0, 10), pady=(top, 0))
+                for j_, n_ in enumerate(names_):
+                    n_.pack(anchor="e", pady=(4, 0) if j_ == 0 else 0)
+                where.grid(row=i_, column=1, columnspan=1, sticky="w", pady=(top, 0))
+            else:
+                fr.grid(row=2 * i_, column=0, columnspan=2, sticky="w", padx=0, pady=(top, 2))
+                for n_ in names_:
+                    n_.pack(side="left", padx=(0, 8))
+                where.grid(row=2 * i_ + 1, column=0, columnspan=2, sticky="w", pady=0)
+        for b_ in self.group_btns.values():
+            b_.configure(width=7 if wide else "")
+        for b_ in (self.btn_undo, self.btn_full, self.btn_peek):
+            b_.configure(width=14 if wide else "")
+        self._sub_layout()
+
+    def _sub_layout(self):
+        """v0.37.1: the tools of the group that is on: three to a line beside the group's name (wide card), or two to a line under it (narrow)."""
+        if not hasattr(self, "lbl_group"):
+            return
+        wide = self._card_wide is not False
+        per = 3 if wide else 2
+        if wide:
+            self.lbl_group.grid(row=0, column=0, columnspan=1, sticky="ne", padx=(0, 10), pady=(4, 0))
+        else:
+            self.lbl_group.grid(row=0, column=1, columnspan=2, sticky="w", padx=0, pady=(0, 4))
+        self.lbl_group.configure(width=8 if wide else 0, anchor="e" if wide else "w")
+        for n_, rb in enumerate(self.sub_btns):
+            rb.grid(row=n_ // per + (0 if wide else 1), column=1 + n_ % per, sticky="ew", padx=(0, 3), pady=(0, 3))
+
     def toggle_tools_section(self, on=None):
         """v0.36.85: show (on) or fold away (off) the fix tools under the pictures; F, or the header button. Folded, the pictures get the room. Remembered."""
         on = (not self.tools_open) if on is None else bool(on)
         self.tools_open = on
         if on:
             if not self._bar2.winfo_manager():
-                if self.brush_row.winfo_manager():
-                    self._bar2.pack(fill="x", before=self.brush_row)
-                else:
-                    self._bar2.pack(fill="x")
+                self._bar2.pack(fill="x")                                 # (v0.37.1: the tool's own row is inside the card)
             if not self._bar2r.winfo_manager():
                 self._bar2r.pack(fill="x")
         else:
@@ -6098,7 +6150,7 @@ class App(_TkBase):
         except Exception:
             pass
         if on and self._cur_tool() is not None and not self.brush_row.winfo_manager():
-            self.brush_row.pack(fill="x", after=self._bar2)               # (opened again while a tool is on: its row too)
+            self.brush_row.pack(fill="x")                                 # (opened again while a tool is on: its row too, at the card's foot)
 
     def _tools_head_text(self):
         cur = self._cur_tool() if hasattr(self, "_group_on") else None
@@ -7390,8 +7442,8 @@ class App(_TkBase):
             for t, lab, key in GROUP_TOOLS.get(g, ()):
                 rb = ttk.Radiobutton(self.sub_box, text="%s  (%s)" % (lab, key), value=t, variable=self.var_sub, style="Toolbutton",
                                      padding=(10, 3), command=lambda t=t: self.pick_sub(t))
-                rb.pack(side="left", padx=(4, 0))
                 self.sub_btns.append(rb)
+            self._sub_layout()                                        # (v0.37.1: three to a line, or two in a narrow card)
         if self.var_sub.get() != (cur or ""):
             self.var_sub.set(cur or "")
         modes = TOOL_MODES.get(cur, ()) if cur else ()
@@ -7411,7 +7463,7 @@ class App(_TkBase):
             if cur in ("colour", "recover"):
                 self.var_recover_strength.set(round(RECOVER_DEFAULT * v / 100.0, 2))
         else:
-            self.lbl_str.configure(text="Strength: none" if cur else "Strength")
+            self.lbl_str.configure(text="this tool has no strength" if cur else "pick a tool first")
             self.lbl_str_val.configure(text="")
         on = mode == "brush"
         for w_ in (self.btn_size_minus, self.btn_size_plus, self.scl_brush):
@@ -8026,16 +8078,17 @@ class App(_TkBase):
             if not self.tools_open:
                 self.toggle_tools_section(True)                       # v0.36.85: a tool came on: its controls are shown
             if not self.brush_row.winfo_manager():
-                self.brush_row.pack(fill="x", after=self._bar2)
+                self.brush_row.pack(fill="x")                             # (v0.37.1: at the foot of the FIX TOOLS card)
             for w_ in (self.pencil_box, self.tone_box, self.chk_guard, self.lbl_tool_hint):
                 w_.pack_forget()
+            ind_ = (self.lbl_group.winfo_reqwidth() + 10 if self._card_wide is not False else 0, 0)                                   # (v0.37.1: lines of their own in the card, lined up
+            self.lbl_tool_hint.pack(side="bottom", anchor="w", before=self.sub_box, pady=(8, 0))  #  with the tools: the tools, the pencil's / Contrast's
+            if self.pencil_mode or self.eraser_mode or (painting and PAINTABLE[ptool] not in PAINT_UNGUARDED):   # controls, Leave black lines alone,
+                self.chk_guard.pack(side="bottom", anchor="w", before=self.sub_box, padx=ind_, pady=(6, 0))     # then what the tool does)
             if self.pencil_mode:
-                self.pencil_box.pack(side="left")
+                self.pencil_box.pack(side="bottom", anchor="w", before=self.sub_box, padx=ind_, pady=(6, 0))
             if self.tone_mode:
-                self.tone_box.pack(side="left")
-            if self.pencil_mode or self.eraser_mode or (painting and PAINTABLE[ptool] not in PAINT_UNGUARDED):
-                self.chk_guard.pack(side="left", padx=(16, 0))
-            self.lbl_tool_hint.pack(side="left", padx=(16, 0))
+                self.tone_box.pack(side="bottom", anchor="w", before=self.sub_box, padx=ind_, pady=(6, 0))
         else:
             self.brush_row.pack_forget()
         self._sync_toolbar(cur, mode)
@@ -8926,6 +8979,9 @@ class App(_TkBase):
         a = (img.width / float(img.height)) if img is not None and img.height else 0.68
         pages = 1 if self.view_mode == "slider" else 2
         want = int((H - 120 - 2 * FIT_MARGIN) * a * pages) + (16 + 2 * FIT_MARGIN) * pages
+        if self._card_wide:                                            # v0.37.1: the wide FIX TOOLS card only where the picture keeps 480 px beside it
+            self._card_w_wide = max(self._card_w_wide, self._bar2.winfo_reqwidth())
+        self._card_layout(W - 2 * self._card_w_wide - 150 - 2 * 80 >= 480)
         side = max(self._ltools.winfo_reqwidth(), self._rtools.winfo_reqwidth(), self.belt_todo.extra.winfo_reqwidth() + 24,
                    self.belt_done.extra.winfo_reqwidth() + 200, 200)   # (the tools, and the belts' own buttons, always fit beside the picture)
         room = W - 2 * side - 150 - 2 * 80
@@ -9661,6 +9717,26 @@ class WindowCheck:
             app.pick_sub("tone")
             self.pump((lambda t: lambda: time.time() - t > 0.3)(time.time()))
             tone_shown = bool(app.tone_box.winfo_manager()) and len(app.sub_btns) == 6
+
+            def in_card():                                 # v0.37.1: every control shown in the FIX TOOLS card lies inside it, at its full size
+                c_ = app._bar2
+                c_.update_idletasks()
+                r_, out_ = c_.winfo_rootx() + c_.winfo_width(), []
+                todo_ = list(c_.winfo_children())
+                while todo_:
+                    w_ = todo_.pop()
+                    if not w_.winfo_ismapped():
+                        continue
+                    todo_.extend(w_.winfo_children())
+                    if w_.winfo_rootx() + w_.winfo_width() > r_ + 1 or (w_.winfo_class() in ("TButton", "TRadiobutton", "TCheckbutton") and w_.winfo_width() < w_.winfo_reqwidth() - 2):
+                        out_.append(w_.winfo_class() + ":" + str(w_.cget("text") if "text" in w_.keys() else "")[:20])
+                return out_
+            card_out = in_card()
+            app.pick_sub("pencil")
+            self.pump((lambda t: lambda: time.time() - t > 0.3)(time.time()))
+            card_out += in_card() if app.pencil_box.winfo_ismapped() else ["the pencil's controls not shown"]
+            app.pick_sub("tone")
+            self.pump((lambda t: lambda: time.time() - t > 0.3)(time.time()))
             c0 = dict(app._tone)
             app.step_tone("contrast", 1)
             app.step_tone("light", 1)
@@ -9677,9 +9753,10 @@ class WindowCheck:
             app.pane_c.set_image(Image.fromarray(job.clean))
             self.pump((lambda t: lambda: time.time() - t > 0.3)(time.time()))
             back = len(job.edits) == n0 and not app.brush_row.winfo_manager() and app.var_group.get() == ""
-            ok = grp and subs and lasso_on and fixed and fence and strength and tone_shown and tone and back
+            ok = grp and subs and lasso_on and fixed and fence and strength and tone_shown and tone and back and not card_out
             return ok, ("group on %s, its tools shown %s, free-form on %s, speck inside the outline removed %s, speck outside left %s, Strength step %s, "
-                        "Contrast / light shown %s and applied %s, all undone and off %s" % (grp, subs, lasso_on, fixed, fence, strength, tone_shown, tone, back))
+                        "Contrast / light shown %s and applied %s, all undone and off %s; outside the tools card or cut: %s"
+                        % (grp, subs, lasso_on, fixed, fence, strength, tone_shown, tone, back, card_out or "none"))
         self.step("toolbar groups, free-form, strength, contrast", groups)
 
         def line():                                        # v0.36.95: the construction line - CLEANED | Back | picture | Next | TO DO | COMPLETED

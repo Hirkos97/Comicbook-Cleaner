@@ -4,6 +4,33 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.37.1 THE FIX TOOLS IN ONE TIDY CARD.
+        1. WHAT WAS WRONG. The owner, on 0.37.0: 'Let's make the tool buttons look better and more aesthetic in their new location'. Each line of
+           tools (Tool, Select with, Strength, Brush size, Undo) was centred on its own, so their left edges zigzagged; the buttons were of mixed
+           widths; the sliders were short (60-80 px); the line of the group's own tools (Stain, Spots, Eraser ...) sat outside, under the tools, and
+           its hint ran past the right edge; with Colour on, its six tools and the pencil's controls did not fit beside the picture.
+        2. FIX (comic_cleaner_gui.py).
+           - One card with a 1 px border like the belts, titled FIX TOOLS ('F hides them' at the right), as wide as the TO DO belt under it.
+           - Wide card: the names (Tool, Select with, Strength, Brush size, Undo) in a column on the left, the key under each (Tab, [ ]), the
+             controls lined up beside them; the six tool buttons of one width, Brush / Box / Free-form of one width, Undo fix / Reset page / Show
+             before of one width; the Strength and Brush size sliders 150 px. What Strength means for the tool that is on ('Stain: strength') is
+             a small line under its slider.
+           - Narrow card (a window where the wide card would leave the picture under 480 px - the owner's 1918 px window included): each name
+             above its controls, the buttons at their own width, so the picture keeps its room.
+           - The tools of the group that is on are inside the card under a thin line: three to a line in one width (two in the narrow card);
+             Leave black lines alone, the pencil's colour (three short lines) and Contrast / Light (one under the other, then Apply to whole page)
+             each on a line of its own, lined up with the tools; the hint last, wrapped to the card's width.
+        3. NOT CHANGED. What any tool does, its keys, Strength values, the fold (F), the belts, the picture, the step list. No cleaning change.
+        4. LIMITS. The wide card shows only on windows wider than about 2050 px at the owner's text size; the switch between the two is by a fixed
+           rule (picture at least 480 px), not by taste. The pencil's controls take three lines, so with Add colour on the card is tall and the
+           belts sit lower.
+        5. TESTS. --window-check, step 'toolbar groups': every control shown in the card (Colour with Contrast / light, then with Add colour)
+           lies inside the card at its full width (mutant: the group's tools all on one line - the step fails, 21 of 22). edge_tools_tests v95:
+           the card, three (two) to a line, the narrow rule, the tool's controls inside the card, the card as wide as TO DO.
+        6. RESULTS. edge_tools_tests, session_tests, tools_tests: all pass. cover_tests: 18 pass. fuzz_tools: 1722 runs, 0 failures.
+           --window-check: 22 of 22 (its 1560 px window first showed Shape, Revert and Show before cut at the card's edge - the narrow card came
+           from that). Golden set: not needed (no cleaning change).
+
 0.37.0 THE LINE RUNS LEFT TO RIGHT; THE TOOLS SIT BESIDE THE PICTURE; THE PAGE'S NAME AND BUTTONS SPAN THE WINDOW.
         1. WHAT WAS WRONG. The owner, on 0.36.98 (screenshots of their 1918 x 1137 window): 'I want the to be cleaned / converted images on the left
            and the converted / cleaned images on the right'; 'The buttons at the top and bottom of the picture can extend past the picture...
