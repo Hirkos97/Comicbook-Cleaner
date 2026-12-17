@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.3"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.4"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -2737,7 +2737,9 @@ def paper_field_grid(small: np.ndarray, mask: np.ndarray, cell: int = 12, sigma:
             yb = np.where(den_ > 1e-3, cv2.GaussianBlur(ym * firm, (0, 0), 6.0) / np.maximum(den_, 1e-4), float(np.median(ym[firm > 0])))
         else:
             yb = np.full_like(ym, float(np.median(ym[wts > 0])))
-        island = (wts > 0) & (ym < yb * (1.0 - PAPER_ISLAND_DARK)) & (cover < PAPER_ISLAND_COVER)
+        island = ((wts > 0) & (ym < yb * (1.0 - PAPER_ISLAND_DARK)) & (ym >= yb * (1.0 - PAPER_ISLAND_MAX)) & (cover < PAPER_ISLAND_COVER))
+        # (the full golden set: text-dense paper reads 11-18 % darker (Calling All Girls 6 p.20 - dropping it moved the whole page and its size) and
+        #  dark uniforms 48 % darker (Shadow 1 p.22 - its window light turned cream); the skin and hat of Willie Williams 8 / 13 are 25-33 %)
         if island.any() and island.sum() < 0.5 * (wts > 0).sum():
             wts = np.where(island, 0, wts).astype(np.float32)
 
@@ -2754,7 +2756,8 @@ def paper_field_grid(small: np.ndarray, mask: np.ndarray, cell: int = 12, sigma:
     return cv2.GaussianBlur(F.astype(np.float32), (0, 0), 0.8), wts
 
 
-PAPER_ISLAND_DARK = 0.10    # v0.37.3: a 'paper' cell this much darker than the broad paper level there ...
+PAPER_ISLAND_DARK = 0.20    # v0.37.3: a 'paper' cell this much darker than the broad paper level there ...
+PAPER_ISLAND_MAX = 0.40     # ... but not more than this (darker still is dark ink, where the old map was right) ...
 PAPER_ISLAND_COVER = 0.45   # ... with less than this share of paper in the 5 x 5 cells round it is art, not paper (0 = off)
 TINT_MIN_DE = 6.0          # a pale printed area (lemon-yellow text panel, cream box, pale sky) differs from the paper beside it by at least this (Lab a*b*)
 TINT_MIN_LIGHTER = 4.0     # ...and is lighter than that paper by at least this much (Lab L)
@@ -2911,7 +2914,12 @@ def correct_paper_field(rgb: np.ndarray, opts: Options, notes: list, profile=Non
     mask = mask & (np.linalg.norm(sab - med, axis=-1) < 5.0)
     if mask.mean() < 0.03:
         return None
-    F, wts = paper_field_grid(small, mask, islands=True)
+    try:                                                                     # v0.37.3: the island rule is for AGED paper (a tan face looks like
+        _pl = cv2.cvtColor(np.median(small[mask], axis=0).reshape(1, 1, 3).astype(np.float32), cv2.COLOR_RGB2LAB)[0, 0]   # yellowed paper there; on white
+        _aged_paper = float(np.hypot(_pl[1], _pl[2])) >= PAPER_AGED_C   # paper a grey picture is not paper either way: Shadow 1 p.18's newspaper went cream)
+    except Exception:
+        _aged_paper = False
+    F, wts = paper_field_grid(small, mask, islands=_aged_paper and not opts.cover)   # (inside pages only - a cover's pale art moved, Valhalla 3)
     sel = wts > 0
     if sel.mean() < 0.10:
         return None
@@ -6266,14 +6274,14 @@ def _lin_to_srgb(c):
 PAPER_ART_BAND = 0.06     # v0.37.3: inside the picture the paper colour the original is whitened by (Newsstand colour) stays within this of the page's typical paper (log; 0 = off)
 
 
-def _paper_rgb(img: np.ndarray):
+def _paper_rgb(img: np.ndarray, art_band: bool = True):
     """Smooth full-size map of the paper's own colour (RGB) around every pixel, or None without usable paper (v0.36.78: art far from the paper's colour is not paper, see _paper_grid_checked)."""
     H, W = img.shape[:2]
     g = _paper_grid_checked(img)
     if g is None:
         return None
     F, wts = g[2].astype(np.float32), g[3]
-    if PAPER_ART_BAND > 0.0 and (wts > 0).any():
+    if art_band and PAPER_ART_BAND > 0.0 and (wts > 0).any():
         # v0.37.3 (Willie Williams 27: 'it lightened the image down that side ... the T in Torance'): the paper map is spread from the paper into the
         # picture, so beside a browned outer margin the 'paper under the art' read dark brown. Newsstand colour whitens the original by it to judge
         # each ink: the T (beside the margin) was whitened far harder than the R, read pink, and was moved to pink ink while the R stayed red. Away
@@ -6289,12 +6297,12 @@ def _paper_rgb(img: np.ndarray):
     return cv2.resize(F, (W, H), interpolation=cv2.INTER_CUBIC)
 
 
-def whiten_like_chart(ref: np.ndarray, keep: float = PAL_INK_KEEP):
+def whiten_like_chart(ref: np.ndarray, keep: float = PAL_INK_KEEP, art_band: bool = True):
     """The original with its paper made white the way the palette chart's paper was (each colour divided by the local paper
     colour in linear light), except that printed ink keeps `keep` of the paper's tint: an ink layer is not see-through
     paper, so dividing the whole tint out of it (keep 0) turns orange-red titles pink and skin and yellows pale and cool.
     None when the paper cannot be found."""
-    pr = _paper_rgb(ref)
+    pr = _paper_rgb(ref, art_band)
     if pr is None:
         return None
     rl, pl = _srgb_to_lin(np.clip(ref.astype(np.float32), 0, 1)), np.maximum(_srgb_to_lin(np.clip(pr, 0.02, 1)), 0.02)
@@ -6342,7 +6350,7 @@ def _palette_lookup(eL, ea, eb):
     return out[0], out[1], out[2], out[3]
 
 
-def match_palette(rgb: np.ndarray, strength: float = 1.0, ref: np.ndarray = None):
+def match_palette(rgb: np.ndarray, strength: float = 1.0, ref: np.ndarray = None, art_band: bool = True):
     """'Newsstand colour': printed colour that is plausibly one of the Golden Age ink colours (COMIC_PALETTE) is moved
     toward it, so a cleaned page reads like the copy that stood on the newsstand, not like a scan of an aged one.
     Which palette colour a patch should be is judged from the ORIGINAL scan with its own paper made white (`ref`; falls
@@ -6381,7 +6389,7 @@ def match_palette(rgb: np.ndarray, strength: float = 1.0, ref: np.ndarray = None
     ev = None                                                           # colour evidence: the whitened original, else the page itself
     if ref is not None and ref.shape == rgb.shape:
         try:
-            wr = whiten_like_chart(ref)
+            wr = whiten_like_chart(ref, art_band=art_band)
             ev = None if wr is None else cv2.cvtColor(wr, cv2.COLOR_RGB2LAB)
         except Exception:
             ev = None
@@ -9458,7 +9466,7 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
         pf = 0.0
         try:
             ref_p = None if rep.get("printed_border") else _rot(rgb)       # (the original is judged with its 'paper' made white; a printed yellow border is not paper, and doing so turned faces pink)
-            out, pf = match_palette(out, opts.palette, ref=ref_p)
+            out, pf = match_palette(out, opts.palette, ref=ref_p, art_band=not opts.cover)   # (v0.37.3: inside pages only - Shadow 2's cover moved)
         except Exception:
             pf = 0.0
         rep["palette"] = round(pf, 4)

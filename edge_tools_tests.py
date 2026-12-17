@@ -6805,10 +6805,10 @@ def v103_stain_art():
     H, W = 600, 900
     small = np.empty((H, W, 3), np.float32); small[:] = (0.89, 0.76, 0.55)
     small[60:540, 60:840] = (0.30, 0.35, 0.50)
-    small[280:320, 430:470] = (0.55, 0.42, 0.28)
     mask = np.ones((H, W), bool); mask[60:540, 60:840] = False; mask[280:320, 430:470] = True
 
-    def island_y(mod):
+    def island_y(mod, col=(0.62, 0.50, 0.34)):            # a tan patch about 32 % darker than the paper (Willie Williams' skin and hat: 25-33 %)
+        small[280:320, 430:470] = col
         F, _w = mod.paper_field_grid(small, mask, islands=True)
         gy, gx = int(300 / 12), int(450 / 12)
         return float(F[gy, gx] @ mod.LUMA), float(F[2, 2] @ mod.LUMA)
@@ -6818,6 +6818,17 @@ def v103_stain_art():
     try: ym, _ = island_y(cc)
     finally: rest()
     check("islands (mutant): with the rule off the patch makes a dark 'stain' (%.2f) - the check sees it" % ym, ym < 0.8 * yp, ym)
+    # the full golden set: paper among text reads a little darker (12 %) and dark ink far darker (60 %): neither is an island
+    for col, what, mut in (((0.78, 0.67, 0.48), "a patch 12 % darker (paper among dense text, Calling All Girls 6 p.20)", {"PAPER_ISLAND_DARK": 0.10}),
+                           ((0.35, 0.30, 0.22), "a patch 60 % darker (dark ink, Shadow 1 p.22)", {"PAPER_ISLAND_MAX": 1.0})):
+        yk, _p = island_y(cc, col)
+        yc = float(np.asarray(col, np.float32) @ cc.LUMA)
+        check("islands: %s is kept as it is (map %.2f, the patch %.2f)" % (what, yk, yc), abs(yk - yc) < 0.06, (yk, yc))
+        rest = with_consts(cc, **mut)
+        try: ykm, _p = island_y(cc, col)
+        finally: rest()
+        check("islands (mutant %s): %s is dropped (map %.2f) - the check sees it" % (mut, what, ykm), abs(ykm - yc) >= 0.06, ykm)
+    island_y(cc)
     base = Path(__file__).resolve().parent / "regress_pages"
     need = [base / n / "original.jpg" for n in ("willie2_08", "willie2_13", "willie2_27")]
     if not all(p.exists() for p in need):

@@ -4,6 +4,30 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.37.4 THE 0.37.3 RULES NARROWED: THEY HAD MOVED 4 PAGES OF THE FULL GOLDEN SET FOR THE WORSE.
+        1. WHAT WAS WRONG. The owner's full golden run of 0.37.3 (80 pages, his computer): 6 pages beyond the limits. Two were the intended change
+           (cag006_001, usfaf015_013); four were not in the quick set and were made worse, all by the two 0.37.3 rules: cag006_020 (a text page:
+           26 cells of paper among dense text, 11-18 % darker, dropped as 'islands' - the whole page moved and it came out 1913x2738 instead of
+           1920x2727), shadow1_022 (dark uniforms 48 % darker dropped: the window light turned cream), valhallaw3_000 (a digital cover's pale
+           smoke dropped: 34 % of the cover moved) and shadow2_000 (a cover: the Newsstand-colour paper limit). The full set run here then also
+           showed shadow1_018 (a grey newspaper picture on near-white paper, 28-36 % darker, dropped: it went cream).
+        2. FIX (comic_cleaner.py).
+           - Islands: only on AGED paper (the paper's chroma PAPER_AGED_C or more - on white paper a grey picture is not taken for paper anyway),
+             only on inside pages (not covers), and only cells PAPER_ISLAND_DARK 20 % to PAPER_ISLAND_MAX 40 % darker than the paper round them
+             (was 10 % and up). Willie Williams' skin and hat cells are 25-33 %.
+           - Newsstand colour's paper limit (PAPER_ART_BAND): inside pages only (match_palette(art_band=not opts.cover)).
+        3. NOT CHANGED. Everything else of 0.37.3 (the T of TORANCE, the face, hat and running man are kept); no other step.
+        4. LIMITS. Tan or brown art 14-20 % darker than the paper round it is no longer caught (the lighter edge of a bleached patch may stay a
+           little lighter). Covers get neither rule.
+        5. TESTS. v103_stain_art (12 checks): a patch 12 % darker (paper among text) and one 60 % darker (dark ink) are kept, each with a mutant
+           (the old 10 % lower limit / no upper limit - caught); the 32 % tan patch and the three Willie pages as before.
+        6. RESULTS. edge_tools_tests, session_tests, tools_tests: all pass. cover_tests 18. fuzz_tools 1722 / 0. Golden, ALL 80 pages here
+           (strict limits): 12 changed beyond them, none for the worse that I could find: usfaf011_013, usfaf015_013, usfaf015_025, usfaf011_025,
+           usfaf017_025 (Willie Williams pages: the fix), secrom021_007 (the bleached window streak gone), valkyrie1_008 (closer to the scan),
+           and small changes (a spot of 11-23 or under 1 % of the page) on secrom020_025, secrom022_025, ad2000_258, valkyrie1_016,
+           youngbrides4_025. cag006_020, shadow1_018, shadow1_022, shadow2_000, valhallaw3_000 and cag006_001 are back to their accepted results.
+           Not accepted: the person decides.
+
 0.37.3 A STAIN IS TAKEN OFF THE PAPER, NOT OUT OF THE ART UNDER IT (WILLIE WILLIAMS 8, 13, 27).
         1. WHAT WAS WRONG. The owner, three test samples of US Fighting Air Force (Willie Williams) on 0.37.1: page 8 'the man running in front of
            the explosion got extremely washed out'; page 13 'The man in the upper left has part of his hat and face missing ... When a stain is
