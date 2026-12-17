@@ -263,6 +263,7 @@ BG, PANEL, FG, MUTED = "#000000", "#141414", "#ffffff", "#b4b4b4"
 LINE, ACCENT, BTN, BTN_HOT, OFF = "#3a3a3a", "#2f81f7", "#1f1f1f", "#343434", "#6b6b6b"
 TAGS = {"on": "#5fd37a", "off": "#a0a0a0", "warn": "#ffb454", "run": "#6cb2ff"}
 VIEW_BG = "#c8c8c8"          # light grey behind the page images: black borders and other flaws stand out
+FIT_MARGIN = 14              # v0.37.0 ('Add a gray box behind the large image to better see edges needing cleaning'): grey shown round a fitted page (px)
 FONT, FONT_B = ("Segoe UI", 10), ("Segoe UI", 10, "bold")
 # 0.36.25 (interface review), all measured against the black window: SELECT is the fill behind white text on a lit tool or a pressed button
 # (4.6:1; ACCENT gave 3.8:1), EDGE outlines buttons and boxes (4.1:1; LINE gave 1.9:1), DISABLED_FG is greyed text (5.5:1 on a disabled
@@ -1470,7 +1471,7 @@ class Belt(tk.Frame):
     side='right' (TO DO): the page next up sits at the left end, next to the picture; side='left' (CLEANED): the newest at the right end.
     Thumbnails get smaller away from the picture. Click a page to open it; Ctrl / Shift + click pick pages as in the old strip."""
 
-    def __init__(self, master, title, on_pick, side, on_select=None, empty=""):
+    def __init__(self, master, title, on_pick, side, on_select=None, empty="", extra_below=False):
         super().__init__(master, bg=BELT_BG, highlightbackground="#26262b", highlightthickness=1)
         self.on_pick, self.on_select, self.side, self.empty = on_pick, on_select, side, empty
         head = tk.Frame(self, bg=BELT_BG)
@@ -1478,8 +1479,11 @@ class Belt(tk.Frame):
         tk.Label(head, text=title, bg=BELT_BG, fg=MUTED, font=("Segoe UI", 8)).pack(side="left")
         self.lbl_sub = tk.Label(head, text="", bg=BELT_BG, fg=FG, font=("Segoe UI", 9))
         self.lbl_sub.pack(side="left", padx=(8, 0))
-        self.extra = ttk.Frame(head)                         # the belt's own buttons (Flagged; ... and Finish remaining images)
-        self.extra.pack(side="right")
+        self.extra = ttk.Frame(self if extra_below else head)  # the belt's own buttons (Flagged; ... Convert all, Finish remaining images)
+        if extra_below:                                      # (v0.37.0: on a line of their own under the title - they do not fit beside it)
+            self.extra.pack(padx=8, pady=(0, 4))
+        else:
+            self.extra.pack(side="right")
         self.canvas = tk.Canvas(self, bg=BELT_BG, height=BELT_H + 40, highlightthickness=0)
         self.canvas.pack(fill="x", padx=4, pady=(0, 6))
         self.canvas.bind("<MouseWheel>", lambda e: self.canvas.xview_scroll(-1 if e.delta > 0 else 1, "units"))
@@ -3490,7 +3494,8 @@ class ImagePane(tk.Canvas):
     def fit_zoom(self):
         if self.img is None:
             return 1.0
-        w, h = max(self.winfo_width(), 1), max(self.winfo_height(), 1)
+        m = 2 * FIT_MARGIN if self.img.width > 4 * FIT_MARGIN else 0           # v0.37.0: a grey frame round the whole page, so its edges show
+        w, h = max(self.winfo_width() - m, 1), max(self.winfo_height() - m, 1)
         return min(w / self.img.width, h / self.img.height)
 
     def redraw(self):
@@ -4922,24 +4927,36 @@ class App(_TkBase):
         line = ttk.Frame(self, padding=(8, 4, 8, 4))
         line.pack(fill="both", expand=True)
         self._line = line
-        line.rowconfigure(0, weight=1)
+        # v0.37.0 ('I want the to be cleaned / converted images on the left and the converted / cleaned images on the right'): the pages flow left to
+        # right - TO DO | Next | the page | Back | CLEANED | COMPLETED; the page's name and buttons span the window ('can extend past the picture');
+        # the tool buttons sit under TO DO and Select with ... Undo under CLEANED ('put the tools in the space on the left and Select with thru Undo on
+        # the right').
+        # rows: 0 the page's name | 1 the tools (above the belts, centred) | 2 the belts, Next / Back, COMPLETED | 3 the page's buttons; the picture spans 1-2
+        line.rowconfigure(0, weight=0)
+        line.rowconfigure(1, weight=0)
+        line.rowconfigure(2, weight=1)
+        line.rowconfigure(3, weight=0)
         for c_, w_ in ((0, 1), (1, 0), (2, 0), (3, 0), (4, 1), (5, 0)):
-            line.columnconfigure(c_, weight=w_)
-        self.belt_done = Belt(line, "CLEANED", self._goto_page, "left", on_select=self._strip_select, empty="Cleaned pages wait here for your OK")
-        self.belt_done.grid(row=0, column=0, sticky="ew")
-        self.belt_todo = Belt(line, "TO DO", self._goto_page, "right", on_select=self._strip_select, empty="Nothing left to do")
-        self.belt_todo.grid(row=0, column=4, sticky="ew")
+            line.columnconfigure(c_, weight=w_, uniform="side" if c_ in (0, 4) else "")       # (the two sides as wide as each other)
+        self._ltools, self._rtools = ttk.Frame(line), ttk.Frame(line)
+        self._ltools.grid(row=1, column=0, sticky="n", pady=(4, 10))      # v0.37.0: the tools above the belts, centred ('move the to do downward')
+        self._rtools.grid(row=1, column=4, sticky="n", pady=(4, 10))
+        self.belt_todo = Belt(line, "TO DO", self._goto_page, "left", on_select=self._strip_select, empty="Nothing left to do", extra_below=True)
+        self.belt_todo.grid(row=2, column=0, sticky="ew")
+        self.belt_done = Belt(line, "CLEANED", self._goto_page, "right", on_select=self._strip_select, empty="Cleaned pages wait here for your OK")
+        self.belt_done.grid(row=2, column=4, sticky="ew")                # (both belts at the same height)
+        self._lcol, self._rcol = self.belt_todo, self.belt_done
         centre = ttk.Frame(line, width=520)
-        centre.grid(row=0, column=2, sticky="ns", padx=4)
+        centre.grid(row=1, column=2, rowspan=2, sticky="ns", padx=4)
         centre.pack_propagate(False)
         self._centre = centre
-        self._pic_head = ttk.Frame(centre)
-        self._pic_head.pack(fill="x", pady=(0, 2))
-        self._acts = ttk.Frame(centre)                                       # this page's own buttons, under the picture
-        self._acts.pack(side="bottom", pady=(6, 0))
+        self._pic_head = ttk.Frame(line)
+        self._pic_head.grid(row=0, column=0, columnspan=5, pady=(0, 2))      # (columns 0-4: centred on the picture, not on the window - COMPLETED sits outside)
+        self._acts = ttk.Frame(line)                                         # this page's own buttons, under the picture (across the window)
+        self._acts.grid(row=3, column=0, columnspan=5, pady=(6, 0))         # (v0.37.0: 'Why are these buttons off center?' - centred on the picture)
         self.lbl_acts_run = ttk.Label(self._acts, text="Saved by itself when it is done  \u00b7  Pause to look at a page", foreground="#7fb0ff")
         comp = tk.Frame(line, bg="#10261a", highlightbackground="#2f7d52", highlightthickness=1, width=150, height=BELT_H + 70, cursor="hand2")
-        comp.grid(row=0, column=5, padx=(10, 0))
+        comp.grid(row=2, column=5, padx=(10, 0))
         comp.pack_propagate(False)
         self.comp_box = comp
         tk.Label(comp, text="COMPLETED", bg="#10261a", fg="#7fd3a0", font=("Segoe UI", 8)).pack(pady=(34, 0))
@@ -4951,7 +4968,7 @@ class App(_TkBase):
         for w_ in [comp] + list(comp.winfo_children()):
             w_.bind("<Button-1>", lambda e: self.open_contact_sheet())
         line.bind("<Configure>", lambda e: self._fit_centre())
-        self._details = ttk.Frame(self, height=230)                          # (packed under the summary line, below)
+        self._details = ttk.Frame(self, height=320)                          # (packed under the summary line, below; v0.37.0: taller - the tools left the bottom)
         self._details.pack_propagate(False)
         panes = ttk.Frame(centre)
         panes.pack(fill="both", expand=True)
@@ -4987,6 +5004,7 @@ class App(_TkBase):
         info = self._pic_head                                                # v0.36.95: the page's name over the picture
         self.lbl_page = ttk.Label(info, text="", font=("Segoe UI", 10, "bold"))
         self.lbl_page.pack(side="left")
+        tk.Frame(self, height=2, bg="#4a4a52").pack(fill="x", padx=8, pady=(6, 0))   # v0.37.0: 'Draw a line between the images and the what was done area'
         about = ttk.Frame(self, padding=(8, 4, 8, 2))                        # the summary line: what was done, Page type, the colour buttons
         about.pack(fill="x")
         self._about = about
@@ -5017,10 +5035,23 @@ class App(_TkBase):
         self.tools_head = self._details                                     # (the tools come right under the details)
         self.btn_tools = ttk.Button(self._spare, text="", command=self.toggle_tools_section, padding=(8, 1))   # (v0.36.95: no button: the tools are open; F folds them)
         hover_text(self.btn_tools, lambda s_: self.status.configure(text=s_), "Show or hide the fix tools (F). Hidden, the pictures are bigger; pressing a tool key shows them again.", tip=True)
-        bar2 = ttk.Frame(self, padding=(8, 2, 8, 0))
+        bar2 = ttk.Frame(self._ltools)                                      # v0.37.0: Tool under TO DO ...
         self._bar2 = bar2
+        bar2r = ttk.Frame(self._rtools)                                     # ... Select with, Strength, Brush size, Undo under CLEANED (two rows)
+        self._bar2r = bar2r
+        r1_, r2_, r3_ = ttk.Frame(bar2r), ttk.Frame(bar2r), ttk.Frame(bar2r)
+        r1_.pack()
+        r2_.pack(pady=(4, 0))
+        r3_.pack(pady=(4, 0))
+        l1_, l2_, l3_, l3b_, l4_ = ttk.Frame(bar2), ttk.Frame(bar2), ttk.Frame(bar2), ttk.Frame(bar2), ttk.Frame(bar2)   # v0.37.0: every tool on the left
+        l1_.pack()                                                          # ('move the select tools to the left under the tool bar', then
+        l2_.pack(pady=(4, 0))                                               #  'move strength, brush, and undo over too.. we can lower the to do images')
+        l3_.pack(pady=(4, 0))
+        l3b_.pack(pady=(4, 0))
+        l4_.pack(pady=(4, 0))
         if self.tools_open:
             bar2.pack(fill="x")
+            bar2r.pack(fill="x")
         self.var_fix, self.var_keep, self.var_text = tk.BooleanVar(value=False), tk.BooleanVar(value=False), tk.BooleanVar(value=False)
         self.var_colour, self.var_specks, self.var_repair = tk.BooleanVar(value=False), tk.BooleanVar(value=False), tk.BooleanVar(value=False)
         self.var_redraw, self.var_recover = tk.BooleanVar(value=False), tk.BooleanVar(value=False)
@@ -5028,10 +5059,11 @@ class App(_TkBase):
         self.var_keepcol = tk.BooleanVar(value=False)
         self.var_black = tk.BooleanVar(value=False)
 
-        def group(title):                      # a small captioned group of buttons, with a divider before it
-            if bar2.winfo_children():
-                ttk.Separator(bar2, orient="vertical").pack(side="left", fill="y", padx=6, pady=2)
-            fr = ttk.Frame(bar2)
+        def group(title, where=None):          # a small captioned group of buttons, with a divider before it
+            where = bar2 if where is None else where
+            if [c_ for c_ in where.winfo_children() if c_ is not getattr(self, "_old_tools", None)]:
+                ttk.Separator(where, orient="vertical").pack(side="left", fill="y", padx=6, pady=2)
+            fr = ttk.Frame(where)
             fr.pack(side="left")
             ttk.Label(fr, text=title, foreground=MUTED, font=("Segoe UI", 9)).pack(anchor="w")
             row = ttk.Frame(fr)
@@ -5043,14 +5075,14 @@ class App(_TkBase):
         g_page = g_text = g_col = g_shape = g_undo_old = self._old_tools
         self.var_tone = tk.BooleanVar(value=False)
         self.var_group = tk.StringVar(value="")
-        g_tool = group("Tool")
+        g_tool = group("Tool", l1_)
         self.group_btns = {}
         for gk, glabel, gicon in TOOL_GROUPS:
             b_ = group_button(g_tool, gicon, glabel, self.var_group, gk, lambda gk=gk: self.pick_group(gk), self._icons)
             b_.pack(side="left", padx=(0 if not self.group_btns else 4, 0))
             self.group_btns[gk] = b_
             hover_text(b_, lambda s_: self.status.configure(text=s_), GROUP_TIPS[gk], tip=True)
-        g_sel = group("Select with  (Tab)")
+        g_sel = group("Select with  (Tab)", l2_)
         self.mark_box = ttk.Frame(g_sel)
         self.mark_box.pack(side="left")
         self.rb_brush = ttk.Radiobutton(self.mark_box, text="Brush", value="brush", variable=self.var_mark, style="Toolbutton", padding=(8, 8))
@@ -5061,7 +5093,7 @@ class App(_TkBase):
         hover_text(self.mark_box, lambda s_: self.status.configure(text=s_),
                    "Brush: paint over it; only the painted pixels change. Box: drag a box round the area. Free-form: draw a rough outline round the "
                    "area; the tool finds what to fix inside it and nothing outside it changes. Tab switches.", tip=True)
-        g_str = group("Strength")
+        g_str = group("Strength", l3_)
         self.lbl_str = g_str.master.winfo_children()[0]               # the heading: 'Stain: strength' while a tool is on
         self.str_box = ttk.Frame(g_str)
         self.str_box.pack(side="left")
@@ -5078,7 +5110,7 @@ class App(_TkBase):
                    "Strength of the tool that is on (100% = as it always worked). For Stain, Keep colour, True black and Clean text: how much of the fix is "
                    "kept; Strengthen / Recover: how strong the colour gets; Spots, Tape smudge, Tear / crease: how faint or big a mark still "
                    "counts; Add colour: coverage. Each tool remembers its own.", tip=True)
-        g_size = group("Brush size  ([ ])")
+        g_size = group("Brush size  ([ ])", l3b_)
         self.brush_box = ttk.Frame(g_size)
         self.brush_box.pack(side="left")
         self.btn_size_minus = ttk.Button(self.brush_box, text="\u2212", width=3, command=lambda: self.brush_size(-1))
@@ -5090,7 +5122,7 @@ class App(_TkBase):
         self.btn_size_plus.pack(side="left")
         self.lbl_size = ttk.Label(self.brush_box, text="", width=6)
         self.lbl_size.pack(side="left", padx=(6, 0))
-        g_undo = group("Undo")
+        g_undo = group("Undo", l4_)
         self.btn_fix = tool_button(g_page, "fix_stain", FIX_OFF_TEXT, self.toggle_fix_mode, self.var_fix, self._icons)
         self.btn_specks = tool_button(g_page, "specks", SPECKS_OFF_TEXT, self.toggle_specks_mode, self.var_specks, self._icons)
         self.btn_repair = tool_button(g_page, "repair", REPAIR_OFF_TEXT, self.toggle_repair_mode, self.var_repair, self._icons)
@@ -5135,10 +5167,10 @@ class App(_TkBase):
                    "Reset page: take every hand fix and every step / strength change off this page and show it as first cleaned. "
                    "Undo (Z) brings it all back.", tip=True)
         self.btn_peek = ttk.Button(g_undo, text="Show before (V)", command=self.peek_before)
-        self.btn_undo.pack(side="left", padx=(8, 0))
+        self.btn_undo.pack(side="left", padx=(0, 0))
         self.btn_full.pack(side="left", padx=4)
         self.btn_peek.pack(side="left", padx=(0, 4))
-        self.brush_row = ttk.Frame(self, padding=(8, 2, 8, 0))         # v0.36.74: a line of its own under the tools while a brush is on
+        self.brush_row = ttk.Frame(self._ltools, padding=(0, 4, 0, 0))   # v0.36.74: a line of its own under the tools while a brush is on (v0.37.0: under TO DO)
         self.sub_box = ttk.Frame(self.brush_row)                       # v0.36.83: the tools of the group that is on
         self.sub_box.pack(side="left")
         self.lbl_group = ttk.Label(self.sub_box, text="", foreground=MUTED, width=10)
@@ -5175,7 +5207,7 @@ class App(_TkBase):
         self.var_recover_strength = tk.DoubleVar(value=RECOVER_DEFAULT)
         ttk.Scale(self.recover_box, from_=STRENGTH_MIN, to=STRENGTH_MAX, variable=self.var_recover_strength, length=120).pack(side="left")
         ttk.Label(self.recover_box, text="Strong", foreground=MUTED).pack(side="left", padx=(6, 0))
-        self.lbl_tool_hint = ttk.Label(self.brush_row, foreground=MUTED, text="")         # what the tool that is on does (v0.36.83: in the row under the tools)
+        self.lbl_tool_hint = ttk.Label(self.brush_row, foreground=MUTED, text="", wraplength=400)   # what the tool that is on does (v0.36.83: in the row under the tools)
         try:
             self._tools_head_text()                                     # v0.36.85: the header of the fix tools
         except Exception:
@@ -5212,8 +5244,8 @@ class App(_TkBase):
         self.btn_next = icon_button(self._line, "next", "Next \u25b6  (\u2192)", lambda: self.go(1), self._icons, px=30, show_text="Next")
         self.btn_back.configure(compound="top", width=5, padding=(4, 8))
         self.btn_next.configure(compound="top", width=5, padding=(4, 8))
-        self.btn_back.grid(row=0, column=1, padx=(8, 4))
-        self.btn_next.grid(row=0, column=3, padx=(4, 8))
+        self.btn_next.grid(row=2, column=1, padx=(8, 4))                    # (v0.37.0: Next beside TO DO, its arrow into the picture)
+        self.btn_back.grid(row=2, column=3, padx=(4, 8))                    # (Back beside CLEANED, its arrow into the picture)
         self.btn_first = icon_button(self._spare, "first", "|\u25c0\u25c0", self.go_first, self._icons, px=26)      # (Home / End keys; not shown)
         self.btn_last = icon_button(self._spare, "last", "\u25b6\u25b6|", self.go_last, self._icons, px=26)
         hover_text(self.btn_first, lambda s: self.status.configure(text=s), "First page  (Home)", tip=True)
@@ -5273,7 +5305,8 @@ class App(_TkBase):
         self.btn_final = ttk.Button(self._spare, text=FINAL_TEXT, command=self.finalize)      # (v0.36.94: in the ... menu)
         self.var_auto = tk.BooleanVar(value=False)                               # off at every start
         self.btn_auto = ttk.Checkbutton(self._spare, text=FINAL_AUTO_TEXT, variable=self.var_auto)
-        self.btn_conv_all = ttk.Checkbutton(self._spare, text=CONV_ALL_TEXT, variable=self.var_conv_all, command=self.toggle_conv_all)   # (in the ... menu)
+        self.btn_conv_all = ttk.Checkbutton(g_book, text=CONV_ALL_TEXT, variable=self.var_conv_all, command=self.toggle_conv_all, style="Toolbutton",
+                                            padding=(10, 4))                 # v0.37.0: 'Add the select all to convert back to an action button' (on the TO DO belt)
         self._pack_book()
         for b_, t_ in ((self.btn_start, "Next unsaved: go to the next page not saved yet (it is cleaned for you to look at). Enter saves the page on screen and goes on."),
                        (self.btn_all, "Finish remaining images: the Convert only pages are saved first, then every other page not saved yet is cleaned and saved, in every book open, without stopping (Stop processing stops it)."),
@@ -5386,7 +5419,8 @@ class App(_TkBase):
         due = any(self._due(j) for j in self.jobs) or bool(self._unready())
         self.btn_final.configure(state="normal" if n and due and not self._busy_now() else "disabled")
         self.var_conv_all.set(bool(n) and conv == n)
-        self.btn_conv_all.configure(text="%s (%d of %d)" % (CONV_ALL_TEXT, conv, n) if n else CONV_ALL_TEXT, state="normal" if n and not self._busy_now() else "disabled")
+        self.btn_conv_all.configure(text="%s (%d of %d)" % (CONV_ALL_TEXT, conv, n) if 0 < conv < n else CONV_ALL_TEXT,
+                                    state="normal" if n and not self._busy_now() else "disabled")   # (v0.37.0: on the TO DO belt: short unless only some pages are ticked)
         try:                                                     # v0.36.94: the ... menu, the progress line and the running group
             busy = "normal" if n and not self._busy_now() else "disabled"
             self._more.entryconfigure(0, state="normal" if n else "disabled")
@@ -5426,8 +5460,8 @@ class App(_TkBase):
     def _pack_book(self):
         """v0.36.94: WHOLE BOOK shows ... and Finish remaining images, or - while a run goes on or is paused - how far it is, Pause / Resume and Stop."""
         running = bool(self.auto_accept and self._batch_save) or self._paused
-        want = [self.lbl_run, self.btn_pause, self.btn_stop] if running else [self.btn_more, self.btn_all]
-        have = [w for w in (self.btn_more, self.btn_all, self.lbl_run, self.btn_pause, self.btn_stop) if w.winfo_manager()]
+        want = [self.lbl_run, self.btn_pause, self.btn_stop] if running else [self.btn_more, self.btn_conv_all, self.btn_all]
+        have = [w for w in (self.btn_more, self.btn_conv_all, self.btn_all, self.lbl_run, self.btn_pause, self.btn_stop) if w.winfo_manager()]
         self._place_acts(running)
         if have != want:
             for w in have:
@@ -6048,9 +6082,15 @@ class App(_TkBase):
         self.tools_open = on
         if on:
             if not self._bar2.winfo_manager():
-                self._bar2.pack(fill="x", after=self.tools_head)
+                if self.brush_row.winfo_manager():
+                    self._bar2.pack(fill="x", before=self.brush_row)
+                else:
+                    self._bar2.pack(fill="x")
+            if not self._bar2r.winfo_manager():
+                self._bar2r.pack(fill="x")
         else:
             self._bar2.pack_forget()
+            self._bar2r.pack_forget()
             self.brush_row.pack_forget()
         self._tools_head_text()
         try:
@@ -8885,14 +8925,14 @@ class App(_TkBase):
         img = self.pane_c.img if self.pane_c.img is not None else self.pane_o.img
         a = (img.width / float(img.height)) if img is not None and img.height else 0.68
         pages = 1 if self.view_mode == "slider" else 2
-        want = int((H - 80) * a * pages) + 16 * pages
-        room = W - 2 * 200 - 150 - 2 * 80
-        self._acts.update_idletasks()
-        need = self._acts.winfo_reqwidth() + 12                          # (the page's buttons always fit)
-        w = max(320, need, min(want, room))
+        want = int((H - 120 - 2 * FIT_MARGIN) * a * pages) + (16 + 2 * FIT_MARGIN) * pages
+        side = max(self._ltools.winfo_reqwidth(), self._rtools.winfo_reqwidth(), self.belt_todo.extra.winfo_reqwidth() + 24,
+                   self.belt_done.extra.winfo_reqwidth() + 200, 200)   # (the tools, and the belts' own buttons, always fit beside the picture)
+        room = W - 2 * side - 150 - 2 * 80
+        w = max(320, min(want, room))
         if abs(int(self._centre.cget("width")) - w) > 2:
             self._centre.configure(width=w)
-        self.lbl_page.configure(wraplength=max(200, w - 8))      # v0.36.99: a long page name wraps under the first line instead of being cut
+        self.lbl_page.configure(wraplength=max(400, int(W * 0.7)))   # v0.36.99 / 0.37.0: a long page name wraps instead of being cut (it spans the window now)
 
     def _stack(self):
         """Slider view: the cleaned picture is on top when there is one, else the original."""
@@ -9652,7 +9692,8 @@ class WindowCheck:
             every = sorted(todo + cleaned + done + ([idx] if idx not in done else [])) == list(range(len(app.jobs)))
             shown = app.belt_todo.shown == todo and app.belt_done.shown == cleaned and app.lbl_comp.cget("text") == str(len(done))
             x = lambda w: w.winfo_rootx()
-            order = x(app.belt_done) < x(app.btn_back) < x(app._centre) < x(app.btn_next) < x(app.belt_todo) < x(app.comp_box)
+            order = (x(app.belt_todo) < x(app.btn_next) < x(app._centre) < x(app.btn_back) < x(app.belt_done) < x(app.comp_box)   # (v0.37.0: left to right)
+                     and x(app._bar2) < x(app._centre))                                                                           # (the tools left of the picture)
             right = app.winfo_rootx() + app.winfo_width()
             inside = all(w.winfo_ismapped() and x(w) + w.winfo_width() <= right + 2 for w in (app.belt_done, app.belt_todo, app.comp_box, app.btn_accept, app.btn_conv, app.btn_one))
             self.shot("construction line")
@@ -9708,7 +9749,7 @@ class WindowCheck:
             app.toggle_tools_section(); pause(0.3)          # F: back and forth
             back = app.tools_open and app._bar2.winfo_ismapped()
             st["fold"] = (h_shut, 0)
-            return (gone and saved and h_shut >= h_open + 80 and opened and back,
+            return (gone and saved and h_shut >= h_open - 2 and opened and back,       # (v0.37.0: the tools sit beside the picture: folding them does not shrink it)
                     "folded: tools hidden %s, remembered %s, picture %d -> %d px high; a tool key opened them %s; F toggles %s" % (gone, saved, h_open, h_shut, opened, back))
         self.step("fix tools expand and contract", fold)
 

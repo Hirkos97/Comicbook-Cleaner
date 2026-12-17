@@ -7043,9 +7043,18 @@ def v95_construction_line():
     bad2 = gui.replace("done_now = [k for k, j in enumerate(self.jobs) if (self._saved_now(j) or self._saving(j)) and not needs_check(j)]",
                        "done_now = []", 1)
     check("line (mutant): saved pages that stay on CLEANED are noticed - the check can fail", parts(bad2)[1] != [3, 2, 1, 9])
-    for txt, what in (("self.belt_done.grid(row=0, column=0", "CLEANED at the left"), ("self.btn_back.grid(row=0, column=1", "Back beside the picture"),
-                      ("centre.grid(row=0, column=2", "the picture in the middle"), ("self.btn_next.grid(row=0, column=3", "Next beside the picture"),
-                      ("self.belt_todo.grid(row=0, column=4", "TO DO at the right"), ("comp.grid(row=0, column=5", "COMPLETED at the right end"),
+    # (v0.37.0: left to right - TO DO | Next | the page | Back | CLEANED | COMPLETED; the tools under the belts)
+    for txt, what in (("self.belt_todo.grid(row=2, column=0", "TO DO at the left"), ("self._ltools.grid(row=1, column=0", "the tools above it"),
+                      ("self.btn_next.grid(row=2, column=1", "Next beside TO DO"), ("centre.grid(row=1, column=2, rowspan=2", "the picture in the middle"),
+                      ("self.btn_back.grid(row=2, column=3", "Back beside CLEANED"), ("self.belt_done.grid(row=2, column=4", "CLEANED at the right, as high as TO DO"),
+                      ("self._rtools.grid(row=1, column=4", "the right side's tool row (empty now)"), ("comp.grid(row=2, column=5", "COMPLETED at the right end"),
+                      ("bar2 = ttk.Frame(self._ltools)", "the tool buttons above TO DO"), ('g_undo = group("Undo", l4_)', "Strength, Brush size and Undo on the left too"),
+                      ('self._acts.grid(row=3, column=0, columnspan=5', "the page's buttons centred on the picture"),
+                      ('self._pic_head.grid(row=0, column=0, columnspan=5', "the page's name centred on the picture"),
+                      ("self.btn_conv_all = ttk.Checkbutton(g_book,", "Convert all as a button on the TO DO belt"),
+                      ('g_sel = group("Select with  (Tab)", l2_)', "Select with on the left, under the tool buttons"),
+                      ('tk.Frame(self, height=2, bg="#4a4a52").pack(fill="x"', "a line between the pictures and the details"),
+                      ("m = 2 * FIT_MARGIN if self.img.width > 4 * FIT_MARGIN else 0", "a grey frame round the fitted page"),
                       ("self.strip = ThumbStrip(self._spare", "the old strip is not shown")):
         check("layout: %s" % what, txt in gui)
 
@@ -7392,6 +7401,7 @@ def v85_tools_fold():
         ns = {"cc": types.SimpleNamespace(save_config=lambda d: saved.append(d)), "TOOL_LABEL": {"specks": "Specks"}}
         mod = ast.Module([cls], []); ast.fix_missing_locations(mod); exec(compile(mod, "fold", "exec"), ns)
         r = ns["R"](); r.tools_open, r._bar2, r.brush_row, r.tools_head, r.btn_tools, r.strip = False, W(), W(), W(), W(), W()
+        r._bar2r = W()                                       # (v0.37.0: Select with ... Undo, under CLEANED)
         r.tool = None; r._cur_tool = lambda: r.tool; r._group_on = ""
         return r, saved
 
@@ -7404,7 +7414,7 @@ def v85_tools_fold():
     check("fold: the header says which tool is on while folded", "\u25b6" in r.btn_tools.text and "Specks" in r.btn_tools.text)
     r.toggle_tools_section(True)
     check("fold: opened again while a tool is on, its row comes back too", r._bar2.m == "pack" and r.brush_row.m == "pack")
-    m, _s = rules(gui.replace("            self._bar2.pack_forget()\n            self.brush_row.pack_forget()\n", "            self._bar2.pack_forget()\n"))
+    m, _s = rules(gui.replace("            self._bar2r.pack_forget()\n            self.brush_row.pack_forget()\n", "            self._bar2r.pack_forget()\n"))
     m.tools_open = True; m._bar2.pack(); m.brush_row.pack(); m.toggle_tools_section(False)
     check("fold (mutant): a row left behind when folded is noticed - the check can fail", m.brush_row.m == "pack")
     m, _s = rules(gui.replace("        if on and self._cur_tool() is not None and not self.brush_row.winfo_manager():", "        if False:"))

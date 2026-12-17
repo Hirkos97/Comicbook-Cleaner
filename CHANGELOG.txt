@@ -4,6 +4,49 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.37.0 THE LINE RUNS LEFT TO RIGHT; THE TOOLS SIT BESIDE THE PICTURE; THE PAGE'S NAME AND BUTTONS SPAN THE WINDOW.
+        1. WHAT WAS WRONG. The owner, on 0.36.98 (screenshots of their 1918 x 1137 window): 'I want the to be cleaned / converted images on the left
+           and the converted / cleaned images on the right'; 'The buttons at the top and bottom of the picture can extend past the picture...
+           there is room'; 'Put the tools in space on the left and the Select with thru Undo on the right'. The line ran right to left (TO DO on
+           the right); the page's name and buttons were held to the picture's width; the tools filled a row at the bottom while the space under
+           the belts beside the picture was empty.
+        2. FIX (comic_cleaner_gui.py).
+           - Left to right: TO DO (the next page beside the picture) | Next (its arrow into the picture) | the page | Back (its arrow into the
+             picture) | CLEANED (the newest beside the picture) | COMPLETED. The two sides are equally wide. The Right key is still Next.
+           - The page's name (row above) and its buttons (row below) span the window, centred; a long name wraps at 70 % of the window.
+           - Then, from the owner's next look: 'move the tools to above the to do and center it (move the to do downward)', the same for Select with
+             above CLEANED, 'Add the select all to convert back to an action button', 'Draw a line between the images and the what was done area',
+             'Add a gray box behind the large image to better see edges needing cleaning':
+           - Above TO DO, centred: the tool buttons (Clean, Repair, Colour, Lettering, Shape, Revert) and, under them, the tools of the group that
+             is on with their hint; under the tool buttons, Select with ('lets move the select tools to the left under the tool bar'), then
+             Strength, then Brush size, then Undo ('move strength, brush, and undo over too.. we can lower the to do images'), each on its own
+             line so the left side stays as narrow as the tool buttons. The two belts sit at
+             the same
+             height under them (grid rows: name | tools | belts | buttons; the picture spans tools and belts). F still folds the tools (both sides).
+           - Convert all is a button again, on the TO DO belt between ... and Finish remaining images ('Convert all (k of n)' when only some pages
+             are ticked; still in the ... menu too). The TO DO belt's buttons sit on a line of their own under its title (they did not fit
+             beside it on a 1560 px window).
+           - A line divides the pictures from the summary line and the details.
+           - A fitted page has a grey frame round it (FIT_MARGIN 14 px of the light grey VIEW_BG), so its edges show against the window.
+           - 'Why are these buttons off center? Can we slightly shorten the large image to give more room to the bottom section?': the page's name
+             and buttons are centred on the picture (columns 0-4; COMPLETED is outside them), and the details band is 320 px high (was 260).
+           - The page's details (the one list of steps) are taller (320 px): the tools left the bottom.
+           - The picture is as wide as the page's shape needs, leaving each side the room its tools need.
+        3. NOT CHANGED. What any button, key, tool or step does; the cleaning (comic_cleaner.py: version number only).
+        4. LIMITS. Folding the tools (F) no longer makes the picture bigger (they are beside it now); it only hides them. With the Pencil on, its
+           colour row is wider than the left side and widens it (the picture gets a little narrower while it is on). The grey frame makes a
+           fitted page about 28 px smaller.
+        5. TESTS. edge_tools_tests v95_construction_line: the layout checks now expect the new order, the tools above the belts, Convert all on
+           the TO DO belt, the dividing line, the grey frame, and the page's name and buttons centred on the picture, Select with on the left (16 places);
+           v85 fold: both parts of the tools fold (mutant: the tool's own row left showing). --window-check: 'construction line' checks the
+           left-to-right order and that the tools are left and right of the picture; 'fix tools expand and contract' checks the picture does not
+           shrink when they fold. Looked at the owner's window size with text enlarged 125 %.
+        6. RESULTS. edge_tools_tests: all pass (1410 checks; after the last layout touches - the TO DO buttons on their own line, Strength and
+           Brush size on separate lines - the layout groups v83, v85, v94, v95, v96 were run again: all pass). session_tests, tools_tests: all pass.
+           cover_tests: 18 pass. fuzz_tools: 1722 runs, 0 failures. --window-check: 22 of 22 (its 1560 px window first showed the TO DO belt's
+           Finish button cut off; fixed by the line of its own and by counting the belts' buttons in the picture's width). Golden set: not needed
+           (no cleaning change).
+
 0.36.99 'CONVERT ONLY' IS BACK; NO SECOND 'CLEAN THIS PAGE'; THE PAGE NAME WRAPS.
         1. WHAT WAS WRONG. The owner, on 0.36.98: 'I am not seeing where to do a convert only and some buttons and words are cut off', then 'How do I
            convert all?'. In 0.36.94 Convert only was renamed 'Keep original' and Convert all 'Keep all as originals (Convert all)' (in the ...
