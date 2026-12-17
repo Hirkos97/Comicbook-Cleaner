@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.2"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.3"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -2714,7 +2714,7 @@ def _paper_network_core(rgb: np.ndarray, width: int = 900, ink_y: float = 0.40):
     return small, ls, net
 
 
-def paper_field_grid(small: np.ndarray, mask: np.ndarray, cell: int = 12, sigma: float = 1.0):
+def paper_field_grid(small: np.ndarray, mask: np.ndarray, cell: int = 12, sigma: float = 1.0, islands: bool = False):
     """Smooth per-channel paper colour on a coarse grid, measured on `mask` pixels only and
     interpolated (normalised convolution) where there is no paper. Returns (field[gh,gw,3], weights)."""
     h, w = mask.shape
@@ -2723,6 +2723,23 @@ def paper_field_grid(small: np.ndarray, mask: np.ndarray, cell: int = 12, sigma:
     frac = cv2.resize(m, (gw, gh), interpolation=cv2.INTER_AREA)
     mean = cv2.resize(small * m[..., None], (gw, gh), interpolation=cv2.INTER_AREA) / np.maximum(frac[..., None], 1e-4)
     wts = np.where(frac >= 0.25, frac, 0).astype(np.float32)
+    if islands and PAPER_ISLAND_DARK > 0.0 and (wts > 0).any():           # (the paper step only: Newsstand colour's paper map is left as it was)
+        # v0.37.3 (Willie Williams 8 and 13: 'the man running in front of the explosion got extremely washed out', 'part of his hat and face missing'):
+        # a tan face or a brown hat is close to aged paper in colour, so bits of it passed as paper. Being far darker than the paper round them, each
+        # such bit read as a deep stain and the correction there went to its limit (x3.2): the art was bleached in a patch. A paper cell is dropped
+        # when it is darker than the page's broad paper level there by PAPER_ISLAND_DARK AND few cells round it are paper (an island in the picture);
+        # a stain on a margin or in a balloon has paper all round it and stays.
+        ym = mean @ LUMA
+        cover = cv2.blur(frac, (5, 5))
+        firm = wts * (cover >= PAPER_ISLAND_COVER)                       # the broad level is read from paper with paper round it only
+        if float(firm.sum()) > 0.0:
+            den_ = cv2.GaussianBlur(firm, (0, 0), 6.0)
+            yb = np.where(den_ > 1e-3, cv2.GaussianBlur(ym * firm, (0, 0), 6.0) / np.maximum(den_, 1e-4), float(np.median(ym[firm > 0])))
+        else:
+            yb = np.full_like(ym, float(np.median(ym[wts > 0])))
+        island = (wts > 0) & (ym < yb * (1.0 - PAPER_ISLAND_DARK)) & (cover < PAPER_ISLAND_COVER)
+        if island.any() and island.sum() < 0.5 * (wts > 0).sum():
+            wts = np.where(island, 0, wts).astype(np.float32)
 
     def nconv(sg):
         num = cv2.GaussianBlur(mean * wts[..., None], (0, 0), sg)
@@ -2737,6 +2754,8 @@ def paper_field_grid(small: np.ndarray, mask: np.ndarray, cell: int = 12, sigma:
     return cv2.GaussianBlur(F.astype(np.float32), (0, 0), 0.8), wts
 
 
+PAPER_ISLAND_DARK = 0.10    # v0.37.3: a 'paper' cell this much darker than the broad paper level there ...
+PAPER_ISLAND_COVER = 0.45   # ... with less than this share of paper in the 5 x 5 cells round it is art, not paper (0 = off)
 TINT_MIN_DE = 6.0          # a pale printed area (lemon-yellow text panel, cream box, pale sky) differs from the paper beside it by at least this (Lab a*b*)
 TINT_MIN_LIGHTER = 4.0     # ...and is lighter than that paper by at least this much (Lab L)
 TINT_MIN_CHROMA = 22.0     # ...and is clearly coloured (a near-neutral cream is paper, not print)
@@ -2892,7 +2911,7 @@ def correct_paper_field(rgb: np.ndarray, opts: Options, notes: list, profile=Non
     mask = mask & (np.linalg.norm(sab - med, axis=-1) < 5.0)
     if mask.mean() < 0.03:
         return None
-    F, wts = paper_field_grid(small, mask)
+    F, wts = paper_field_grid(small, mask, islands=True)
     sel = wts > 0
     if sel.mean() < 0.10:
         return None
@@ -6244,13 +6263,30 @@ def _lin_to_srgb(c):
     return np.where(c <= 0.0031308, c * 12.92, 1.055 * np.clip(c, 0, None) ** (1 / 2.4) - 0.055)
 
 
+PAPER_ART_BAND = 0.06     # v0.37.3: inside the picture the paper colour the original is whitened by (Newsstand colour) stays within this of the page's typical paper (log; 0 = off)
+
+
 def _paper_rgb(img: np.ndarray):
     """Smooth full-size map of the paper's own colour (RGB) around every pixel, or None without usable paper (v0.36.78: art far from the paper's colour is not paper, see _paper_grid_checked)."""
     H, W = img.shape[:2]
     g = _paper_grid_checked(img)
     if g is None:
         return None
-    return cv2.resize(g[2].astype(np.float32), (W, H), interpolation=cv2.INTER_CUBIC)
+    F, wts = g[2].astype(np.float32), g[3]
+    if PAPER_ART_BAND > 0.0 and (wts > 0).any():
+        # v0.37.3 (Willie Williams 27: 'it lightened the image down that side ... the T in Torance'): the paper map is spread from the paper into the
+        # picture, so beside a browned outer margin the 'paper under the art' read dark brown. Newsstand colour whitens the original by it to judge
+        # each ink: the T (beside the margin) was whitened far harder than the R, read pink, and was moved to pink ink while the R stayed red. Away
+        # from paper the map may differ from the page's typical paper by PAPER_ART_BAND at most (log, per channel; soft): an ink is judged alike
+        # across the page.
+        ok = wts > 0
+        typ = np.median(F[ok], axis=0)
+        near = np.clip(cv2.GaussianBlur(ok.astype(np.float32), (0, 0), 2.0) * 3.0, 0.0, 1.0)[..., None]   # (a card dense with text, paper all round it, is paper)
+        lf, lt = np.log(np.maximum(F, 1e-3)), np.log(np.maximum(typ, 1e-3))
+        dv = np.minimum(lf - lt, 0.0)                                    # only paper DARKER (more stained) than typical is limited, never lighter
+        capped = lf - dv + PAPER_ART_BAND * np.tanh(dv / PAPER_ART_BAND)
+        F = np.exp(lf * near + capped * (1.0 - near)).astype(np.float32)
+    return cv2.resize(F, (W, H), interpolation=cv2.INTER_CUBIC)
 
 
 def whiten_like_chart(ref: np.ndarray, keep: float = PAL_INK_KEEP):

@@ -4,6 +4,47 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.37.3 A STAIN IS TAKEN OFF THE PAPER, NOT OUT OF THE ART UNDER IT (WILLIE WILLIAMS 8, 13, 27).
+        1. WHAT WAS WRONG. The owner, three test samples of US Fighting Air Force (Willie Williams) on 0.37.1: page 8 'the man running in front of
+           the explosion got extremely washed out'; page 13 'The man in the upper left has part of his hat and face missing ... When a stain is
+           removed, it should not destroy the imagery. It should strip down the stain and then the image should be re-colored to look cleaner
+           and newer'; page 27 'when the stain was removed on the left, it lightened the image down that side ... the T in Torance and the smoke
+           plume ... the goal is to try to restore the coloring as much as possible so as to match the rest of the imagery'.
+           Causes, found on the three scans (regress_pages/willie2_08, _13, _27):
+           - Pages 8 and 13: bits of tan skin and a brown hat / jacket are close to aged paper in colour, so the paper network took parts of them
+             for paper. Far darker than the paper round them, each bit read as a deep stain, and the paper step's correction there went to its
+             limit (x3.2 in blue): the art was bleached in a patch (a hot spot in the correction map on the face, the hat, the running man). The
+             0.36.66 art limit did not act: it looks at the picture as a whole (95th percentile), and these spots are small.
+           - Page 27: the T and the R of TORANCE are one ink in the scan (L 57, a 35, b 30). Newsstand colour judges each ink on the original with
+             its paper made white by the LOCAL paper colour, and that map is spread from the paper into the picture: beside the browned left
+             margin it read dark brown, the T was whitened far harder, read pink (hue 1 degree against the R's 39), and was moved to pink ink.
+        2. FIX (comic_cleaner.py).
+           - paper_field_grid(islands=True), used by the paper step only: a paper cell is dropped when it is PAPER_ISLAND_DARK (10 %) darker than
+             the broad paper level there (read from paper with paper round it only) AND less than PAPER_ISLAND_COVER (45 %) of the 5 x 5 cells round
+             it are paper - an island in the picture. A stain on a margin or in a balloon has paper all round it and is corrected as before.
+           - _paper_rgb (Newsstand colour's paper map): inside the picture (away from paper cells) the map may read DARKER than the page's typical
+             paper by PAPER_ART_BAND (6 %, log, soft) at most; lighter is left alone. An ink is judged alike across the page.
+        3. NOT CHANGED. Lighting (uneven light): tried - the outer margins left out of its map, so a browned margin's brightening does not reach the
+           picture - and left out: it moved page 27's left side by only about 1 % and made a blocky pink patch round the red title on the Nast
+           1890 cover. The paper step's colour correction of ink in general (it still takes much of the yellow out of solid printed colour: see
+           LIMITS). No other step changed.
+        4. LIMITS. A tan or brown area big enough to have its own paper round it is still read as paper. Page 13 keeps a small light spot by the
+           man's eye (the original's pale glint on his glasses). The paper step still removes much of the yellow from solid ink (page 27's reds
+           go from b 30 to about b 10 before Newsstand colour rebuilds them): a broader 'keep the ink's own colour' change was tried in a
+           prototype and set aside for now; it would move most golden pages.
+        5. TESTS. edge_tools_tests v103_stain_art (8 checks): a made-up tan patch in the picture no longer reads as dark paper (mutant: rule off -
+           caught); Willie Williams 13's face and hat and 8's running man are brightened like the rest of the art (0.009 / -0.009 over the typical
+           lift; mutant: 0.145 / 0.120 - caught); 27's T is the same red as the R (hue 33 vs 39; mutant: 1 vs 39 - caught).
+        6. RESULTS. edge_tools_tests (with v103), session_tests, tools_tests: all pass. cover_tests: 18 pass. fuzz_tools: 1722 runs, 0
+           failures. Golden QUICK set: 8 of 26 pages changed beyond the limits - looked at one by one against 0.37.2's results at full size:
+           usfaf010_013, usfaf011_013, usfaf015_013 (the same Willie Williams story pages from other scans: the bleached hat, face and running
+           man are kept), cag006_001 (the caption card an even cream instead of white with yellow stain blotches), secrom021_007 (a white streak
+           through the window behind the woman's hair is gone), valkyrie1_008 (the background's warm brown kept instead of pushed orange-red),
+           secrom022_013 (small); cag008_021: the grey-wash coat's shading a little bluer (small; the only change not for the better). A first try
+           also smeared words on cag006_001's caption card and put a pink block behind the Nast 1890 cover's title: both found here and fixed
+           (the island rule kept out of Newsstand colour's map; the Lighting change left out). NOT accepted: the person decides (--accept), and
+           the FULL set (80 pages) must run before this goes to GitHub.
+
 0.37.2 FEWER COUNTS; A 'THIS PAGE' PANEL; THE DESIGN REVIEW'S FIVE CHANGES (ONE LOOK, ONE STATUS, ONE MEANING PER COLOUR).
         1. WHAT WAS WRONG. The owner, on 0.37.1: (a) 'There are several places where it shows # of X images as things process. I do not think
            this is needed so much' - during a run the same numbers showed up to four times (Page 7 of 108, a bar beside it, 'Finishing: 12 of 71

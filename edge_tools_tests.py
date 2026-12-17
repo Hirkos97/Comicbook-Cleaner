@@ -6795,6 +6795,80 @@ def v102_fewer_counts():
         check("design review: " + what, txt_ in gui)
 
 
+def v103_stain_art():
+    """v0.37.3 (Willie Williams 8, 13, 27: 'When a stain is removed, it should not destroy the imagery'): (1) bits of tan / brown art that passed as paper are
+    dropped from the paper step's map (PAPER_ISLAND_*), (3) the paper
+    map Newsstand colour whitens the original by is kept from reading darker than the page's typical paper inside the picture (PAPER_ART_BAND). (2) - a Lighting rule -
+    was tried and left out (see the changelog). Broken copies must fail."""
+    import json, dataclasses
+    # (1) made up: aged paper round a block of art, one 40 x 40 px tan patch in the art taken for paper
+    H, W = 600, 900
+    small = np.empty((H, W, 3), np.float32); small[:] = (0.89, 0.76, 0.55)
+    small[60:540, 60:840] = (0.30, 0.35, 0.50)
+    small[280:320, 430:470] = (0.55, 0.42, 0.28)
+    mask = np.ones((H, W), bool); mask[60:540, 60:840] = False; mask[280:320, 430:470] = True
+
+    def island_y(mod):
+        F, _w = mod.paper_field_grid(small, mask, islands=True)
+        gy, gx = int(300 / 12), int(450 / 12)
+        return float(F[gy, gx] @ mod.LUMA), float(F[2, 2] @ mod.LUMA)
+    yi, yp = island_y(cc)
+    check("islands: a tan patch inside the picture no longer reads as dark paper (paper map there %.2f, paper %.2f)" % (yi, yp), yi >= 0.9 * yp, (yi, yp))
+    rest = with_consts(cc, PAPER_ISLAND_DARK=0.0)
+    try: ym, _ = island_y(cc)
+    finally: rest()
+    check("islands (mutant): with the rule off the patch makes a dark 'stain' (%.2f) - the check sees it" % ym, ym < 0.8 * yp, ym)
+    base = Path(__file__).resolve().parent / "regress_pages"
+    need = [base / n / "original.jpg" for n in ("willie2_08", "willie2_13", "willie2_27")]
+    if not all(p.exists() for p in need):
+        check("real pages: regress_pages/willie2_08 / 13 / 27 not found next to this file - skipped", True, str(base)); return
+
+    def load(name):
+        d = base / name
+        st = json.load(open(d / "settings.json", encoding="utf-8"))
+        nm = {f.name for f in dataclasses.fields(cc.Options)}
+        o = cc.Options(**{k: v for k, v in st["options"].items() if k in nm})
+        prof = json.load(open(d / "profile.json", encoding="utf-8"))
+        rgb, _ = cc.load_rgb(d / "original.jpg")
+        return rgb, o, prof
+
+    def lift_excess(name, box):
+        rgb, o, prof = load(name)
+        out, _st = cc.correct_paper_field(rgb, o, [], prof)
+        Yi, Yo = np.maximum(rgb @ cc.LUMA, 0.02), np.maximum(out @ cc.LUMA, 0.02)
+        lift = np.log(Yo / Yi)
+        art = (Yi > 0.25) & (Yi < 0.70)
+        x0, y0, x1, y1 = box
+        sub = art[y0:y1, x0:x1]
+        return float(np.median(lift[y0:y1, x0:x1][sub]) - np.median(lift[art]))
+    for name, box, what in (("willie2_13", (290, 450, 390, 600), "13: the face and hat"), ("willie2_08", (1000, 960, 1220, 1180), "8: the man running from the explosion")):
+        e = lift_excess(name, box)
+        check("Willie Williams %s are brightened like the rest of the art (%.3f over the page's typical lift)" % (what, e), e <= 0.06, e)
+        rest = with_consts(cc, PAPER_ISLAND_DARK=0.0)
+        try: em = lift_excess(name, box)
+        finally: rest()
+        check("Willie Williams %s (mutant, islands kept): bleached (%.3f over) - the check sees it" % (what, em), em >= e + 0.08, em)
+
+    def t_and_r(**kw):
+        rest = with_consts(cc, **kw) if kw else (lambda: None)
+        try:
+            rgb, o, prof = load("willie2_27")
+            out, _rep = cc.clean_array(rgb, o, profile=prof)
+        finally: rest()
+        out = np.asarray(out, np.float32); h, w = out.shape[:2]
+        res = []
+        for x0, y0, x1, y1 in ((0.06, 0.17, 0.17, 0.33), (0.42, 0.10, 0.62, 0.24)):
+            lab = cv2.cvtColor(np.ascontiguousarray(out[int(y0 * h):int(y1 * h), int(x0 * w):int(x1 * w)]), cv2.COLOR_RGB2LAB).reshape(-1, 3)
+            m = (lab[:, 1] > 25) & (lab[:, 0] > 25) & (lab[:, 0] < 85)
+            v = lab[m].mean(0)
+            res.append(float(np.degrees(np.arctan2(v[2], v[1]))))
+        return res
+    hT, hR = t_and_r()
+    check("Willie Williams 27: the T of TORANCE (beside the browned margin) is the same red as the R (hue %.0f vs %.0f degrees)" % (hT, hR), abs(hT - hR) <= 10 and hT >= 25, (hT, hR))
+    mT, mR = t_and_r(PAPER_ART_BAND=0.0)
+    check("Willie Williams 27 (mutant, the margin's paper colour reaches the art): the T turns pink (hue %.0f vs %.0f) - the check sees it" % (mT, mR), mR - mT >= 15, (mT, mR))
+
+
 def v98_white_gap():
     """v0.36.98: 'For specks... what if the white is between a black line and a color? I think it should take on the color rather than ignore it.'
     fill_white_dots (the White dots tool, H) now fills a white gap that touches coloured print on one side and black ink on the other (the colour
@@ -7737,7 +7811,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
