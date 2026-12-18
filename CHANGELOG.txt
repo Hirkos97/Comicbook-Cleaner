@@ -4,6 +4,27 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.37.13 CONVERTING HAS PAUSE AND STOP; NO MOVING TO OTHER PAGES WHILE IT SAVES.
+        1. WHAT WAS WRONG. 'Maybe we should not allow navigation to a new page while images are processing?' - 'They have a pause and stop if they
+           need to move'. In 0.37.12 the picture followed the converted pages as they were saved, but a click elsewhere moved it away until the
+           next page landed; the save window could only be hidden; all converted pages went to the saver at once, so nothing could be held back;
+           a second Convert click during the saving unticked pages still in the queue (left neither saved nor cleaned).
+        2. FIX. comic_cleaner_gui.py: while converted pages are being saved (and not paused), Next / Back / the arrow keys, a click on a belt and the
+           Issues list do not change the page; the status line says 'Saving converted pages, N of M. Pause or Stop in the save window to move to
+           another page.' and the save window comes to the front. The save window has Pause / Resume and Stop (Hide removed; its X does nothing
+           until it is done). Converted pages go to the saver CONV_AHEAD (4) at a time; Pause hands over no more (those already handed over
+           finish); Stop takes the rest out of the queue - they stay ticked Convert only - and the window then reads 'Stopped: N more page(s)
+           saved, M not saved'. Convert issue / Convert all are refused while converted pages are being saved ('Stop in the save window first').
+        3. NOT CHANGED. A cleaning run (Finish remaining images) and its Pause / Stop; what is saved and where; 'Wait, then quit'.
+        4. LIMITS. Paused, the pages already handed over (up to 4) are still written. Zoom, the view toggle and the fix tools still work while
+           converting (on the page shown).
+        5. TESTS. edge_tools_tests.py v108_convert_pause_stop (11 checks): a click elsewhere refused while saving (mutant: allowed - noticed); the
+           picture still follows; paused, moving works; Stop empties the queue of the 4 held pages, keeps them ticked, lets the 2 being written
+           finish (mutant: queue kept - noticed); a second Convert click refused; source checks (4 at a time, none while paused; Pause / Stop, no
+           Hide). v106 / v84 stand-ins updated. Tried with saves slowed to 1 s a page, 8 pages: Next refused at 1 of 8; 4 with the saver and 3
+           waiting; paused at 5 of 8, then moving worked; Stop right after starting: 4 written, 4 not saved and still ticked.
+        6. RESULTS. Edge, session, tools all pass; cover 18; fuzz 1722 runs / 0 failures; window check 22 of 22.
+
 0.37.12 CONVERTED PAGES COME UP IN THE BIG PICTURE AS THEY ARE SAVED; A CONVERT ALL BUTTON BESIDE CONVERT ISSUE.
         1. WHAT WAS WRONG. '1) The images should move into the big image as they are converted or cleaned. Right now If I click "Convert issue" it
            stays on the page it was when I clicked it. 2) I would like a "Convert All" option to convert everything in the entire queue if

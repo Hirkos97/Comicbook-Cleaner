@@ -117,6 +117,7 @@ def latest_release(current, token, opener=None):
         pass
     return None
 PROCESS_TEXT, STOP_BATCH_TEXT = "Process images", "Stop processing"
+CONV_AHEAD = 4                 # v0.37.13: converted pages handed to the saver at a time (the rest wait in the queue, so Pause / Stop can hold them)
 CONV_ISSUE_TEXT, CONV_EVERY_TEXT = "Convert issue", "Convert all issues"   # v0.37.5 ('allow convert all for that issue (all images in that particular folder)')
 CONV_TEXT, CONV_ALL_TEXT = "Convert only", "Convert all"   # (v0.36.99: the owner's words again - 'I am not seeing where to do a convert only'; 0.36.94-98 said "Keep original")
 FINAL_TEXT, FINAL_AUTO_TEXT = "Save unsaved pages", "Finalize when done"
@@ -5830,6 +5831,10 @@ class App(_TkBase):
         if not pages or self._busy_now():
             self._sync_counts()
             return
+        if getattr(self, "_conv_batch", None):                 # v0.37.13: not while converted pages are being saved (unticking one in the queue would
+            self.status.configure(text="Converted pages are being saved: Stop in the save window first.")   # leave it neither saved nor cleaned)
+            self._sync_counts()
+            return
         on = not all(j.conv for j in pages)
         self._stash(self._page())
         self._tools_off()
@@ -6092,6 +6097,10 @@ class App(_TkBase):
                 continue
             if not self._due(job):
                 continue                                       # already in the output folder as it is
+            if job.conv and self._in_conv_batch(job):          # v0.37.13: converted pages go to the saver a few at a time, so Pause can hold the rest
+                if getattr(self, "_conv_paused", False) or sum(1 for j_, _k, _o in self._direct if j_.conv) >= CONV_AHEAD:
+                    keep.append((job, arr))
+                    continue
             if arr is None and not job.conv:
                 if self._needs_reclean(job):
                     self._reclean(job)
@@ -6848,7 +6857,25 @@ class App(_TkBase):
             return sorted(set(self.flagged_pending()) | ({self.idx} if 0 <= self.idx < len(self.jobs) else set()))
         return list(range(len(self.jobs)))
 
-    def _goto(self, k):
+    def _conv_locked(self):
+        """v0.37.13 ('Maybe we should not allow navigation to a new page while images are processing? ... They have a pause and stop if they need to
+        move'): converted pages are being saved and not paused - the picture follows them; Pause or Stop in the save window frees it."""
+        return bool(getattr(self, "_conv_batch", None)) and not getattr(self, "_conv_paused", False)
+
+    def _nav_blocked(self):
+        if not self._conv_locked():
+            return False
+        live = [j for j in self._conv_batch if j in self.jobs]
+        done = sum(1 for j in live if self._saved_now(j) and not self._saving(j))
+        self.status.configure(text="Saving converted pages, %d of %d. Pause or Stop in the save window to move to another page." % (done, len(live)))
+        w = getattr(self, "_save_win", None)
+        if w is not None and w.winfo_exists():
+            w.deiconify(); w.lift()
+        return True
+
+    def _goto(self, k, follow=False):
+        if not follow and self._nav_blocked():
+            return
         self._set_batch(False)
         self.sel, self._anchor = set(), k                 # (Ctrl / Shift + click put the picked pages back after this)
         self.idx = k
@@ -6856,6 +6883,8 @@ class App(_TkBase):
 
     def go(self, delta):
         """Back / forward through the pages to preview them. Nothing is saved or skipped by moving."""
+        if self._nav_blocked():                                # (v0.37.13: not while converted pages are being saved)
+            return
         if not self.jobs or not (0 <= self.idx < len(self.jobs)):
             return
         pool = self._pool()
@@ -9831,9 +9860,13 @@ class App(_TkBase):
             self._save_bar.pack(fill="x", pady=(10, 6))
             self._save_sub = ttk.Label(f, text="", foreground=MUTED)
             self._save_sub.pack(anchor="w")
-            self._save_btn = ttk.Button(f, text="Hide (saving goes on)", command=w.withdraw)
-            self._save_btn.pack(anchor="e", pady=(10, 0))
-            w.protocol("WM_DELETE_WINDOW", w.withdraw)
+            row = ttk.Frame(f)                                     # v0.37.13: Pause / Resume and Stop (as a cleaning run has); no Hide - the window is
+            row.pack(anchor="e", pady=(10, 0))                     # how you get them
+            self._save_pause = ttk.Button(row, text="Pause", width=9, command=self._conv_pause)
+            self._save_pause.pack(side="left")
+            self._save_btn = ttk.Button(row, text="Stop", style="Stop.TButton", width=8, command=self._conv_stop)
+            self._save_btn.pack(side="left", padx=(8, 0))
+            w.protocol("WM_DELETE_WINDOW", lambda: None)              # (closed by Stop, or by itself when all are written)
             self._save_win = w
             try:
                 self.update_idletasks()
@@ -9843,6 +9876,39 @@ class App(_TkBase):
         else:
             w.deiconify()
         self._save_progress_tick()
+
+    def _in_conv_batch(self, job):
+        return any(j is job for j in (getattr(self, "_conv_batch", None) or []))
+
+    def _conv_pause(self):
+        """v0.37.13: Pause - the pages already with the saver finish; the rest wait. You can move to other pages. Resume carries on."""
+        self._conv_paused = not getattr(self, "_conv_paused", False)
+        self._save_pause.configure(text="Resume" if self._conv_paused else "Pause")
+        self.status.configure(text="Converting paused: the pages being written finish, the rest wait. Resume carries on." if self._conv_paused
+                              else "Converting goes on.")
+        if not self._conv_paused and self._direct_after is None and self._want_save:
+            self._direct_after = self.after(50, self._direct_poll)
+        self._save_progress_tick()
+
+    def _conv_stop(self):
+        """v0.37.13: Stop - the converted pages not handed to the saver yet are not saved (they stay ticked Convert only, so Convert or Finish
+        remaining images saves them later); the ones being written finish."""
+        batch = getattr(self, "_conv_batch", None) or []
+        held = [j for j, _a in self._want_save if any(j is b for b in batch)]
+        self._want_save = [(j, a) for j, a in self._want_save if not any(j is b for b in batch)]
+        writing = [j for j in batch if self._saving(j)]
+        self._conv_batch, self._conv_paused, self._conv_next_issue = writing, False, None
+        self._conv_stopped = len(held)
+        self.status.configure(text="Converting stopped: %d page(s) not saved (still ticked Convert only)%s." % (
+            len(held), ", %d finishing" % len(writing) if writing else ""))
+        self._sync_counts()
+        self.refresh_strip()
+        w = getattr(self, "_save_win", None)
+        if not writing and w is not None:
+            self._conv_stopped = None
+            self._close_save_win(w)
+        else:
+            self._save_progress_tick()
 
     @staticmethod
     def _close_save_win(w):
@@ -9869,18 +9935,33 @@ class App(_TkBase):
             seen.add(id(j))
         if fresh and not getattr(self, "_quit_when_saved", False) and not self.auto_accept and not self._busy_now():
             try:
-                self._goto(self.jobs.index(fresh[-1]))
+                self._goto(self.jobs.index(fresh[-1]), follow=True)
             except ValueError:
                 pass
         failed = sum(1 for j in live if not self._saving(j) and not self._saved_now(j))
         total = len(live)
         self._save_bar.configure(maximum=max(total, 1), value=done)
+        stopped = getattr(self, "_conv_stopped", None)
+        if done + failed >= total and stopped is not None:     # (v0.37.13: after Stop - say so, not 'All ... saved')
+            self._conv_stopped = None
+            self._save_lbl.configure(text="Stopped: %d more page(s) saved, %d not saved" % (done, stopped))
+            self.status.configure(text="Converting stopped: %d page(s) not saved - still ticked Convert only (Convert or Finish remaining images "
+                                       "saves them later)." % stopped)
+            self._save_sub.configure(text="")
+            self._save_pause.pack_forget()
+            self._save_btn.configure(text="Close", command=w.destroy, style="TButton")
+            w.protocol("WM_DELETE_WINDOW", w.destroy)
+            self._conv_batch, self._conv_paused = [], False
+            self.after(2500, lambda: self._close_save_win(w))
+            return
         if done + failed >= total:
             self._save_lbl.configure(text="All %d converted page(s) are saved" % done if not failed else "%d of %d converted pages saved" % (done, total))
             self._save_sub.configure(text=("in %s" % self._out(live[0]).parent) if live and not failed else
                                      ("%d could not be saved - see the status line" % failed if failed else ""))
-            self._save_btn.configure(text="Close", command=w.destroy)
-            self._conv_batch = []
+            self._save_btn.configure(text="Close", command=w.destroy, style="TButton")
+            self._save_pause.pack_forget()
+            w.protocol("WM_DELETE_WINDOW", w.destroy)
+            self._conv_batch, self._conv_paused = [], False
             nxt, self._conv_next_issue = getattr(self, "_conv_next_issue", None), None
             if not failed:
                 self.status.configure(text="All %d converted page(s) are saved as originals in %s." % (done, self._out(live[0]).parent if live else "the output folder"))
@@ -9893,7 +9974,8 @@ class App(_TkBase):
                 self._quit_queued = True
                 self.after(300, self._quit)
             return
-        self._save_lbl.configure(text="%d of %d pages %s" % (done, total, "converted" if all(j.conv for j in live) else "saved"))
+        self._save_lbl.configure(text="%s%d of %d pages %s" % ("Paused - " if getattr(self, "_conv_paused", False) else "", done, total,
+                                                               "converted" if all(j.conv for j in live) else "saved"))
         busy = [j for j in live if self._saving(j)]
         self._save_sub.configure(text=("Writing %s ...%s" % (busy[0].rel.name, "   The program closes when all are written."
                                                               if getattr(self, "_quit_when_saved", False) else "")) if busy else "")

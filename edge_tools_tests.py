@@ -6734,6 +6734,75 @@ def v93_nearly_empty_pages():
         check("nearly empty: real page regress_pages/nast_0003 not found - skipped", True)
 
 
+def v108_convert_pause_stop():
+    """v0.37.13 ('Maybe we should not allow navigation to a new page while images are processing?' - 'They have a pause and stop if they need to
+    move'): while converted pages are being saved, moving to another page is refused (the picture follows the saving); Pause frees it; Stop
+    drops the pages not handed to the saver (they stay ticked); a second Convert click is refused; pages go to the saver CONV_AHEAD at a time.
+    Broken copies must fail."""
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+
+    class L:
+        def __init__(self): self.opts = {}
+        def configure(self, **k): self.opts.update(k)
+        def cget(self, k): return self.opts.get(k, "")
+        def winfo_exists(self): return False
+
+    class J:
+        def __init__(self, n): self.n, self.conv, self.rel = n, True, Path("A/p%d.png" % n)
+
+    def fake(mod, paused=False):
+        r = type("R", (), {})()
+        r.jobs = [J(n) for n in range(6)]
+        r._conv_batch, r._conv_paused = list(r.jobs), paused
+        r._want_save = [(j, None) for j in r.jobs[2:]]
+        r._direct = [(j, None, None) for j in r.jobs[:2]]
+        r.status, r._save_win = L(), None
+        r._saved_now = lambda j: False
+        r._saving = lambda j: any(j is a for a, *_x in r._want_save) or any(j is a for a, *_x in r._direct)
+        r.went = []
+        for name in ("_conv_locked", "_nav_blocked", "_in_conv_batch"):
+            setattr(r, name, (lambda f: (lambda *a: f(r, *a)))(getattr(mod.App, name)))
+        r._set_batch = lambda on: None
+        r.show = lambda k: r.went.append(k)
+        r._sync_counts = r.refresh_strip = r._save_progress_tick = lambda *a: None
+        return r
+
+    r = fake(g)
+    g.App._goto(r, 4)
+    check("converting: a click on another page is refused (%r)" % r.status.cget("text"), r.went == [] and "Pause or Stop" in r.status.cget("text"), (r.went, r.status.opts))
+    g.App._goto(r, 4, follow=True)
+    check("converting: the picture still follows the pages being saved", r.went == [4], r.went)
+    rp = fake(g, paused=True)
+    g.App._goto(rp, 3)
+    check("converting paused: moving to another page works", rp.went == [3], rp.went)
+    m = gui_mutant(("        if not follow and self._nav_blocked():\n            return\n", ""))
+    rm = fake(m)
+    m.App._goto(rm, 4)
+    check("converting (mutant): moving while saving - noticed", rm.went == [4], rm.went)
+    r = fake(g)
+    g.App._conv_stop(r)
+    check("Stop: the 4 pages not handed to the saver leave the queue (%d left)" % len(r._want_save), r._want_save == [], r._want_save)
+    check("Stop: they stay ticked Convert only", all(j.conv for j in r.jobs))
+    check("Stop: the 2 being written still finish, the status says so (%r)" % r.status.cget("text"),
+          len(r._conv_batch) == 2 and "4 page(s) not saved" in r.status.cget("text") and "2 finishing" in r.status.cget("text"), r.status.opts)
+    m2 = gui_mutant(("        self._want_save = [(j, a) for j, a in self._want_save if not any(j is b for b in batch)]\n", ""))
+    r2 = fake(m2)
+    m2.App._conv_stop(r2)
+    check("Stop (mutant): pages left in the queue get saved anyway - noticed", len(r2._want_save) == 4)
+    r3 = fake(g)
+    r3._busy_now = lambda: False
+    g.App._set_conv(r3, r3.jobs, "all")
+    check("a second Convert click while saving is refused (nothing unticked) (%r)" % r3.status.cget("text"),
+          all(j.conv for j in r3.jobs) and "Stop in the save window first" in r3.status.cget("text"), r3.status.opts)
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("converted pages go to the saver CONV_AHEAD (4) at a time, none while paused",
+          "CONV_AHEAD = 4" in gui and 'if getattr(self, "_conv_paused", False) or sum(1 for j_, _k, _o in self._direct if j_.conv) >= CONV_AHEAD:' in gui)
+    check("the save window has Pause and Stop (no Hide)", 'text="Pause", width=9, command=self._conv_pause' in gui and "command=self._conv_stop" in gui
+          and "Hide (saving goes on)" not in gui)
+
+
 def v107_belt_rows():
     """v0.37.11 ('Lets make this area two rows so we can see more'): a belt tall enough shows its pages in two (or three) rows, the nearest page first
     in the top row. Broken copies must fail."""
@@ -6798,6 +6867,9 @@ def v106_saving_shown():
         r.jobs = [J(n) for n in range(5)]
         r._conv_batch = list(r.jobs[:4])
         r._save_win, r._save_lbl, r._save_bar, r._save_sub, r._save_btn = L(), L(), L(), L(), L()
+        r._save_pause = L()
+        r._save_pause.pack_forget = lambda: None
+        r._save_win.protocol = lambda *a: None
         r._saved_now = lambda j: j.n in written
         r._saving = lambda j: j.n in writing
         r._out = lambda j: Path("/out/A") / j.rel.name
@@ -6806,7 +6878,7 @@ def v106_saving_shown():
         r.auto_accept = False
         r._busy_now = lambda: False
         r.went = []
-        r._goto = lambda k: r.went.append(k)
+        r._goto = lambda k, follow=False: r.went.append(k)
         r.status = L()
         mod.App._save_progress_tick(r)
         return r
@@ -6816,7 +6888,7 @@ def v106_saving_shown():
     check("save window: the bar is at 1 of 4", r._save_bar.opts.get("value") == 1 and r._save_bar.opts.get("maximum") == 4, r._save_bar.opts)
     check("save window: it names the file being written (%r)" % r._save_sub.opts.get("text"), "p1.png" in r._save_sub.opts.get("text", ""), r._save_sub.opts)
     check("v0.37.12: the page whose file was just written comes up in the big picture (%s)" % r.went, r.went == [0], r.went)
-    m2 = gui_mutant(("                self._goto(self.jobs.index(fresh[-1]))", "                pass"))
+    m2 = gui_mutant(("                self._goto(self.jobs.index(fresh[-1]), follow=True)", "                pass"))
     check("v0.37.12 (mutant): pages that never come up - noticed", fake(m2, written={0}, writing={1, 2, 3}).went == [])
     r = fake(g, written={0, 1, 2, 3}, writing=set())
     check("save window: all written - 'All 4 converted page(s) are saved', the batch ends (%r)" % r._save_lbl.opts.get("text"),
@@ -6826,8 +6898,8 @@ def v106_saving_shown():
     check("v0.37.12: a Convert all button beside Convert issue when 2 or more issues are open",
           "([self.btn_more, self.btn_conv_all] + ([self.btn_conv_every] if self._many_issues() else []) + [self.btn_all])" in gui_
           and "command=self.toggle_conv_every" in gui_)
-    m = gui_mutant(("        done = sum(1 for j in live if self._saved_now(j) and not self._saving(j))",
-                    "        done = sum(1 for j in live if self._saved_now(j) or self._saving(j))"))
+    m = gui_mutant(("        done = sum(1 for j in live if self._saved_now(j) and not self._saving(j))\n        # v0.37.12",
+                    "        done = sum(1 for j in live if self._saved_now(j) or self._saving(j))\n        # v0.37.12"))
     rm = fake(m, written={0}, writing={1, 2, 3})
     check("save window (mutant): counting pages handed over as saved shows '4 of 4' too early - noticed (%r)" % rm._save_lbl.opts.get("text"),
           rm._save_lbl.opts.get("text") != "1 of 4 pages converted", rm._save_lbl.opts)
@@ -7861,7 +7933,7 @@ def v84_review_flow():
     px = np.random.default_rng(8).integers(0, 256, (90, 60, 3), np.uint8)
     keep = {"_final_key", "_due", "_out", "_dst", "_dst_o", "_changed_since_save", "_edit_sig", "_submit_final", "_saved_copy", "_saved_now", "_saving", "_left_to_clean",
             "_next_unsaved", "_walk_clean", "_walk_prepare", "_save_converts", "_queue_save", "_needs_reclean", "_reclean", "_drop_stage", "_direct_poll",
-            "_save_progress_tick"}                                         # (v0.37.10: _direct_poll counts the save window's pages)
+            "_save_progress_tick", "_in_conv_batch"}                       # (v0.37.10 / 0.37.13: _direct_poll counts the save window's pages)
 
     def ns_of(text):
         tree = ast.parse(text)
@@ -8101,7 +8173,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
