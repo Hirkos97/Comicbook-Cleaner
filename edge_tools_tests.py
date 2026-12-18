@@ -6803,6 +6803,11 @@ def v106_saving_shown():
         r._out = lambda j: Path("/out/A") / j.rel.name
         r.after = lambda ms, fn: None
         r._quit_when_saved = False
+        r.auto_accept = False
+        r._busy_now = lambda: False
+        r.went = []
+        r._goto = lambda k: r.went.append(k)
+        r.status = L()
         mod.App._save_progress_tick(r)
         return r
 
@@ -6810,9 +6815,17 @@ def v106_saving_shown():
     check("save window: 1 of 4 written reads '1 of 4 pages converted' (%r)" % r._save_lbl.opts.get("text"), r._save_lbl.opts.get("text") == "1 of 4 pages converted", r._save_lbl.opts)
     check("save window: the bar is at 1 of 4", r._save_bar.opts.get("value") == 1 and r._save_bar.opts.get("maximum") == 4, r._save_bar.opts)
     check("save window: it names the file being written (%r)" % r._save_sub.opts.get("text"), "p1.png" in r._save_sub.opts.get("text", ""), r._save_sub.opts)
+    check("v0.37.12: the page whose file was just written comes up in the big picture (%s)" % r.went, r.went == [0], r.went)
+    m2 = gui_mutant(("                self._goto(self.jobs.index(fresh[-1]))", "                pass"))
+    check("v0.37.12 (mutant): pages that never come up - noticed", fake(m2, written={0}, writing={1, 2, 3}).went == [])
     r = fake(g, written={0, 1, 2, 3}, writing=set())
     check("save window: all written - 'All 4 converted page(s) are saved', the batch ends (%r)" % r._save_lbl.opts.get("text"),
           r._save_lbl.opts.get("text") == "All 4 converted page(s) are saved" and r._conv_batch == [], r._save_lbl.opts)
+    check("v0.37.12: the status line says they are saved, and where", "All 4 converted page(s) are saved as originals in" in r.status.opts.get("text", ""), r.status.opts)
+    gui_ = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("v0.37.12: a Convert all button beside Convert issue when 2 or more issues are open",
+          "([self.btn_more, self.btn_conv_all] + ([self.btn_conv_every] if self._many_issues() else []) + [self.btn_all])" in gui_
+          and "command=self.toggle_conv_every" in gui_)
     m = gui_mutant(("        done = sum(1 for j in live if self._saved_now(j) and not self._saving(j))",
                     "        done = sum(1 for j in live if self._saved_now(j) or self._saving(j))"))
     rm = fake(m, written={0}, writing={1, 2, 3})
@@ -6953,7 +6966,10 @@ def v104_clean_only_when_asked():
     saved = [x[1] for x in r.log if x[0] == "save"]
     check("v0.37.7: ... saves those three at once and nothing else (%s)" % saved, saved == [2, 3, 4], r.log)
     check("v0.37.10: ... and opens the save window for 3 pages", ("progress", 3) in r.log, r.log)
-    check("v0.37.7: ... then goes to the next issue's first page to do (page 1, %s)" % r.idx, r.idx == 0 and ("goto", 0) in r.log, r.log)
+    check("v0.37.12: ... and goes to the next issue once its files are written (Issue 2 remembered, not moved yet)",
+          getattr(r, "_conv_next_issue", None) == "Issue 2" and ("goto", 0) not in r.log, r.log)
+    g.App._goto_next_issue(r, "Issue 2")
+    check("v0.37.7: ... the next issue's first page to do (page 1, %s)" % r.idx, r.idx == 0 and ("goto", 0) in r.log, r.log)
     check("v0.37.7: ... nothing is cleaned and no run starts", not any(x[0] == "clean" for x in r.log))
     check("... and the status names the issue (%r)" % r.status.text, "Issue 2" in r.status.text and "3 page" in r.status.text, r.status.text)
     r.idx = 3                                                          # (back on Issue 2: Convert issue went on to Issue 1)

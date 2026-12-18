@@ -5425,6 +5425,10 @@ class App(_TkBase):
         self.btn_auto = ttk.Checkbutton(self._spare, text=FINAL_AUTO_TEXT, variable=self.var_auto)
         self.btn_conv_all = ttk.Checkbutton(g_book, text=CONV_ALL_TEXT, variable=self.var_conv_all, command=self.toggle_conv_issue, style="Toolbutton",
                                             padding=(10, 4))                 # v0.37.0: 'Add the select all to convert back to an action button' (on the TO DO belt)
+        self.btn_conv_every = ttk.Checkbutton(g_book, text=CONV_ALL_TEXT, variable=self.var_conv_every, command=self.toggle_conv_every,
+                                              style="Toolbutton", padding=(10, 4))   # v0.37.12 ('a Convert All option to convert everything in the entire queue')
+        hover_text(self.btn_conv_every, lambda s: self.status.configure(text=s),
+                   "Convert all: every page of every issue open is saved as the original (only the file type changes); nothing is cleaned.", tip=True)
         self._pack_book()
         for b_, t_ in ((self.btn_start, "Next unsaved: go to the next page not saved yet (it is cleaned for you to look at). Enter saves the page on screen and goes on."),
                        (self.btn_all, "Finish remaining images: the Convert only pages are saved first, then every other page not saved yet is cleaned and saved, in every book open, without stopping (Stop processing stops it)."),
@@ -5547,6 +5551,8 @@ class App(_TkBase):
         issue = self._issue_jobs()
         self.var_conv_all.set(bool(issue) and all(j.conv for j in issue))
         self.var_conv_every.set(bool(n) and conv == n)
+        self.btn_conv_every.configure(state="normal" if n and not self._busy_now() else "disabled")
+        self._pack_book()                                         # (v0.37.12: Convert all shows beside Convert issue when 2 or more issues are open)
         self.btn_conv_all.configure(text=CONV_ISSUE_TEXT if self._many_issues() else CONV_ALL_TEXT,   # (v0.37.5: one issue open - just 'Convert all')                 # (v0.37.2: no '(3 of 8)' - the ticked pages show on the belt)
                                     state="normal" if n and not self._busy_now() else "disabled")   # (v0.37.0: on the TO DO belt: short unless only some pages are ticked)
         try:                                                     # v0.36.94: the ... menu, the progress line and the running group
@@ -5588,8 +5594,8 @@ class App(_TkBase):
     def _pack_book(self):
         """v0.36.94: WHOLE BOOK shows ... and Finish remaining images, or - while a run goes on or is paused - how far it is, Pause / Resume and Stop."""
         running = bool(self.auto_accept and self._batch_save) or self._paused
-        want = [] if running else [self.btn_more, self.btn_conv_all, self.btn_all]   # (v0.37.2: the run itself shows in THIS PAGE)
-        have = [w for w in (self.btn_more, self.btn_conv_all, self.btn_all) if w.winfo_manager()]
+        want = [] if running else ([self.btn_more, self.btn_conv_all] + ([self.btn_conv_every] if self._many_issues() else []) + [self.btn_all])
+        have = [w for w in (self.btn_more, self.btn_conv_all, self.btn_conv_every, self.btn_all) if w.winfo_manager()]   # (v0.37.12: Convert issue AND Convert all)
         self._place_acts(running)
         if have != want:
             for w in have:
@@ -5759,7 +5765,7 @@ class App(_TkBase):
         many = bool(pages) and self._many_issues()
         what = ("'%s'" % self._issue_key(pages[0])) if many else "all"
         if self._set_conv(pages, what) and many:
-            self._goto_next_issue(self._issue_key(pages[0]))
+            self._conv_next_issue = self._issue_key(pages[0])         # (v0.37.12: once its files are written - the pages come up one by one first)
 
     def toggle_conv_every(self):
         """'Convert all issues' (the ... menu): every page of every issue (v0.37.7: saved as originals at once; nothing is cleaned)."""
@@ -9806,6 +9812,8 @@ class App(_TkBase):
         """v0.37.10 ('for conversion there should be a window pop-out that shows X of ## pages converted and increments as they are saved'):
         a small window over the main one, counting the converted pages as their files are written; it closes by itself when all are."""
         batch = getattr(self, "_conv_batch", None) or []
+        if not batch:
+            self._conv_seen = set()
         batch += [j for j in jobs if not any(j is b for b in batch)]
         self._conv_batch = batch
         w = getattr(self, "_save_win", None)
@@ -9852,6 +9860,18 @@ class App(_TkBase):
             return
         live = [j for j in batch if j in self.jobs]
         done = sum(1 for j in live if self._saved_now(j) and not self._saving(j))
+        # v0.37.12 ('The images should move into the big image as they are converted'): the page whose file was just written comes up in the big picture
+        seen = getattr(self, "_conv_seen", None)
+        if seen is None:
+            seen = self._conv_seen = set()
+        fresh = [j for j in live if id(j) not in seen and self._saved_now(j) and not self._saving(j)]
+        for j in fresh:
+            seen.add(id(j))
+        if fresh and not getattr(self, "_quit_when_saved", False) and not self.auto_accept and not self._busy_now():
+            try:
+                self._goto(self.jobs.index(fresh[-1]))
+            except ValueError:
+                pass
         failed = sum(1 for j in live if not self._saving(j) and not self._saved_now(j))
         total = len(live)
         self._save_bar.configure(maximum=max(total, 1), value=done)
@@ -9861,6 +9881,12 @@ class App(_TkBase):
                                      ("%d could not be saved - see the status line" % failed if failed else ""))
             self._save_btn.configure(text="Close", command=w.destroy)
             self._conv_batch = []
+            nxt, self._conv_next_issue = getattr(self, "_conv_next_issue", None), None
+            if not failed:
+                self.status.configure(text="All %d converted page(s) are saved as originals in %s." % (done, self._out(live[0]).parent if live else "the output folder"))
+            if nxt is not None and not getattr(self, "_quit_when_saved", False):
+                self.after(1500, lambda: (not self.auto_accept) and self._goto_next_issue(nxt))   # (v0.37.12: Convert issue - the last page shows a moment, then
+                                                                                                  # on to the next issue)
             if not failed:
                 self.after(2500, lambda: self._close_save_win(w))
             if getattr(self, "_quit_when_saved", False) and not getattr(self, "_quit_queued", False):

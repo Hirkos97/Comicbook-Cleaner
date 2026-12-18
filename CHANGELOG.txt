@@ -4,6 +4,23 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.37.12 CONVERTED PAGES COME UP IN THE BIG PICTURE AS THEY ARE SAVED; A CONVERT ALL BUTTON BESIDE CONVERT ISSUE.
+        1. WHAT WAS WRONG. '1) The images should move into the big image as they are converted or cleaned. Right now If I click "Convert issue" it
+           stays on the page it was when I clicked it. 2) I would like a "Convert All" option to convert everything in the entire queue if
+           desired.' Converting showed only the save window; converting every issue was only in the ... menu ('Convert all issues').
+        2. FIX. comic_cleaner_gui.py: while converted pages are saved (Convert issue, Convert all), each page comes up in the big picture as its
+           file is written (_save_progress_tick); after the last one, the status line says 'All N converted page(s) are saved as originals in
+           <folder>', and Convert issue goes on to the next issue's first page to do 1.5 s later (it used to go there at once, before the files were
+           written). With 2 or more issues open, the TO DO belt shows 'Convert issue' and 'Convert all' (every page of every issue, saved at once,
+           nothing cleaned); with one issue it shows 'Convert all' only, as before.
+        3. NOT CHANGED. A run (Finish remaining images) keeps its own view (0.37.5/0.37.6: last cleaned or converted page); what is saved.
+        4. LIMITS. Moving to another page while converted pages are being saved: the next page written brings the picture back to the saving
+           (the save window's Hide does not stop that). 'Wait, then quit' does not move the picture.
+        5. TESTS. v106: the page just written comes up (mutant: never - noticed); the status line names the folder; the Convert all button.
+           v104: Convert issue remembers the next issue and moves there once the files are written. Tried with saves slowed to 1 s a page: the
+           big picture went page 1, 2, 3, 4 of Issue A, then Issue B's first page; Convert all saved all 8 pages. Window check 22 of 22.
+        6. RESULTS. As in TESTS.
+
 0.37.11 THE BELTS SHOW TWO (OR THREE) ROWS OF PAGES.
         1. WHAT WAS WRONG. 'Lets make this area two rows so we can see more...' (the owner's TO DO belt: one row of 8 pages and the lower half empty).
         2. FIX. comic_cleaner_gui.py Belt: belt_rows(canvas height) rows - 1 under 260 px, then one more row per BELT_ROW_MIN 130 px, BELT_ROWS_MAX 3.
