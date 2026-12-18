@@ -4,6 +4,54 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.37.10 (2 of 2) SAVING IS SHOWN AS IT HAPPENS: A SAVE WINDOW FOR CONVERTED PAGES; COMPLETED COUNTS WRITTEN FILES; QUIT CAN WAIT.
+        1. WHAT WAS WRONG. 'the completed box is showing 34 pages saved so I exited. The images were still being written so I ended up with only a
+           handful in the directory folder. I think for conversion there should be a window pop-out that shows X of ## pages converted and
+           increments as they are saved. The count of the box should also be based on what is actually saved.' COMPLETED counted a page as saved
+           as soon as it was handed to the saver (_line_parts: saved or being saved); WebP lossless of a big digital page takes seconds and two are
+           written at a time, so 34 pages took minutes. The quit question counted only the saver's own queue, not the pages waiting to be handed
+           over, and its 'click Save unsaved pages' did not say where that is (the ... menu).
+        2. FIX. comic_cleaner_gui.py: COMPLETED's number is the pages whose file is written; pages still being written show under it in amber,
+           'N being saved...'. Convert issue / Convert all / Convert all issues open a small window 'Saving converted pages': '12 of 34 pages
+           converted', a bar, the file being written, 'Hide (saving goes on)'; it reads 'All 34 converted page(s) are saved' and closes by itself
+           (it stays open, with Close, if a page could not be saved). Quitting while any page is being written (handed over or in the saver)
+           asks: 'Wait, then quit' (the save window shows the pages; the program closes by itself when the last is written), 'Quit anyway',
+           'Keep working'. The 'not saved yet' quit message says 'Save unsaved pages (the ... menu on the TO DO belt)'.
+        3. NOT CHANGED. What is saved and where; the belts (a page being saved still leaves the line); Finish remaining images.
+        4. LIMITS. The save window is for Convert only pages (and for 'Wait, then quit'); a run's cleaned pages are counted in COMPLETED and the
+           run's own progress line. Closing the window with its X only hides it.
+        5. TESTS. edge_tools_tests.py v106_saving_shown (9 checks): the window reads '1 of 4 pages converted', bar 1 of 4, names the file being
+           written, ends with 'All 4 converted page(s) are saved' (mutant: counting pages handed over as written - noticed); source checks for
+           COMPLETED, the quit wait and the message. v104: Convert issue saves exactly its pages, opens the window, goes to the next issue, cleans
+           nothing. The 0.37.6 layout checks in the edge tests updated (11 checks that still read the 0.37.5 layout). Tried with saves slowed to
+           1.2 s a page: COMPLETED 1 with '3 being saved...', the window '1 of 4 pages converted - Writing page_02.webp ...', 'Wait, then quit'
+           closed the program after all 4 files were written.
+        6. RESULTS. Edge tests all pass (one, v84_review_flow, needed the new method in its cut-down window: its saves stopped and its temporary
+           folder could not be removed; it passes now), session, tools all pass, cover 18, fuzz 1722 runs / 0 failures, window check 22 of 22.
+
+0.37.10 (1 of 2) 'WEBP (SMALL FILES)' NEVER LARGER THAN LOSSLESS; FINE COLOUR HALFTONE NO LONGER FALLS BACK TO LOSSLESS.
+        1. WHAT WAS WRONG. 'How come Webp Lossless and Webp small are almost identical in size or sometimes small is bigger? I want slight compression
+           without losing image quality.' (a) The visual test had a colour-average limit of 0.6. Lossy WebP always halves the colour resolution, so on
+           fine colour halftone the colour error stays just over 0.6 at every quality (shadow1_022: 0.62-0.66 up to q99) and the page was saved
+           lossless - the same file as 'WebP (lossless)'. (b) The lossy file was written without comparing it with lossless: flat (digital) art can
+           be several times smaller lossless than lossy at a high quality (a flat test page: lossy q93 17,170 bytes, lossless 3,666).
+        2. FIX. comic_cleaner.py: VL_DC_MEAN 0.6 -> 1.0 (about where a colour difference can first be seen); the whole-page and worst-block structure
+           tests (lettering, fine lines), the brightness test and the worst-colour test are unchanged. save_image, automatic quality: when a fast
+           lossless pass (method 1, about 2 s on a big scan) is within WEBP_LOSSLESS_CHECK 1.5x of the lossy file, the real lossless file is made and
+           the smaller of the two is written ('webp lossless (smaller than lossy qNN)', pixel-exact). Ordinary scans skip that (no extra 6-11 s).
+        3. NOT CHANGED. 'WebP (lossless)' (pixel-exact, as before), PNG, JPG, Same as original; the cleaning; the quality search range 50-99.
+        4. LIMITS. Measured on scans here (5 golden originals) and a made-up flat page, not on the owner's digital pages (Arcadia). Lossless at the
+           slowest setting (method 6) was tried and saves under 1% for 7-13x the time, so it is not used. Pages whose lossy result still fails the
+           unchanged tests (very fine lines or lettering) are saved lossless as before. Saving with 'small files' takes up to about 2 s more on
+           pages close to the lossless size.
+        5. TESTS. edge_tools_tests.py v105_webp_small (10 checks): the limits (only the colour average changed); a flat page where lossy passes the
+           visual test (q93) is written lossless, pixel-exact, at the lossless size (mutant: no size comparison writes 17,170 vs 3,666 bytes -
+           noticed; mutant: a fast check that never makes the lossless file - noticed); shadow1_022 now saves lossy q94, 0.34 MB against 1.20 MB
+           lossless, still passing the structure / brightness tests (ssim 0.995, worst block 0.986, dL 2.14, colour 0.69) (mutant: the old 0.6
+           limit falls back to lossless - noticed). Measured: ad2000_065 0.8 -> 0.6 MB, lukecage3_004 4.4 -> 1.1, usfaf015_013 3.3 -> 1.1,
+           nast1890_0001 6.3 -> 1.8 (q92), shadow1_022 1.2 -> 0.34.
+        6. RESULTS. See the checks run for this version.
+
 0.37.9 WINDOW CHECK UPDATED FOR THE 0.37.6 LAYOUT.
         1. WHAT WAS WRONG. The window check step 'construction line' still looked for the 0.37.5 order (CLEANED right of the picture): on 0.37.8
            it read 'left to right in order False' (21 of 22 steps).

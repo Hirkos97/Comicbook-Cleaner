@@ -5021,6 +5021,8 @@ class App(_TkBase):
         self.lbl_comp.pack()
         self.lbl_comp_of = tk.Label(comp_in, text="", bg=BG, fg=MUTED, font=("Segoe UI", 9))
         self.lbl_comp_of.pack()
+        self.lbl_comp_saving = tk.Label(comp_in, text="", bg=BG, fg="#ff9f0a", font=("Segoe UI", 9, "bold"))   # v0.37.10: pages still being written
+        self.lbl_comp_saving.pack(pady=(4, 0))
         tk.Label(comp_in, text="click: before / after\nsheet of saved pages", bg=BG, fg=DISABLED_FG, font=("Segoe UI", 9)).pack(pady=(8, 0))
         for w_ in [comp, comp_in] + list(comp_in.winfo_children()):
             w_.bind("<Button-1>", lambda e: self.open_contact_sheet())
@@ -5813,10 +5815,14 @@ class App(_TkBase):
             j.conv = on
         saving = 0
         if on:                                                         # v0.37.7: saved as originals now - nothing is cleaned, no run starts
+            queued = []
             for j in pages:
                 if j.conv and self._due(j) and not self._saving(j):
                     self._queue_save(j)
-                    saving += 1
+                    queued.append(j)
+            saving = len(queued)
+            if queued:
+                self._save_progress_start(queued)                      # v0.37.10: 'X of ## pages converted', counting up as each file is written
         if self._page() is not None:
             self.show(self.idx)
         self._sync_counts()
@@ -6100,6 +6106,7 @@ class App(_TkBase):
                 self._set_page_label(job)   # (v0.37.2: no 'Page 7 of 108' - the belts show where you are)
             if getattr(self, "_run_view", None) is not None:
                 self._sync_page_card()                                # (v0.37.6: 'saved' as soon as its file is written)
+        self._save_progress_tick()
         if self._want_save or self._direct:
             self._direct_after = self.after(200, self._direct_poll)
         elif changed and self.walk and not self.auto_accept and self._next_unsaved(-1) is None and not any(j.conv and self._due(j) for j in self.jobs):
@@ -8903,8 +8910,13 @@ class App(_TkBase):
             return (k, img, col, "%d  \u00b7  %s" % (k + 1, word), k in self.sel)
         self.belt_todo.redraw([item(k) for k in todo], "%d to do" % len(todo))
         self.belt_done.redraw([item(k) for k in cleaned], "%d waiting for your OK" % len(cleaned) if cleaned else "")
-        self.lbl_comp.configure(text=str(len(done_now)))
+        # v0.37.10 ('the completed box is showing 34 pages saved so I exited. The images were still being written'): the count is the pages whose
+        # file is written; the pages handed to the saver but not written yet are shown under it
+        written = sum(1 for k in done_now if self._saved_now(self.jobs[k]) and not self._saving(self.jobs[k]))
+        self.lbl_comp.configure(text=str(written))
         self.lbl_comp_of.configure(text="of %d pages saved" % len(self.jobs) if self.jobs else "pages saved")
+        busy = len(done_now) - written
+        self.lbl_comp_saving.configure(text=("%d being saved..." % busy) if busy else "")
 
     def open_contact_sheet(self, ask_done=False):
         """Every saved page, before and after. The sheet always asks 'Are you done with these images?' at its bottom (Yes clears the
@@ -9774,20 +9786,106 @@ class App(_TkBase):
         if text != self.lbl_folder.cget("text"):
             self.lbl_folder.configure(text=text)
 
+    def _save_progress_start(self, jobs):
+        """v0.37.10 ('for conversion there should be a window pop-out that shows X of ## pages converted and increments as they are saved'):
+        a small window over the main one, counting the converted pages as their files are written; it closes by itself when all are."""
+        batch = getattr(self, "_conv_batch", None) or []
+        batch += [j for j in jobs if not any(j is b for b in batch)]
+        self._conv_batch = batch
+        w = getattr(self, "_save_win", None)
+        if w is None or not w.winfo_exists():
+            w = tk.Toplevel(self)
+            w.title("Saving converted pages")
+            w.configure(bg=PANEL)
+            w.transient(self)
+            w.resizable(False, False)
+            f = ttk.Frame(w, padding=(18, 14))
+            f.pack(fill="both", expand=True)
+            self._save_lbl = ttk.Label(f, text="", font=("Segoe UI", 12, "bold"))
+            self._save_lbl.pack(anchor="w")
+            self._save_bar = ttk.Progressbar(f, length=380, mode="determinate")
+            self._save_bar.pack(fill="x", pady=(10, 6))
+            self._save_sub = ttk.Label(f, text="", foreground=MUTED)
+            self._save_sub.pack(anchor="w")
+            self._save_btn = ttk.Button(f, text="Hide (saving goes on)", command=w.withdraw)
+            self._save_btn.pack(anchor="e", pady=(10, 0))
+            w.protocol("WM_DELETE_WINDOW", w.withdraw)
+            self._save_win = w
+            try:
+                self.update_idletasks()
+                w.geometry("+%d+%d" % (self.winfo_rootx() + self.winfo_width() // 2 - 210, self.winfo_rooty() + self.winfo_height() // 3))
+            except Exception:
+                pass
+        else:
+            w.deiconify()
+        self._save_progress_tick()
+
+    @staticmethod
+    def _close_save_win(w):
+        try:
+            if w.winfo_exists():
+                w.destroy()
+        except tk.TclError:
+            pass                                                       # (the program was closed meanwhile)
+
+    def _save_progress_tick(self):
+        """Counts the batch's written files; called by _direct_poll after each round of saves."""
+        batch = getattr(self, "_conv_batch", None)
+        w = getattr(self, "_save_win", None)
+        if not batch or w is None or not w.winfo_exists():
+            return
+        live = [j for j in batch if j in self.jobs]
+        done = sum(1 for j in live if self._saved_now(j) and not self._saving(j))
+        failed = sum(1 for j in live if not self._saving(j) and not self._saved_now(j))
+        total = len(live)
+        self._save_bar.configure(maximum=max(total, 1), value=done)
+        if done + failed >= total:
+            self._save_lbl.configure(text="All %d converted page(s) are saved" % done if not failed else "%d of %d converted pages saved" % (done, total))
+            self._save_sub.configure(text=("in %s" % self._out(live[0]).parent) if live and not failed else
+                                     ("%d could not be saved - see the status line" % failed if failed else ""))
+            self._save_btn.configure(text="Close", command=w.destroy)
+            self._conv_batch = []
+            if not failed:
+                self.after(2500, lambda: self._close_save_win(w))
+            if getattr(self, "_quit_when_saved", False) and not getattr(self, "_quit_queued", False):
+                self._quit_queued = True
+                self.after(300, self._quit)
+            return
+        self._save_lbl.configure(text="%d of %d pages %s" % (done, total, "converted" if all(j.conv for j in live) else "saved"))
+        busy = [j for j in live if self._saving(j)]
+        self._save_sub.configure(text=("Writing %s ...%s" % (busy[0].rel.name, "   The program closes when all are written."
+                                                              if getattr(self, "_quit_when_saved", False) else "")) if busy else "")
+
     def _quit(self):
+        if getattr(self, "_closing", False):                           # (v0.37.10: 'Wait, then quit' can call this once more as the last file lands)
+            return
         if not self._finalizing:
             self._stash(self._page())
         lost = self._unfinal()
         if (lost or self.auto_accept) and ask_choice(
                 self, APP_TITLE, ("Quit without saving?\n\n%d cleaned page(s) are not saved yet (page %s%s). They are lost if you quit now; hand fixes are remembered for the next time "
-                                  "you process these pages.\n\nTo keep them, go back and click %s." % (
+                                  "you process these pages.\n\nTo keep them, go back and click %s (the ... menu on the TO DO belt)." % (
                                       len(lost), ", ".join(str(self.jobs.index(j) + 1) for j in lost[:8]), ", ..." if len(lost) > 8 else "", FINAL_TEXT)) if lost else
                 "Quit while pages are being processed?\n\nNothing has been saved yet.",
                 [("Quit anyway", "yes"), ("Keep working", "no")], default=1, cancel="no") != "yes":
             return
-        if self.saver.pending() and ask_choice(
-                self, APP_TITLE, "Quit while pages are still saving?\n\n%d page(s) are still being saved." % self.saver.pending(),
-                [("Quit anyway", "yes"), ("Keep working", "no")], default=1, cancel="no") != "yes":
+        writing = sum(1 for j in self.jobs if self._saving(j))           # v0.37.10: pages handed over but not written count too (not only the saver's queue)
+        if (writing or self.saver.pending()) and not getattr(self, "_quit_when_saved", False):
+            n = max(writing, self.saver.pending())
+            ans = ask_choice(self, APP_TITLE, "%d page(s) are still being written to the output folder.\n\nIf you quit now they are NOT saved. "
+                                              "Wait, and the program closes by itself when they are written." % n,
+                             [("Wait, then quit", "wait"), ("Quit anyway", "yes"), ("Keep working", "no")], default=0, cancel="no")
+            if ans == "wait":
+                self._quit_when_saved = True
+                if not getattr(self, "_conv_batch", None):
+                    self._save_progress_start([j for j in self.jobs if self._saving(j)])
+                else:
+                    self._save_win.deiconify()
+                self._save_progress_tick()
+                return
+            if ans != "yes":
+                return
+        elif getattr(self, "_quit_when_saved", False) and (writing or self.saver.pending()):
             return
         try:
             was_max = self.state() == "zoomed"
@@ -9800,8 +9898,11 @@ class App(_TkBase):
         except Exception:
             pass
         self.cleaner.stop()
+        self._closing = True
         try:
             self.destroy()
+        except tk.TclError:
+            pass                                       # (closed from a timer - 'Wait, then quit': the window is gone, Tk only failed to drop that timer)
         finally:
             if self._work is not None:
                 drop_work(self._work, self._work_fh)

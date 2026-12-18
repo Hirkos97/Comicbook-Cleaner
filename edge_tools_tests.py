@@ -5212,7 +5212,7 @@ def v81_strip_bar():
     gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
     check("window: the strip uses the new bar, says which page is on screen, and the window check presses it",
           "self.sb = StripBar(self, command=self.canvas.xview)" in gui and '"Page %d of %d" % (idx + 1, len(jobs))' in gui
-          and 'self.step("construction line: CLEANED, picture, TO DO, Completed", line)' in gui)     # (v0.36.95: the strip gave way to the belts; the window check presses those)
+          and 'self.step("construction line: tools, TO DO and CLEANED | picture and THIS PAGE | step list | Completed", line)' in gui)     # (v0.36.95: the strip gave way to the belts; the window check presses those)
 
 
 def v80_cover_strip():
@@ -6734,6 +6734,117 @@ def v93_nearly_empty_pages():
         check("nearly empty: real page regress_pages/nast_0003 not found - skipped", True)
 
 
+def v106_saving_shown():
+    """v0.37.10 ('the completed box is showing 34 pages saved so I exited. The images were still being written ... there should be a window pop-out
+    that shows X of ## pages converted and increments as they are saved. The count of the box should also be based on what is actually saved'):
+    the save window counts only written files and closes when all are; COMPLETED counts written files and shows 'N being saved...'; quitting while
+    pages are written offers to wait. Broken copies must fail."""
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+
+    class L:
+        def __init__(self): self.opts = {}
+        def configure(self, **k): self.opts.update(k)
+        def winfo_exists(self): return True
+        def destroy(self): pass
+
+    class J:
+        def __init__(self, n): self.n, self.conv, self.rel = n, True, Path("A/p%d.png" % n)
+
+    def fake(mod, written, writing):
+        r = type("R", (), {})()
+        r.jobs = [J(n) for n in range(5)]
+        r._conv_batch = list(r.jobs[:4])
+        r._save_win, r._save_lbl, r._save_bar, r._save_sub, r._save_btn = L(), L(), L(), L(), L()
+        r._saved_now = lambda j: j.n in written
+        r._saving = lambda j: j.n in writing
+        r._out = lambda j: Path("/out/A") / j.rel.name
+        r.after = lambda ms, fn: None
+        r._quit_when_saved = False
+        mod.App._save_progress_tick(r)
+        return r
+
+    r = fake(g, written={0}, writing={1, 2, 3})
+    check("save window: 1 of 4 written reads '1 of 4 pages converted' (%r)" % r._save_lbl.opts.get("text"), r._save_lbl.opts.get("text") == "1 of 4 pages converted", r._save_lbl.opts)
+    check("save window: the bar is at 1 of 4", r._save_bar.opts.get("value") == 1 and r._save_bar.opts.get("maximum") == 4, r._save_bar.opts)
+    check("save window: it names the file being written (%r)" % r._save_sub.opts.get("text"), "p1.png" in r._save_sub.opts.get("text", ""), r._save_sub.opts)
+    r = fake(g, written={0, 1, 2, 3}, writing=set())
+    check("save window: all written - 'All 4 converted page(s) are saved', the batch ends (%r)" % r._save_lbl.opts.get("text"),
+          r._save_lbl.opts.get("text") == "All 4 converted page(s) are saved" and r._conv_batch == [], r._save_lbl.opts)
+    m = gui_mutant(("        done = sum(1 for j in live if self._saved_now(j) and not self._saving(j))",
+                    "        done = sum(1 for j in live if self._saved_now(j) or self._saving(j))"))
+    rm = fake(m, written={0}, writing={1, 2, 3})
+    check("save window (mutant): counting pages handed over as saved shows '4 of 4' too early - noticed (%r)" % rm._save_lbl.opts.get("text"),
+          rm._save_lbl.opts.get("text") != "1 of 4 pages converted", rm._save_lbl.opts)
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("COMPLETED counts written files only, the rest as 'N being saved...'",
+          "written = sum(1 for k in done_now if self._saved_now(self.jobs[k]) and not self._saving(self.jobs[k]))" in gui
+          and "self.lbl_comp.configure(text=str(written))" in gui and '"%d being saved..." % busy' in gui)
+    check("quit while pages are written offers 'Wait, then quit' (and counts pages handed over, not only the saver's queue)",
+          '("Wait, then quit", "wait")' in gui and "writing = sum(1 for j in self.jobs if self._saving(j))" in gui)
+    check("Convert issue opens the save window", "self._save_progress_start(queued)" in gui)
+    check("the quit message says where 'Save unsaved pages' is", "(the ... menu on the TO DO belt)" in gui)
+
+
+def v105_webp_small():
+    """v0.37.10 ('How come Webp Lossless and Webp small are almost identical in size or sometimes small is bigger? I want slight compression without
+    losing image quality'): 'WebP (small files)' is never larger than lossless (flat art: the exact file is written when it is smaller), and fine
+    colour halftone no longer falls back to lossless (the colour-average limit 0.6 -> 1.0; lettering, line and brightness limits unchanged).
+    Broken copies must fail."""
+    import tempfile, io
+    from PIL import Image
+    check("webp small: the colour-average limit is 1.0; the lettering / line / brightness limits are as before",
+          cc.VL_DC_MEAN == 1.0 and cc.VL_SSIM_MEAN == 0.98 and cc.VL_SSIM_BLOCK == 0.95 and cc.VL_DL_P999 == 3.0 and cc.VL_DC_P999 == 4.0)
+    # flat digital art: flat colours with soft (scaled-up) edges - lossy passes the visual test but lossless is far smaller
+    import cv2
+    rng = np.random.default_rng(5)
+    flat = np.full((900, 640, 3), 250, np.uint8)
+    cols = [(220, 40, 40), (30, 70, 200), (250, 210, 40), (20, 20, 20), (60, 170, 90)]
+    for k in range(60):
+        y, x = int(rng.integers(0, 860)), int(rng.integers(0, 560))
+        flat[y:y + int(rng.integers(6, 60)), x:x + int(rng.integers(20, 80))] = cols[k % len(cols)]
+    flat = np.ascontiguousarray(cv2.resize(flat, (1280, 1800), interpolation=cv2.INTER_LINEAR))
+    d_, q_ = cc.encode_webp_visually_lossless(Image.fromarray(flat), {})
+    check("webp small: the test picture is one where lossy passes the visual test (q%s)" % q_, d_ is not None, q_)
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        b = io.BytesIO(); Image.fromarray(flat).save(b, "WEBP", lossless=True, quality=100, method=4, exact=True); ll = b.tell()
+        what = cc.save_image(flat, td / "a.webp", {}, 0)
+        size = (td / "a.webp").stat().st_size
+        check("webp small: flat art is never larger than lossless (%s, %d vs lossless %d bytes)" % (what, size, ll), size <= ll, (what, size, ll))
+        back = np.asarray(Image.open(td / "a.webp").convert("RGB"))
+        check("webp small: ... lossless was written because it was the smaller, pixel-exact (%s)" % what, "smaller than lossy" in what and np.array_equal(back, flat), what)
+        m = mutant(("            if buf.tell() and buf.tell() <= len(data):", "            if False:"))
+        m.save_image(flat, td / "m.webp", {}, 0)
+        ms = (td / "m.webp").stat().st_size
+        check("webp small (mutant): without the size comparison the lossy file is written although larger (%d vs %d) - noticed" % (ms, ll), ms > ll, (ms, ll))
+    m2 = mutant(("            if quick.tell() <= WEBP_LOSSLESS_CHECK * len(data):", "            if False:"))
+    with tempfile.TemporaryDirectory() as td:
+        what2 = m2.save_image(flat, Path(td) / "m2.webp", {}, 0)
+    check("webp small (mutant): a fast check that never lets the lossless file be made writes the larger lossy file - noticed (%s)" % what2, "lossless" not in what2, what2)
+    # fine colour halftone: the real page that fell back to lossless (shadow1_022)
+    src = sorted((Path(__file__).resolve().parent / "golden" / "inputs" / "shadow1_022").glob("original.*"))
+    if not src:
+        print("  skipped (real page): golden/inputs/shadow1_022 is not here (ComicPageCleaner_test_pages_PRIVATE.zip)")
+        return
+    im = Image.open(src[0]).convert("RGB")
+    data, q = cc.encode_webp_visually_lossless(im, {})
+    ll = io.BytesIO(); im.save(ll, "WEBP", lossless=True, quality=100, method=4, exact=True)
+    check("webp small: shadow1_022 (fine colour halftone) now saves lossy (q%s, %s vs lossless %.2f MB)" % (q, "%.2f MB" % (len(data) / 1e6) if data else "-", ll.tell() / 1e6),
+          data is not None and len(data) < 0.6 * ll.tell(), q)
+    if data is not None:
+        dv = cc.visual_difference(np.asarray(im), np.asarray(Image.open(io.BytesIO(data)).convert("RGB")))
+        check("webp small: ... and still passes the lettering, line and brightness tests (ssim %.3f, worst block %.3f, dL %.2f, colour %.2f)" % (
+              dv["ssim"], dv["ssim_block"], dv["dl_p999"], dv["dc_mean"]), dv["ssim"] >= 0.98 and dv["ssim_block"] >= 0.95 and dv["dl_p999"] <= 3.0 and dv["dc_mean"] <= 1.0, dv)
+    put = with_consts(cc, VL_DC_MEAN=0.6)
+    try:
+        d0, _q0 = cc.encode_webp_visually_lossless(im, {})
+    finally:
+        put()
+    check("webp small (mutant): with the old colour limit 0.6 the page falls back to lossless - noticed", d0 is None)
+
+
 def v104_clean_only_when_asked():
     """v0.37.5 ('Images are cleaned before I can tell it to clean or convert ... only clean when a clean remaining is selected'; 'convert all for that
     issue (all images in that particular folder)'; 'Last cleaned page in the big picture with the one being cleaned noted in the left incoming to do
@@ -6752,6 +6863,7 @@ def v104_clean_only_when_asked():
     class St:
         def __init__(self): self.text = ""
         def configure(self, text=""): self.text = text
+        def cget(self, key): return self.text
 
     def fake(mod, jobs, idx):
         r = type("R", (), {})()
@@ -6764,7 +6876,11 @@ def v104_clean_only_when_asked():
         r._sync_counts = r._tools_off = r.refresh_strip = lambda *a: None
         r._stash = lambda j: None
         r._page = lambda: jobs[r.idx]
-        for name in ("_issue_key", "_many_issues", "_issue_jobs", "_set_conv"):
+        r._due = lambda j: True                                         # (v0.37.7-10: Convert issue saves the ticked pages at once)
+        r._saving = lambda j: False
+        r._queue_save = lambda j: r.log.append(("save", jobs.index(j)))
+        r._save_progress_start = lambda js: r.log.append(("progress", len(js)))
+        for name in ("_issue_key", "_many_issues", "_issue_jobs", "_set_conv", "_issue_keys", "_goto_next_issue"):
             fn = getattr(mod.App, name)
             setattr(r, name, (lambda f: (lambda *a: f(*a)))(fn) if name == "_issue_key" else (lambda f: (lambda *a: f(r, *a)))(fn))
         return r
@@ -6793,7 +6909,13 @@ def v104_clean_only_when_asked():
     g.App.toggle_conv_issue(r)
     got = [j.conv for j in jobs]
     check("Convert issue ticks Issue 2's three pages only (%s)" % got, got == [False, False, True, True, True], got)
+    saved = [x[1] for x in r.log if x[0] == "save"]
+    check("v0.37.7: ... saves those three at once and nothing else (%s)" % saved, saved == [2, 3, 4], r.log)
+    check("v0.37.10: ... and opens the save window for 3 pages", ("progress", 3) in r.log, r.log)
+    check("v0.37.7: ... then goes to the next issue's first page to do (page 1, %s)" % r.idx, r.idx == 0 and ("goto", 0) in r.log, r.log)
+    check("v0.37.7: ... nothing is cleaned and no run starts", not any(x[0] == "clean" for x in r.log))
     check("... and the status names the issue (%r)" % r.status.text, "Issue 2" in r.status.text and "3 page" in r.status.text, r.status.text)
+    r.idx = 3                                                          # (back on Issue 2: Convert issue went on to Issue 1)
     g.App.toggle_conv_issue(r)
     check("Convert issue again unticks them (%s)" % [j.conv for j in jobs], not any(j.conv for j in jobs))
     g.App.toggle_conv_every(r)
@@ -6878,7 +7000,7 @@ def v102_fewer_counts():
     m4 = gui_mutant(("    return text[:head] + \"...\" + text[len(text) - (keep - head):]", "    return text[:keep]"))
     check("path (mutant): cutting the end off loses the folder's name - noticed", not m4.middle_cut(p_, 30).endswith("0010"))
     for txt_, what in (("self.status.pack_configure(before=self._line)", "the status line keeps its place"),
-                       ('self._details.pack_configure(side="bottom", before=self._line)', "the step list is packed before the pictures (keeps its height)"),
+                       ("self._details.pack_propagate(False)", "the step list keeps its own size (v0.37.6: a column, the window's height)"),
                        ('self.belt_todo.grid(row=2, column=0, sticky="nsew")', "the TO DO belt gives way to the tools"),
                        ("self.lbl_run = ttk.Label(self.lbl_acts_run,", "the run's progress, Pause and Stop under the picture (v0.37.5)"),
                        ('if job.resave or (job.state == "pending" and self._cleaning_shown(job)):', "a page being cleaned says so (not 'waiting')"),
@@ -7286,19 +7408,23 @@ def v95_construction_line():
     check("line (mutant): saved pages that stay on CLEANED are noticed - the check can fail", parts(bad2)[1] != [3, 2, 1, 9])
     # (v0.37.0: left to right - TO DO | Next | the page | Back | CLEANED | COMPLETED; the tools under the belts)
     for txt, what in (("self.belt_todo.grid(row=2, column=0", "TO DO at the left"), ("self._ltools.grid(row=1, column=0", "the tools above it"),
-                      ("self.btn_next.grid(row=1, column=1, rowspan=2", "Next beside TO DO, at the picture's middle (v0.37.2)"), ("centre.grid(row=1, column=2, rowspan=2", "the picture in the middle"),
-                      ("self.btn_back.grid(row=1, column=3, rowspan=2", "Back beside CLEANED, at the picture's middle (v0.37.2)"), ("self.belt_done.grid(row=2, column=4", "CLEANED at the right, as high as TO DO"),
-                      ("self._rtools.grid(row=1, column=4", "the right side's tool row (empty now)"), ("comp.grid(row=2, column=5", "COMPLETED at the right end"),
+                      ("self.btn_next.grid(row=1, column=1, rowspan=3", "Next beside TO DO, at the picture's middle (v0.37.6)"),
+                      ("ccol.grid(row=1, column=2, rowspan=3", "the picture's column in the middle (v0.37.6)"),
+                      ("self.btn_back.grid(row=1, column=3, rowspan=3", "Back right of the picture (v0.37.6)"),
+                      ("self.belt_done.grid(row=3, column=0", "CLEANED under TO DO (v0.37.6)"),
+                      ('self._rtools.pack(side="bottom", fill="x"', "THIS PAGE under the picture (v0.37.6)"),
+                      ("comp.grid(row=0, column=5, rowspan=4", "COMPLETED at the right end, the window's height (v0.37.6)"),
+                      ("self._details.grid(row=0, column=4, rowspan=4", "the step list down the right side (v0.37.6)"),
                       ("bar2 = tk.Frame(self._ltools, bg=BG, highlightbackground=CARD_EDGE", "the tools in one card above TO DO (v0.37.1)"), ('g_undo = group("Undo", l4_)', "Strength, Brush size and Undo on the left too"),
-                      ('self._acts.grid(row=3, column=0, columnspan=5', "the page's buttons centred on the picture"),
-                      ('self._pic_head.grid(row=0, column=0, columnspan=5', "the page's name centred on the picture"),
+                      ('self._acts.pack(side="bottom", pady=(6, 0))', "the page's buttons under the picture, in its column (v0.37.6)"),
+                      ('self._pic_head.pack(side="top", pady=(0, 2), before=centre)', "the page's name over the picture, in its column (v0.37.6)"),
                       ("self.btn_conv_all = ttk.Checkbutton(g_book,", "Convert all as a button on the TO DO belt"),
                       ('g_sel = group("Select with", l2_, "(Tab)")', "Select with on the left, under the tool buttons"),
                       ("rb.grid(row=n_ // per, column=1 + n_ % per", "a group's tools three (or two) to a line (v0.37.1)"),
-                      ("self._card_layout(W - 2 * self._card_w_wide - 150 - 2 * 80 >= 480)", "a narrow card in a small window (v0.37.1)"),
+                      ("self._card_layout(W - self._card_w_wide - DETAILS_COL_MIN - comp_w - 2 * 80 >= 480)", "a narrow card in a small window (v0.37.1 / 0.37.6)"),
                       ("self.brush_row = ttk.Frame(bar2,", "the tool's own controls inside the card (v0.37.1)"),
                       ('self._ltools.grid(row=1, column=0, sticky="new"', "the card as wide as TO DO (v0.37.1)"),
-                      ('self._details = tk.Frame(self, height=320, bg=BG, highlightbackground=CARD_EDGE', "the details in a card of their own under the pictures (v0.37.2)"),
+                      ('self._details = tk.Frame(line, width=300, height=200, bg=BG, highlightbackground=CARD_EDGE', "the step list in a card of its own (v0.37.2 / 0.37.6)"),
                       ("m = 2 * FIT_MARGIN if self.img.width > 4 * FIT_MARGIN else 0", "a grey frame round the fitted page"),
                       ("self.strip = ThumbStrip(self._spare", "the old strip is not shown")):
         check("layout: %s" % what, txt in gui)
@@ -7677,7 +7803,8 @@ def v84_review_flow():
     gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
     px = np.random.default_rng(8).integers(0, 256, (90, 60, 3), np.uint8)
     keep = {"_final_key", "_due", "_out", "_dst", "_dst_o", "_changed_since_save", "_edit_sig", "_submit_final", "_saved_copy", "_saved_now", "_saving", "_left_to_clean",
-            "_next_unsaved", "_walk_clean", "_walk_prepare", "_save_converts", "_queue_save", "_needs_reclean", "_reclean", "_drop_stage", "_direct_poll"}
+            "_next_unsaved", "_walk_clean", "_walk_prepare", "_save_converts", "_queue_save", "_needs_reclean", "_reclean", "_drop_stage", "_direct_poll",
+            "_save_progress_tick"}                                         # (v0.37.10: _direct_poll counts the save window's pages)
 
     def ns_of(text):
         tree = ast.parse(text)
@@ -7917,7 +8044,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

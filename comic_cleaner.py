@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.9"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.10"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -187,9 +187,12 @@ def load_rgb(path: Path):
 VL_SSIM_MEAN = 0.98       # luminance structure, whole page
 VL_SSIM_BLOCK = 0.95      # ...and in the worst 16px block (protects lettering / fine lines)
 VL_DL_P999 = 3.0          # brightness error (CIE L, 0-100) in the worst 0.1% of pixels
-VL_DC_MEAN = 0.6          # colour error, measured at the scale the eye resolves colour
+VL_DC_MEAN = 1.0          # colour error, measured at the scale the eye resolves colour (v0.37.10: was 0.6 - lossy WebP halves the colour resolution, and on
+                          # fine colour halftone (shadow1_022: 0.62-0.66 at every quality) 0.6 sent the page to lossless; about 1 is where a colour difference
+                          # can first be seen. The lettering, line and brightness tests below are unchanged)
 VL_DC_P999 = 4.0          # ...and in the worst 0.1% of that
 VL_Q_MIN, VL_Q_MAX = 50, 99
+WEBP_LOSSLESS_CHECK = 1.5  # v0.37.10: the real lossless file is made (to keep the smaller) only when a fast lossless pass is within 1.5x of the lossy file
 
 
 def _ssim_map(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -291,6 +294,15 @@ def save_image(rgb_u8: np.ndarray, dst: Path, meta: dict, quality: int) -> str:
             if data is None:                     # nothing lossy is good enough -> lossless
                 im.save(dst, "WEBP", lossless=True, quality=100, method=4, exact=True, **kw)
                 return "webp lossless (lossy was visibly different)"
+            import io                            # v0.37.10 ('sometimes small is bigger'): never larger than lossless - flat (digital) art
+            quick = io.BytesIO()                 # can be smaller lossless than lossy at a high quality; then the exact file is written.
+            im.save(quick, "WEBP", lossless=True, quality=0, method=1, exact=True)   # a fast lossless pass (about 2 s for a big scan; at most ~20%
+            buf = io.BytesIO()                                                           # larger than the real one - method 0 is far off on flat art)
+            if quick.tell() <= WEBP_LOSSLESS_CHECK * len(data):
+                im.save(buf, "WEBP", lossless=True, quality=100, method=4, exact=True, **kw)
+            if buf.tell() and buf.tell() <= len(data):
+                dst.write_bytes(buf.getvalue())
+                return "webp lossless (smaller than lossy q%d)" % q
             dst.write_bytes(data)
             return "webp q%d" % q
         im.save(dst, "WEBP", quality=quality, method=4, **kw)
