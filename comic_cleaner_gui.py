@@ -4935,6 +4935,9 @@ class App(_TkBase):
         self._update = None
         self.lbl_folder = ttk.Label(top, text=FOLDER_WELCOME)
         self._folder_full = FOLDER_WELCOME
+        self.btn_issues = ttk.Menubutton(top, text="Issues")              # v0.37.7: the issues open, each with its pages (shown with 2 or more)
+        self._issue_list_menu = tk.Menu(self.btn_issues, tearoff=0, postcommand=lambda: self._issues_menu())
+        self.btn_issues.configure(menu=self._issue_list_menu)
         self._icons = []
         b_folder = icon_button(top, "folder", "Open folder(s)...", self.choose_folder, self._icons, show_text="Open folder")
         b_add = icon_button(top, "add_image", "Add images...", self.choose_files, self._icons, show_text="Add images")
@@ -5506,6 +5509,10 @@ class App(_TkBase):
 
     def _sync_counts(self):
         """The bottom row: how many pages wait, how many are ticked, and which of the two big buttons can be clicked."""
+        try:
+            self._sync_issues_button()                                 # (v0.37.7: Issues (n) in the top bar)
+        except Exception:
+            pass
         n, conv = len(self.jobs), sum(1 for j in self.jobs if j.conv)
         for j in self.jobs:
             j.mark = self._mark(j)
@@ -5727,14 +5734,69 @@ class App(_TkBase):
         return [j for j in self.jobs if self._issue_key(j) == key]
 
     def toggle_conv_issue(self):
-        """v0.37.5 'Convert issue' (on the TO DO belt): tick every page of the issue on screen, or untick them when all are ticked."""
+        """v0.37.5 'Convert issue' (on the TO DO belt): tick every page of the issue on screen, or untick them when all are ticked.
+        v0.37.7 ('if I do Convert Issue it should convert and then stop on the next issue ... What happens now is the issue converts and then it goes
+        right into cleaning'): the ticked pages are saved as originals at once - nothing is cleaned - and the next issue with pages to do comes up."""
         pages = self._issue_jobs()
-        what = ("issue %s" % self._issue_key(pages[0])) if pages and self._many_issues() else "all"
-        self._set_conv(pages, what)
+        many = bool(pages) and self._many_issues()
+        what = ("'%s'" % self._issue_key(pages[0])) if many else "all"
+        if self._set_conv(pages, what) and many:
+            self._goto_next_issue(self._issue_key(pages[0]))
 
     def toggle_conv_every(self):
-        """'Convert all issues' (the ... menu): every page of every issue."""
+        """'Convert all issues' (the ... menu): every page of every issue (v0.37.7: saved as originals at once; nothing is cleaned)."""
         self._set_conv(list(self.jobs), "all")
+
+    def _issue_keys(self):
+        """v0.37.7: the issues open, in the order of their pages."""
+        keys = []
+        for j in self.jobs:
+            k = self._issue_key(j)
+            if k not in keys:
+                keys.append(k)
+        return keys
+
+    def _goto_next_issue(self, key):
+        """v0.37.7: go to the first page still to do (not cleaned, not Convert only) of the next issue after `key` (round to the start)."""
+        keys = self._issue_keys()
+        if key not in keys:
+            return
+        order = keys[keys.index(key) + 1:] + keys[:keys.index(key)]
+        for k in order:
+            todo = [n for n, j in enumerate(self.jobs) if self._issue_key(j) == k and j.state == "pending" and not j.conv]
+            if todo:
+                self._goto(todo[0])
+                self.status.configure(text=self.status.cget("text") + "  Now on '%s'." % (k or "(loose pages)"))
+                return
+        self.status.configure(text=self.status.cget("text") + "  No other issue has pages to do.")
+
+    def _issues_menu(self):
+        """v0.37.7 ('I can't see all the issues imported'): the Issues list in the top bar - each issue with its pages; a click goes to it."""
+        m = self._issue_list_menu
+        m.delete(0, "end")
+        cur = self._issue_key(self.jobs[self.idx]) if 0 <= self.idx < len(self.jobs) else None
+        for k in self._issue_keys():
+            js = [n for n, j in enumerate(self.jobs) if self._issue_key(j) == k]
+            done = sum(1 for n in js if not self._due(self.jobs[n]) and self._final_key(self.jobs[n]) is not None)
+            conv = sum(1 for n in js if self.jobs[n].conv)
+            todo = [n for n in js if self.jobs[n].state == "pending" and not self.jobs[n].conv]
+            label = "%s%s   -   %d page(s): %d saved, %d to do%s" % ("\u25b6 " if k == cur else "    ", k or "(loose pages)", len(js), done, len(todo),
+                                                               ", %d Convert only" % conv if conv else "")
+            m.add_command(label=label, command=lambda n=(todo[0] if todo else js[0]): (not self._busy_now()) and self._goto(n))
+
+    def _sync_issues_button(self):
+        n = len(self._issue_keys()) if self.jobs else 0
+        parts = getattr(self, "_folder_parts", None)
+        if parts and self._folder_full in ("%s   ->   %s" % parts, "->   %s" % parts[1]):
+            want = ("->   %s" % parts[1]) if n > 1 else ("%s   ->   %s" % parts)   # (with Issues (n) beside it the line says only where pages are saved)
+            if want != self._folder_full:
+                self._set_folder(want)
+        if n > 1:
+            self.btn_issues.configure(text="Issues (%d)" % n)
+            if not self.btn_issues.winfo_manager():
+                self.btn_issues.pack(side="left", padx=(0, 10), before=self.lbl_folder)
+        elif self.btn_issues.winfo_manager():
+            self.btn_issues.pack_forget()
 
     def toggle_conv_all(self):
         """'Convert all': tick every page, or untick every page when all are ticked (kept for the tests and older calls)."""
@@ -5749,15 +5811,24 @@ class App(_TkBase):
         self._tools_off()
         for j in pages:
             j.conv = on
+        saving = 0
+        if on:                                                         # v0.37.7: saved as originals now - nothing is cleaned, no run starts
+            for j in pages:
+                if j.conv and self._due(j) and not self._saving(j):
+                    self._queue_save(j)
+                    saving += 1
         if self._page() is not None:
             self.show(self.idx)
         self._sync_counts()
         self.refresh_strip()
         if what == "all":
-            self.status.configure(text="All %d page(s) are set to Convert only. You can still untick single pages." % len(pages) if on else "No page is set to Convert only.")
+            self.status.configure(text=("All %d page(s) are Convert only: %d being saved as originals, nothing is cleaned." % (len(pages), saving)) if on
+                                  else "No page is set to Convert only (files already saved stay in the output folder).")
         else:
-            self.status.configure(text=("The %d page(s) of %s are set to Convert only. You can still untick single pages." if on else
-                                        "The %d page(s) of %s are no longer set to Convert only.") % (len(pages), what))
+            self.status.configure(text=("%s: %d page(s) Convert only, %d being saved as originals, nothing is cleaned." if on else
+                                        "%s: %d page(s) no longer Convert only (files already saved stay in the output folder).") % (
+                                            what, len(pages), *((saving,) if on else ())))
+        return on
 
     def _stash(self, job):
         """Keep what was changed by hand on a processed page (fixes, steps): into its working copy when the picture is there, else it is cleaned with the change behind the scenes.
@@ -6503,6 +6574,7 @@ class App(_TkBase):
         self._done0, self._err0 = len(self.saver.done), len(self.saver.errors)
         self._old0 = (len(self.saver.old_gone), len(self.saver.old_left))
         self._sample0 = self.sampler.count()               # this run's automatic test samples are counted from here
+        self._folder_parts = (desc, out)
         self._set_folder("%s   ->   %s" % (desc, out))
         self.show(0)                           # v0.36.71: the original only; nothing is cleaned until Process is clicked
         self.status.configure(text="%d page(s) loaded, nothing is running. Tick %s on pages that should only change file type, then press Enter on each page, "

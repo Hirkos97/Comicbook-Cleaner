@@ -4,6 +4,25 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.37.8 CONVERT ISSUE SAVES THE ISSUE AS ORIGINALS AND GOES TO THE NEXT ISSUE; AN ISSUES LIST IN THE TOP BAR.
+        1. WHAT WAS WRONG. 'I can't see all the issues imported. I think if I do "Convert Issue" it should convert and then stop on the next issue
+           or there should be a "Convert All". What happens now is the issue converts and then it goes right into cleaning.' Convert issue (0.37.5)
+           only ticked the pages; they were saved when Finish remaining images ran, and that run went on to clean every other page. The top bar
+           said only 'N folders', with no way to see or pick an issue.
+        2. FIX. comic_cleaner_gui.py: Convert issue ticks the pages of the issue on screen and saves them as originals at once (the same save
+           Finish remaining images does first); nothing is cleaned and no run starts; then the first page still to do of the next issue comes up
+           (round to the start; 'No other issue has pages to do' when there is none). Clicking it on an issue whose pages are all ticked unticks
+           them as before (files already saved stay). Convert all (one issue) and '... > Convert all issues' also save at once without cleaning.
+           A new 'Issues (n)' button in the top bar (2 or more issues) lists each issue - pages, saved, to do, Convert only; the issue on screen
+           is marked - and a click goes to its first page to do. With it shown, the folder line says only where pages are saved ('-> <folder>').
+        3. NOT CHANGED. Finish remaining images; single-page Convert only (saved with Enter / Finish remaining images as before); the cleaning.
+        4. LIMITS. Tests and the window check are still not run for 0.37.6-0.37.8 (the owner tests the interface first). In a narrow window
+           (1560 px) the output folder line is cut short (hover shows it). An issue is the first folder of a page's path in what was opened.
+        5. TESTS. None added yet. Tried with two issues of 4 pages: Convert issue on issue A saved its 4 pages, cleaned nothing, started no run,
+           and went to issue B's first page; the Issues list read 'Issue A - 4 page(s): 4 saved, 0 to do, 4 Convert only' and 'Issue B - 4
+           page(s): 0 saved, 4 to do'.
+        6. RESULTS. As in TESTS.
+
 0.37.7 THIS PAGE DURING A RUN SAID 'WAITING, NOT PROCESSED' FOR A PAGE THAT WAS CLEANED AND SAVED.
         1. WHAT WAS WRONG. The owner's screenshot of a run (page 127, 'Last cleaned: Arcadia 009-0000.jpg', Completed 127): THIS PAGE read
            'Waiting, not processed' - 'It is not obvious to me what it is waiting for'. The page was cleaned and saved. THIS PAGE read the page's
