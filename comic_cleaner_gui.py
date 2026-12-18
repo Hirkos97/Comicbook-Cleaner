@@ -5979,6 +5979,8 @@ class App(_TkBase):
     def _direct_poll(self):
         """Hands the pages to save to the saver when they are ready, and marks each saved page once its file is written."""
         self._direct_after = None
+        if getattr(self, "_run_view", None) is not None:              # v0.37.6: the page in the big picture during a run shows 'being saved', then 'saved'
+            self._sync_page_card()
         keep = []
         for job, arr in self._want_save:
             if job not in self.jobs:
@@ -6025,6 +6027,8 @@ class App(_TkBase):
             if not self._finalizing and self._page() is not None and not self.auto_accept:
                 job = self._page()
                 self._set_page_label(job)   # (v0.37.2: no 'Page 7 of 108' - the belts show where you are)
+            if getattr(self, "_run_view", None) is not None:
+                self._sync_page_card()                                # (v0.37.6: 'saved' as soon as its file is written)
         if self._want_save or self._direct:
             self._direct_after = self.after(200, self._direct_poll)
         elif changed and self.walk and not self.auto_accept and self._next_unsaved(-1) is None and not any(j.conv and self._due(j) for j in self.jobs):
@@ -6262,6 +6266,8 @@ class App(_TkBase):
         if res and res[0] == "error":
             return "SAVE FAILED at %s: %s" % (res[1], res[2])
         what = "will be converted, not cleaned" if job.conv else "cleaned"
+        if self._saving(job):                                          # v0.37.6: in a run a page is saved right away ('It is not obvious to me what it is waiting for')
+            return ("converted" if job.conv else "cleaned") + ", being saved"
         return what + (", changed since it was saved" if job.final else ", not saved yet")
 
     def save_all_again(self, ask=True):
@@ -7447,7 +7453,7 @@ class App(_TkBase):
         elif want:                                                  # the tool whose click got the tools ready
             self._toggle_tool(want)
         if self.auto_accept:
-            self.after(10, lambda: self._batch_step(job))
+            self.after(10, lambda: (self._batch_step(job), self._run_view_on() and self._sync_page_card()))   # (v0.37.6: THIS PAGE after the page is marked done)
 
     def _page_failed(self, job):
         """This page could not be cleaned (the reason is in job.error). One that was cleaned before keeps that version (the change that failed is not asked for again and again)."""

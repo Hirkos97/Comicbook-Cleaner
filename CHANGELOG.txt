@@ -4,6 +4,18 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.37.7 THIS PAGE DURING A RUN SAID 'WAITING, NOT PROCESSED' FOR A PAGE THAT WAS CLEANED AND SAVED.
+        1. WHAT WAS WRONG. The owner's screenshot of a run (page 127, 'Last cleaned: Arcadia 009-0000.jpg', Completed 127): THIS PAGE read
+           'Waiting, not processed' - 'It is not obvious to me what it is waiting for'. The page was cleaned and saved. THIS PAGE read the page's
+           state the moment its cleaning finished, a moment before the run marks it processed and saves it, and was not read again (0.37.5 run view).
+        2. FIX. comic_cleaner_gui.py: THIS PAGE is read again after the run marks the page processed and each time a save is handed over or
+           written while a page is in the big picture. A page whose file is being written reads 'cleaned, being saved' (or 'converted, being
+           saved'), then 'Saved <time> (cleaned)'.
+        3. NOT CHANGED. Anything else; the 0.37.6 layout.
+        4. LIMITS. As 0.37.6: the tests and the window check have not been run for 0.37.6 / 0.37.7 (the owner tests the interface first).
+        5. TESTS. None added yet. Checked with a screenshot of a run at 1560x900: THIS PAGE reads 'Saved 08:22:09 (cleaned)'.
+        6. RESULTS. Screenshot only.
+
 0.37.6 NEW LAYOUT: THE STEP LIST DOWN THE RIGHT SIDE, THIS PAGE UNDER THE PICTURE, CLEANED UNDER TO DO.
         1. WHAT WAS WRONG. The owner's layout request: 'what if the What was done went down the full right side. Then to the right of that was
            the Completed box. Then the This page would go under the large picture'; 'Cleaned/Flagged would go below To do'; 'This page can be
