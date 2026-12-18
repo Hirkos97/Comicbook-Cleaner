@@ -6514,8 +6514,9 @@ class App(_TkBase):
         pool = self._pool()
         has_prev = bool(n) and any(k < self.idx for k in pool)
         has_next = bool(n) and any(k > self.idx for k in pool)
-        for b, on in ((self.btn_back, has_prev), (self.btn_first, has_prev), (self.btn_next, has_next), (self.btn_last, has_next)):
-            b.configure(state="normal" if on else "disabled")
+        locked = self._conv_locked()                           # v0.37.14 ('Next and Back to the sides of the big picture are still accessible'): greyed
+        for b, on in ((self.btn_back, has_prev), (self.btn_first, has_prev), (self.btn_next, has_next), (self.btn_last, has_next)):   # while converting
+            b.configure(state="normal" if on and not locked else "disabled")
         self._sync_page_card()
         nflag = len(self.flagged_pending())
         self.btn_review.configure(text="Flagged (%d)" % nflag, state="normal" if nflag or self.review_only else "disabled")
@@ -9876,6 +9877,7 @@ class App(_TkBase):
         else:
             w.deiconify()
         self._save_progress_tick()
+        self._set_nav()                                                # (v0.37.14: Next / Back greyed while converting)
 
     def _in_conv_batch(self, job):
         return any(j is job for j in (getattr(self, "_conv_batch", None) or []))
@@ -9889,6 +9891,7 @@ class App(_TkBase):
         if not self._conv_paused and self._direct_after is None and self._want_save:
             self._direct_after = self.after(50, self._direct_poll)
         self._save_progress_tick()
+        self._set_nav()                                                # (v0.37.14: Next / Back back while paused)
 
     def _conv_stop(self):
         """v0.37.13: Stop - the converted pages not handed to the saver yet are not saved (they stay ticked Convert only, so Convert or Finish
@@ -9904,6 +9907,7 @@ class App(_TkBase):
         self._sync_counts()
         self.refresh_strip()
         w = getattr(self, "_save_win", None)
+        self._set_nav()
         if not writing and w is not None:
             self._conv_stopped = None
             self._close_save_win(w)
@@ -9952,6 +9956,7 @@ class App(_TkBase):
             self._save_btn.configure(text="Close", command=w.destroy, style="TButton")
             w.protocol("WM_DELETE_WINDOW", w.destroy)
             self._conv_batch, self._conv_paused = [], False
+            self._set_nav()
             self.after(2500, lambda: self._close_save_win(w))
             return
         if done + failed >= total:
@@ -9962,6 +9967,7 @@ class App(_TkBase):
             self._save_pause.pack_forget()
             w.protocol("WM_DELETE_WINDOW", w.destroy)
             self._conv_batch, self._conv_paused = [], False
+            self._set_nav()                                            # (v0.37.14: Next / Back back)
             nxt, self._conv_next_issue = getattr(self, "_conv_next_issue", None), None
             if not failed:
                 self.status.configure(text="All %d converted page(s) are saved as originals in %s." % (done, self._out(live[0]).parent if live else "the output folder"))

@@ -4,6 +4,18 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.37.14 NEXT AND BACK ARE GREYED WHILE CONVERTED PAGES ARE SAVED.
+        1. WHAT WAS WRONG. 'Next and Back to the sides of the big picture are still accessible' (0.37.13 refused the move with a status line, but
+           the two big buttons looked as usable as ever).
+        2. FIX. comic_cleaner_gui.py _set_nav: Next, Back (and first / last) are greyed while converted pages are being saved and not paused; the
+           state is set again when converting starts, on Pause / Resume, on Stop and when the last file is written.
+        3. NOT CHANGED. The 0.37.13 lock itself (keys, belts, Issues list refuse the move with the status line); a cleaning run.
+        4. LIMITS. The belts' pages and the Issues list are not greyed (a click is refused with the status line).
+        5. TESTS. v108: source check (greyed with the lock, set again at start / pause / stop / end). Tried with saves slowed to 1 s a page: Back /
+           Next normal before, both greyed while converting, Next usable when paused (Back grey there only because page 1 was on screen), greyed
+           again on Resume, back when done. v106 / v108 stand-ins updated. Window check 22 of 22.
+        6. RESULTS. As in TESTS.
+
 0.37.13 CONVERTING HAS PAUSE AND STOP; NO MOVING TO OTHER PAGES WHILE IT SAVES.
         1. WHAT WAS WRONG. 'Maybe we should not allow navigation to a new page while images are processing?' - 'They have a pause and stop if they
            need to move'. In 0.37.12 the picture followed the converted pages as they were saved, but a click elsewhere moved it away until the

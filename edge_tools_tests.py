@@ -6766,7 +6766,7 @@ def v108_convert_pause_stop():
             setattr(r, name, (lambda f: (lambda *a: f(r, *a)))(getattr(mod.App, name)))
         r._set_batch = lambda on: None
         r.show = lambda k: r.went.append(k)
-        r._sync_counts = r.refresh_strip = r._save_progress_tick = lambda *a: None
+        r._sync_counts = r.refresh_strip = r._save_progress_tick = r._set_nav = lambda *a: None
         return r
 
     r = fake(g)
@@ -6799,6 +6799,9 @@ def v108_convert_pause_stop():
     gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
     check("converted pages go to the saver CONV_AHEAD (4) at a time, none while paused",
           "CONV_AHEAD = 4" in gui and 'if getattr(self, "_conv_paused", False) or sum(1 for j_, _k, _o in self._direct if j_.conv) >= CONV_AHEAD:' in gui)
+    check("v0.37.14: Next and Back are greyed while converting (back when paused, stopped or done)",
+          'b.configure(state="normal" if on and not locked else "disabled")' in gui and "locked = self._conv_locked()" in gui
+          and gui.count("self._set_nav()") >= 6)
     check("the save window has Pause and Stop (no Hide)", 'text="Pause", width=9, command=self._conv_pause' in gui and "command=self._conv_stop" in gui
           and "Hide (saving goes on)" not in gui)
 
@@ -6879,6 +6882,7 @@ def v106_saving_shown():
         r._busy_now = lambda: False
         r.went = []
         r._goto = lambda k, follow=False: r.went.append(k)
+        r._set_nav = lambda: None
         r.status = L()
         mod.App._save_progress_tick(r)
         return r
