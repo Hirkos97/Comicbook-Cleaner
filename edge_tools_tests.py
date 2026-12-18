@@ -6734,6 +6734,42 @@ def v93_nearly_empty_pages():
         check("nearly empty: real page regress_pages/nast_0003 not found - skipped", True)
 
 
+def v109_run_slider():
+    """v0.37.16 ('How come when cleaning all, I sometimes have the slider and sometimes don't?'): during a run the slider's original is the one of
+    the last cleaned page (the one in the picture), kept after the run frees the page; not the page being cleaned. Broken copies must fail."""
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+    from PIL import Image
+
+    def fake(mod):
+        r = type("R", (), {})()
+        shown = type("J", (), {})()
+        shown.conv, shown.clean, shown.ref, shown.state = False, None, None, "saved"      # saved and freed by the run
+        cleaning = type("J", (), {})()
+        cleaning.conv, cleaning.clean, cleaning.ref, cleaning.state = False, None, None, "pending"
+        r.jobs, r.idx = [shown, cleaning], 1
+        r._page = lambda: cleaning
+        r.auto_accept, r._batch_save, r._run_view = True, True, shown
+        r._run_ref = Image.new("RGB", (40, 60), (200, 10, 10))
+        r.pane_c = type("P", (), {})()
+        r.pane_c.img = Image.new("RGB", (40, 60))
+        r._run_view_on = lambda: mod.App._run_view_on(r)
+        return r
+
+    r = fake(g)
+    got = g.App._aligned(r)
+    check("run: the slider has the last cleaned page's original after the run freed it", got is r._run_ref)
+    r.pane_c.img = Image.new("RGB", (41, 60))
+    check("run: ... not when the picture is another size (no misplaced slider)", g.App._aligned(r) is None)
+    m = gui_mutant(("        if self._run_view_on():                                # v0.37.16", "        if False:                                # v0.37.16"))
+    rm = fake(m)
+    check("run (mutant): taking the page being cleaned leaves no slider - noticed", m.App._aligned(rm) is None)
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("run: the copy is made when a page is done, dropped for a converted page and when the run ends",
+          "self._run_ref = Image.fromarray(job.ref) if ok_ else None" in gui and gui.count("self._run_ref = None") >= 2)
+
+
 def v108_convert_pause_stop():
     """v0.37.13 ('Maybe we should not allow navigation to a new page while images are processing?' - 'They have a pause and stop if they need to
     move'): while converted pages are being saved, moving to another page is refused (the picture follows the saving); Pause frees it; Stop
@@ -8177,7 +8213,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

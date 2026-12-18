@@ -4,6 +4,20 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.37.16 THE SLIDER STAYS ON THE LAST CLEANED PAGE DURING A RUN.
+        1. WHAT WAS WRONG. 'How come when cleaning all, I sometimes have the slider and sometimes don't?' During Finish remaining images the big
+           picture shows the last cleaned page (0.37.5), but the slider took its original from the page being cleaned (_aligned used the page on
+           TO DO's first place), and from the page's own copy, which the run frees once the page is saved. So the slider showed only in the moment
+           between a page finishing and being saved, then went.
+        2. FIX. comic_cleaner_gui.py: when a page is done in a run, a copy of its lined-up original is kept (_run_ref) and the slider uses it while
+           that page is in the picture; none for a converted page (both sides are the original); dropped when the run ends.
+        3. NOT CHANGED. The slider outside a run; side by side; what is cleaned or saved.
+        4. LIMITS. One page's original is kept in memory during a run (the one in the picture).
+        5. TESTS. edge_tools_tests.py v109_run_slider (4 checks): the slider gets the last cleaned page's original after the run freed it; none
+           when the sizes differ (mutant: the page being cleaned - no slider - noticed); source checks. Watched a 7-page run: every page in the
+           picture had the slider, also after it was saved and freed. Window check 22 of 22.
+        6. RESULTS. As in TESTS.
+
 0.37.15 THE CLEANED BELT IS CALLED NEEDS REVIEW.
         1. WHAT WAS WRONG. 'Instead of saying "Cleaned" how about "Needs Review"' - the belt of pages waiting for the owner's OK was titled CLEANED,
            the same word as the picture's CLEANED view.

@@ -6031,6 +6031,7 @@ class App(_TkBase):
         if pic is None:
             return
         self._run_view = job
+        self._run_ref = None                                           # (no slider: a converted page is its original)
         self.lbl_busy.place_forget()
         self.pane_o.set_image(pic)
         self.pane_c.set_image(pic)
@@ -7566,6 +7567,11 @@ class App(_TkBase):
             self._set_page_label(job)   # (v0.37.2: no 'Page 7 of 108')
         else:                                                         # v0.37.5: this page is now the one in the big picture until the next is done
             self._run_view = job
+            try:                                                      # v0.37.16 ('when cleaning all, I sometimes have the slider and sometimes don't'): keep
+                ok_ = job.ref is not None and job.clean is not None and job.ref.shape == job.clean.shape   # the lined-up original for the slider -
+                self._run_ref = Image.fromarray(job.ref) if ok_ else None   # the run frees the page's own copy once it is saved
+            except Exception:
+                self._run_ref = None
             self.pane_c.title = "LAST CLEANED"
             self.lbl_page.configure(text="Last cleaned:  %s" % job.rel)
             self._sync_page_card()
@@ -9420,6 +9426,9 @@ class App(_TkBase):
 
     def _aligned(self):
         """The original of the page on screen, turned and cropped like its cleaned picture (for the slider). None when the cleaned picture is not on screen or there is none."""
+        if self._run_view_on():                                # v0.37.16: during a run the picture is the last cleaned page, not the page being cleaned
+            ref = getattr(self, "_run_ref", None)
+            return ref if ref is not None and self.pane_c.img is not None and ref.size == self.pane_c.img.size else None
         job = self._page()
         if job is None or job.conv:
             return None
@@ -9625,7 +9634,8 @@ class App(_TkBase):
         self.auto_accept = on
         view = getattr(self, "_run_view", None)
         if not on and view is not None:                # v0.37.5: the run is over (stopped, paused, finished): the picture goes back to the page on
-            self._run_view = None                      # TO DO's first place, as before 0.37.5 (Pause lets that page finish and keeps its result)
+            self._run_view = None
+            self._run_ref = None                      # TO DO's first place, as before 0.37.5 (Pause lets that page finish and keeps its result)
             self.pane_c.title = "CLEANED"
             self.after(0, lambda: (0 <= self.idx < len(self.jobs)) and not self.auto_accept and self.show(self.idx))
         self._sync_counts()
