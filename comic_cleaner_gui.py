@@ -1462,6 +1462,8 @@ class StripBar(tk.Canvas):
 
 BELT_H = 150                       # v0.36.95: the tallest thumbnail on a belt (the one next to the picture); farther ones are smaller (BELT_SIZES)
 BELT_SIZES = (1.0, 0.86, 0.76, 0.68, 0.62, 0.58)
+BELT_ROW_MIN = 130                 # v0.37.11 ('Lets make this area two rows so we can see more'): a belt this tall per row shows another row of pages
+BELT_ROWS_MAX = 3
 BELT_BG = "#000000"            # v0.37.2: one card look for every panel - black inside (was #0f0f11 on the belts only), CARD_EDGE round it
 CARD_TITLE_FONT = ("Segoe UI", 9)   # v0.37.2: every panel's title (FIX TOOLS, THIS PAGE, TO DO, CLEANED, COMPLETED, WHAT WAS DONE...), grey capitals
 CARD_EDGE = "#3a3a42"
@@ -1483,6 +1485,13 @@ def middle_cut(text, keep):
     keep = max(keep - 3, 5)
     head = keep * 2 // 5
     return text[:head] + "..." + text[len(text) - (keep - head):]
+
+
+def belt_rows(canvas_h):
+    """v0.37.11: how many rows of pages a belt this tall shows (1 to BELT_ROWS_MAX; 1 before it is drawn)."""
+    if canvas_h <= 1:
+        return 1
+    return int(max(1, min(BELT_ROWS_MAX, canvas_h // BELT_ROW_MIN)))
 
 
 def belt_height(canvas_h):
@@ -1543,19 +1552,26 @@ class Belt(tk.Frame):
             c.create_text(W // 2, (bh + 40) // 2, text=self.empty, fill=MUTED, font=("Segoe UI", 9))
             c.configure(scrollregion=(0, 0, W, bh + 40))
             return
-        cells, x = [], 6
+        rows = belt_rows(c.winfo_height())                                # v0.37.11: two rows (or three) when the belt is tall enough
+        if rows > 1:
+            bh = belt_height(c.winfo_height() // rows)
+        row_h = bh + 40
+        cells, x, row = [], 6, 0
         for n, (k, img, col, word, picked) in enumerate(self.items):
             h = int(bh * BELT_SIZES[min(n, len(BELT_SIZES) - 1)])
             w = int(h * (img.width / float(img.height))) if img is not None and img.height else int(h * 0.68)
-            cells.append((k, img, col, word, picked, x, w, h))
+            if x + w > W - 6 and x > 6 and row < rows - 1:                    # the row is full: go on in the next one (the last row scrolls)
+                row, x = row + 1, 6
+            cells.append((k, img, col, word, picked, x, w, h, row))
             x += w + 12
-        total = max(W, x)
-        y_mid = top + bh // 2
-        c.create_line(0, y_mid, total, y_mid, fill="#2d2d33", width=4, dash=(14, 8))         # the belt
-        for k, img, col, word, picked, x0, w, h in cells:
+        total = max([W] + [cx + cw + 12 for *_r, cx, cw, _h, _rw in cells])
+        for r_ in range(row + 1):
+            y_mid = top + r_ * row_h + bh // 2
+            c.create_line(0, y_mid, total, y_mid, fill="#2d2d33", width=4, dash=(14, 8))     # the belt (one per row)
+        for k, img, col, word, picked, x0, w, h, r_ in cells:
             if self.side == "left":                                  # nearest at the right end
                 x0 = total - x0 - w
-            y0 = top + (bh - h) // 2
+            y0 = top + r_ * row_h + (bh - h) // 2
             tag = "b%d" % k
             if img is not None:
                 key = (id(img), w, h)
@@ -1575,7 +1591,7 @@ class Belt(tk.Frame):
                 c.tag_bind(tag, "<Control-Button-1>", lambda e, k=k: self.on_select(k, "toggle"))
                 c.tag_bind(tag, "<Shift-Button-1>", lambda e, k=k: self.on_select(k, "range"))
             self.shown.append(k)
-        c.configure(scrollregion=(0, 0, total, bh + 40))
+        c.configure(scrollregion=(0, 0, total, (row + 1) * row_h))
         c.xview_moveto(1.0 if self.side == "left" else 0.0)
 
 

@@ -6734,6 +6734,47 @@ def v93_nearly_empty_pages():
         check("nearly empty: real page regress_pages/nast_0003 not found - skipped", True)
 
 
+def v107_belt_rows():
+    """v0.37.11 ('Lets make this area two rows so we can see more'): a belt tall enough shows its pages in two (or three) rows, the nearest page first
+    in the top row. Broken copies must fail."""
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+    check("belt rows: 1 before it is drawn, 1 under 260 px, 2 at 260-389, 3 at most (%s)" % [g.belt_rows(h) for h in (1, 200, 295, 400, 900)],
+          [g.belt_rows(h) for h in (1, 200, 295, 400, 900)] == [1, 1, 2, 3, 3])
+    m = gui_mutant(("    return int(max(1, min(BELT_ROWS_MAX, canvas_h // BELT_ROW_MIN)))", "    return 1"))
+    check("belt rows (mutant): always one row - noticed", m.belt_rows(295) == 1)
+    try:
+        root = g.tk.Tk()
+    except Exception as e:
+        print("  skipped (no display): %s" % e); return
+    try:
+        from PIL import Image
+        b = g.Belt(root, "TO DO", lambda k: None, "left")
+        b.canvas.configure(width=560, height=295)
+        b.pack(); root.update()
+        pic = Image.new("RGB", (68, 100), (200, 200, 200))
+        b.redraw([(k, pic, "#888888", str(k + 1), False) for k in range(30)])
+        root.update()
+        ys = {}
+        for k in (0, 1, 25):
+            x1, y1, x2, y2 = b.canvas.bbox("b%d" % k)
+            ys[k] = (x1, y1)
+        check("belt: page 1 is at the right end of the top row (%s)" % (ys[0],), ys[0][0] > 400 and ys[0][1] < 120, ys)
+        check("belt: page 2 is left of it, in the same row", ys[1][0] < ys[0][0] and ys[1][1] < 120, ys)
+        check("belt: page 26 is in the second row (%s)" % (ys[25],), ys[25][1] > 140, ys)
+        check("belt: all 30 pages are drawn", len(b.shown) == 30, len(b.shown))
+        mb = gui_mutant(("            if x + w > W - 6 and x > 6 and row < rows - 1:", "            if False:"))
+        b2 = mb.Belt(root, "TO DO", lambda k: None, "left")
+        b2.canvas.configure(width=560, height=295)
+        b2.pack(); root.update()
+        b2.redraw([(k, pic, "#888888", str(k + 1), False) for k in range(30)])
+        root.update()
+        check("belt (mutant): pages that never go on to the second row - noticed", b2.canvas.bbox("b25")[1] < 120)
+    finally:
+        root.destroy()
+
+
 def v106_saving_shown():
     """v0.37.10 ('the completed box is showing 34 pages saved so I exited. The images were still being written ... there should be a window pop-out
     that shows X of ## pages converted and increments as they are saved. The count of the box should also be based on what is actually saved'):
@@ -8044,7 +8085,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

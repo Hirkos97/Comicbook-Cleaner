@@ -4,6 +4,19 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.37.11 THE BELTS SHOW TWO (OR THREE) ROWS OF PAGES.
+        1. WHAT WAS WRONG. 'Lets make this area two rows so we can see more...' (the owner's TO DO belt: one row of 8 pages and the lower half empty).
+        2. FIX. comic_cleaner_gui.py Belt: belt_rows(canvas height) rows - 1 under 260 px, then one more row per BELT_ROW_MIN 130 px, BELT_ROWS_MAX 3.
+           The pages flow from the picture: the nearest at the right end of the top row, the next ones to its left, then on along the next row;
+           the last row scrolls when there are more pages. Each row has its own dashed belt line. Both belts (TO DO, CLEANED) do it.
+        3. NOT CHANGED. Which pages are on which belt, their order, clicking (Ctrl / Shift to pick), sizes in the top row.
+        4. LIMITS. Pages after the top row are drawn at the smallest size. A short belt (small window) keeps one row.
+        5. TESTS. edge_tools_tests.py v107_belt_rows (7 checks): row counts for 1 / 200 / 295 / 400 / 900 px (mutant: always one row - noticed); a
+           295 px belt with 30 pages: page 1 at the right end of the top row, page 2 left of it, page 26 in the second row, all 30 drawn (mutant:
+           pages that never go to the next row - noticed). Window check 22 of 22. Screenshot at 1918x1100 with 32 pages: pages 2-9 in the top row,
+           10-19 and on in the second.
+        6. RESULTS. As in TESTS.
+
 0.37.10 (2 of 2) SAVING IS SHOWN AS IT HAPPENS: A SAVE WINDOW FOR CONVERTED PAGES; COMPLETED COUNTS WRITTEN FILES; QUIT CAN WAIT.
         1. WHAT WAS WRONG. 'the completed box is showing 34 pages saved so I exited. The images were still being written so I ended up with only a
            handful in the directory folder. I think for conversion there should be a window pop-out that shows X of ## pages converted and
