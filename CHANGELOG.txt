@@ -4,6 +4,16 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.37.15 THE CLEANED BELT IS CALLED NEEDS REVIEW.
+        1. WHAT WAS WRONG. 'Instead of saying "Cleaned" how about "Needs Review"' - the belt of pages waiting for the owner's OK was titled CLEANED,
+           the same word as the picture's CLEANED view.
+        2. FIX. comic_cleaner_gui.py: the belt's title is NEEDS REVIEW. Its count ('6 waiting for your OK'), the Flagged button and what it holds
+           are as before.
+        3. NOT CHANGED. The picture's ORIGINAL / CLEANED labels; the word 'Cleaned' under a thumbnail; the TO DO belt.
+        4. LIMITS. Older README notes still name it the CLEANED belt.
+        5. TESTS. No test checks the title. Window check 22 of 22.
+        6. RESULTS. As in TESTS.
+
 0.37.14 NEXT AND BACK ARE GREYED WHILE CONVERTED PAGES ARE SAVED.
         1. WHAT WAS WRONG. 'Next and Back to the sides of the big picture are still accessible' (0.37.13 refused the move with a status line, but
            the two big buttons looked as usable as ever).

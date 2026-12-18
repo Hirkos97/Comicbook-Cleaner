@@ -5013,7 +5013,8 @@ class App(_TkBase):
         self._rtools.pack(side="bottom", fill="x", pady=(6, 0))           # (v0.37.6: THIS PAGE under the picture and its buttons)
         self.belt_todo = Belt(line, "TO DO", self._goto_page, "left", on_select=self._strip_select, empty="Nothing left to do", extra_below=True)
         self.belt_todo.grid(row=2, column=0, sticky="nsew")              # (v0.37.2: as tall as the room left - its pages shrink to fit)
-        self.belt_done = Belt(line, "CLEANED", self._goto_page, "left", on_select=self._strip_select, empty="Cleaned pages wait here for your OK")
+        self.belt_done = Belt(line, "NEEDS REVIEW", self._goto_page, "left", on_select=self._strip_select,   # (v0.37.15: was CLEANED - 'how about Needs Review')
+                              empty="Cleaned pages wait here for your OK")
         self.belt_done.grid(row=3, column=0, sticky="nsew", pady=(8, 0))  # (v0.37.6: under TO DO; its newest page at the right end, by the picture)
         self._lcol, self._rcol = self.belt_todo, self.belt_done
         self._acts = ttk.Frame(ccol)                                         # this page's own buttons, under the picture
