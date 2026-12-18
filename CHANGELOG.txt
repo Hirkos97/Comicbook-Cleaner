@@ -4,6 +4,19 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.37.9 WINDOW CHECK UPDATED FOR THE 0.37.6 LAYOUT.
+        1. WHAT WAS WRONG. The window check step 'construction line' still looked for the 0.37.5 order (CLEANED right of the picture): on 0.37.8
+           it read 'left to right in order False' (21 of 22 steps).
+        2. FIX. comic_cleaner_gui.py (window check only): the step now checks the 0.37.6 layout - TO DO, Next, the picture, Back, the step list,
+           COMPLETED from left to right; FIX TOOLS and both belts left of the picture, CLEANED under TO DO; FIX TOOLS, TO DO, CLEANED from the top;
+           the picture above its buttons above THIS PAGE.
+        3. NOT CHANGED. The program itself.
+        4. LIMITS. Unit tests (with mutants) for the 0.37.6-0.37.8 changes (layout, THIS PAGE refresh in a run, Convert issue saving and the Issues
+           list) are still to be written.
+        5. TESTS. Window check here: 22 of 22. The owner ran session, edge, tools, cover, fuzz and the window check on 0.37.8: all passed. Fuzz
+           here: 1722 runs, 0 failures.
+        6. RESULTS. As in TESTS.
+
 0.37.8 CONVERT ISSUE SAVES THE ISSUE AS ORIGINALS AND GOES TO THE NEXT ISSUE; AN ISSUES LIST IN THE TOP BAR.
         1. WHAT WAS WRONG. 'I can't see all the issues imported. I think if I do "Convert Issue" it should convert and then stop on the next issue
            or there should be a "Convert All". What happens now is the issue converts and then it goes right into cleaning.' Convert issue (0.37.5)

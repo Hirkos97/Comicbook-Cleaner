@@ -10138,8 +10138,11 @@ class WindowCheck:
             every = sorted(todo + cleaned + done + ([idx] if idx not in done else [])) == list(range(len(app.jobs)))
             shown = app.belt_todo.shown == todo and app.belt_done.shown == cleaned and app.lbl_comp.cget("text") == str(len(done))
             x = lambda w: w.winfo_rootx()
-            order = (x(app.belt_todo) < x(app.btn_next) < x(app._centre) < x(app.btn_back) < x(app.belt_done) < x(app.comp_box)   # (v0.37.0: left to right)
-                     and x(app._bar2) < x(app._centre))                                                                           # (the tools left of the picture)
+            y = lambda w: w.winfo_rooty()
+            order = (x(app.belt_todo) < x(app.btn_next) < x(app._centre) < x(app.btn_back) < x(app._details) < x(app.comp_box)    # v0.37.6 layout: left to right
+                     and x(app._bar2) < x(app._centre) and x(app.belt_done) == x(app.belt_todo)                                   # (the tools and both belts left of the picture)
+                     and y(app._bar2) < y(app.belt_todo) < y(app.belt_done)                                                      # (FIX TOOLS, TO DO, CLEANED from the top)
+                     and y(app._centre) < y(app._acts) < y(app._page_card))                                                      # (the picture, its buttons, THIS PAGE)
             right = app.winfo_rootx() + app.winfo_width()
             inside = all(w.winfo_ismapped() and x(w) + w.winfo_width() <= right + 2 for w in (app.belt_done, app.belt_todo, app.comp_box, app.btn_accept, app.btn_conv, app.btn_one))
             self.shot("construction line")
@@ -10156,7 +10159,7 @@ class WindowCheck:
             return (every and shown and order and inside and opened,
                     "each page in one place %s; belts show TO DO %s, CLEANED %s, COMPLETED %s (%s); left to right in order %s; inside the window %s; a click on the next page opened it %s" % (
                         every, todo[:6], cleaned[:6], len(done), shown, order, inside, opened))
-        self.step("construction line: CLEANED, picture, TO DO, Completed", line)
+        self.step("construction line: tools, TO DO and CLEANED | picture and THIS PAGE | step list | Completed", line)
 
         def toolbar():
             app.toggle_tools_section(True)                 # (v0.36.85: the tools can be folded away)
