@@ -4214,7 +4214,7 @@ class AssistantPanel(ttk.Frame):
         head2.pack(fill="x", pady=(0, 4))
         self.m_reset = ttk.Button(head2, text="Reset to recommended", command=self.on_reset, padding=(8, 1))
         self.m_reset.pack(side="right")
-        self.m_apply = ttk.Button(head2, text="Clean now", command=lambda: self.on_apply() if self.on_apply else None, padding=(8, 1), style="Main.TButton")
+        self.m_apply = ttk.Button(head2, text="Reprocess", command=lambda: self.on_apply() if self.on_apply else None, padding=(8, 1), style="Main.TButton")
         self.m_status = ttk.Label(head2, text="", foreground=MUTED, justify="left")
         self.m_status.pack(side="left")
         self.m_scroll = ScrollFrame(mf)
@@ -4354,7 +4354,7 @@ class AssistantPanel(ttk.Frame):
         try:
             if getattr(self, "merged_on", False):
                 if n:
-                    self.m_apply.configure(text="Clean now  (%d change%s waiting)" % (n, "" if n == 1 else "s"))
+                    self.m_apply.configure(text="Reprocess  (%d change%s)" % (n, "" if n == 1 else "s"))   # (v0.37.17: was 'Clean now')
                     if not self.m_apply.winfo_manager():
                         self.m_apply.pack(side="right", padx=(0, 8), before=self.m_status)
                 elif self.m_apply.winfo_manager():
@@ -4363,7 +4363,7 @@ class AssistantPanel(ttk.Frame):
             pass
         try:
             if n:
-                self.btn_apply.configure(text="Clean now  (%d change%s waiting)" % (n, "" if n == 1 else "s"))
+                self.btn_apply.configure(text="Reprocess  (%d change%s)" % (n, "" if n == 1 else "s"))
                 if not self.btn_apply.winfo_manager():
                     self.btn_apply.pack(fill="x", pady=(4, 0))          # its own full-width line: the text was cut off beside Reset (v0.36.64)
             elif self.btn_apply.winfo_manager():
@@ -4733,7 +4733,9 @@ def _after_ready(method):
     def wrapper(self, *a, **k):
         if self._convert_blocks():
             return None
-        if self._when_tools_ready(lambda: wrapper(self, *a, **k)):
+        # v0.37.17 ('it should not reprocess when a box changes but instead when I am done with my selections and click reprocess'): a page
+        # shown from its saved copy is no longer cleaned at the first change of its steps - the change is noted and 'Reprocess' cleans it
+        if not self._lazy_step_job() and self._when_tools_ready(lambda: wrapper(self, *a, **k)):
             return None
         job = self._cur()
         before = self._step_snapshot(job) if job is not None else None
@@ -7056,11 +7058,21 @@ class App(_TkBase):
             else:
                 e["enabled"] = False
 
+    def _lazy_step_job(self):
+        """v0.37.17: the page on screen when it is shown from its saved copy (its cleaned picture not in memory) and its steps can still be
+        changed: the change is noted and the page is cleaned with all of them at 'Reprocess'. None otherwise."""
+        if not getattr(self, "_tools_lazy", False) or not (0 <= self.idx < len(self.jobs)):
+            return None
+        job = self.jobs[self.idx]
+        if job.conv or job.error is not None or not job.done.is_set() or job.state != "saved":
+            return None
+        return job
+
     def _step_job(self, quiet=False):
         """The page on screen when its list may be changed (it has finished cleaning); otherwise None, with the reason in the status line."""
         if self._convert_blocks(quiet):
             return None
-        job = self._cur()
+        job = self._cur() or self._lazy_step_job()
         if job is None or not job.done.is_set() or job.error is not None:
             if not quiet:
                 self.status.configure(text="Wait until the page has finished cleaning, then change its steps.")
@@ -7123,7 +7135,7 @@ class App(_TkBase):
         if engine or (boxes and job.base is None):
             self._persist_edits(job)
             self._pending_n = int(self.__dict__.get("_pending_n", 0) or 0) + 1
-            self.status.configure(text="%s  Not cleaned yet: keep choosing, then press 'Clean now' (going to another page cleans it too)." % (message or "Change noted."))
+            self.status.configure(text="%s  Not cleaned yet: make all your choices, then press 'Reprocess' (going to another page cleans it too)." % (message or "Change noted."))
             self.assistant.set_pending(self._pending_n)
             if self._rerun_id is not None:
                 self.after_cancel(self._rerun_id)

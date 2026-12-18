@@ -4,6 +4,27 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.37.17 A STEP CHANGE ON A SAVED PAGE NO LONGER CLEANS THE PAGE AT ONCE; 'CLEAN NOW' IS CALLED 'REPROCESS'.
+        1. WHAT WAS WRONG. 'When I change the what the cleaner did... it should not reprocess when a box changes but instead when I am done with my
+           selections and click reprocess'. Step changes already waited for 'Clean now' (0.36.65), but on a page shown from its saved copy - every
+           page after a Finish remaining images run, as the run frees each page once saved - the first change (tick, - / +, Default, force a 'not
+           needed' step on, Reset) first cleaned the whole page again to get the fix tools ready (_after_ready -> _when_tools_ready ->
+           _prepare_tools), and only then noted the change.
+        2. FIX. comic_cleaner_gui.py: _lazy_step_job - a saved page shown from its saved copy whose steps can be changed; _after_ready no longer gets
+           such a page ready for a step change, and _step_job takes it: the change is noted (the button 'Reprocess (n changes)' counts them) and the
+           page is cleaned once with all of them when Reprocess is pressed (or when another page is opened, as before). The button 'Clean now
+           (n changes waiting)' is now 'Reprocess (n changes)'; the status line says 'make all your choices, then press Reprocess'.
+        3. NOT CHANGED. Pages in memory (cleaned, not saved, or just saved) - they already waited. Hand-fix boxes and fix tools still get a saved
+           page ready (they need its cleaned picture). Going to another page with changes waiting still cleans the page with them.
+        4. LIMITS. On a page shown from its saved copy the step list shows the page's report as it was saved; what a change will do is seen after
+           Reprocess.
+        5. TESTS. edge_tools_tests.py v110_reprocess_when_asked (5 checks): a step change on a saved page is noted and the page is not cleaned
+           (mutant: the old get-ready-first - noticed); the change goes to that page; a page not saved yet is not taken this way; the button text and
+           status line. Tried after an 8-page run: page 2 from its saved copy, three changes started no clean, the button read 'Reprocess
+           (1 change)', pressing it cleaned the page once with the forced step ({'force': ('deskew',)}). Also: v73_slider_view's stand-in had no
+           _run_view_on (0.37.16 added it to _aligned; 0.37.16 was checked with its own test and the window check only) - added.
+        6. RESULTS. Edge (all, after the v73 stand-in fix), session, tools all pass; cover 18; fuzz 1722 runs / 0 failures; window check 22 of 22.
+
 0.37.16 THE SLIDER STAYS ON THE LAST CLEANED PAGE DURING A RUN.
         1. WHAT WAS WRONG. 'How come when cleaning all, I sometimes have the slider and sometimes don't?' During Finish remaining images the big
            picture shows the last cleaned page (0.37.5), but the slider took its original from the page being cleaned (_aligned used the page on

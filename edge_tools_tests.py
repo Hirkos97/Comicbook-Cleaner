@@ -5470,7 +5470,8 @@ def v73_slider_view():
         job = types.SimpleNamespace(conv=False, clean=ref.copy(), ref=ref, state="saved", work="p1", _ref_img=None)
         pane = types.SimpleNamespace(split=None, redraw=lambda: None)
         w = types.SimpleNamespace(view_mode="slider", _split_pos=0.5, pane_c=pane, fix_mode=False, _other_tool=lambda: None, _work=tmp, _saved_shown=False,
-                                  saver=types.SimpleNamespace(busy_for=lambda p: False), _page=lambda: job)
+                                  saver=types.SimpleNamespace(busy_for=lambda p: False), _page=lambda: job,
+                                  _run_view_on=lambda: False)                    # (v0.37.16: no run going on)
         for k in ("_aligned", "_slider_place", "_dst_o"):
             setattr(w, k, types.MethodType(ns[k], w))
         a = w._aligned(); seen.append(a is not None and np.array_equal(np.asarray(a), ref))                 # cleaned page in memory: its original
@@ -6004,7 +6005,7 @@ def v63_saved_steps_and_deferred_clean():
         check("changelog: 0.36.63 names both changes, Clean now, the 3 seconds, the limits and what is unchanged", all(t in sec for t in ("Save changes", "Clean now", "3 seconds", "LIMITS", "NOT CHANGED")), None)
     gui = (here / "comic_cleaner_gui.py").read_text(encoding="utf-8")
     check("saved page: the step handlers wait for the tools first (_after_ready)", "def _after_ready" in gui and gui.count("@_after_ready") >= 6, None)
-    check("deferred clean: no quick automatic clean (the pause is an hour, a safety net) and a Clean now button counts the waiting changes", "STEP_RERUN_MS = 3600000" in gui and "def _apply_now" in gui and "def set_pending" in gui and "Clean now  (%d change" in gui, None)
+    check("deferred clean: no quick automatic clean (the pause is an hour, a safety net) and a Clean now button counts the waiting changes", "STEP_RERUN_MS = 3600000" in gui and "def _apply_now" in gui and "def set_pending" in gui and "Reprocess  (%d change" in gui, None)
     sm = (here / "gui_smoke.py").read_text(encoding="utf-8")
     check("the behaviour tests exist in gui_smoke.py", "saved page: untick a step, then Save changes ok" in sm and "_apply_now()" in sm, None)
 
@@ -6732,6 +6733,46 @@ def v93_nearly_empty_pages():
         check("nearly empty (mutant): not darkened first, the smudge step paints much of it out (%.4f) - the check can fail" % ink_m, ink_m <= 0.75 * ink1)
     else:
         check("nearly empty: real page regress_pages/nast_0003 not found - skipped", True)
+
+
+def v110_reprocess_when_asked():
+    """v0.37.17 ('When I change the what the cleaner did... it should not reprocess when a box changes but instead when I am done with my
+    selections and click reprocess'): on a page shown from its saved copy (after a run) a change to its steps no longer cleans the page first;
+    it is noted, and 'Reprocess (n changes)' cleans the page once with all of them. Broken copies must fail."""
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+    import threading
+
+    def fake(mod):
+        r = type("R", (), {})()
+        job = type("J", (), {})()
+        job.conv, job.error, job.state, job.clean = False, None, "saved", None
+        job.done = threading.Event(); job.done.set()
+        r.jobs, r.idx, r._tools_lazy, r.prepared = [job], 0, True, []
+        r._convert_blocks = lambda *a: False
+        r._cur = lambda: None
+        r._lazy_step_job = lambda: mod.App._lazy_step_job(r)
+        r._when_tools_ready = lambda fn: (r.prepared.append(1), True)[1] if r._tools_lazy and r._cur() is None else False
+        return r, job
+
+    ran = []
+    r, job = fake(g)
+    step = g._after_ready(lambda self: ran.append("noted"))
+    step(r)
+    check("saved page: a step change is noted, the page is not cleaned first (prepared %s, ran %s)" % (r.prepared, ran), r.prepared == [] and ran == ["noted"])
+    check("saved page: the page is the one the change goes to", g.App._step_job(r) is job)
+    m = gui_mutant(("        if not self._lazy_step_job() and self._when_tools_ready(lambda: wrapper(self, *a, **k)):",
+                    "        if self._when_tools_ready(lambda: wrapper(self, *a, **k)):"))
+    rm, _j = fake(m)
+    ran.clear()
+    m._after_ready(lambda self: ran.append("noted"))(rm)
+    check("saved page (mutant): cleaning the page at the first change - noticed", rm.prepared == [1] and ran == [])
+    job.state = "pending"
+    check("a page not saved yet is not taken this way (it is cleaned by Finish remaining / Clean this page)", g.App._lazy_step_job(r) is None)
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("the button reads 'Reprocess (n changes)' and the status line says to make all the choices first",
+          '"Reprocess  (%d change%s)"' in gui and "make all your choices, then press 'Reprocess'" in gui and "STEP_RERUN_MS = 3600000" in gui)
 
 
 def v109_run_slider():
@@ -8213,7 +8254,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
