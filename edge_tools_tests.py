@@ -6735,6 +6735,37 @@ def v93_nearly_empty_pages():
         check("nearly empty: real page regress_pages/nast_0003 not found - skipped", True)
 
 
+def v111_busy_words_red_tools():
+    """v0.37.18: the page being worked on says Cleaning / Converting under it on TO DO (two lines when small); NEEDS REVIEW in red; moving to
+    another page switches the fix tool off. Broken copies must fail."""
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+
+    class J:
+        def __init__(self, conv): self.conv = conv
+    r = type("R", (), {})()
+    r.jobs = [J(True), J(True), J(False), J(True)]
+    r._conv_batch = list(r.jobs)
+    r._direct = [(r.jobs[1], None, None), (r.jobs[2], None, None), (r.jobs[3], None, None)]
+    r._in_conv_batch = lambda j: any(j is b for b in r._conv_batch)
+    got = g.App._converting_now(r)
+    check("converting: the converted pages with the saver are the ones marked Converting (%s)" % got, got == [1, 3], got)
+    r._conv_batch = []
+    check("converting: none when no conversion is going on", g.App._converting_now(r) == [])
+    m = gui_mutant(("        return [k for k, j in enumerate(self.jobs) if j.conv and any(j is b for b in busy) and self._in_conv_batch(j)]",
+                    "        return []"))
+    r._conv_batch = list(r.jobs)
+    check("converting (mutant): no page marked - noticed", m.App._converting_now(r) == [])
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("run: the page being cleaned says Cleaning (Converting for a converted page)", '"Converting" if j.conv else "Cleaning"), False)' in gui)
+    check("small pages: Cleaning / Converting on a second line, other words cut to the number",
+          'BELT_BUSY_WORDS = ("Cleaning", "Converting")' in gui and 'word = ("%s\\n%s" % (num_, what_)) if what_ in BELT_BUSY_WORDS else num_' in gui)
+    check("NEEDS REVIEW is red", 'title_fg=STATE_COLOURS["flag"])' in gui and "fg=title_fg or MUTED" in gui)
+    check("moving to another page switches the fix tool off",
+          "if self._shown is not None and any(getattr(self, t + \"_mode\", False) for t in self.TOOL_HINTS):\n                self._tools_off()" in gui)
+
+
 def v110_reprocess_when_asked():
     """v0.37.17 ('When I change the what the cleaner did... it should not reprocess when a box changes but instead when I am done with my
     selections and click reprocess'): on a page shown from its saved copy (after a run) a change to its steps no longer cleans the page first;
@@ -7142,7 +7173,7 @@ def v104_clean_only_when_asked():
 
     # during a run: the page being cleaned first on TO DO, Pause / Stop under the picture, THIS PAGE without them
     check("run: the page being cleaned goes first on TO DO", "todo = [idx] + [k for k in todo if k != idx]" in gui)
-    check("run: it is marked Processing", '"%d  \\u00b7  Processing" % (k + 1)' in gui)
+    check("run: it is marked Cleaning (v0.37.18: was Processing)", '"Converting" if j.conv else "Cleaning"), False)' in gui)
     check("run: the big picture keeps the page cleaned last", 'self.pane_c.title = "LAST CLEANED"' in gui and 'text="Last cleaned:  %s" % job.rel' in gui)
     check("run: Pause and Stop sit in the row under the picture",
           "self.btn_pause = ttk.Button(self.lbl_acts_run," in gui and "self.btn_stop = ttk.Button(self.lbl_acts_run," in gui and "self._pc_run" not in gui)
@@ -7603,6 +7634,7 @@ def v95_construction_line():
                   J("Cleaned"), J("Waiting"), J("Processing"), J("Waiting"), J("Failed")]
         r.idx, r._finished = 5, False
         r._run_view_on = lambda: False                     # (v0.37.5: no run going on)
+        r._converting_now = lambda: []                     # (v0.37.18: no conversion going on)
         r._saved_now = lambda j: j.saved
         r._saving = lambda j: j.saving
         return r._line_parts()
@@ -8254,7 +8286,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

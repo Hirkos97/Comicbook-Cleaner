@@ -1463,6 +1463,7 @@ class StripBar(tk.Canvas):
 
 BELT_H = 150                       # v0.36.95: the tallest thumbnail on a belt (the one next to the picture); farther ones are smaller (BELT_SIZES)
 BELT_SIZES = (1.0, 0.86, 0.76, 0.68, 0.62, 0.58)
+BELT_BUSY_WORDS = ("Cleaning", "Converting")   # v0.37.18: shown under a page on the belt however small it is
 BELT_ROW_MIN = 130                 # v0.37.11 ('Lets make this area two rows so we can see more'): a belt this tall per row shows another row of pages
 BELT_ROWS_MAX = 3
 BELT_BG = "#000000"            # v0.37.2: one card look for every panel - black inside (was #0f0f11 on the belts only), CARD_EDGE round it
@@ -1517,12 +1518,12 @@ class Belt(tk.Frame):
     side='right' (TO DO): the page next up sits at the left end, next to the picture; side='left' (CLEANED): the newest at the right end.
     Thumbnails get smaller away from the picture. Click a page to open it; Ctrl / Shift + click pick pages as in the old strip."""
 
-    def __init__(self, master, title, on_pick, side, on_select=None, empty="", extra_below=False):
+    def __init__(self, master, title, on_pick, side, on_select=None, empty="", extra_below=False, title_fg=None):
         super().__init__(master, bg=BELT_BG, highlightbackground=CARD_EDGE, highlightthickness=1)
         self.on_pick, self.on_select, self.side, self.empty = on_pick, on_select, side, empty
         head = tk.Frame(self, bg=BELT_BG)
         head.pack(fill="x", padx=10, pady=(6, 2))
-        tk.Label(head, text=title, bg=BELT_BG, fg=MUTED, font=CARD_TITLE_FONT).pack(side="left")
+        tk.Label(head, text=title, bg=BELT_BG, fg=title_fg or MUTED, font=CARD_TITLE_FONT if not title_fg else (CARD_TITLE_FONT[0], CARD_TITLE_FONT[1], "bold")).pack(side="left")
         self.lbl_sub = tk.Label(head, text="", bg=BELT_BG, fg=FG, font=("Segoe UI", 9))
         self.lbl_sub.pack(side="left", padx=(8, 0))
         self.extra = ttk.Frame(self if extra_below else head)  # the belt's own buttons (Flagged; ... Convert all, Finish remaining images)
@@ -1585,8 +1586,10 @@ class Belt(tk.Frame):
                 c.create_rectangle(x0, y0, x0 + w, y0 + h, fill="#1c1c20", outline="", tags=tag)
             c.create_rectangle(x0 - 1, y0 - 1, x0 + w + 1, y0 + h + 1, outline=ACCENT if picked else col, width=3 if picked else 2, tags=tag)
             if w < 76 and "\u00b7" in word:                         # v0.37.2: a small page shows its number only (the words ran into each other)
-                word = word.split("\u00b7")[0].strip()
-            c.create_text(x0 + w // 2, y0 + h + 12, text=word, fill=col if col not in ("#3a3a3c",) else MUTED, font=("Segoe UI", 9), tags=tag)
+                num_, what_ = (t.strip() for t in word.split("\u00b7", 1))
+                word = ("%s\n%s" % (num_, what_)) if what_ in BELT_BUSY_WORDS else num_   # (v0.37.18: Cleaning / Converting always shows, on a second line)
+            c.create_text(x0 + w // 2, y0 + h + 12, text=word, fill=col if col not in ("#3a3a3c",) else MUTED, font=("Segoe UI", 9), tags=tag,
+                          justify="center", anchor="n" if "\n" in word else "center")
             c.tag_bind(tag, "<Button-1>", lambda e, k=k: self.on_pick(k))
             if self.on_select:
                 c.tag_bind(tag, "<Control-Button-1>", lambda e, k=k: self.on_select(k, "toggle"))
@@ -5016,7 +5019,7 @@ class App(_TkBase):
         self.belt_todo = Belt(line, "TO DO", self._goto_page, "left", on_select=self._strip_select, empty="Nothing left to do", extra_below=True)
         self.belt_todo.grid(row=2, column=0, sticky="nsew")              # (v0.37.2: as tall as the room left - its pages shrink to fit)
         self.belt_done = Belt(line, "NEEDS REVIEW", self._goto_page, "left", on_select=self._strip_select,   # (v0.37.15: was CLEANED - 'how about Needs Review')
-                              empty="Cleaned pages wait here for your OK")
+                              empty="Cleaned pages wait here for your OK", title_fg=STATE_COLOURS["flag"])   # (v0.37.18: red, 'so it pops')
         self.belt_done.grid(row=3, column=0, sticky="nsew", pady=(8, 0))  # (v0.37.6: under TO DO; its newest page at the right end, by the picture)
         self._lcol, self._rcol = self.belt_todo, self.belt_done
         self._acts = ttk.Frame(ccol)                                         # this page's own buttons, under the picture
@@ -7286,6 +7289,8 @@ class App(_TkBase):
         job = self.jobs[i]
         if self._shown is not job:                      # v0.36.71: what was changed on the page you leave is kept by itself
             self._stash(self._shown)
+            if self._shown is not None and any(getattr(self, t + "_mode", False) for t in self.TOOL_HINTS):
+                self._tools_off()                       # v0.37.18 ('When I move to a new image, the tools should reset ... so that I can re-activate it')
         self._shown = job
         if self._folder_key:
             self._last_pages[self._folder_key] = i
@@ -8959,11 +8964,22 @@ class App(_TkBase):
         todo = belt_order([(k, k not in gone and j.mark in ("Waiting", "Processing")) for k, j in enumerate(self.jobs)], idx, True)
         if self._run_view_on() and 0 <= idx < len(self.jobs) and idx not in gone:
             todo = [idx] + [k for k in todo if k != idx]            # v0.37.5: the page being cleaned, next to the picture
+        conv_now = self._converting_now()                         # v0.37.18: converted pages being written stay first on TO DO, 'Converting'
+        if conv_now:
+            todo = conv_now + [k for k in todo if k not in conv_now]
         cleaned = belt_order([(k, k not in gone and j.mark not in ("Waiting", "Processing")) for k, j in enumerate(self.jobs)], idx, False)
         return todo, cleaned, done_now
 
+    def _converting_now(self):
+        """v0.37.18: the converted pages whose files are being written now (handed to the saver), in page order."""
+        if not getattr(self, "_conv_batch", None):
+            return []
+        busy = [d for d, *_x in self._direct]
+        return [k for k, j in enumerate(self.jobs) if j.conv and any(j is b for b in busy) and self._in_conv_batch(j)]
+
     def _draw_line(self):
         todo, cleaned, done_now = self._line_parts()
+        conv_set = set(self._converting_now())
         th = self.thumbs.done
 
         def item(k):
@@ -8971,8 +8987,10 @@ class App(_TkBase):
             chk = needs_check(j)
             img = j.thumb_clean if (not j.conv and j.state == "saved" and j.thumb_clean is not None) else th.get(j.path)
             word = "Check" if chk else ("Original" if j.conv else j.mark)
-            if self._run_view_on() and k == self.idx:
-                return (k, img, MARK_COLOURS["Processing"], "%d  \u00b7  Processing" % (k + 1), False)
+            if self._run_view_on() and k == self.idx:                # v0.37.18 ('the image being worked on should say either clean or converting')
+                return (k, img, MARK_COLOURS["Processing"], "%d  \u00b7  %s" % (k + 1, "Converting" if j.conv else "Cleaning"), False)
+            if k in conv_set:
+                return (k, img, MARK_COLOURS["Processing"], "%d  \u00b7  Converting" % (k + 1), False)
             if word == "Waiting":                                # v0.37.2: the TO DO belt says it already - only the page's number
                 return (k, img, STATE_COLOURS["pending"], "%d" % (k + 1), k in self.sel)
             col = STATE_COLOURS["flag"] if chk else MARK_COLOURS.get("Convert" if j.conv else j.mark, STATE_COLOURS["pending"])

@@ -4,6 +4,27 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.37.18 CLEANING / CONVERTING UNDER THE PAGE BEING WORKED ON; NEEDS REVIEW IN RED; THE FIX TOOL IS SWITCHED OFF ON ANOTHER PAGE.
+        1. WHAT WAS WRONG. (a) 'If it is in cleaning or converting mode... the image being worked on should say either clean or converting beneath
+           it.' A run marked its page 'Processing' (and a small page showed only its number); converted pages being written were not on a belt at
+           all. (b) 'Can we make the Needs Review word red so it pops?' (c) 'If I am using the cleaning tools and I move to the next image, I need to
+           adjust the setting for the tools to take effect. When I move to a new image, the tools should reset to default so that I can
+           re-activate it.' The fix tool stayed switched on from the page left.
+        2. FIX. comic_cleaner_gui.py: (a) in a run the page being cleaned reads '<n> - Cleaning' ('Converting' for a Convert only page); while
+           converted pages are saved (Convert issue / Convert all) the ones with the saver are first on TO DO, '<n> - Converting', until their
+           files are written (_converting_now). On a small page these two words go on a second line under the number (other words are still cut
+           to the number, BELT_BUSY_WORDS). (b) The NEEDS REVIEW title is red and bold (Belt title_fg). (c) show(): opening another page switches
+           the fix tool off (_tools_off) - pick it again on the new page; its strength / brush size stay as set.
+        3. NOT CHANGED. What is cleaned, converted or saved; the Flagged button (asked about, not removed).
+        4. LIMITS. (c) only the tool is switched off; Strength and Brush size keep their values. The 'Reprocess does not always enforce the
+           changes' report is not reproduced (tried: colour off -> the page changes by 12 levels on average, levels off -> 2, a whole-page
+           Contrast fix kept after Reprocess); waiting for the owner's example.
+        5. TESTS. edge_tools_tests.py v111_busy_words_red_tools (7 checks): the converted pages with the saver are the ones marked (mutant: none
+           marked - noticed); none without a conversion; source checks for Cleaning / Converting, the second line, the red title, the tool switched
+           off. v95 stand-in given _converting_now. Tried: TO DO read '1 - Converting' ... '4 - Converting' then '5'; a Clean tool on page 5 was off
+           after Next. v104's 'marked Processing' check now reads Cleaning.
+        6. RESULTS. Edge (all, after the v104 check was updated), session, tools all pass; cover 18; fuzz 1722 runs / 0 failures; window 22 of 22.
+
 0.37.17 A STEP CHANGE ON A SAVED PAGE NO LONGER CLEANS THE PAGE AT ONCE; 'CLEAN NOW' IS CALLED 'REPROCESS'.
         1. WHAT WAS WRONG. 'When I change the what the cleaner did... it should not reprocess when a box changes but instead when I am done with my
            selections and click reprocess'. Step changes already waited for 'Clean now' (0.36.65), but on a page shown from its saved copy - every
