@@ -3454,9 +3454,12 @@ class Saver(threading.Thread):
                     with self._lock:
                         self.now[threading.get_ident()] = label
                     if load is not None:
-                        if load == "original":
-                            rgb, meta = cc.load_rgb(src)                   # (also before a plain copy: a file that cannot be read is not passed off as a page)
-                            arr = cc.to_u8(rgb) if copy_from is None else None
+                        if load == "original" and copy_from is not None:
+                            cc.readable_quick(copy_from)                   # v0.37.20: a page already of the wanted type is copied as it is - only a light check
+                            arr = None                                     # that the file is whole first, no decoding of the picture
+                        elif load == "original":
+                            rgb, meta = cc.load_rgb(src)
+                            arr = cc.to_u8(rgb)
                         else:
                             arr = cc.read_working(load)
                     extra = ""

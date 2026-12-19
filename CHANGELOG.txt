@@ -4,6 +4,23 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.37.20 A CONVERTED PAGE ALREADY OF THE WANTED TYPE IS COPIED WITHOUT DECODING IT.
+        1. WHAT WAS WRONG. 'if the original image that is being converted is already the file type it is being converted to... simply copy it to
+           the cleaned area and save it without any processing'. Such a page was already copied byte for byte (0.36.69), but the saver first
+           decoded the whole picture (load_rgb) only to make sure the file could be read, then threw it away (0.1-0.4 s a page on the golden scans,
+           more on big ones).
+        2. FIX. comic_cleaner.py readable_quick: a light check that the file is whole - a JPEG read through at 1/8 size (a file cut short still
+           fails), other types by their own check (Image.verify: PNG CRCs ...). comic_cleaner_gui.py Saver: for a copy it runs that check instead of
+           load_rgb, then copies the file as it is.
+        3. NOT CHANGED. Which pages are copied (Convert only, same file type - .jpg/.jpeg and .tif/.tiff count as one); pages of another type are
+           still converted (decoded and saved in the chosen format); cleaned pages; the command line (it still decodes before copying).
+        4. LIMITS. A damaged file that the light check passes (a corrupt middle of a PNG whose CRCs still match) is copied as it is - it is the
+           original file either way.
+        5. TESTS. edge_tools_tests.py v112_convert_copy_as_is (5 checks): a whole JPEG passes the light check, one cut in half is refused (mutant:
+           header only - the cut file passes - noticed); the saver writes the original byte for byte and never calls load_rgb. Also: v102's
+           count check updated for 0.37.19's title line (0.37.19 was checked with v111 / v95 and the window check only).
+        6. RESULTS. Edge (all, after the v102 update), session, tools all pass; cover 18; fuzz 1722 runs / 0 failures; window 22 of 22.
+
 0.37.19 THE FLAGGED BUTTON ON NEEDS REVIEW IS REMOVED; ITS COUNT IS IN THE TITLE LINE.
         1. WHAT WAS WRONG. 'I did mean the pending but seemed redundant. With how things work now I think it can be removed' - the 'Flagged (n)'
            button on NEEDS REVIEW (it switched Next / Back to the flagged pages only); NEEDS REVIEW already shows every page waiting for an OK,

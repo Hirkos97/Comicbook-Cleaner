@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.19"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.20"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -318,6 +318,18 @@ def same_file_type(a, b) -> bool:
     norm = {".jpeg": ".jpg", ".tiff": ".tif"}
     a, b = Path(a).suffix.lower(), Path(b).suffix.lower()
     return norm.get(a, a) == norm.get(b, b)
+
+
+def readable_quick(src):
+    """v0.37.20 ('if the original image that is being converted is already the file type it is being converted to... simply copy it ... without
+    any processing'): a light check that a page's file is whole before it is copied byte for byte - a JPEG is read through at 1/8 size (a cut-off
+    file still fails), other types by their own check (PNG CRCs, ...). Raises like load_rgb when it is not readable."""
+    with Image.open(src) as im:
+        if im.format == "JPEG":
+            im.draft("RGB", (max(1, im.width // 8), max(1, im.height // 8)))
+            im.load()
+        else:
+            im.verify()
 
 
 def copy_page(src, dst) -> str:

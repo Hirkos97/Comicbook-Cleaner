@@ -6735,6 +6735,54 @@ def v93_nearly_empty_pages():
         check("nearly empty: real page regress_pages/nast_0003 not found - skipped", True)
 
 
+def v112_convert_copy_as_is():
+    """v0.37.20 ('if the original image that is being converted is already the file type it is being converted to... simply copy it to the
+    cleaned area and save it without any processing'): a Convert only page of the wanted type is copied byte for byte with only a light check
+    that the file is whole (no decoding of the picture); a file cut short is refused. Broken copies must fail."""
+    import tempfile, io, time as _t
+    from PIL import Image
+    rng = np.random.default_rng(7)
+    arr = rng.integers(0, 255, (600, 400, 3), dtype=np.uint8)
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        src = td / "p01.jpg"
+        Image.fromarray(arr).save(src, "JPEG", quality=90)
+        cut = td / "cut.jpg"
+        cut.write_bytes(src.read_bytes()[: src.stat().st_size // 2])
+        cc.readable_quick(src)
+        check("light check: a whole JPEG passes", True)
+        try:
+            cc.readable_quick(cut); bad = False
+        except Exception:
+            bad = True
+        check("light check: a JPEG cut short is refused", bad)
+        m = mutant(('            im.draft("RGB", (max(1, im.width // 8), max(1, im.height // 8)))\n            im.load()', '            im.verify()'))
+        try:
+            m.readable_quick(cut); bad_m = False
+        except Exception:
+            bad_m = True
+        check("light check (mutant): looking at the header only lets the cut file through - noticed", not bad_m)
+        g = gui_mutant()
+        if g is None:
+            print("  skipped: tkinter is not installed"); return
+        calls = []
+        real = g.cc.load_rgb
+        g.cc.load_rgb = lambda *a, **k: (calls.append(1), real(*a, **k))[1]
+        try:
+            sv = g.Saver()
+            sv.start()
+            out = td / "out" / "p01.jpg"
+            sv.submit(out, None, {}, 95, "p01", src=src, load="original", copy_from=src)
+            t0 = _t.time()
+            while _t.time() - t0 < 20 and not out.exists():
+                _t.sleep(0.05)
+            _t.sleep(0.3)
+        finally:
+            g.cc.load_rgb = real
+        check("convert copy: the output is the original byte for byte", out.exists() and out.read_bytes() == src.read_bytes())
+        check("convert copy: the picture was not decoded (load_rgb calls: %d)" % len(calls), calls == [])
+
+
 def v111_busy_words_red_tools():
     """v0.37.18: the page being worked on says Cleaning / Converting under it on TO DO (two lines when small); NEEDS REVIEW in red; moving to
     another page switches the fix tool off. Broken copies must fail."""
@@ -7223,7 +7271,7 @@ def v102_fewer_counts():
                        ("self.btn_conv_all.configure(text=CONV_ISSUE_TEXT if self._many_issues() else CONV_ALL_TEXT,", "Convert issue / Convert all without '(3 of 8)'"),
                        ('"%d to do" % len(todo)', "TO DO keeps the pages left"),
                        ('"of %d pages saved" % len(self.jobs)', "COMPLETED keeps pages saved of all"),
-                       ('"%d waiting for your OK" % len(cleaned)', "CLEANED keeps the pages waiting")):
+                       ('"%d waiting for your OK%s" % (len(cleaned),', "NEEDS REVIEW keeps the pages waiting (v0.37.19: and the flagged count)")):
         check("counts: " + what, txt_ in gui)
     check("counts: no 'Page x of n:' over the picture", 'text="Page %d of %d:  %s   [%s]"' not in gui)
     check("counts: the bar beside the page's name is not shown", "self.progress.pack(" not in gui)
@@ -8288,7 +8336,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
