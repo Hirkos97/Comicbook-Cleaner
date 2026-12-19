@@ -4,6 +4,16 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.37.19 THE FLAGGED BUTTON ON NEEDS REVIEW IS REMOVED; ITS COUNT IS IN THE TITLE LINE.
+        1. WHAT WAS WRONG. 'I did mean the pending but seemed redundant. With how things work now I think it can be removed' - the 'Flagged (n)'
+           button on NEEDS REVIEW (it switched Next / Back to the flagged pages only); NEEDS REVIEW already shows every page waiting for an OK,
+           the flagged ones outlined in red.
+        2. FIX. comic_cleaner_gui.py: the button is no longer shown; the belt's title line reads '6 waiting for your OK - 2 flagged'.
+        3. NOT CHANGED. Which pages are flagged and why (THIS PAGE, the red outline); Next / Back go through all pages.
+        4. LIMITS. Flagged-only browsing (enter_review) is no longer reachable from the window; its code is kept.
+        5. TESTS. v111: the button is not packed and the title line counts the flagged pages. Window check 22 of 22.
+        6. RESULTS. As in TESTS.
+
 0.37.18 CLEANING / CONVERTING UNDER THE PAGE BEING WORKED ON; NEEDS REVIEW IN RED; THE FIX TOOL IS SWITCHED OFF ON ANOTHER PAGE.
         1. WHAT WAS WRONG. (a) 'If it is in cleaning or converting mode... the image being worked on should say either clean or converting beneath
            it.' A run marked its page 'Processing' (and a small page showed only its number); converted pages being written were not on a belt at

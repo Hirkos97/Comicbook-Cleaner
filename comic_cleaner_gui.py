@@ -5379,7 +5379,8 @@ class App(_TkBase):
         self.rb_all = ttk.Radiobutton(sw, text="All pages", style="Toolbutton", variable=self.review_var, value=False, command=self.toggle_review, padding=(10, 4))
         self.btn_review = ttk.Checkbutton(self.belt_done.extra, text="Flagged (0)", style="Toolbutton", variable=self.review_var, command=self.toggle_review, padding=(10, 3))
         self.rb_all.pack(side="left")
-        self.btn_review.pack(side="right")                                  # v0.36.95: on the CLEANED belt
+        # (v0.37.19: not shown - 'I did mean the pending but seemed redundant ... I think it can be removed'; NEEDS REVIEW shows the flagged
+        #  pages in red and counts them in its title line)
         self.lbl_pos.pack(side="left")
         self.btn_start.pack(side="left", padx=(6, 0))
         sw.pack(side="left", padx=(12, 0))
@@ -8998,7 +8999,9 @@ class App(_TkBase):
                 col = STATE_COLOURS["pending"]
             return (k, img, col, "%d  \u00b7  %s" % (k + 1, word), k in self.sel)
         self.belt_todo.redraw([item(k) for k in todo], "%d to do" % len(todo))
-        self.belt_done.redraw([item(k) for k in cleaned], "%d waiting for your OK" % len(cleaned) if cleaned else "")
+        nflag_ = sum(1 for k in cleaned if needs_check(self.jobs[k]))   # (v0.37.19: the count the Flagged button had)
+        self.belt_done.redraw([item(k) for k in cleaned], ("%d waiting for your OK%s" % (len(cleaned), "  \u00b7  %d flagged" % nflag_ if nflag_ else ""))
+                              if cleaned else "")
         # v0.37.10 ('the completed box is showing 34 pages saved so I exited. The images were still being written'): the count is the pages whose
         # file is written; the pages handed to the saver but not written yet are shown under it
         written = sum(1 for k in done_now if self._saved_now(self.jobs[k]) and not self._saving(self.jobs[k]))

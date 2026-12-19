@@ -6762,6 +6762,8 @@ def v111_busy_words_red_tools():
     check("small pages: Cleaning / Converting on a second line, other words cut to the number",
           'BELT_BUSY_WORDS = ("Cleaning", "Converting")' in gui and 'word = ("%s\\n%s" % (num_, what_)) if what_ in BELT_BUSY_WORDS else num_' in gui)
     check("NEEDS REVIEW is red", 'title_fg=STATE_COLOURS["flag"])' in gui and "fg=title_fg or MUTED" in gui)
+    check("v0.37.19: no Flagged button on NEEDS REVIEW; its title line counts the flagged pages",
+          'self.btn_review.pack(side="right")' not in gui and '"  \\u00b7  %d flagged" % nflag_ if nflag_ else ""' in gui)
     check("moving to another page switches the fix tool off",
           "if self._shown is not None and any(getattr(self, t + \"_mode\", False) for t in self.TOOL_HINTS):\n                self._tools_off()" in gui)
 
