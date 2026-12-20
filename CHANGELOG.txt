@@ -4,6 +4,23 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.37.21 SAVE & NEXT GOES TO THE NEXT PAGE IN NEEDS REVIEW AFTER A RUN.
+        1. WHAT WAS WRONG. 'When I hit Save and Next, it doesn't seem to load the next image to the big picture' - the owner's recording: after a
+           Finish remaining images run (85 pages, 21 flagged), Save & next on flagged page 84 said 'Saving page 84. That was the last page not
+           saved.' and stayed on page 84 while NEEDS REVIEW still held 20 pages; the same on page 73. A run saves every page, flagged ones too; they
+           stay on NEEDS REVIEW until looked at. Save & next went to the next page NOT SAVED (_next_unsaved), and there was none.
+        2. FIX. comic_cleaner_gui.py _next_unsaved(after, review=True): a saved page still waiting for your OK (flagged, not looked at:
+           needs_check) counts as a page to look at. Save & next OKs the page on screen and goes to the next such page; the status line reads
+           'Page 84: OK. Page 85 needs review (<why>) - fix it or press Enter.' The end-of-book check (summary) passes review=False (unsaved pages
+           only), as before.
+        3. NOT CHANGED. What is saved; flagging; the run.
+        4. LIMITS. Next / Back still go page by page through every page.
+        5. TESTS. edge_tools_tests.py v113_next_flagged (6 checks): after a run the next page is the next flagged one, wrapping round; the summary
+           check counts unsaved only; none left -> None (mutant: flagged saved pages not counted - Save & next stays - noticed). Tried after an
+           8-page run with pages 4 and 6 flagged: Save & next on 4 -> 6; on 6 it stays ('That was the last page not saved or waiting for your OK').
+           v84 / v88 stand-ins given needs_check.
+        6. RESULTS. Edge (all, after the v84 / v88 update), session, tools all pass; cover 18; fuzz 1722 runs / 0 failures; window 22 of 22.
+
 0.37.20 A CONVERTED PAGE ALREADY OF THE WANTED TYPE IS COPIED WITHOUT DECODING IT.
         1. WHAT WAS WRONG. 'if the original image that is being converted is already the file type it is being converted to... simply copy it to
            the cleaned area and save it without any processing'. Such a page was already copied byte for byte (0.36.69), but the saver first

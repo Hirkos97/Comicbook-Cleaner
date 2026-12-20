@@ -5917,9 +5917,12 @@ class App(_TkBase):
         """Pages Clean all remaining would clean and save: not saved, not ticked Convert only, not failed, not being saved."""
         return [j for j in self.jobs if not j.conv and j.state != "skipped" and not self._saved_now(j) and not self._saving(j)]
 
-    def _next_unsaved(self, after):
-        """The next page to look at (wrapping round to the start), or None when every page is saved or being saved."""
-        ks = [k for k, j in enumerate(self.jobs) if not j.conv and j.state != "skipped" and not self._saved_now(j) and not self._saving(j)]
+    def _next_unsaved(self, after, review=True):
+        """The next page to look at (wrapping round to the start), or None when every page is saved or being saved.
+        v0.37.21 (the owner's recording: Save & next on a flagged page after a run said 'That was the last page not saved' with 20 pages still in
+        NEEDS REVIEW and stayed on the page): with `review`, a saved page that still waits for your OK (flagged, not looked at) counts too."""
+        ks = [k for k, j in enumerate(self.jobs) if not j.conv and j.state != "skipped" and
+              ((not self._saved_now(j) and not self._saving(j)) or (review and needs_check(j)))]
         return next((k for k in ks if k > after), ks[0] if ks else None)
 
     def _walk_clean(self, job, on_screen):
@@ -5994,12 +5997,14 @@ class App(_TkBase):
         self.refresh_strip()
         if k is None:
             self._set_controls(self._cur() is not None)
-            self.status.configure(text="Saving page %d. That was the last page not saved." % (i + 1))
+            self.status.configure(text="Saving page %d. That was the last page not saved or waiting for your OK." % (i + 1))
             return
         self._goto(k)
         nxt = self.jobs[k] if 0 <= k < len(self.jobs) else None
         waits = nxt is not None and nxt.state == "pending" and not nxt.conv and not nxt.resave and not CLEAN_ON_OPEN
+        flagged_ = nxt is not None and needs_check(nxt) and self._saved_now(nxt)
         self.status.configure(text=("Page %d is being saved. Page %d waits: %s cleans it, or 'Clean this page'." % (i + 1, k + 1, CLEAN_ALL_TEXT)) if waits else
+                              ("Page %d: OK. Page %d needs review (%s) - fix it or press Enter." % (i + 1, k + 1, nxt.review)) if flagged_ else
                               "Page %d is being saved. Page %d: look it over, then Enter." % (i + 1, k + 1))
 
     def clean_all_remaining(self):
@@ -6151,7 +6156,7 @@ class App(_TkBase):
         self._save_progress_tick()
         if self._want_save or self._direct:
             self._direct_after = self.after(200, self._direct_poll)
-        elif changed and self.walk and not self.auto_accept and self._next_unsaved(-1) is None and not any(j.conv and self._due(j) for j in self.jobs):
+        elif changed and self.walk and not self.auto_accept and self._next_unsaved(-1, review=False) is None and not any(j.conv and self._due(j) for j in self.jobs):
             self.status.configure(text="Every page is saved in %s." % (self._where[0] if getattr(self, "_where", None) else "the output folder"))
 
     def process_one(self):
