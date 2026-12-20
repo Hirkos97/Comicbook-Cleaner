@@ -5212,7 +5212,7 @@ def v81_strip_bar():
     gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
     check("window: the strip uses the new bar, says which page is on screen, and the window check presses it",
           "self.sb = StripBar(self, command=self.canvas.xview)" in gui and '"Page %d of %d" % (idx + 1, len(jobs))' in gui
-          and 'self.step("construction line: tools, TO DO and CLEANED | picture and THIS PAGE | step list | Completed", line)' in gui)     # (v0.36.95: the strip gave way to the belts; the window check presses those)
+          and 'self.step("layout: QUEUE | tools over NEEDS REVIEW | picture, buttons, THIS PAGE | step list | COMPLETED", line)' in gui)     # (v0.36.95: the strip gave way to the belts; the window check presses those)
 
 
 def v80_cover_strip():
@@ -6837,7 +6837,7 @@ def v111_busy_words_red_tools():
     check("run: the page being cleaned says Cleaning (Converting for a converted page)", '"Converting" if j.conv else "Cleaning"), False)' in gui)
     check("small pages: Cleaning / Converting on a second line, other words cut to the number",
           'BELT_BUSY_WORDS = ("Cleaning", "Converting")' in gui and 'word = ("%s\\n%s" % (num_, what_)) if what_ in BELT_BUSY_WORDS else num_' in gui)
-    check("NEEDS REVIEW is red", 'title_fg=STATE_COLOURS["flag"])' in gui and "fg=title_fg or MUTED" in gui)
+    check("NEEDS REVIEW is red", 'title_fg=STATE_COLOURS["flag"], cap=REVIEW_SLOTS)' in gui and "fg=title_fg or MUTED" in gui)
     check("v0.37.19: no Flagged button on NEEDS REVIEW; its title line counts the flagged pages",
           'self.btn_review.pack(side="right")' not in gui and '"  \\u00b7  %d flagged" % nflag_ if nflag_ else ""' in gui)
     check("moving to another page switches the fix tool off",
@@ -7299,7 +7299,7 @@ def v102_fewer_counts():
                        ("self.btn_conv_all.configure(text=CONV_ISSUE_TEXT if self._many_issues() else CONV_ALL_TEXT,", "Convert issue / Convert all without '(3 of 8)'"),
                        ('"%d to do" % len(todo)', "TO DO keeps the pages left"),
                        ('"of %d pages saved" % len(self.jobs)', "COMPLETED keeps pages saved of all"),
-                       ('"%d waiting for your OK%s" % (len(cleaned),', "NEEDS REVIEW keeps the pages waiting (v0.37.19: and the flagged count)")):
+                       ('"%d of %d waiting for your OK%s" % (len(shown_), len(cleaned),', "NEEDS REVIEW keeps the pages waiting, 'n of N' (v0.37.23)")):
         check("counts: " + what, txt_ in gui)
     check("counts: no 'Page x of n:' over the picture", 'text="Page %d of %d:  %s   [%s]"' not in gui)
     check("counts: the bar beside the page's name is not shown", "self.progress.pack(" not in gui)
@@ -7320,7 +7320,7 @@ def v102_fewer_counts():
     check("path (mutant): cutting the end off loses the folder's name - noticed", not m4.middle_cut(p_, 30).endswith("0010"))
     for txt_, what in (("self.status.pack_configure(before=self._line)", "the status line keeps its place"),
                        ("self._details.pack_propagate(False)", "the step list keeps its own size (v0.37.6: a column, the window's height)"),
-                       ('self.belt_todo.grid(row=2, column=0, sticky="nsew")', "the TO DO belt gives way to the tools"),
+                       ('self.belt_todo.grid(row=0, column=0, rowspan=4, sticky="nsew"', "QUEUE down the left side (v0.37.23)"),
                        ("self.lbl_run = ttk.Label(self.lbl_acts_run,", "the run's progress, Pause and Stop under the picture (v0.37.5)"),
                        ('if job.resave or (job.state == "pending" and self._cleaning_shown(job)):', "a page being cleaned says so (not 'waiting')"),
                        ('st.configure("Main.TButton", background="#2f7d52"', "green = go (Finish remaining images)"),
@@ -7645,21 +7645,29 @@ def v96_one_list():
     import ast as _ast
     tree = _ast.parse(gui)
     app = next(n for n in tree.body if isinstance(n, _ast.ClassDef) and n.name == "App")
-    fn = next(x for x in app.body if isinstance(x, _ast.FunctionDef) and x.name == "_place_acts")
-    cls = _ast.ClassDef(name="R", bases=[], keywords=[], body=[fn], decorator_list=[], type_params=[])
-    ns = {}
+    fns = [x for x in app.body if isinstance(x, _ast.FunctionDef) and x.name in ("_place_acts", "_wrap_into")]   # (v0.37.23: the rows wrap)
+    cls = _ast.ClassDef(name="R", bases=[], keywords=[], body=fns, decorator_list=[], type_params=[])
+    import comic_cleaner_gui as _g
+    ns = {"needs_check": _g.needs_check, "wrap_rows": _g.wrap_rows}
     mod = _ast.Module([cls], []); _ast.fix_missing_locations(mod); exec(compile(mod, "acts", "exec"), ns)
 
     class W:
         def __init__(self, name):
             self.name, self.on = name, False
         def winfo_manager(self):
-            return "pack" if self.on else ""
-        def pack(self, **k):
+            return "grid" if self.on else ""
+        def winfo_reqwidth(self):
+            return 100
+        def grid(self, **k):
             self.on = True
-        def pack_forget(self):
+        def grid_forget(self):
             self.on = False
+
+    class F:
+        pass
     r = ns["R"]()
+    r._acts, r._centre = F(), type("C", (), {"cget": lambda self, k: 600})()
+    r.btn_approve, r.btn_reclean, r.btn_original = W("approve"), W("clean"), W("original")
     r.btn_accept, r.btn_conv, r.btn_one, r.lbl_acts_run = W("enter"), W("convert"), W("one"), W("note")
     r.auto_accept = r._batch_save = r._paused = False
     r._fit_centre = lambda: None
@@ -7727,23 +7735,23 @@ def v95_construction_line():
                        "done_now = []", 1)
     check("line (mutant): saved pages that stay on CLEANED are noticed - the check can fail", parts(bad2)[1] != [3, 2, 1, 9])
     # (v0.37.0: left to right - TO DO | Next | the page | Back | CLEANED | COMPLETED; the tools under the belts)
-    for txt, what in (("self.belt_todo.grid(row=2, column=0", "TO DO at the left"), ("self._ltools.grid(row=1, column=0", "the tools above it"),
-                      ("self.btn_next.grid(row=1, column=1, rowspan=3", "Next beside TO DO, at the picture's middle (v0.37.6)"),
-                      ("ccol.grid(row=1, column=2, rowspan=3", "the picture's column in the middle (v0.37.6)"),
-                      ("self.btn_back.grid(row=1, column=3, rowspan=3", "Back right of the picture (v0.37.6)"),
-                      ("self.belt_done.grid(row=3, column=0", "CLEANED under TO DO (v0.37.6)"),
+    for txt, what in (("self.belt_todo.grid(row=0, column=0, rowspan=4", "QUEUE at the left (v0.37.23)"), ("self._ltools.grid(row=1, column=1", "the tools beside it"),
+                      ("self.btn_next.grid(row=1, column=2, rowspan=3", "Next beside the tools, at the picture's middle (v0.37.6)"),
+                      ("ccol.grid(row=1, column=3, rowspan=3", "the picture's column in the middle (v0.37.6)"),
+                      ("self.btn_back.grid(row=1, column=4, rowspan=3", "Back right of the picture (v0.37.6)"),
+                      ("self.belt_done.grid(row=2, column=1, rowspan=2", "NEEDS REVIEW under the tools (v0.37.23)"),
                       ('self._rtools.pack(side="bottom", fill="x"', "THIS PAGE under the picture (v0.37.6)"),
-                      ("comp.grid(row=0, column=5, rowspan=4", "COMPLETED at the right end, the window's height (v0.37.6)"),
-                      ("self._details.grid(row=0, column=4, rowspan=4", "the step list down the right side (v0.37.6)"),
+                      ("comp.grid(row=0, column=6, rowspan=4", "COMPLETED at the right end, the window's height (v0.37.6)"),
+                      ("self._details.grid(row=0, column=5, rowspan=4", "the step list down the right side (v0.37.6)"),
                       ("bar2 = tk.Frame(self._ltools, bg=BG, highlightbackground=CARD_EDGE", "the tools in one card above TO DO (v0.37.1)"), ('g_undo = group("Undo", l4_)', "Strength, Brush size and Undo on the left too"),
                       ('self._acts.pack(side="bottom", pady=(6, 0))', "the page's buttons under the picture, in its column (v0.37.6)"),
-                      ('self._pic_head.pack(side="top", pady=(0, 2), before=centre)', "the page's name over the picture, in its column (v0.37.6)"),
-                      ("self.btn_conv_all = ttk.Checkbutton(g_book,", "Convert all as a button on the TO DO belt"),
+                      ('self._pic_head.pack(side="top", fill="x", pady=(0, 2), before=centre)', "the page's name over the picture, in its column (v0.37.6)"),
+                      ("self.btn_conv_all = ttk.Checkbutton(g_book,", "Convert all as a button (v0.37.23: under the picture)"),
                       ('g_sel = group("Select with", l2_, "(Tab)")', "Select with on the left, under the tool buttons"),
                       ("rb.grid(row=n_ // per, column=1 + n_ % per", "a group's tools three (or two) to a line (v0.37.1)"),
-                      ("self._card_layout(W - self._card_w_wide - DETAILS_COL_MIN - comp_w - 2 * 80 >= 480)", "a narrow card in a small window (v0.37.1 / 0.37.6)"),
+                      ("self._card_layout(W - self._card_w_wide - dmin - comp_w - queue_w - 2 * 80 >= 480)", "a narrow card in a small window (v0.37.1 / 0.37.6)"),
                       ("self.brush_row = ttk.Frame(bar2,", "the tool's own controls inside the card (v0.37.1)"),
-                      ('self._ltools.grid(row=1, column=0, sticky="new"', "the card as wide as TO DO (v0.37.1)"),
+                      ('self._ltools.grid(row=1, column=1, sticky="new"', "the card in the left column (v0.37.23)"),
                       ('self._details = tk.Frame(line, width=300, height=200, bg=BG, highlightbackground=CARD_EDGE', "the step list in a card of its own (v0.37.2 / 0.37.6)"),
                       ("m = 2 * FIT_MARGIN if self.img.width > 4 * FIT_MARGIN else 0", "a grey frame round the fitted page"),
                       ("self.strip = ThumbStrip(self._spare", "the old strip is not shown")):
@@ -7830,7 +7838,7 @@ def v94_bottom_row():
           gui_mutant(('CONV_TEXT, CONV_ALL_TEXT = "Convert only"', 'CONV_TEXT, CONV_ALL_TEXT = "Keep original"')).CONV_TEXT != "Convert only")
     # (v0.36.95: the groups moved onto the construction line: this page's buttons under the picture, the whole book's on the TO DO belt)
     for txt, what in (('text="MOVE AROUND"', "MOVE AROUND"), ("g_page, self.lbl_page_group = self._acts", "THIS PAGE (under the picture)"),
-                      ("g_book = self.belt_todo.extra", "WHOLE BOOK (on the TO DO belt)"),
+                      ("g_book = self._todo_row", "WHOLE BOOK (under the picture, v0.37.23)"),
                       ("def pause_run(self)", "Pause"), ("def stop_run(self)", "Stop"), ('label="Before / after sheet of all pages   (A)"', "the sheet in the ... menu")):
         check("row: %s is there" % what, txt.replace('text="MOVE AROUND"', 'group("MOVE AROUND")') in gui)
 
@@ -8103,6 +8111,95 @@ def v85_tools_fold():
     rm.tools_open, rm._cur_tool, rm._tools_head_text = False, (lambda: None), (lambda: None)
     m.App.toggle_tools_section(rm, False)
     check("mutant: a fold that hides the tools - noticed", not rm.tools_open)
+
+
+def v115_layout_queue_review_completed():
+    """v0.37.23 (the owner's approved mock-up): QUEUE down the left with paging, the TO DO box gone and its buttons under the picture (wrapping),
+    NEEDS REVIEW exactly 4 slots that refill and give back, COMPLETED with saved pages and paging, THIS PAGE hidden while a tool is on, the view
+    buttons beside the page's name, an empty main window after the last page, Approve / Clean / Original on a page waiting for an OK."""
+    import types
+    import comic_cleaner_gui as g
+    # NEEDS REVIEW: 4 slots, the next pages first; the page opened leaves its slot (the next fills it), the page left comes back
+    ks = [2, 5, 7, 9, 11, 14]
+    check("review: 4 slots", g.REVIEW_SLOTS == 4)
+    check("review: slots in page order after the page on screen (%s)" % g.review_order(ks, 6)[:4], g.review_order(ks, 6)[:4] == [7, 9, 11, 14])
+    check("review: the page opened leaves its slot, the next fills it (%s)" % g.review_order(ks, 7)[:4], g.review_order(ks, 7)[:4] == [9, 11, 14, 2])
+    check("review: the page left without an OK comes back (%s)" % g.review_order(ks, 9)[:4], 7 not in g.review_order(ks, 7) and 7 in g.review_order(ks, 9))
+    m = gui_mutant(("    ks = sorted(k for k in ks if k != idx)", "    ks = sorted((k for k in ks if k != idx), reverse=True)"))
+    check("review (mutant): slots out of page order are noticed", m.review_order(ks, 6)[:4] != [7, 9, 11, 14])
+    # wrapping rows
+    check("wrap: buttons that fit stay on one row", g.wrap_rows([100, 100, 100], 400) == [0, 0, 0])
+    check("wrap: a button that does not fit goes to the next row (%s)" % g.wrap_rows([150, 150, 150], 400), g.wrap_rows([150, 150, 150], 400) == [0, 0, 1])
+    check("wrap: a button wider than the room gets a row of its own", g.wrap_rows([500, 100], 400) == [0, 1])
+    m2 = gui_mutant(("        if x and x + gap + w > avail:", "        if False:"))
+    check("wrap (mutant): never wrapping is noticed", m2.wrap_rows([150, 150, 150], 400) != [0, 0, 1])
+    # paging
+    check("paging: whole screenfuls, not past the last (%d)" % g.paged_start(25, 21, 5), g.paged_start(25, 21, 5) == 20)
+    check("paging: never below 0", g.paged_start(-5, 21, 5) == 0)
+    check("paging: everything fits - at the top", g.paged_start(10, 4, 5) == 0)
+    check("paging: a part screenful snaps back (%d)" % g.paged_start(7, 21, 5), g.paged_start(7, 21, 5) == 5)
+    m3 = gui_mutant(("    start = max(0, min(int(start), last))", "    start = max(0, int(start))"))
+    check("paging (mutant): paging past the last screenful is noticed", m3.paged_start(25, 21, 5) != 20)
+    # narrow window (~1560 px)
+    check("1560 px: QUEUE / COMPLETED and the step list narrower (%s)" % (g.strip_widths(1544),), g.strip_widths(1544) == (g.STRIP_W_NARROW, g.DETAILS_COL_MIN_NARROW))
+    check("1918 px: the full widths", g.strip_widths(1902) == (g.STRIP_W, g.DETAILS_COL_MIN))
+    m4 = gui_mutant(("    return (STRIP_W, DETAILS_COL_MIN) if W >= WIDE_WINDOW else (STRIP_W_NARROW, DETAILS_COL_MIN_NARROW)",
+                     "    return (STRIP_W, DETAILS_COL_MIN)"))
+    check("1560 px (mutant): no narrowing is noticed", m4.strip_widths(1544) != (g.STRIP_W_NARROW, g.DETAILS_COL_MIN_NARROW))
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    for txt_, what in (('self.belt_todo = PagedStrip(line, "QUEUE"', "QUEUE is a paged column"),
+                       ('comp = PagedStrip(line, "COMPLETED"', "COMPLETED is a paged column"),
+                       ("cap=REVIEW_SLOTS)", "NEEDS REVIEW capped"),
+                       ("g_book = self._todo_row", "the TO DO buttons under the picture"),
+                       ('self._view_box = ttk.Frame(info)', "the view buttons beside the page's name"),
+                       ("self._page_card_shown(anyon)", "THIS PAGE follows the tools"),
+                       ('self._end_view("All pages are done.', "the main window empties after the last page"),
+                       ("want = [self.btn_approve, self.btn_reclean, self.btn_original]", "Approve / Clean / Original on a page waiting for an OK"),
+                       ("self._goto_page(k)\n        self.comp_box.active = k", "one activation path for the strips")):
+        check("layout: " + what, txt_ in gui)
+    check("layout: the TO DO belt and its title are gone", 'Belt(line, "TO DO"' not in gui)
+    check("layout: no View buttons in the top bar", 'ttk.Label(top, text="View:")' not in gui)
+    # THIS PAGE hide / show (a stand-in)
+    packed = []
+
+    class W_:
+        def __init__(self):
+            self.on = True
+
+        def winfo_manager(self):
+            return "pack" if self.on else ""
+
+        def pack_forget(self):
+            self.on = False
+
+        def pack(self, **kw):
+            self.on = True
+            packed.append(kw)
+    ns = types.SimpleNamespace(_rtools=W_(), _todo_row=object(), _finished=False, _fit_centre=lambda: None)
+    g.App._page_card_shown(ns, True)
+    hid = not ns._rtools.on
+    g.App._page_card_shown(ns, False)
+    check("THIS PAGE: hidden while a tool is on, back when it is off", hid and ns._rtools.on and packed and packed[-1].get("before") is ns._todo_row)
+    ns._finished = True
+    g.App._page_card_shown(ns, False)
+    check("THIS PAGE: hidden on the empty main window", not ns._rtools.on)
+    m5 = gui_mutant(("        hide = bool(tool_on) or self._finished", "        hide = self._finished"))
+    ns2 = types.SimpleNamespace(_rtools=W_(), _todo_row=object(), _finished=False, _fit_centre=lambda: None)
+    m5.App._page_card_shown(ns2, True)
+    check("THIS PAGE (mutant): staying up while a tool is on is noticed", ns2._rtools.on)
+    # Original: the page is kept as its original and taken off NEEDS REVIEW
+    j = types.SimpleNamespace(review="dark", reviewed=False, conv=False, state="saved")
+    did = []
+    ns3 = types.SimpleNamespace(_page=lambda: j, auto_accept=False, _finished=False, _busy_now=lambda: False, _stash=lambda x: None,
+                                _tools_off=lambda: None, var_conv=types.SimpleNamespace(set=lambda v: did.append(("var", v))), accept=lambda: did.append("accept"))
+    check("Original: needs review before", g.needs_check(j))
+    g.App.original_page(ns3)
+    check("Original: saved as the original, off NEEDS REVIEW, moves on (%s)" % did, j.conv and not g.needs_check(j) and did[-1] == "accept")
+    j2 = types.SimpleNamespace(review="dark", reviewed=False, conv=False, state="saved")
+    ns3._page = lambda: j2
+    m6 = gui_mutant(("        job.conv = True                                                   # (kept as Convert only: the saved file is the original)", "        pass"))
+    m6.App.original_page(ns3)
+    check("Original (mutant): not switching to the original is noticed", not j2.conv)
 
 
 def v114_hex_brush_letters():
@@ -8384,7 +8481,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

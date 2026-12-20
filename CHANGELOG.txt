@@ -4,6 +4,43 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.37.23 THE APPROVED LAYOUT: QUEUE, NEEDS REVIEW (4 SLOTS), COMPLETED STRIP, TO DO BUTTONS UNDER THE PICTURE, APPROVE / CLEAN / ORIGINAL.
+        1. WHAT WAS WRONG. The owner's list, mock-up approved with adjustments: (#5) remove the TO DO box, put its buttons under a shorter picture,
+           a left QUEUE strip with up / down paging whose top item is the page being cleaned or converted; (#6) NEEDS REVIEW exactly 4 slots
+           ('4 of 21'), opening one takes it out and the next fills in, leaving it without an OK brings it back; (#2 / #3) COMPLETED a strip of
+           saved pages with paging arrows (greyed at the ends), a click opens the page, highlighted; (#4) THIS PAGE hidden while a fix tool is on;
+           (#11) Slider and Side by side next to the page's name, only while a page is shown; (#16) the main window empty after the last page;
+           (#17) on a page waiting for an OK: Approve (keep the saved file, off NEEDS REVIEW, next page or empty), Original (overwrite the saved
+           file with the untouched original, off NEEDS REVIEW, next), Clean (clean again to look at, nothing saved or moved on); (#8) a tool
+           click makes the page ready for editing. 'Make sure the layout handles ~1560 px cleanly'. Also found while testing: a tool clicked on a
+           saved page was silently ignored when the page had not got its saved copy on screen yet, and lost when the page was shown again as its
+           save finished.
+        2. FIX. comic_cleaner_gui.py: new PagedStrip (a column of thumbnails, up / down arrows one screenful at a time, greyed at the first / last
+           screenful; paged_start). Columns: 0 QUEUE (was the TO DO belt) | 1 FIX TOOLS over NEEDS REVIEW | 2 Next | 3 page name + view
+           buttons, picture, page buttons, TO DO buttons (..., Convert issue, Convert all, Finish remaining images), THIS PAGE | 4 Back | 5 the
+           step list | 6 COMPLETED (count, 'before / after' link, the saved pages). Belt(cap=4) draws 4 equal slots in one row, the first pages in
+           review_order (after the page on screen, then before it). Both button rows wrap at the picture's width (wrap_rows / _wrap_into) so
+           nothing is cut. strip_widths: under 1800 px the strips are 96 px and the step list's narrowest 250 px (120 / 300 above). _activate_page:
+           one path for QUEUE, NEEDS REVIEW and COMPLETED clicks. _page_card_shown hides THIS PAGE while a tool is on (errors stay on the status
+           line). _end_view: after the last page Save & next / Approve / Original leave the main window empty ('All pages are done'), tools off,
+           view buttons, page buttons, THIS PAGE and the step list cleared; opening any page brings them back. approve_page / original_page.
+           _toggle_tool: a saved page that is not ready gets ready and the tool comes on (or a status message says why not); show() keeps a
+           clicked tool when the same page is shown again. The page's name wraps so it and the view buttons fit the picture's width.
+        3. NOT CHANGED. 'What the cleaner did' / 'WHAT WAS DONE ON THIS PAGE' as they were; what is cleaned or saved; Next / Back; the ... menu.
+        4. LIMITS. Approve on a page saved by a run writes the same cleaned picture again (with any fix made on it) rather than leaving the file
+           untouched. Clean is the existing 'Clean again'. At 1560 px with a tool's own controls open the picture gets narrower (the tools card
+           widens). QUEUE shows thumbnails as they are made; the paging is by screenful, not page by page.
+        5. TESTS. edge_tools_tests.py v115_layout_queue_review_completed (27 checks): review slots in order, refill and give back - mutant: slots
+           out of order - noticed; wrap_rows - mutant: never wrapping - noticed; paged_start - mutant: paging past the end - noticed; 1560 px widths
+           - mutant: no narrowing - noticed; THIS PAGE hidden with a tool and on the empty window - mutant: kept up - noticed; Original keeps the
+           original and leaves NEEDS REVIEW - mutant: not switched - noticed; source checks. v95 / v102 layout texts updated. Window check: the
+           layout step (QUEUE | tools over NEEDS REVIEW | picture, buttons, THIS PAGE | step list | COMPLETED; a click on a review page opens it
+           and refills its slot) and 'NEEDS REVIEW: at most 4 slots in one row' replace the belt steps; 22 of 22 at 1560 x 900. Screenshots at
+           1918 x 1100 (scaling 1.67) and 1560 x 900: flagged page with Approve / Clean / Original, a tool on (THIS PAGE gone), the empty window
+           after Approve on the last page.
+        6. RESULTS. edge_tools_tests ALL PASS (0 failed); session_tests, tools_tests ALL PASS; cover_tests 18 passed; fuzz_tools 1722 runs, 0 failures;
+           window check 22 of 22 (1560 x 900). Golden set not run (the cleaning is unchanged: window only).
+
 0.37.22 HIDE (F) REMOVED; 'LETTERS'; BRUSH OUTLINE FOLLOWS SIZE AND STRENGTH; HEX COLOUR BOX FOR THE PENCIL.
         1. WHAT WAS WRONG. The owner's list (items #1, #9, #12, #15): 'Fix tools are permanently static. Remove the Hide (F) button/label, the F
            keyboard shortcut binding, and any unused visibility/toggle state'; 'Rename the truncated Lettering button'; 'entering/pasting a hex color
