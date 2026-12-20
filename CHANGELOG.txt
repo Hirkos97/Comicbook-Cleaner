@@ -4,6 +4,28 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.37.22 HIDE (F) REMOVED; 'LETTERS'; BRUSH OUTLINE FOLLOWS SIZE AND STRENGTH; HEX COLOUR BOX FOR THE PENCIL.
+        1. WHAT WAS WRONG. The owner's list (items #1, #9, #12, #15): 'Fix tools are permanently static. Remove the Hide (F) button/label, the F
+           keyboard shortcut binding, and any unused visibility/toggle state'; 'Rename the truncated Lettering button'; 'entering/pasting a hex color
+           code (#RRGGBB / RRGGBB, validated and normalized with a live swatch)'; 'Scale the brush indicator ... with brush size, and adjust its
+           brightness/lightness with strength. Clamp extreme radii and keep a subtle contrast outline'. Also found: F was bound twice (fold, then
+           fit - fit won, so 'hide (F)' did nothing), and the number keys, Z / V / L and F fired while typing in a text box.
+        2. FIX. comic_cleaner_gui.py: (#1) no 'hide (F)' label; F no longer folds; the tools are always open and the fold is not read from or saved
+           to the settings (toggle_tools_section only makes sure the tools, and a tool's own row, show). F keeps 'fit the whole page'. (#9) the
+           group button reads 'Letters' (key, tips, action unchanged). (#12) the pencil row has a Hex box: a valid #RRGGBB / RRGGBB becomes the
+           pencil's colour (swatch, brush and box updated; normalised to #RRGGBB); Enter or leaving with a wrong code marks the box red and says why;
+           Pick / Alt + click fill the box in. (#15) the brush outline: radius kept between 3 px and 45% of the picture area's smaller side; a dark
+           3 px ring under the coloured one; the colour mixed toward grey at low strength, the tool's own colour at full strength; a centre dot.
+           Number keys, Z / V / L and F now go through the shortcut guard that stands aside while a text box has the keys.
+        3. NOT CHANGED. What the tools do; the pencil's Pick (Alt + click, which makes no stroke); the layout.
+        4. LIMITS. The brush outline is drawn in Tk (no transparency): 'lightness' is a mix toward grey, not opacity.
+        5. TESTS. v85_tools_fold rewritten (no label, F not bound to folding, not remembered; asked to fold the tools still show - mutant: a fold
+           that hides them - noticed); v114_hex_brush_letters (12 checks: hex codes normalised / refused - mutant: letters past F let through -
+           noticed; brush radius limits; colour follows strength - mutant: fixed colour - noticed; Letters; the key guards; source checks). Window
+           check: 'fix tools always open (no Hide / F)' replaces the fold step; 22 of 22. Tried: Hex '#00ff7f' / '00ff7f' -> #00FF7F, '12345G'
+           refused with the box red; screenshot of the card with 'Letters' unclipped at scaling 1.67.
+        6. RESULTS. v85 / v114 pass; window check 22 of 22. The full edge set runs with 0.37.23 (layout), next.
+
 0.37.21 SAVE & NEXT GOES TO THE NEXT PAGE IN NEEDS REVIEW AFTER A RUN.
         1. WHAT WAS WRONG. 'When I hit Save and Next, it doesn't seem to load the next image to the big picture' - the owner's recording: after a
            Finish remaining images run (85 pages, 21 flagged), Save & next on flagged page 84 said 'Saving page 84. That was the last page not

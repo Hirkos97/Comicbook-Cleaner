@@ -187,7 +187,7 @@ TOOL_BANNER["tone"] = "set Contrast / Light, then drag a box or draw round the a
 # v0.36.83 ('Have a toggle to turn on remove stain and then a dial or push level to select the intensity. The area would be selected either as a
 # pencil, box, or free-form selector'): the toolbar shows six groups; the row under it the tools of the group that is on (each keeps its key)
 TOOL_GROUPS = (("clean", "Clean", "fix_stain"), ("repair", "Repair", "repair"), ("colour", "Colour", "colour"),
-               ("letter", "Lettering", "clean_text"), ("shape", "Shape", "trim"), ("revert", "Revert", "reset"))
+               ("letter", "Letters", "clean_text"), ("shape", "Shape", "trim"), ("revert", "Revert", "reset"))   # (v0.37.22: 'Letters' - 'Lettering' was cut off)
 GROUP_TIPS = {"clean": "Clean: dirt on the page - Stain (X), Spots (D or H), Eraser (O)",
               "repair": "Repair: damage to the paper - Tear / crease (B), Tape smudge (G)",
               "colour": "Colour: Strengthen (C), Recover faded (E), Keep colour (N), True black (P), Add colour (I), Contrast / light (Q)",
@@ -1487,6 +1487,38 @@ def middle_cut(text, keep):
     keep = max(keep - 3, 5)
     head = keep * 2 // 5
     return text[:head] + "..." + text[len(text) - (keep - head):]
+
+
+BRUSH_R_MIN = 3.0                 # v0.37.22: the brush outline never smaller than this (px) ...
+BRUSH_R_MAX_SHARE = 0.45          # ... nor larger than this share of the picture area's smaller side
+
+
+def normalize_hex(text):
+    """v0.37.22: '#c8a2c8', 'C8A2C8', ' #C8A2C8 ' -> '#C8A2C8'; anything else (3 digits, other letters, ...) -> None."""
+    t = str(text or "").strip()
+    if t.startswith("#"):
+        t = t[1:]
+    if len(t) != 6 or any(c not in "0123456789abcdefABCDEF" for c in t):
+        return None
+    return "#" + t.upper()
+
+
+def brush_radius_clamped(r, area_w, area_h):
+    """v0.37.22: the brush outline's radius on screen, kept visible and inside the picture area."""
+    top = max(BRUSH_R_MIN, BRUSH_R_MAX_SHARE * max(1, min(area_w, area_h)))
+    return float(min(max(r, BRUSH_R_MIN), top))
+
+
+def brush_ring_colour(hex_col, level):
+    """v0.37.22: the brush outline's colour for a tool strength `level` 0..1 (None: as it is) - mixed toward mid grey when the strength is low,
+    the tool's own colour at full strength."""
+    if level is None:
+        return hex_col
+    t = 0.35 + 0.65 * min(max(float(level), 0.0), 1.0)
+    h = hex_col.lstrip("#")
+    rgb = [int(h[i:i + 2], 16) for i in (0, 2, 4)]
+    mixed = [int(round(110 * (1 - t) + c * t)) for c in rgb]
+    return "#%02x%02x%02x" % tuple(mixed)
 
 
 def belt_rows(canvas_h):
@@ -3667,11 +3699,19 @@ class ImagePane(tk.Canvas):
             self.redraw()
 
     def _hover(self, e):
-        """Repair tool: show the brush as a circle of its real size on the cursor."""
+        """Repair tool: show the brush as a circle of its real size on the cursor.
+        v0.37.22 ('Scale the brush indicator ... radius with brush size, and adjust its brightness/lightness with strength. Clamp extreme radii and keep
+        a subtle contrast outline'): the radius is kept between BRUSH_R_MIN and BRUSH_R_MAX_SHARE of the picture area; a dark ring under the coloured
+        one keeps it visible on light and dark panels; the colour runs from dim (low strength) to full (high strength); a dot marks the centre."""
         self.delete("brushcur")
         if self.brush and self.img is not None:
-            r = max(2.0, self.brush_w * self.img.size[0] * self._map[2] / 2.0)
-            self.create_oval(e.x - r, e.y - r, e.x + r, e.y + r, outline=self.brush_ring, width=1, tags="brushcur")
+            r = self.brush_w * self.img.size[0] * self._map[2] / 2.0
+            r = brush_radius_clamped(r, self.winfo_width(), self.winfo_height())
+            col = brush_ring_colour(self.brush_ring, getattr(self, "brush_level", None))
+            self.create_oval(e.x - r - 1, e.y - r - 1, e.x + r + 1, e.y + r + 1, outline="#000000", width=3, tags="brushcur")
+            self.create_oval(e.x - r, e.y - r, e.x + r, e.y + r, outline=col, width=1, tags="brushcur")
+            if r >= 6:
+                self.create_oval(e.x - 1, e.y - 1, e.x + 1, e.y + 1, outline=col, fill=col, tags="brushcur")
 
     def set_fix_mode(self, on, brush=False, lasso=False):
         self.fix_mode = on
@@ -4879,7 +4919,7 @@ class App(_TkBase):
                         ("g", self.toggle_tape_mode), ("h", self.toggle_specks_mode), ("p", self.toggle_black_mode),   # (v0.36.98: H opens Spots too)
                         ("m", self.open_trim_rotate), ("s", self.toggle_view), ("a", self.open_contact_sheet),
                         ("i", self.toggle_pencil_mode), ("o", self.toggle_eraser_mode), ("u", self.toggle_pencil_texture), ("q", self.toggle_tone_mode),
-                        ("bracketleft", lambda: self.brush_size(-1)), ("bracketright", lambda: self.brush_size(1)), ("f", self.toggle_tools_section)):
+                        ("bracketleft", lambda: self.brush_size(-1)), ("bracketright", lambda: self.brush_size(1))):   # (v0.37.22: no F - the tools are always open)
             self.bind(key, hk(fn))
         self.bind("<Tab>", self._tab_mark)                     # v0.36.79: Box / Brush for the box tool that is on
         self.bind("<F11>", lambda e: self.toggle_fullscreen())
@@ -4888,14 +4928,14 @@ class App(_TkBase):
         pop = self.assistant.win                # keys keep working while the changes window has the focus
         for key, fn in (("z", self.undo_fix), ("v", self.peek_before), ("l", self.assistant.toggle_window)):
             for win in (self, pop):             # the same three keys in both windows
-                win.bind(key, lambda e, fn=fn: fn())
+                win.bind(key, hk(fn))           # (v0.37.22: not while typing in a text box)
         for key, fn in (("<Return>", self.accept), ("<Right>", lambda: self.go(1)), ("<Left>", lambda: self.go(-1))):
             pop.bind(key, lambda e, fn=fn: fn())
         for _n in range(1, 10):                 # number keys switch the rows of the changes list (main window and Changes window)
-            row_key = lambda e, n=_n: self.assistant.toggle_row_number(n)
+            row_key = hk(lambda n=_n: self.assistant.toggle_row_number(n))   # (v0.37.22: not while typing - the hex colour box takes digits)
             pop.bind(str(_n), row_key)
             self.bind(str(_n), row_key)
-        self.bind("f", lambda e: self.fit())                      # keyboard only: back to the whole page (there is no Fit button)
+        self.bind("f", hk(self.fit))                              # keyboard only: back to the whole page (there is no Fit button) (v0.37.22: not while typing)
         for key, direction in (("plus", 1), ("equal", 1), ("KP_Add", 1), ("minus", -1), ("KP_Subtract", -1)):
             self.bind(key, lambda e, d=direction: self.pane_c.step_zoom(d))
         try:                                    # reopen the changes window where it was last time
@@ -5140,7 +5180,7 @@ class App(_TkBase):
         # v0.36.85 ('Let's hide the Tool section and make the slide window bigger' ... 'an expand/contract section and the images in the slide still go bigger'):
         # the tools fold away under a header (F); folded, the pictures get their height. A tool that comes on opens the section by itself.
         cfg_ = cc.load_config()
-        self.tools_open = cfg_.get("tools_open") is not False if cfg_.get("layout95") else True    # v0.36.95: the tools are open under the details (F folds them)
+        self.tools_open = True                                    # v0.37.22 ('Fix tools are permanently static. Remove the Hide (F)'): always open, not remembered
         if not cfg_.get("layout95"):
             try:
                 cc.save_config({"layout95": True, "tools_open": True})
@@ -5158,7 +5198,6 @@ class App(_TkBase):
         card_head = ttk.Frame(bar2)
         card_head.pack(fill="x", padx=10, pady=(6, 2))
         ttk.Label(card_head, text="FIX TOOLS", foreground=MUTED, font=CARD_TITLE_FONT).pack(side="left")
-        ttk.Label(card_head, text="hide  (F)", foreground=DISABLED_FG, font=CARD_TITLE_FONT).pack(side="right")
         card = ttk.Frame(bar2)
         card.pack(padx=12, pady=(0, 10))                                   # (the grid centred in the card)
         self._card, self._card_rows, self._card_wide, self._card_w_wide = card, [], None, 0
@@ -5319,6 +5358,17 @@ class App(_TkBase):
         self.lbl_pencil.pack(side="left", padx=(6, 6))
         ttk.Button(pen_c, text="Pick  (Alt + click)", command=self.start_pick, padding=(6, 1)).pack(side="left")
         ttk.Button(pen_c, text="Paper", command=self.pencil_paper, padding=(6, 1)).pack(side="left", padx=(4, 0))
+        ttk.Label(pen_c, text="Hex", foreground=MUTED).pack(side="left", padx=(10, 4))   # v0.37.22 ('entering/pasting a hex color code (#RRGGBB / RRGGBB,
+        self.var_hex = tk.StringVar(value="")                                               #  validated and normalized with a live swatch')
+        self.ent_hex = tk.Entry(pen_c, textvariable=self.var_hex, width=9, bg=PANEL, fg=FG, insertbackground=FG, relief="solid", bd=1,
+                                highlightthickness=1, highlightbackground=CARD_EDGE, highlightcolor=CARD_EDGE)
+        self.ent_hex.pack(side="left")
+        self.ent_hex.bind("<KeyRelease>", lambda e: self._hex_typed(final=False), add="+")
+        self.ent_hex.bind("<Return>", lambda e: (self._hex_typed(final=True), "break")[1], add="+")
+        self.ent_hex.bind("<FocusOut>", lambda e: self._hex_typed(final=True), add="+")
+        self.ent_hex.bind("<<Paste>>", lambda e: self.after(10, lambda: self._hex_typed(final=True)), add="+")
+        hover_text(self.ent_hex, lambda s: self.status.configure(text=s),
+                   "Type or paste a colour as #RRGGBB or RRGGBB (Enter). The pencil paints with it; Pick or Alt + click takes one from the page.", tip=True)
         self.var_tex = tk.BooleanVar(value=False)
         ttk.Radiobutton(pen_b, text="Flat colour", value=False, variable=self.var_tex, command=self._tex_changed).pack(side="left")
         ttk.Radiobutton(pen_b, text="Texture  (U)", value=True, variable=self.var_tex, command=self._tex_changed).pack(side="left", padx=(14, 0))
@@ -5335,7 +5385,7 @@ class App(_TkBase):
         try:
             self._tools_head_text()                                     # v0.36.85: the header of the fix tools
         except Exception:
-            self.btn_tools.configure(text="\u25bc Fix tools  (F)" if self.tools_open else "\u25b6 Fix tools  (F)")
+            self.btn_tools.configure(text="Fix tools")
         self.strip = ThumbStrip(self._spare, self._goto_page, self._strip_hover, on_select=self._strip_select)   # (v0.36.95: not shown; the belts show the pages)
         self.thumbs = ThumbMaker()
         self.thumbs.start()
@@ -6472,29 +6522,20 @@ class App(_TkBase):
             rb.grid(row=n_ // per, column=1 + n_ % per, sticky="ew", padx=(0, 3), pady=(0, 3))
 
     def toggle_tools_section(self, on=None):
-        """v0.36.85: show (on) or fold away (off) the fix tools under the pictures; F, or the header button. Folded, the pictures get the room. Remembered."""
-        on = (not self.tools_open) if on is None else bool(on)
-        self.tools_open = on
-        if on:
-            if not self._bar2.winfo_manager():
-                self._bar2.pack(fill="x")                                 # (v0.37.1: the tool's own row is inside the card)
-            if not self._bar2r.winfo_manager():
-                self._bar2r.pack(fill="x")
-        else:
-            self._bar2.pack_forget()
-            self._bar2r.pack_forget()
-            self.brush_row.pack_forget()
+        """v0.37.22: the fix tools are always open (the Hide (F) fold is gone); this only makes sure the tools, and the row of the tool that is on,
+        are shown - called when a tool comes on."""
+        self.tools_open = True
+        if not self._bar2.winfo_manager():
+            self._bar2.pack(fill="x")
+        if not self._bar2r.winfo_manager():
+            self._bar2r.pack(fill="x")
         self._tools_head_text()
-        try:
-            cc.save_config({"tools_open": on})
-        except Exception:
-            pass
-        if on and self._cur_tool() is not None and not self.brush_row.winfo_manager():
-            self.brush_row.pack(fill="x")                                 # (opened again while a tool is on: its row too, at the card's foot)
+        if self._cur_tool() is not None and not self.brush_row.winfo_manager():
+            self.brush_row.pack(fill="x")
 
     def _tools_head_text(self):
         cur = self._cur_tool() if hasattr(self, "_group_on") else None
-        self.btn_tools.configure(text=("\u25bc Fix tools  (F)" if self.tools_open else "\u25b6 Fix tools  (F)") + ("  -  %s" % TOOL_LABEL.get(cur, cur) if cur else ""))
+        self.btn_tools.configure(text="Fix tools" + ("  -  %s" % TOOL_LABEL.get(cur, cur) if cur else ""))
 
     def _set_fix_buttons(self):
         job = self.jobs[self.idx] if 0 <= self.idx < len(self.jobs) else None
@@ -7797,6 +7838,7 @@ class App(_TkBase):
         val = int(round(min(max(float(self.var_pct.get()), lo), hi) / 5.0) * 5)
         self._pct[cur] = val
         self.lbl_str_val.configure(text="%d%%" % val)
+        self.pane_c.brush_level = (val - lo) / float(max(1, hi - lo))     # v0.37.22: the brush outline's colour follows the strength
         if cur in ("colour", "recover"):
             self.var_recover_strength.set(round(RECOVER_DEFAULT * val / 100.0, 2))
 
@@ -8356,9 +8398,35 @@ class App(_TkBase):
         try:
             self.swatch.configure(bg=hx or VIEW_BG)
             self.lbl_pencil.configure(text=(hx or "none yet").upper() if hx else "none yet")
+            if hx and self.focus_get() is not self.ent_hex:              # (v0.37.22: the hex box shows the colour picked)
+                self.var_hex.set(hx.upper())
+                self.ent_hex.configure(highlightbackground=CARD_EDGE, highlightcolor=CARD_EDGE)
         except Exception:
             pass
         self._sync_tools()
+
+    def _hex_typed(self, final):
+        """v0.37.22: the hex box - a valid #RRGGBB / RRGGBB colour becomes the pencil's colour at once (the swatch and the brush follow); while typing
+        an unfinished code is left alone; Enter / leaving the box with a wrong one marks the box red and says why. No click on the page is made."""
+        txt = self.var_hex.get()
+        hx = normalize_hex(txt)
+        if hx is None:
+            if final and txt.strip():
+                self.ent_hex.configure(highlightbackground=STATE_COLOURS["flag"], highlightcolor=STATE_COLOURS["flag"])
+                self.status.configure(text="%r is not a colour code: use 6 hex digits, like #C8A2C8 or C8A2C8." % txt.strip())
+            return
+        self.ent_hex.configure(highlightbackground=CARD_EDGE, highlightcolor=CARD_EDGE)
+        rgb = tuple(int(hx[i:i + 2], 16) for i in (1, 3, 5))
+        if self.pencil_rgb is not None and tuple(self.pencil_rgb[:3]) == rgb and not final:
+            return
+        self.pencil_rgb, self.pencil_src = rgb, None
+        if final:
+            self.var_hex.set(hx)
+            if not self.pencil_mode:
+                self._toggle_tool("pencil")
+        self._show_pencil()
+        if final:
+            self.status.configure(text="Pencil colour %s. Paint with it (Flat colour)." % hx)
 
     def start_pick(self):
         """Pick colour: the next click on the cleaned page takes the colour there (the pencil is switched on)."""
@@ -8495,6 +8563,11 @@ class App(_TkBase):
         self._sync_toolbar(cur, mode)
         pc = self.pane_c
         pc.brush_ring = "#ffd60a" if (self.pencil_mode or self.eraser_mode) else (PAINT_RING if painting else "#ff3b30")
+        if cur in STRENGTH_UI:                                             # v0.37.22: the brush outline's colour follows this tool's strength
+            lo_, hi_, _w_ = STRENGTH_UI[cur]
+            pc.brush_level = (self._pct_of(cur) - lo_) / float(max(1, hi_ - lo_))
+        else:
+            pc.brush_level = None
         pc.brush_fill = (self._pencil_hex() or "#ffd60a") if self.pencil_mode else ("#f4f1e8" if self.eraser_mode else (PAINT_RING if painting else "#ff3b30"))
         self.pane_c.set_fix_mode(anyon, brush=brush, lasso=lasso)   # (brush includes a box tool painted, v0.36.79; lasso: v0.36.83)
         for b, on, t_on, t_off in ((self.btn_fix, self.fix_mode, FIX_ON_TEXT, FIX_OFF_TEXT),
@@ -10463,27 +10536,20 @@ class WindowCheck:
             return not bad, ("cut off or hidden: %s" % bad) if bad else "all buttons inside the window"
         self.step("toolbar fits the window", toolbar)
 
-        def fold():                                        # v0.36.85: the fix tools expand and contract; contracted, the picture is bigger
+        def fold():                                        # v0.37.22: no fold any more - the tools stay open; F does not hide them
             app._goto(1)
             self.pump(lambda: app.pane_c.img is not None, 60)
             pause = lambda s_: self.pump((lambda t: lambda: time.time() - t > s_)(time.time()))
-            app.toggle_tools_section(True); pause(0.6)
             h_open = app.pane_c.winfo_height()
-            app.toggle_tools_section(False); pause(0.6)
-            h_shut, gone = app.pane_c.winfo_height(), not app._bar2.winfo_ismapped() and not app.brush_row.winfo_ismapped()
-            saved = cc.load_config().get("tools_open") is False
-            self.shot("fix tools folded - bigger picture")
-            app.toggle_specks_mode()                       # a tool key opens the section again
+            app.event_generate("<KeyPress-f>"); pause(0.5)
+            shown = app._bar2.winfo_ismapped() and app.tools_open
+            app.toggle_specks_mode()
             self.pump(lambda: app.specks_mode, 30); pause(0.6)
-            opened = app.tools_open and app._bar2.winfo_ismapped() and app.brush_row.winfo_ismapped()
+            row = app.brush_row.winfo_ismapped()
             app._tools_off(); pause(0.3)
-            app.toggle_tools_section(False); pause(0.3)
-            app.toggle_tools_section(); pause(0.3)          # F: back and forth
-            back = app.tools_open and app._bar2.winfo_ismapped()
-            st["fold"] = (h_shut, 0)
-            return (gone and saved and h_shut >= h_open - 2 and opened and back,       # (v0.37.0: the tools sit beside the picture: folding them does not shrink it)
-                    "folded: tools hidden %s, remembered %s, picture %d -> %d px high; a tool key opened them %s; F toggles %s" % (gone, saved, h_open, h_shut, opened, back))
-        self.step("fix tools expand and contract", fold)
+            st["fold"] = (h_open, 0)
+            return (shown and row, "after F the tools are still shown %s; a tool's own row shows %s" % (shown, row))
+        self.step("fix tools always open (no Hide / F)", fold)
 
         def belt_size():                                   # v0.36.95: the page next to the picture is the biggest on its belt; farther ones get smaller
             h_pic = st.get("fold", (0, 0))[0]

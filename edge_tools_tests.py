@@ -8070,49 +8070,67 @@ def v86_strip_size():
 
 
 def v85_tools_fold():
-    """v0.36.85: 'Let's hide the Tool section and make the slide window bigger' / 'an expand/contract section and the images in the slide still go bigger'.
-    toggle_tools_section is taken out of the program text and run on stand-in widgets: folded, the tools and the tool's own row are gone (the pictures get
-    the room) and the choice is remembered; opened, the tools come back (and the row, while a tool is on). Broken copies must fail. The real window is
-    checked by --window-check ('fix tools expand and contract': the picture gets taller; a tool key opens the section)."""
-    import ast, types
+    """v0.36.85 folded the fix tools with F; v0.37.22 ('Fix tools are permanently static. Remove the Hide (F) button/label, the F keyboard shortcut
+    binding, and any unused visibility/toggle state'): the tools are always open; F is not bound to folding; the fold is not remembered.
+    Broken copies must fail."""
     gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("no 'hide (F)' label on the FIX TOOLS card", 'text="hide  (F)"' not in gui)
+    check("F is not bound to folding the tools", '("f", self.toggle_tools_section)' not in gui)
+    check("the tools are always open, not read from the settings", "self.tools_open = True                                    # v0.37.22" in gui
+          and 'cc.save_config({"tools_open": on})' not in gui)
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
 
     class W:
         def __init__(self): self.m = ""
+        def winfo_manager(self): return self.m
         def pack(self, **k): self.m = "pack"
         def pack_forget(self): self.m = ""
-        def winfo_manager(self): return self.m
-        def configure(self, **k): self.__dict__.update(k)
+        def configure(self, **k): pass
+    r = type("R", (), {})()
+    r._bar2, r._bar2r, r.brush_row, r.btn_tools = W(), W(), W(), W()
+    r.tools_open, r._cur = False, None
+    r._cur_tool = lambda: r._cur
+    r._tools_head_text = lambda: None
+    g.App.toggle_tools_section(r, False)
+    check("asked to fold, the tools still show (there is no fold)", r.tools_open and r._bar2.m == "pack" and r._bar2r.m == "pack")
+    r._cur = "specks"; g.App.toggle_tools_section(r)
+    check("a tool that is on shows its own row", r.brush_row.m == "pack")
+    m = gui_mutant(("        self.tools_open = True\n        if not self._bar2.winfo_manager():", "        self.tools_open = bool(on)\n        if on and not self._bar2.winfo_manager():"))
+    rm = type("R", (), {})()
+    rm._bar2, rm._bar2r, rm.brush_row, rm.btn_tools = W(), W(), W(), W()
+    rm.tools_open, rm._cur_tool, rm._tools_head_text = False, (lambda: None), (lambda: None)
+    m.App.toggle_tools_section(rm, False)
+    check("mutant: a fold that hides the tools - noticed", not rm.tools_open)
 
-    def rules(text):
-        tree = ast.parse(text)
-        app = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "App")
-        cls = ast.ClassDef(name="R", bases=[], keywords=[], body=[m for m in app.body if isinstance(m, ast.FunctionDef) and m.name in ("toggle_tools_section", "_tools_head_text")],
-                           decorator_list=[], type_params=[])
-        saved = []
-        ns = {"cc": types.SimpleNamespace(save_config=lambda d: saved.append(d)), "TOOL_LABEL": {"specks": "Specks"}}
-        mod = ast.Module([cls], []); ast.fix_missing_locations(mod); exec(compile(mod, "fold", "exec"), ns)
-        r = ns["R"](); r.tools_open, r._bar2, r.brush_row, r.tools_head, r.btn_tools, r.strip = False, W(), W(), W(), W(), W()
-        r._bar2r = W()                                       # (v0.37.0: Select with ... Undo, under CLEANED)
-        r.tool = None; r._cur_tool = lambda: r.tool; r._group_on = ""
-        return r, saved
 
-    r, saved = rules(gui)
-    r.toggle_tools_section()
-    check("fold: F opens the tools", r.tools_open and r._bar2.m == "pack" and "\u25bc" in r.btn_tools.text and saved[-1] == {"tools_open": True})
-    r.tool = "specks"; r.brush_row.pack()
-    r.toggle_tools_section(False)
-    check("fold: folded, the tools and the tool's own row are gone, and that is remembered", not r.tools_open and r._bar2.m == "" and r.brush_row.m == "" and saved[-1] == {"tools_open": False})
-    check("fold: the header says which tool is on while folded", "\u25b6" in r.btn_tools.text and "Specks" in r.btn_tools.text)
-    r.toggle_tools_section(True)
-    check("fold: opened again while a tool is on, its row comes back too", r._bar2.m == "pack" and r.brush_row.m == "pack")
-    m, _s = rules(gui.replace("            self._bar2r.pack_forget()\n            self.brush_row.pack_forget()\n", "            self._bar2r.pack_forget()\n"))
-    m.tools_open = True; m._bar2.pack(); m.brush_row.pack(); m.toggle_tools_section(False)
-    check("fold (mutant): a row left behind when folded is noticed - the check can fail", m.brush_row.m == "pack")
-    m, _s = rules(gui.replace("        if on and self._cur_tool() is not None and not self.brush_row.winfo_manager():", "        if False:"))
-    m.tool = "specks"; m.toggle_tools_section(True)
-    check("fold (mutant): opening without the tool's row is noticed - the check can fail", m.brush_row.m == "")
-    check("fold: a tool that comes on opens the section (its key, or a group button)", "            if not self.tools_open:\n                self.toggle_tools_section(True)" in gui)
+def v114_hex_brush_letters():
+    """v0.37.22: #12 the hex colour box (#RRGGBB / RRGGBB, normalised, wrong codes refused); #15 the brush outline's radius kept between limits and
+    its colour following the strength; #9 'Letters'; typing in a text box does not fire the number / Z / V / L / F keys. Broken copies must fail."""
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+    cases = {"#c8a2c8": "#C8A2C8", "C8A2C8": "#C8A2C8", " #00ff7f ": "#00FF7F", "#fff": None, "12345G": None, "": None, "#1234567": None}
+    got = {k: g.normalize_hex(k) for k in cases}
+    check("hex: normalised and wrong codes refused (%s)" % got, got == cases, got)
+    m = gui_mutant(('    if len(t) != 6 or any(c not in "0123456789abcdefABCDEF" for c in t):', '    if len(t) != 6:'))
+    check("hex (mutant): letters past F let through - noticed", m.normalize_hex("12345G") is not None)
+    check("brush: a tiny brush is still drawn at 3 px", g.brush_radius_clamped(0.4, 800, 600) == 3.0)
+    check("brush: a huge brush is kept to 45%% of the picture area's smaller side (%s)" % g.brush_radius_clamped(5000, 800, 600),
+          g.brush_radius_clamped(5000, 800, 600) == 270.0)
+    check("brush: a normal size is drawn as it is", g.brush_radius_clamped(40, 800, 600) == 40.0)
+    lo, hi = g.brush_ring_colour("#ff3b30", 0.0), g.brush_ring_colour("#ff3b30", 1.0)
+    check("brush: full strength is the tool's colour, low strength dimmer (%s / %s)" % (lo, hi), hi == "#ff3b30" and lo != hi and int(lo[1:3], 16) < 255)
+    check("brush: no strength (a tool without one) keeps the colour", g.brush_ring_colour("#5ac8fa", None) == "#5ac8fa")
+    mb = gui_mutant(("    t = 0.35 + 0.65 * min(max(float(level), 0.0), 1.0)", "    t = 1.0"))
+    check("brush (mutant): a colour that does not follow the strength - noticed", mb.brush_ring_colour("#ff3b30", 0.0) == "#ff3b30")
+    check("Letters: the group button fits (7 letters) and keeps its key and action", ("letter", "Letters", "clean_text") in g.TOOL_GROUPS)
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("keys: number keys, Z / V / L and F stand aside while typing in a text box",
+          "row_key = hk(lambda n=_n: self.assistant.toggle_row_number(n))" in gui and "win.bind(key, hk(fn))" in gui and 'self.bind("f", hk(self.fit))' in gui)
+    check("brush outline: a dark ring under the coloured one and the clamp", 'outline="#000000", width=3, tags="brushcur"' in gui
+          and "r = brush_radius_clamped(r, self.winfo_width(), self.winfo_height())" in gui)
 
 
 def v84_review_flow():
@@ -8366,7 +8384,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
