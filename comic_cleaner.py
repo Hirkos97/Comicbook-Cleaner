@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.26"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.27"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -101,7 +101,7 @@ class Options:
     edge_zone_in: float = 1.4    # inches from the page edge; a stain starting further in is left for the manual 'Fix stain on art'
     page_width_in: float = 6.625 # assumed page width in inches (standard US comic) to turn inches into pixels
     ink_fix: bool = False        # automatic stain removal on printed colour (a guess: off by default - mark the stain with 'Fix stain on art' instead)
-    vibrance: float = 0.7         # colour-only enrichment of printed colour after cleaning: 0 off, 0.4 gentle, 0.7 medium, 1.0 rich (on at 0.7: a new copy's inks are deeper and richer than a scan's)
+    vibrance: float = 0.7         # colour-only enrichment of printed colour after cleaning: 0 off, 0.7 gentle (the default), 1.0 medium, 1.8 rich (v0.37.27) (on at 0.7: a new copy's inks are deeper and richer than a scan's)
     black_anchor: float = 1.0     # set the page's tones from its lettering (lettering is black ink): the lettering's black point becomes the page's (0 = off)
     deep_black: float = 1.0       # make large black-ink areas a deep neutral black (0 = off); removes the blue / brown cast the paper correction leaves in them
     colour_reach: float = 1.0     # > 1 (set by 'Match colour') also strengthens paler faded colours; still never past the original
@@ -4081,15 +4081,118 @@ POLY_SOFT = 1.5          # the edge of a free-form area is softened by this (px)
 POLY_PAD = 0.15          # a box tool used with a free-form area works on the box round it, widened by this share of its size (at least 8 px)
 
 
+def poly_rings(poly):
+    """v0.37.27: an area is one outline ((x, y) points) or, from Fill area, a list of outlines - the area's edge and its holes. Returns the list."""
+    if not poly:
+        return []
+    if isinstance(poly[0][0], (list, tuple)):
+        return [r for r in poly if len(r) >= 3]
+    return [poly]
+
+
+def poly_first(poly):
+    """The first point of an area's outline (one outline or Fill area's list of them)."""
+    r = poly_rings(poly)
+    return tuple(r[0][0]) if r else (0.0, 0.0)
+
+
+def poly_centre(poly):
+    """The middle of an area's (outer) outline."""
+    r = poly_rings(poly)
+    if not r:
+        return (0.5, 0.5)
+    return (sum(float(p[0]) for p in r[0]) / len(r[0]), sum(float(p[1]) for p in r[0]) / len(r[0]))
+
+
 def poly_mask(shape, poly):
     """The pixels inside a free-form outline (`poly`: (x, y) page fractions, closed). Returns a uint8 mask 0 / 255 (all 0 when it has
-    fewer than 3 points)."""
+    fewer than 3 points). v0.37.27: `poly` may also be Fill area's list of outlines; they are filled together, so its holes stay out."""
     H, W = shape[:2]
     mask = np.zeros((H, W), np.uint8)
-    p = np.array([[float(x) * W, float(y) * H] for x, y in (poly or [])], np.float32)
-    if len(p) >= 3:
-        cv2.fillPoly(mask, [np.round(p).astype(np.int32).reshape(-1, 1, 2)], 255, cv2.LINE_AA)
+    ps = []
+    for ring in poly_rings(poly):
+        p = np.array([[float(x) * W, float(y) * H] for x, y in ring], np.float32)
+        if len(p) >= 3:
+            ps.append(np.round(p).astype(np.int32).reshape(-1, 1, 2))
+    if ps:
+        cv2.fillPoly(mask, ps, 255, cv2.LINE_AA)
     return mask
+
+
+FILL_INK = 110         # v0.37.27 Fill area: grey (0..255) below this is black ink - a wall the area stops at ...
+FILL_INK_CHROMA = 28   # ... when it is nearly grey (a dark red, blue or green is a colour) ...
+FILL_BLACK = 40        # ... or when it is darker than this whatever its colour
+FILL_GAP = 2           # ... thickened by this (px) first, so breaks in a line up to about twice this wide are closed
+FILL_SMOOTH = 1.6      # the printing dots are blurred away (sigma, px) before colours are compared
+FILL_SPECK = 40        # a hole in the area with at most this many dark pixels (a speck, dust, a stain) is part of the area; more is drawn art
+FILL_TOL = 12.0        # how far (Lab units) a colour may be from the clicked one and still count as the same area (the Colour match slider)
+
+
+def fill_area(rgb, x: float, y: float, tol: float = FILL_TOL, gap: int = FILL_GAP):
+    """v0.37.27 ('perform the cleaning item within the section that is contained by black ink or is all the same contiguous color set'): the area
+    round the clicked point (`x`, `y`: page fractions) like a colouring book's - it stops at black ink (with small gaps in the ink closed) and
+    where the colour changes by more than `tol`. Returns a uint8 mask 0 / 255, or None when the click is on black ink."""
+    a = np.asarray(rgb)
+    if a.dtype != np.uint8:
+        a = to_u8(a)
+    a = np.ascontiguousarray(a[..., :3])
+    H, W = a.shape[:2]
+    px, py = int(min(max(round(x * W), 0), W - 1)), int(min(max(round(y * H), 0), H - 1))
+    g = cv2.cvtColor(a, cv2.COLOR_RGB2GRAY)
+    lab8 = cv2.cvtColor(a, cv2.COLOR_RGB2LAB).astype(np.int16)
+    chroma = np.hypot(lab8[..., 1] - 128, lab8[..., 2] - 128)
+    ink0 = (((g < FILL_INK) & (chroma < FILL_INK_CHROMA)) | (g < FILL_BLACK)).astype(np.uint8)   # (a dark red or blue is colour, not ink)
+    gap = int(max(0, gap))
+    ink = cv2.dilate(ink0, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * gap + 1, 2 * gap + 1))) if gap else ink0
+    r = 8                                                    # a click on a line or on its thickened edge: the nearest open pixel
+    y0, y1, x0, x1 = max(py - r, 0), min(py + r + 1, H), max(px - r, 0), min(px + r + 1, W)
+    ys, xs = np.nonzero(ink[y0:y1, x0:x1] == 0)
+    if not len(ys):
+        return None
+    k = int(np.argmin((ys + y0 - py) ** 2 + (xs + x0 - px) ** 2))
+    sy, sx = int(ys[k] + y0), int(xs[k] + x0)
+    lab = cv2.cvtColor(cv2.GaussianBlur(a, (0, 0), FILL_SMOOTH).astype(np.float32) / 255.0, cv2.COLOR_RGB2LAB)
+    win = lab[max(sy - 3, 0):sy + 4, max(sx - 3, 0):sx + 4].reshape(-1, 3)
+    ok_win = (ink[max(sy - 3, 0):sy + 4, max(sx - 3, 0):sx + 4] == 0).reshape(-1)
+    ref = np.median(win[ok_win] if ok_win.any() else win, axis=0)
+    d = np.sqrt(((lab - ref) ** 2).sum(-1))
+    same = (d <= float(tol)) & (ink == 0)
+    n, cc_ = cv2.connectedComponents(same.astype(np.uint8), connectivity=4)
+    if not same[sy, sx]:
+        return None
+    reg = (cc_ == cc_[sy, sx]).astype(np.uint8)
+    if gap:                                                  # back over the thickened rim, up to the ink itself
+        grow = cv2.dilate(reg, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * gap + 3, 2 * gap + 3)))
+        reg = reg | (grow & (ink0 == 0) & (d <= float(tol) * 1.5)).astype(np.uint8)
+    reg = cv2.morphologyEx(reg, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+    # what the area surrounds and has no drawn lines in it - a stain, a speck, dust - belongs to it (the tool is meant for it); what has
+    # ink in it (a character standing in the sky, the words in a balloon) stays out
+    n2, lab2, st2, _c2 = cv2.connectedComponentsWithStats((reg == 0).astype(np.uint8), connectivity=4)
+    if n2 > 1:
+        inkn = np.bincount(lab2.ravel(), weights=ink0.ravel().astype(np.float64), minlength=n2)
+        x_, y_, w_, h_ = st2[:, 0], st2[:, 1], st2[:, 2], st2[:, 3]
+        inside = (x_ > 0) & (y_ > 0) & (x_ + w_ < W) & (y_ + h_ < H)
+        take = inside & (inkn <= FILL_SPECK)
+        take[0] = take[0] and inside[0]
+        if take.any():
+            reg = (reg | take[lab2].astype(np.uint8)).astype(np.uint8)
+    return reg * 255
+
+
+def fill_rings(mask, min_area: float = 6.0):
+    """Fill area's mask as outlines (page fractions): its edge and its holes (a character inside a sky), for poly_mask and the saved edit."""
+    if mask is None:
+        return []
+    H, W = mask.shape[:2]
+    cs, _h = cv2.findContours((mask > 0).astype(np.uint8), cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+    rings = []
+    for c in cs:
+        if abs(cv2.contourArea(c)) < min_area:
+            continue
+        c = cv2.approxPolyDP(c, 0.7, True).reshape(-1, 2)
+        if len(c) >= 3:
+            rings.append([(round(float(px_) / W, 5), round(float(py_) / H, 5)) for px_, py_ in c])
+    return rings
 
 
 def poly_box(shape, poly):
@@ -4483,6 +4586,7 @@ def _paper_ab(img: np.ndarray):
     return cv2.resize(ab, (W, H), interpolation=cv2.INTER_CUBIC)
 
 
+ENRICH_DEEP_FLOOR = 3.5        # v0.37.27: above amount 1.0 the weak-colour floor comes down toward this (a pale wash counts)
 ENRICH_DEPTH = 10.0              # lightness units a strongly coloured area deepens at amount 1.0 (fresh ink is denser than faded ink)
 ENRICH_COVER_FLOOR = 12.0       # on a page with no paper to measure, colour weaker than this (Lab chroma) is not lifted: an aged grey's faint yellow is a stain (v0.36.35)
 ENRICH_BLUE_DEPTH = 6.0           # extra lightness units a printed blue deepens (a fresh blue ink is deep, not bright; v0.36.39)
@@ -5317,6 +5421,8 @@ def enrich_colour(rgb: np.ndarray, amount: float = 0.7, yellow_keep: float = 0.0
     # a grey (aged ink, a stained carriage) was doubled by the lift, which is what made the yellow "muddy"; a faint blue (a sky) is printed colour and keeps the old rule.
     warm = np.clip(1.0 - np.abs(hue - 80.0) / 50.0, 0, 1)
     c0 = 6.0 + (float(weak_floor) - 6.0) * warm if float(weak_floor) != 6.0 else float(weak_floor)
+    if amount > 1.0:                                                     # v0.37.27 ('I want the highest value to be a much deeper color enrichment'; the
+        c0 = np.maximum(ENRICH_DEEP_FLOOR, c0 - 3.0 * (float(amount) - 1.0))   # pale left side was left out): above 1.0 paler washes are lifted too
     cw = 8.0 + 1.5 * np.maximum(0.0, c0 - 6.0)                           # width of the ramp that brings the lift in (8 at the default floor)
     Cg = np.where(tint > 0, C * (1.0 - tint) + 0.0, C)                 # (the chroma that counts for the gate and the deepening)
     gate = np.clip((Cg - c0) / cw, 0, 1) * np.clip((L - 12.0) / 14.0, 0, 1) * np.clip((99.0 - L) / 6.0, 0, 1)

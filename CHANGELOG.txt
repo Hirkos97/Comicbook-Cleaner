@@ -1,3 +1,44 @@
+0.37.27 PROCESS REMAINING IMAGES; SLIDER ON A PROCESSED PAGE WHEN PAUSED; FILL AREA REPLACES FREE-FORM; DEEPER RICH ENRICHMENT.
+        1. WHAT WAS WRONG / ASKED. (a) 'Change Finish Remaining Images to Process Remaining Images.' (b) 'When I pause and select an already processed
+           image, I should see the slider so I can view the difference between clean and not.' A page saved during a run went straight to the output
+           folder and its lined-up original (NNNNN_o.png, what the slider shows) was never written; and _drop_stage deleted it for any page once
+           saved. Paused, such a page had the divider but nothing under it. (c) 'Replace Freeform with a function where if I click the cursor it will
+           perform the cleaning task more like a coloring book section ... within the section that is contained by black ink or is all the same
+           contiguous color set.' Answers: stop at black ink or a colour change; close small gaps; the Brush size slider becomes Colour match; name
+           Fill area; no preview (Z undoes). (d) Enrich: 'it did slightly enrich the right side of the page but ignored the left. Also, I want the
+           highest value to be a much deeper color enrichment. I would place what happened on the right ... at a "gentle" or "Medium" level.'
+        2. FIX. (a) CLEAN_ALL_TEXT and every message say Process remaining images. (b) _submit writes the lined-up original during a run too, and
+           _drop_stage keeps it (only a Convert only page loses it); the temporary folder (with these copies) still goes at Start over / close.
+           (c) comic_cleaner.py fill_area: ink is grey below FILL_INK (110) and nearly neutral (chroma under FILL_INK_CHROMA 28), or darker than
+           FILL_BLACK (40) - a dark red or blue is a colour; ink is thickened FILL_GAP (2 px) so breaks up to about 4 px close; colours are compared
+           after a FILL_SMOOTH blur (printing dots) within Colour match (Lab, default FILL_TOL 12); the area is the connected part round the click,
+           grown back to the ink; holes it surrounds with at most FILL_SPECK (40) dark pixels (dust, a stain) are part of it, holes with drawn art
+           (a character, lettering) are not. fill_rings turns it into outlines (edge and holes); poly_mask fills a list of outlines together, so
+           every tool that took a free-form outline takes a Fill area the same way (kept inside the area only, replayed after a re-clean).
+           Window: Select with is Brush / Box / Fill area (a saved Free-form choice becomes Fill area); a click (not a drag) fills; the Brush size
+           line is 'Colour match' (4 - 40, [ and ] step 2, remembered); hints and banners say 'click inside an area'. The tall tools card is kept
+           narrow with a tool on (the group's empty third column, the hint's wrap and the Strength word no longer widen it; Add colour's Hex and
+           Paper on a line of their own). (d) Enrich levels: Gentle 0.7 (what every page gets by default), Medium 1.0 (the old Rich - what you saw),
+           Rich 1.8. Above 1.0 the weak-colour floor comes down toward ENRICH_DEEP_FLOOR (3.5), so pale washes are lifted too.
+        3. NOT CHANGED. Cleaning at the default enrichment (0.7) - the golden set is untouched; Brush and Box; what each tool does; the run itself.
+        4. LIMITS. Enrich 'ignored the left': I could not reproduce it without page 31. Uniform pale colours were already lifted; the very palest
+           washes (lightness over about 84 with chroma under about 10) are still held back at every level, as a guard against paper grain turning
+           into speckle - if the left side of page 31 is such a wash, Rich lifts it only a little. Fill area: a line with a gap wider than about 4 px
+           leaks (Colour match lower helps; Z undoes); a stain that runs up to the area's edge is a colour change and stops it; a dark speck over
+           40 px counts as art. The slider copies take disk space in the temporary folder for the whole session (one PNG per page). On a window
+           900 px high, Add colour's controls push NEEDS REVIEW below the bottom of the left column.
+        5. TESTS. v119_fill_area_slider_enrich: Fill area stops at a broken line (mutant: gaps not closed - leaks, noticed), takes dust inside it
+           (mutant: dust left out - noticed), leaves out drawn art and a dark red band and takes the band when clicked (mutant: dark red is ink -
+           noticed), outlines give back the area; Free-form gone from every tool; a page saved during a run keeps its slider original (mutant: the
+           0.37.26 rule - noticed); Process remaining images; Enrich levels; Rich lifts a pale wash (mutant without the floor change - noticed),
+           leaves cream paper, deepens red; the default level is bit for bit as before. Window check: the Free-form step is now a Fill area step
+           (a black ring drawn round a speck, a click inside it: the speck goes, a speck outside stays); the tools column stays under 360 px with Add
+           colour on; slider copies are allowed in the working folder. v73 / v118 / older name checks updated.
+        6. RESULTS. Sample 22 page: the orange circle, the burst balloon (letters left out) and the page margin (panels left out) are each one
+           click. Checks: edge ALL PASS after v84 was brought up to date (it expected the slider copy to be deleted); session, tools ALL PASS; cover
+           18; fuzz 1722 / 0; window 22 of 22 (and the new tools-width check fails on a copy with the old column, 491 px). Golden not run here:
+           cleaning at the default level is unchanged.
+
 Comic Page Cleaner - version history
 ====================================
 Every iteration gets a new number in comic_cleaner.py (__version__). The number is shown in the

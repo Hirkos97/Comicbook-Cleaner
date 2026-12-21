@@ -7816,7 +7816,7 @@ def v94_bottom_row():
         app = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "App")
         cls = ast.ClassDef(name="R", bases=[], keywords=[], body=[x for x in app.body if isinstance(x, ast.FunctionDef) and x.name in names],
                            decorator_list=[], type_params=[])
-        ns = {"time": _t, "CLEAN_ALL_TEXT": "Finish remaining images"}
+        ns = {"time": _t, "CLEAN_ALL_TEXT": "Process remaining images"}
         mod = ast.Module([cls], []); ast.fix_missing_locations(mod); exec(compile(mod, "row", "exec"), ns)
         return ns["R"]()
 
@@ -7864,7 +7864,7 @@ def v94_bottom_row():
     check("Save & next (mutant): the old Enter that only went to the next page is noticed - the check can fail", did2 == ["next"], did2)
 
     check("names: Save & next, Convert only (v0.36.99: the owner's word again), Next unsaved, Finish remaining images",
-          g.SAVE_NEXT_TEXT.startswith("Save & next") and g.CONV_TEXT == "Convert only" and g.START_TEXT == "Next unsaved" and g.CLEAN_ALL_TEXT == "Finish remaining images")
+          g.SAVE_NEXT_TEXT.startswith("Save & next") and g.CONV_TEXT == "Convert only" and g.START_TEXT == "Next unsaved" and g.CLEAN_ALL_TEXT == "Process remaining images")
     check("names (mutant): the 0.36.94-98 name Keep original is noticed - the check can fail",
           gui_mutant(('CONV_TEXT, CONV_ALL_TEXT = "Convert only"', 'CONV_TEXT, CONV_ALL_TEXT = "Keep original"')).CONV_TEXT != "Convert only")
     # (v0.36.95: the groups moved onto the construction line: this page's buttons under the picture, the whole book's on the TO DO belt)
@@ -7923,9 +7923,9 @@ def v91_clean_all_direct():
     # v0.36.92: 'change the blue button in the lower right to "Finish remaining images" and then it would convert first (if needed) and clean second'
     g = gui_mutant()
     if g is not None:
-        named = lambda m: m.CLEAN_ALL_TEXT == "Finish remaining images"
-        check("finish: the button is called Finish remaining images", named(g))
-        check("finish (mutant): the old name is noticed - the check can fail", not named(gui_mutant(('"Finish remaining images", "Save & next', '"Clean all remaining", "Save & next'))))
+        named = lambda m: m.CLEAN_ALL_TEXT == "Process remaining images"
+        check("finish: the button is called Process remaining images (v0.37.27; was Finish remaining images)", named(g))
+        check("finish (mutant): the old name is noticed - the check can fail", not named(gui_mutant(('"Process remaining images", "Save & next', '"Finish remaining images", "Save & next'))))
         src = gui
         check("finish: it is the main (blue) button, and Start cleaning is not",
               'command=self.clean_all_remaining, style="Main.TButton")' in src and 'command=self.start_walk)\n' in src)
@@ -8067,7 +8067,7 @@ def v88_next_unsaved():
         app = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "App")
         cls = ast.ClassDef(name="R", bases=[], keywords=[], body=[m for m in app.body if isinstance(m, ast.FunctionDef) and m.name in ("start_walk", "_next_unsaved")],
                            decorator_list=[], type_params=[])
-        ns = {"CLEAN_ON_OPEN": False, "CLEAN_ALL_TEXT": "Finish remaining images",   # (v0.37.5)
+        ns = {"CLEAN_ON_OPEN": False, "CLEAN_ALL_TEXT": "Process remaining images",   # (v0.37.5)
               "needs_check": lambda j: bool(getattr(j, "review", None) and not getattr(j, "reviewed", False) and not getattr(j, "conv", False))}   # (v0.37.21)
         mod = ast.Module([cls], []); ast.fix_missing_locations(mod); exec(compile(mod, "walk", "exec"), ns)
         r = ns["R"]()
@@ -8370,7 +8370,9 @@ def v118_banner_edge_and_tall_tools():
             app.btn_undo, app.btn_full, app.btn_peek = (tk.Button(rows[4][2], text=t_) for t_ in ("Undo fix (Z)", "Reset page", "Show before (V)"))
             for b_ in (app.btn_undo, app.btn_full, app.btn_peek):
                 b_.pack(side="left")
-            app.rb_brush, app.rb_box, app.rb_lasso = (tk.Radiobutton(rows[1][2], text=t_) for t_ in ("Brush", "Box", "Free-form"))
+            from tkinter import ttk as _ttk
+            app.rb_brush, app.rb_box, app.rb_lasso = (_ttk.Radiobutton(rows[1][2], text=t_) for t_ in ("Brush", "Box", "Fill area"))
+            app.lbl_str = _ttk.Label(rows[2][2], text="strength")
             for b_ in (app.rb_brush, app.rb_box, app.rb_lasso):
                 b_.pack(side="left")
             app.scl_str = tk.Scale(rows[2][2], orient="horizontal"); app.scl_str.pack()
@@ -8384,6 +8386,120 @@ def v118_banner_edge_and_tall_tools():
               widths[True][0] < widths[False][0] - 60 and widths[True][1] > widths[False][1])
     finally:
         root.destroy()
+
+
+def v119_fill_area_slider_enrich():
+    """v0.37.27: Fill area replaces Free-form ('perform the cleaning item within the section that is contained by black ink or is all the same contiguous
+    color set'); a page processed in a run keeps its lined-up original for the slider ('When I pause and select an already processed image, I should see
+    the slider'); Process remaining images; Enrich levels with a much deeper Rich. Broken copies must fail."""
+    import cv2
+    import numpy as np
+    import comic_cleaner as cc
+    import comic_cleaner_gui as g
+
+    def page():
+        a = np.full((400, 600, 3), (250, 248, 240), np.uint8)
+        a[40:360, 40:290] = (150, 200, 235)                          # a pale blue sky ...
+        a[40:360, 310:560] = (150, 200, 235)                         # ... and the same blue beside it (only the line parts them)
+        a[60:110, 400:450] = (10, 10, 10)                            # a solid black shape
+        cv2.rectangle(a, (40, 40), (560, 360), (15, 15, 15), 3)
+        cv2.line(a, (300, 40), (300, 360), (15, 15, 15), 3)          # the black line between them, with a 3 px gap in it
+        a[190:194, 297:304] = (150, 200, 235)                        # (a 4 px break)
+        cv2.circle(a, (150, 120), 30, (15, 15, 15), 3)               # a drawn shape in the sky (its inside is white paper: art)
+        cv2.circle(a, (150, 120), 26, (250, 248, 240), -1)
+        a[250:258, 200:208] = (245, 245, 245)                        # a light spot of dust in the sky
+        a[300:340, 60:270] = (130, 20, 30)                           # a dark red band at the foot of the sky
+        cv2.line(a, (60, 300), (270, 300), (15, 15, 15), 2)
+        return a
+    a = page()
+    m = cc.fill_area(a, 100 / 600.0, 200 / 400.0)
+    check("fill: the sky is taken (%.3f of the page)" % ((m > 0).mean() if m is not None else -1), m is not None and m[200, 100] and m[60, 280] and m[280, 60])
+    check("fill: it stops at the black line with a gap in it - the same blue beyond it is not taken", m is not None and not m[200, 400])
+    check("fill: the spot of dust inside the sky belongs to it", m is not None and m[253, 203] > 0)
+    check("fill: the drawn shape in the sky (ink round it) is left out", m is not None and not m[120, 150])
+    check("fill: the dark red band (a colour, not ink) is left out of the sky", m is not None and not m[320, 150])
+    r = cc.fill_area(a, 150 / 600.0, 320 / 400.0)
+    check("fill: a click in the dark red band takes the band (dark red is a colour, not ink)", r is not None and r[320, 150] and not r[200, 100])
+    rings = cc.fill_rings(m)
+    pm = cc.poly_mask(a.shape, rings)
+    check("fill: its outlines (edge and holes) give back the same area (%d outlines)" % len(rings),
+          len(rings) >= 2 and ((pm > 127) == (m > 0)).mean() > 0.99 and not pm[120, 150])
+    check("fill: a click in the middle of solid black gives nothing", cc.fill_area(a, 425 / 600.0, 85 / 400.0) is None)
+    m1 = mutant(("FILL_GAP = 2  ", "FILL_GAP = 0  "))
+    l1 = m1.fill_area(a, 100 / 600.0, 200 / 400.0, tol=30.0)
+    l0 = cc.fill_area(a, 100 / 600.0, 200 / 400.0, tol=30.0)
+    check("fill: with a loose Colour match (30) it still stops at the broken line", l0 is not None and not l0[200, 400])
+    check("fill (mutant): gaps in a line not closed - leaks past the line, noticed", l1 is not None and l1[200, 400] > 0)
+    m2 = mutant(("    ink0 = (((g < FILL_INK) & (chroma < FILL_INK_CHROMA)) | (g < FILL_BLACK)).astype(np.uint8)", "    ink0 = (g < FILL_INK).astype(np.uint8)"))
+    l2 = m2.fill_area(a, 150 / 600.0, 320 / 400.0)
+    check("fill (mutant): dark red taken for ink - noticed", l2 is None or not l2[320, 150])
+    m3 = mutant(("        take = inside & (inkn <= FILL_SPECK)", "        take = inside & (inkn < 0)"))
+    l3 = m3.fill_area(a, 100 / 600.0, 200 / 400.0)
+    check("fill (mutant): the spot left out of the area - noticed", l3 is not None and not l3[253, 203])
+    check("fill: one outline (Free-form's kind) still works as before", cc.poly_mask(a.shape, [(0.1, 0.1), (0.5, 0.1), (0.5, 0.5)])[60, 200] > 0)
+    # the window: Fill area in place of Free-form
+    check("fill: every tool that had Free-form has Fill area", all("lasso" not in v for v in g.TOOL_MODES.values()) and "fill" in g.TOOL_MODES["specks"])
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("fill: the button is called Fill area and a saved Free-form choice becomes Fill area",
+          'text="Fill area", width=9, value="fill"' in gui and '_mw = {"lasso": "fill"}.get(cfg.get("mark_with")' in gui)
+    check("fill: the Brush size line is Colour match while Fill area is on", 'self.lbl_size_name.configure(text="Colour match" if fill else "Brush size")' in gui)
+    # the slider's original during a run
+    class Saver:
+        def __init__(self):
+            self.paths = []
+
+        def submit(self, p, *a, **k):
+            self.paths.append(Path(p).name)
+    fake = type("A", (), {})()
+    fake.saver = Saver()
+    fake._dst = lambda j: Path("/x/00001.png")
+    fake._dst_o = lambda j: Path("/x/00001_o.png")
+    fake._edit_sig = lambda j: None
+    job = type("J", (), {})()
+    job.ref = np.zeros((10, 10, 3), np.uint8)
+    job.rel, job.meta, job.stage_ver = Path("p.jpg"), {}, 0
+    try:
+        g.App._submit(fake, job, np.zeros((10, 10, 3), np.uint8), "", keep=False)
+    except Exception:
+        pass
+    check("slider: a page saved during a run keeps its lined-up original (%s)" % fake.saver.paths, "00001_o.png" in fake.saver.paths)
+    gm = gui_mutant(("        if job.ref is not None and job.ref.shape == arr.shape:                  # v0.36.73",
+                     "        if keep and job.ref is not None and job.ref.shape == arr.shape:                  # v0.36.73"))
+    fake.saver = Saver()
+    try:
+        gm.App._submit(fake, job, np.zeros((10, 10, 3), np.uint8), "", keep=False)
+    except Exception:
+        pass
+    check("slider (mutant): none during a run (0.37.26) - noticed", "00001_o.png" not in fake.saver.paths)
+    check("slider: the cleanup after saving keeps the slider's original (only a Convert only page loses it)",
+          "for p in (self._dst(job),) if not job.conv else (self._dst(job), self._dst_o(job)):" in gui)
+    check("name: Process remaining images", g.CLEAN_ALL_TEXT == "Process remaining images")
+    # Enrich
+    check("enrich: Gentle is the default every page gets, Medium the old Rich, Rich much deeper",
+          dict(g.ENRICH_LEVELS) == {"Off": 0.0, "Gentle": 0.7, "Medium": 1.0, "Rich": 1.8} and cc.Options().vibrance == 0.7)
+
+    def patch(L, a_, b_):
+        lab = np.zeros((120, 120, 3), np.float32)
+        lab[...] = (L, a_, b_)
+        rgb = cv2.cvtColor(lab, cv2.COLOR_Lab2RGB)
+        rgb = np.clip(rgb + np.random.default_rng(0).normal(0, 0.01, rgb.shape), 0, 1).astype(np.float32)
+        rgb[:12] = 1.0
+        return rgb
+
+    def chroma(img):
+        l = cv2.cvtColor(np.asarray(img, np.float32), cv2.COLOR_RGB2Lab)[60:].reshape(-1, 3).mean(0)
+        return float(np.hypot(l[1], l[2])), float(l[0])
+    wash = patch(80, -1, -6)
+    c10, c18 = chroma(cc.enrich_colour(wash, 1.0)[0])[0], chroma(cc.enrich_colour(wash, 1.8)[0])[0]
+    check("enrich: Rich lifts a pale wash that Medium hardly touches (%.1f -> %.1f / %.1f)" % (6.1, c10, c18), c18 > c10 + 2.5)
+    paper = patch(92, 1, 9)
+    check("enrich: Rich leaves cream paper alone", abs(chroma(cc.enrich_colour(paper, 1.8)[0])[0] - chroma(paper)[0]) < 0.5)
+    red = patch(50, 55, 40)
+    check("enrich: Rich makes a red deeper than Medium", chroma(cc.enrich_colour(red, 1.8)[0])[1] < chroma(cc.enrich_colour(red, 1.0)[0])[1] - 1.0)
+    m4 = mutant(("    if amount > 1.0:                                                     # v0.37.27", "    if False:                                                     # v0.37.27"))
+    check("enrich (mutant): no pale-wash lift at Rich - noticed", chroma(m4.enrich_colour(wash, 1.8)[0])[0] < c18 - 1.5)
+    check("enrich: the default level gives exactly what it gave before (0.7 untouched by the change)",
+          np.array_equal(cc.enrich_colour(wash, 0.7)[0], m4.enrich_colour(wash, 0.7)[0]))
 
 
 def v117_bold_text_and_layout():
@@ -8569,7 +8685,7 @@ def v84_review_flow():
         w._queue_save(js[1]); settle(w)
         out1 = np.asarray(Image.open(w._out(js[1])).convert("RGB"))
         check("review: Enter saves the cleaned page to the output folder at once", w._saved_now(js[1]) and np.array_equal(out1, 255 - px))
-        check("review: ... and its working copies are let go of (few pictures are kept)", not w._dst(js[1]).exists() and not w._dst_o(js[1]).exists() and js[1].stage_gone)
+        check("review: ... and its cleaned working copy is let go of (v0.37.27: the slider's lined-up original stays)", not w._dst(js[1]).exists() and js[1].stage_gone)
         shown = w._saved_copy(js[1])
         check("review: a saved page opened again is shown from its saved file", shown is not None and np.array_equal(np.asarray(shown), 255 - px))
         wb = window(ns_of(gui.replace("    def _drop_stage(self, job):\n", "    def _drop_stage(self, job):\n        return\n")), td / "d")
@@ -8734,7 +8850,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
