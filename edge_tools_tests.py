@@ -7886,8 +7886,11 @@ def v91_clean_all_direct():
     except Exception:
         old = ""
     if "def _gate(self):" not in old:                       # (no git history here: put the old step back from its known text)
-        old = gui.replace("        self._stash(self._page())\n        self.walk = True\n        self._save_converts()\n",
-                          "        if self._gate():\n            self._goto(self._gate()[0])\n            return\n        self._stash(self._page())\n        self.walk = True\n        self._save_converts()\n", 1)
+        # (v0.37.24: a line now sits between 'walk = True' and '_save_converts()', so the old pattern no longer matched and the 'old version' was the
+        # new one: this check failed on a copy with no git history - the owner's PC. Only the two lines that are still there are matched.)
+        old = gui.replace("        self._stash(self._page())\n        self.walk = True\n",
+                          "        if self._gate():\n            self._goto(self._gate()[0])\n            return\n        self._stash(self._page())\n        self.walk = True\n", 1)
+        check("clean all: the old version could be put back from its text (no git history here)", old != gui)
         old = old.replace("    def clean_all_remaining(self):", "    def _gate(self):\n        return [0, 1, 2, 5, 6, 7, 10, 11, 12]\n\n    def clean_all_remaining(self):", 1)
     w, r_, b = run(old)
     check("clean all (mutant): the old version goes to a cover and waits - the check can fail", w and not r_)
