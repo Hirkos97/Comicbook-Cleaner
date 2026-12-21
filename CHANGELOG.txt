@@ -30,7 +30,9 @@ in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Prop
            free-form, replayed, named, undoable; Revert gone; the three layout sizes. Tried in the real window at 1560 x 900 on the owner's
            page 16: Bold text on the top balloons made 3861 letter pixels bolder, Z put the page back exactly, a box over art only changed
            nothing ('No lettering found').
-        6. RESULTS. See the check run below the commit.
+        6. RESULTS. edge_tools_tests 1 failure in the first run (a layout text check still naming the 0.37.23 NEEDS REVIEW place), updated and
+           its group re-run: pass; session_tests, tools_tests ALL PASS; cover_tests 18; fuzz_tools 1722 runs, 0 failures; window check 22 of 22.
+           Golden set not run here (the owner runs it on the PC; the automatic cleaning is unchanged).
 
 0.37.24 WEBSITE FOOTER BANNER CUT OFF; AN INSIDE PAGE NO LONGER TRIMMED LIKE A COVER OR PAINTED OVER AT ITS SIDES.
         1. WHAT WAS WRONG. (#7) 'Auto-crop the black footer banner "Read more FREE comics on ReadComicOnline", with false-positive guards' (3 sample
