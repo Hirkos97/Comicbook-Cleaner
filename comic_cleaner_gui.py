@@ -1482,6 +1482,7 @@ COMP_W, COMP_W_NARROW = 150, 120   # v0.37.25 ('make the completion box on the r
 WIDE_WINDOW = 1800
 DETAILS_COL_MIN_NARROW = 250   # v0.37.23: the step list's narrowest in a window under WIDE_WINDOW px ('handles ~1560 px cleanly')
 REVIEW_SLOTS = 4               # v0.37.23 #6: NEEDS REVIEW shows this many pages
+CARD_TALL = True               # v0.37.26 ('Move the image further left ... Make the Cleaning tools expand vertically'): the narrow, tall FIX TOOLS card
 PICTURE_SHARE = 0.75           # v0.37.25 ('Make the big picture 25% smaller and give the space to the What was done column')
 REVIEW_H = 150                 # v0.37.25: the height of NEEDS REVIEW's row of pages (it no longer takes all the height under the tools)
 
@@ -5265,7 +5266,8 @@ class App(_TkBase):
         self.belt_done = Belt(line, "NEEDS REVIEW", self._activate_page, "left", on_select=self._strip_select,   # (v0.37.15: was CLEANED - 'how about Needs Review')
                               empty="Cleaned pages wait here for your OK", title_fg=STATE_COLOURS["flag"], cap=REVIEW_SLOTS)   # (v0.37.18: red; v0.37.23: 4 slots)
         self.belt_done.grid(row=3, column=1, sticky="sew", pady=(8, 0))     # v0.37.25 ('Make Needs Review shorter so that there is more room for the
-        self.belt_done.canvas.configure(height=REVIEW_H)                  # cleaning tools'): one short row at the foot; the tools get the height above it
+        self.belt_done.canvas.configure(height=REVIEW_H, width=1)   # (v0.37.26: as wide as the tools card, not wider)
+        #                # cleaning tools'): one short row at the foot; the tools get the height above it
         self._lcol, self._rcol = self.belt_todo, self.belt_done
         self._acts = ttk.Frame(ccol)                                         # this page's own buttons, under the picture
         self._todo_row = ttk.Frame(ccol)                                     # v0.37.23: the TO DO buttons (... Convert issue, Convert all, Finish remaining)
@@ -5536,7 +5538,7 @@ class App(_TkBase):
         for i_, b_ in enumerate((self.btn_undo, self.btn_full, self.btn_peek)):
             b_.configure(width=14)                                        # (v0.37.1: three buttons of one width)
             b_.pack(side="left", padx=(0 if i_ == 0 else 3, 0))
-        self._card_layout(True)
+        self._card_layout(not CARD_TALL)
         self.brush_row = ttk.Frame(bar2, padding=(12, 0, 12, 10))        # v0.36.74: a line of its own under the tools while a brush is on (v0.37.1: in the card)
         ttk.Separator(self.brush_row, orient="horizontal").pack(side="top", fill="x", pady=(0, 8))
         self.brush_row.bind("<Configure>", lambda e: self.lbl_tool_hint.configure(wraplength=max(240, e.width - 30)), add="+")
@@ -6307,7 +6309,7 @@ class App(_TkBase):
 
     def _sync_view_box(self):
         """v0.37.23 #11: Slider / Side by side beside the page's name, only while a page is in the big picture."""
-        on = bool(self.jobs) and not self._finished and 0 <= self.idx < len(self.jobs)
+        on = bool(self.jobs) and not self._finished and 0 <= self.idx < len(self.jobs) and not self.auto_accept   # (v0.37.26: not while processing)
         if on and not self._view_box.winfo_manager():
             self._view_box.pack(side="right", padx=(16, 0))
         elif not on and self._view_box.winfo_manager():
@@ -6785,43 +6787,59 @@ class App(_TkBase):
 
     def _card_layout(self, wide):
         """v0.37.1: the FIX TOOLS card. Wide: the names in a column on the left, the controls lined up beside them, buttons of one width, a group's
-        tools three to a line. Narrow (a small window, where that would not fit beside the picture): each name above its controls, buttons at their own
-        width, a group's tools two to a line."""
+        tools three to a line. v0.37.26 ('Move the image further left to make more room for the what was done area. Make the Cleaning tools expand
+        vertically to make up the difference'): the tall card (CARD_TALL, used in every window now) - each name on its own line above its controls,
+        the five tool buttons three to a line, Undo / Reset / Show before two to a line, shorter sliders, a group's tools two to a line; so the card
+        is narrower and taller and the picture moves left."""
         if wide == self._card_wide:
             return
         self._card_wide = wide
         card = self._card
         card.columnconfigure(0, minsize=80 if wide else 0)
-        for i_, (fr, names_, where) in enumerate(self._card_rows):    # v0.37.2 (design review: shorter, so the belts and Save & next stay on screen):
-            top = 0 if i_ == 0 else 8                                    # the names on the left in both cards; the narrow card leaves out the
-            for n_ in names_:                                            # names of Tool and Undo (their buttons say what they are)
+        for i_, (fr, names_, where) in enumerate(self._card_rows):
+            top = 0 if i_ == 0 else (8 if wide else 6)
+            for n_ in names_:
                 n_.pack_forget()
-            if not wide and names_[0].cget("text") in ("Tool", "Undo"):
-                fr.grid_remove()
-                where.grid(row=i_, column=0, columnspan=2, sticky="w", pady=(top, 0))
-                continue
-            fr.grid(row=i_, column=0, columnspan=1, sticky="ne", padx=(0, 10), pady=(top, 0))
-            for j_, n_ in enumerate(names_):
-                n_.pack(anchor="e", pady=(4, 0) if j_ == 0 else 0)
-            where.grid(row=i_, column=1, columnspan=1, sticky="w", pady=(top, 0))
+            if wide:
+                fr.grid(row=i_, column=0, columnspan=1, sticky="ne", padx=(0, 10), pady=(top, 0))
+                for j_, n_ in enumerate(names_):
+                    n_.pack(anchor="e", pady=(4, 0) if j_ == 0 else 0)
+                where.grid(row=i_, column=1, columnspan=1, sticky="w", pady=(top, 0))
+            else:                                                        # (tall: the name on its line, then the controls under it)
+                fr.grid(row=2 * i_, column=0, columnspan=2, sticky="w", pady=(top, 2))
+                for n_ in names_:
+                    n_.pack(side="left", padx=(0, 6))
+                where.grid(row=2 * i_ + 1, column=0, columnspan=2, sticky="w")
         for b_ in self.group_btns.values():
-            b_.configure(width=7 if wide else "")
+            b_.pack_forget()                                           # (all first: grid and pack cannot share a frame)
+        for k_, b_ in enumerate(self.group_btns.values()):
+            b_.configure(width=7)
+            b_.grid(row=0 if wide else k_ // 3, column=k_ if wide else k_ % 3, padx=(0, 3), pady=(0, 0 if wide else 3))
         for b_ in (self.btn_undo, self.btn_full, self.btn_peek):
-            b_.configure(width=14 if wide else "")
+            b_.pack_forget()                                           # (all first: grid and pack cannot share a frame)
+        for k_, b_ in enumerate((self.btn_undo, self.btn_full, self.btn_peek)):
+            b_.configure(width=14 if wide else 13)
+            b_.grid(row=0 if wide else k_ // 2, column=k_ if wide else k_ % 2, padx=(0, 3), pady=(0, 0 if wide else 3))
+        for rb_ in (self.rb_brush, self.rb_box, self.rb_lasso):
+            rb_.configure(width=9 if wide else 8)
         for sc_ in (self.scl_str, self.scl_brush):
             sc_.configure(length=150 if wide else 110)
         self._sub_layout()
 
     def _sub_layout(self):
-        """v0.37.1: the tools of the group that is on: three to a line beside the group's name (wide card), or two to a line under it (narrow)."""
+        """v0.37.1: the tools of the group that is on: three to a line beside the group's name (wide card), or (v0.37.26, the tall card) the name on
+        its own line and the tools two to a line under it."""
         if not hasattr(self, "lbl_group"):
             return
         wide = self._card_wide is not False
         per = 3 if wide else 2
-        self.lbl_group.grid(row=0, column=0, columnspan=1, sticky="ne", padx=(0, 10), pady=(4, 0))   # (v0.37.2: on the left in both cards)
-        self.lbl_group.configure(width=8 if wide else 0, anchor="e")
+        if wide:
+            self.lbl_group.grid(row=0, column=0, columnspan=1, sticky="ne", padx=(0, 10), pady=(4, 0))
+        else:
+            self.lbl_group.grid(row=0, column=1, columnspan=2, sticky="w", pady=(0, 3))
+        self.lbl_group.configure(width=8 if wide else 0, anchor="e" if wide else "w")
         for n_, rb in enumerate(self.sub_btns):
-            rb.grid(row=n_ // per, column=1 + n_ % per, sticky="ew", padx=(0, 3), pady=(0, 3))
+            rb.grid(row=n_ // per + (0 if wide else 1), column=1 + n_ % per, sticky="ew", padx=(0, 3), pady=(0, 3))
 
     def toggle_tools_section(self, on=None):
         """v0.37.22: the fix tools are always open (the Hide (F) fold is gone); this only makes sure the tools, and the row of the tool that is on,
@@ -9850,8 +9868,8 @@ class App(_TkBase):
         comp_w = max(cw_, self.comp_box.winfo_reqwidth()) + 8           # (the strips' own titles and arrows can ask for more)
         queue_w = max(sw_, self.belt_todo.winfo_reqwidth()) + 6
         dmin += 12                                                      # (the step list's own padding)
-        self._card_layout(W - self._card_w_wide - dmin - comp_w - queue_w - 2 * 80 >= 480)
-        side = max(self._ltools.winfo_reqwidth(), 260)                # (the tools always fit beside the picture)
+        self._card_layout(not CARD_TALL and W - self._card_w_wide - dmin - comp_w - queue_w - 2 * 80 >= 480)   # (v0.37.26: the tall card)
+        side = max(self._ltools.winfo_reqwidth(), 240)                # (the tools always fit beside the picture)
         # v0.37.6: the left side is as wide as its tools need; the step list (at least dmin) takes what the picture leaves
         if abs(int(self._line.grid_columnconfigure(1)["minsize"] or 0) - side) > 2:
             self._line.columnconfigure(1, minsize=side)
@@ -9896,13 +9914,15 @@ class App(_TkBase):
         pc = self.pane_c
         if pc.split is not None:
             self._split_pos = pc.split
-        new = self._split_pos if self.view_mode == "slider" and not tool_on else None
+        new = self._split_pos if self.view_mode == "slider" and not tool_on and not self.auto_accept else None   # (v0.37.26: none while a run is going)
         if new != pc.split:
             pc.split = new
             pc.redraw()
 
     def _aligned(self):
         """The original of the page on screen, turned and cropped like its cleaned picture (for the slider). None when the cleaned picture is not on screen or there is none."""
+        if self.auto_accept:                                   # v0.37.26 ('Don't show the slider unless the image is paused or stopped. It should be
+            return None                                        # hidden while processing'): no original under the picture while a run is going
         if self._run_view_on():                                # v0.37.16: during a run the picture is the last cleaned page, not the page being cleaned
             ref = getattr(self, "_run_ref", None)
             return ref if ref is not None and self.pane_c.img is not None and ref.size == self.pane_c.img.size else None
@@ -10109,6 +10129,11 @@ class App(_TkBase):
 
     def _set_batch(self, on, message=None):
         self.auto_accept = on
+        try:                                           # v0.37.26: the slider and the view buttons go while processing, come back on Pause / Stop / the end
+            self._slider_place()
+            self._sync_view_box()
+        except Exception:
+            pass
         view = getattr(self, "_run_view", None)
         if not on and view is not None:                # v0.37.5: the run is over (stopped, paused, finished): the picture goes back to the page on
             self._run_view = None

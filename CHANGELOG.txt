@@ -4,6 +4,36 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.37.26 NO SLIDER WHILE PROCESSING; TALL FIX TOOLS CARD (PICTURE FURTHER LEFT); BANNER WITH WRITING NEAR THE EDGE.
+        1. WHAT WAS WRONG. (a) 'Don't show the slider unless the image is paused or stopped. It should be hidden while processing.' Since 0.37.16 the
+           slider showed the original of the last cleaned page during a Finish remaining images run. (b) 'Move the image further left to make more
+           room for the what was done area. Make the Cleaning tools expand vertically to make up the difference' / 'about 3/4 inch further left'.
+           (c) Sample 22: 'The "Read more FREE comics on ReadComicOnline" border is still not getting cropped. This should be removed 100% of the
+           time on any page that it is found on!' The writing on that banner starts 33 px (3%) from the left edge; find_footer_banner wanted the
+           outer 5% of every banner row black, so it stopped at the writing and found no banner (only 28 px went as a black scan edge).
+        2. FIX. (a) comic_cleaner_gui.py: while a run is going (auto_accept) _aligned gives no original, _slider_place takes the divider away and
+           _sync_view_box hides the Slider / Side by side buttons; _set_batch puts them back the moment the run is paused, stopped or done.
+           (b) CARD_TALL: the FIX TOOLS card is the tall one in every window - each name on its own line above its controls, the five tool
+           buttons three to a line, Undo / Reset / Show before two to a line, sliders 110 px, a group's tools two to a line under its name;
+           NEEDS REVIEW no longer asks for more width than the card. The left column is 330 px instead of 416 at 1560 px: the picture is 86 px
+           further left and the step list ("What was done") 86 px wider. (c) comic_cleaner.py find_footer_banner: a row also counts as banner
+           when only its outer BANNER_EDGE_TIGHT (1.5%) is black at both ends, at least 35% of it is black and BANNER_BW (75%) of it is pure
+           black or white; the writing may run to 1.5% of the ends. The cut still runs first in clean_array, as in 0.37.24.
+        3. NOT CHANGED. The run itself; the picture of the last cleaned page during the run (0.37.5); the slider when no run is going; what each
+           tool does; every banner guard of 0.37.24 (pure computer black, no colour, at most 8% of the height, white writing roughly central,
+           3 all-black rows); a banner 0.37.24 found is found the same (the old row test is tried first).
+        4. LIMITS. The 0.37.16 code that kept the last cleaned page's original for the slider is still there but unused. A banner whose writing
+           touches the very edge (inside 1.5%), or a grey / coloured banner, is still not cut. In a very wide window the tools card is still the
+           tall one (no wide card any more).
+        5. TESTS. v109_run_slider rewritten: no slider during a run - mutant: the 0.37.16 slider during the run - noticed; paused / stopped the
+           page's own original is back; the divider and the view buttons go while processing and come back after. v118_banner_edge_and_tall_tools:
+           a banner with writing from 3% of the width is found whole - mutant without the new row test misses it, noticed; no banner, a part in
+           colour, grey stripes - not banners; the tall card is narrower and taller than the wide card in a real window. v95 text checks updated.
+        6. RESULTS. Sample 22: banner of 83 rows found (was 0). No banner found on any golden or regress page. Window at 1560x900: the picture
+           moved from x=638 to x=552. Checks: edge ALL PASS after two old
+           tests were brought up to date (v73 expected the slider code, v117 the NEEDS REVIEW line); session, tools ALL PASS; cover 18; fuzz
+           1722 / 0; window 22 of 22. Golden not run here (cleaning changed only for pages with a banner; none of the 80 has one).
+
 0.37.25 BOLD TEXT (LETTERS TOOL); REVERT GONE; NEEDS REVIEW SHORTER; COMPLETED WIDER; PICTURE 25% SMALLER.
         1. WHAT WAS WRONG. (#10) 'Text-strengthen option in the Lettering tool (darken / thicken letters only; undo / reset)'. And: 'Make Needs
            Review shorter so that there is more room for the cleaning tools'; 'Let's get rid of Revert (R), it seems redundant'; 'make the

@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.25"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.26"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -8163,6 +8163,8 @@ def _frame_line_depth(Lv: np.ndarray, maxd: int, light_run: int = 12, dark_L: fl
 BANNER_EDGE = 0.05             # v0.37.24 website footer banner: this share of the width at each end of every banner row is black ...
 BANNER_MIN = 0.012             # ... the banner is this share of the page height at least ...
 BANNER_MAX = 0.08              # ... and at most this
+BANNER_EDGE_TIGHT = 0.015      # v0.37.26: ... or this share, when the row is black and white only (BANNER_BW of it) - the writing can run close to the ends
+BANNER_BW = 0.75
 BANNER_DARK = 45               # 'black' (grey 0..255)
 BANNER_PURE = 12               # the banner's black is a computer's black (0..12), not printed ink (a scanned black is 15 or more)
 
@@ -8181,10 +8183,14 @@ def find_footer_banner(rgb: np.ndarray) -> int:
         return 0
     g = cv2.cvtColor(np.ascontiguousarray(a[..., :3]), cv2.COLOR_RGB2GRAY).astype(np.int16)
     e = max(8, int(round(BANNER_EDGE * w)))
-    lim = int(BANNER_MAX * h) + 2
+    es = max(6, int(round(BANNER_EDGE_TIGHT * w)))         # v0.37.26 (sample 22: 'This should be removed 100% of the time'): the writing can start 3% from the
+    lim = int(BANNER_MAX * h) + 2                          # edge; such a row still counts when only the outer 1.5% is black and the row is black and white only
     t = h
     for r in range(h - 1, max(-1, h - 1 - lim), -1):
         if (g[r, :e] < BANNER_DARK).mean() >= 0.95 and (g[r, -e:] < BANNER_DARK).mean() >= 0.95:
+            t = r
+        elif ((g[r, :es] < BANNER_DARK).mean() >= 0.95 and (g[r, -es:] < BANNER_DARK).mean() >= 0.95
+              and (g[r] < BANNER_DARK).mean() >= 0.35 and ((g[r] < BANNER_DARK) | (g[r] > 170)).mean() >= BANNER_BW):
             t = r
         else:
             break
@@ -8202,7 +8208,7 @@ def find_footer_banner(rgb: np.ndarray) -> int:
     if not (0.003 <= float(white.mean()) <= 0.30):
         return 0
     cols = np.nonzero(white.any(0))[0]
-    if cols.min() < e or cols.max() > w - e or not (0.35 <= cols.mean() / float(w) <= 0.65):
+    if cols.min() < es or cols.max() > w - es or not (0.35 <= cols.mean() / float(w) <= 0.65):
         return 0
     return int(hb)
 
