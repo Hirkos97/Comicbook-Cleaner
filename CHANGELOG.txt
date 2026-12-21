@@ -4,6 +4,34 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.37.25 BOLD TEXT (LETTERS TOOL); REVERT GONE; NEEDS REVIEW SHORTER; COMPLETED WIDER; PICTURE 25% SMALLER.
+        1. WHAT WAS WRONG. (#10) 'Text-strengthen option in the Lettering tool (darken / thicken letters only; undo / reset)'. And: 'Make Needs
+           Review shorter so that there is more room for the cleaning tools'; 'Let's get rid of Revert (R), it seems redundant'; 'make the
+           completion box on the right wider so the images are 25% bigger'; 'Make the big picture 25% smaller and give the space to the What
+           was done column'.
+        2. FIX. comic_cleaner.py strengthen_lettering + _letter_pieces: inside the marked area the dark pieces on a light ground (a balloon,
+           a caption, paper; the ground found by a closing wider than a stroke) are split up, and only pieces that come in rows count as
+           letters - at least 3 others of the same height (within a third), tops and bottoms on one line, a gap under 2 heights; then the
+           rest of each such line joins (narrow letters, words whose letters touch, full stops, dashes). At least 6 letters, or nothing is
+           done. The 1 px rim round each letter is filled 60% toward the stroke's own colour (thicker) and the strokes lose 55% of their
+           lightness (darker), times the Strength (30-170%); ink keeps its hue and nothing is made lighter. comic_cleaner_gui.py: Bold text
+           (J) in the Letters group (Clean text, Bold text, Redraw), box / brush / free-form, Strength; an edit like the others ('bold'): Z
+           undoes it, Reset page takes it off, a page cleaned again gets it back; a 'Lettering made bolder' row. Revert: its group button and
+           the R / K keys are gone (Undo fix and Reset page remain; an older saved Revert edit still replays). NEEDS REVIEW: one row of 150
+           px at the foot of the left column (it took all the height under the tools). COMPLETED: 150 px (120 under 1800 px), 25% wider than
+           QUEUE, so its pages are 25% bigger. The picture: 75% of the size it was; the step list takes the room (weight 1).
+        3. NOT CHANGED. The automatic cleaning (Bold text is a hand tool only); Clean text and Redraw; the other tools.
+        4. LIMITS. Bold text finds letters by rows: a single word alone on a line of fewer than 4 letters, or very irregular hand lettering,
+           may be left out (widen the box to whole lines); a run of art made of letter-sized marks in a line (a row of rivets) could be taken
+           for letters. Letters on a dark ground are not touched. Heavy bold lettering can fill its counters at high Strength.
+        5. TESTS. edge_tools_tests.py v117_bold_text_and_layout (20 checks): letters darker and 20%+ more ink; outline, frame, drawn art and the
+           ground untouched; nothing lighter; no lettering / dark ground - nothing; Strength orders the result - mutants: every dark piece a
+           letter (the art made bolder), thickened but not darkened - noticed; the tool in the Letters group, J, Strength, box / brush /
+           free-form, replayed, named, undoable; Revert gone; the three layout sizes. Tried in the real window at 1560 x 900 on the owner's
+           page 16: Bold text on the top balloons made 3861 letter pixels bolder, Z put the page back exactly, a box over art only changed
+           nothing ('No lettering found').
+        6. RESULTS. See the check run below the commit.
+
 0.37.24 WEBSITE FOOTER BANNER CUT OFF; AN INSIDE PAGE NO LONGER TRIMMED LIKE A COVER OR PAINTED OVER AT ITS SIDES.
         1. WHAT WAS WRONG. (#7) 'Auto-crop the black footer banner "Read more FREE comics on ReadComicOnline", with false-positive guards' (3 sample
            pages from the owner). And the owner's sample 16 ('this is getting cropped weird on the sides', 'over-cropped on the left and right'):

@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.24"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.25"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -3828,6 +3828,113 @@ def thin_strokes(rgb: np.ndarray, strength: float = 0.4, width: int = 9, lo: flo
     Y2 = Y + (near - Y) * wb * strength
     ycc[..., 0] = Y2 + (paper - Y2) * wb * t * strength
     return np.clip(cv2.cvtColor(ycc, cv2.COLOR_YCrCb2RGB), 0, 1), float((wt > 0.3).mean())
+
+
+LETTER_INK = 0.62          # v0.37.25 Strengthen text: a pixel is lettering ink when it is darker than this share of the light ground behind it
+LETTER_GROUND = 0.55       # ... and that ground is at least this light (a balloon, a caption, paper - not a dark panel)
+LETTER_ROW = 3             # a letter has at least this many pieces of its height beside it, tops and bottoms on one line (words, not art)
+LETTER_MIN = 6             # fewer letters than this in the box: it holds no lettering, nothing is changed
+LETTER_DARKEN = 0.55       # how much of its lightness the ink loses at Strength 1 (it is darkened, never lightened)
+LETTER_GROW = 0.6          # how far toward the ink the 1 px rim round each stroke is filled at Strength 1 (thicker strokes)
+
+
+def _letter_pieces(st, h, w):
+    """v0.37.25: which dark pieces (connectedComponentsWithStats rows; 0 is the ground) are lettering. A letter is one of a row: at least
+    LETTER_ROW other pieces of its height (within a third) sit on its line (tops and bottoms within a quarter of its height) and close by (a gap
+    under 2 heights). The typical letter height is the median of those; letters 0.6 - 1.5 times it are kept, and then everything else on a kept
+    letter's line right beside it (narrow letters, words whose letters touch, full stops, dashes, the dot of a '!') joins them. Panel edges, balloon outlines and drawn art are not in rows of
+    letter-sized pieces, so they stay as they are."""
+    n = st.shape[0]
+    keep = np.zeros(n, bool)
+    if n <= 1:
+        return keep
+    X, Y_, Wd, Ht, A = (st[:, cv2.CC_STAT_LEFT].astype(np.float64), st[:, cv2.CC_STAT_TOP].astype(np.float64), st[:, cv2.CC_STAT_WIDTH].astype(np.float64),
+                        st[:, cv2.CC_STAT_HEIGHT].astype(np.float64), st[:, cv2.CC_STAT_AREA])
+    idx = np.nonzero((np.arange(n) > 0) & (A >= 4) & (Ht >= 3) & (Ht <= 0.5 * h) & (Wd <= 0.6 * w))[0]
+    if idx.size < LETTER_ROW + 1 or idx.size > 6000:
+        return keep
+    cy, x0, x1, hh = Y_[idx] + Ht[idx] / 2.0, X[idx], X[idx] + Wd[idx], Ht[idx]
+    mh = np.maximum(hh[:, None], hh[None, :])
+    gap = np.maximum(0.0, np.maximum(x0[None, :] - x1[:, None], x0[:, None] - x1[None, :]))
+    top, bot = Y_[idx], Y_[idx] + hh
+    near = ((np.abs(top[:, None] - top[None, :]) < 0.25 * mh) & (np.abs(bot[:, None] - bot[None, :]) < 0.25 * mh)   # tops AND bottoms on one line
+            & (np.abs(hh[:, None] - hh[None, :]) < 0.35 * mh) & (gap < 2.0 * mh))
+    np.fill_diagonal(near, False)
+    rowlike = near.sum(1) >= LETTER_ROW
+    if not rowlike.any():
+        return keep
+    hl = float(np.median(hh[rowlike]))
+    sel = rowlike & (hh >= 0.6 * hl) & (hh <= 1.5 * hl)
+    if not sel.any():
+        return keep
+    # the rest of each line: any piece no taller than a letter, on the line of a kept letter (top and bottom inside its band) and close beside
+    # it, joins - narrow letters (I, 1), words whose letters touch, full stops, dashes, the dot of a '!'. Repeated until nothing more joins.
+    cand = (~sel) & (hh <= 1.5 * hl) & ((x1 - x0) <= 14 * hl)
+    for _ in range(12):
+        k_ = np.nonzero(sel)[0]
+        c_ = np.nonzero(cand & ~sel)[0]
+        if not k_.size or not c_.size:
+            break
+        on_line = ((top[c_][:, None] >= top[k_][None, :] - 0.35 * hl) & (bot[c_][:, None] <= bot[k_][None, :] + 0.35 * hl))
+        g = np.maximum(0.0, np.maximum(x0[k_][None, :] - x1[c_][:, None], x0[c_][:, None] - x1[k_][None, :]))
+        add = np.any(on_line & (g < 2.0 * hl), axis=1)
+        if not add.any():
+            break
+        sel[c_[add]] = True
+    if int(sel.sum()) < LETTER_MIN:
+        return keep
+    keep[idx[sel]] = True
+    return keep
+
+
+def strengthen_lettering(out: np.ndarray, box, strength: float = 1.0, info_out: dict = None):
+    """v0.37.25 (#10 'Text-strengthen option in the Lettering tool: darken / thicken letters only; undo / reset'): inside `box` (fractions
+    x0, y0, x1, y1 of the page) the strokes of the lettering are made darker and a little thicker. Only ink that lies on a light ground (a
+    balloon, a caption box, paper) counts as lettering, and a dark piece as big and tall as a figure or a panel edge is left out; the ground
+    itself, colour away from the letters and everything outside the box are not touched. Ink keeps its hue (a red title stays red, only
+    deeper). `strength` 0.3 - 1.7 (1 = as made). Returns (image, changed pixel count); the box is undone with the rest of the hand fixes."""
+    H, W = out.shape[:2]
+    x0, y0, x1, y1 = int(box[0] * W), int(box[1] * H), int(round(box[2] * W)), int(round(box[3] * H))
+    x0, y0, x1, y1 = max(x0, 0), max(y0, 0), min(x1, W), min(y1, H)
+    s = float(np.clip(strength, 0.0, 2.0))
+    if x1 - x0 < 16 or y1 - y0 < 16 or s <= 0.0:
+        return out, 0
+    sub = np.ascontiguousarray(out[y0:y1, x0:x1], dtype=np.float32)
+    h, w = sub.shape[:2]
+    Y = sub @ np.array([0.299, 0.587, 0.114], np.float32)
+    kk = max(9, int(19 * max(W, 900) / 1500.0) | 1)                     # wider than a stroke: the closing takes the letters out of the ground
+    B = cv2.morphologyEx(Y, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kk, kk)))
+    B = np.maximum(cv2.GaussianBlur(B, (0, 0), kk / 3.0), Y)
+    if float(np.percentile(B, 90)) < LETTER_GROUND:
+        return out, 0                                                   # no light ground in the box: no lettering to strengthen
+    flat = Y / np.maximum(B, 0.05)
+    ink = ((flat < LETTER_INK) & (B >= LETTER_GROUND)).astype(np.uint8)
+    n, lab, st, _c = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    if n <= 1:
+        return out, 0
+    keep = _letter_pieces(st, h, w)
+    letters = keep[lab]
+    if not letters.any():
+        return out, 0
+    res = sub.copy()
+    # thicker: the 1 px rim round each stroke (on the light ground only) is filled toward the stroke's own colour
+    grow = min(1.0, LETTER_GROW * s)
+    k3 = np.ones((3, 3), np.uint8)
+    rim = (cv2.dilate(letters.astype(np.uint8), k3) > 0) & ~letters & (B >= LETTER_GROUND)
+    if grow > 0 and rim.any():
+        lo = np.stack([cv2.erode(sub[..., c], k3) for c in range(3)], -1)  # the darkest neighbour, channel by channel: the stroke beside it
+        res[rim] = sub[rim] + grow * (lo[rim] - sub[rim])
+    # darker: the strokes themselves lose part of their lightness; fully dark ink a lot, the soft edge of a stroke in proportion
+    wgt = np.clip((LETTER_INK - flat) / 0.3, 0.0, 1.0) * letters
+    k_ = 1.0 - min(0.9, LETTER_DARKEN * s) * wgt
+    res = np.where(letters[..., None], res * k_[..., None], res)
+    res = np.minimum(res, sub)                                          # never lighter anywhere
+    changed = np.abs(res - sub).max(-1) > 0.02
+    o = out.copy()
+    o[y0:y1, x0:x1] = np.clip(res, 0.0, 1.0).astype(out.dtype)
+    if info_out is not None:
+        info_out.update({"letters_px": int(letters.sum()), "rim_px": int(rim.sum()), "changed": int(changed.sum()), "strength": round(s, 2)})
+    return o, int(changed.sum())
 
 
 def clean_text_box(out: np.ndarray, box, k: int = 19, lo: float = 0.25, hi: float = 0.55, feather: float = 6.0,

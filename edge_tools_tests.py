@@ -7744,7 +7744,7 @@ def v95_construction_line():
                       ("self.btn_next.grid(row=1, column=2, rowspan=3", "Next beside the tools, at the picture's middle (v0.37.6)"),
                       ("ccol.grid(row=1, column=3, rowspan=3", "the picture's column in the middle (v0.37.6)"),
                       ("self.btn_back.grid(row=1, column=4, rowspan=3", "Back right of the picture (v0.37.6)"),
-                      ("self.belt_done.grid(row=2, column=1, rowspan=2", "NEEDS REVIEW under the tools (v0.37.23)"),
+                      ("self.belt_done.grid(row=3, column=1", "NEEDS REVIEW under the tools (v0.37.25: one short row at the foot)"),
                       ('self._rtools.pack(side="bottom", fill="x"', "THIS PAGE under the picture (v0.37.6)"),
                       ("comp.grid(row=0, column=6, rowspan=4", "COMPLETED at the right end, the window's height (v0.37.6)"),
                       ("self._details.grid(row=0, column=5, rowspan=4", "the step list down the right side (v0.37.6)"),
@@ -8284,6 +8284,75 @@ def v116_banner_and_sides():
     check("profile (mutant): following the run into the art is noticed (%d)" % p5[200], p5[200] > 110)
 
 
+def v117_bold_text_and_layout():
+    """v0.37.25: Bold text (#10) - the letters of a caption darker and a little thicker, outlines, frames, art and the ground untouched; Revert gone;
+    NEEDS REVIEW a short row; COMPLETED 25% wider; the picture 25% smaller."""
+    import cv2
+    import numpy as np
+    import comic_cleaner as cc
+    import comic_cleaner_gui as g
+
+    def page(ground=(242, 240, 230), ink=(90, 90, 90), text=True):
+        a = np.full((600, 800, 3), ground, np.uint8)
+        cv2.ellipse(a, (400, 180), (330, 120), 0, 0, 360, (20, 20, 20), 3)                 # balloon outline
+        if text:
+            for i, t in enumerate(["HEY, THIS IS A TEST", "OF THE LETTERING", "TOOL - IT WORKS!"]):
+                cv2.putText(a, t, (160, 140 + i * 40), cv2.FONT_HERSHEY_SIMPLEX, 0.9, ink, 2, cv2.LINE_AA)
+        cv2.rectangle(a, (20, 20), (780, 580), (12, 12, 12), 3)                           # panel frame
+        cv2.circle(a, (400, 450), 80, (25, 25, 25), 3)
+        cv2.line(a, (300, 400), (500, 520), (25, 25, 25), 3)                               # drawn art
+        return a.astype(np.float32) / 255.0
+    a = page()
+    o, n = cc.strengthen_lettering(a, (0, 0, 1, 1), 1.0)
+    L, Lo = a.mean(-1), o.mean(-1)
+    t_ = (slice(110, 240), slice(150, 660))
+    ink = L[t_] < 0.6
+    d = np.abs(o - a).max(-1)
+    check("bold: the letters are darker (%.2f -> %.2f)" % (L[t_][ink].mean(), Lo[t_][ink].mean()), Lo[t_][ink].mean() <= L[t_][ink].mean() - 0.08)
+    check("bold: ... and thicker (%d -> %d ink pixels)" % (ink.sum(), (Lo[t_] < 0.6).sum()), (Lo[t_] < 0.6).sum() >= 1.2 * ink.sum())
+    check("bold: the balloon outline, the frame and the drawn art are not touched (%.3f / %.3f / %.3f)" % (d[55:70, 300:500].max(), d[15:30, :].max(), d[360:540, 300:500].max()),
+          d[55:70, 300:500].max() == 0 and d[15:30, :].max() == 0 and d[360:540, 300:500].max() == 0)
+    far = cv2.dilate((L < 0.85).astype(np.uint8), np.ones((5, 5), np.uint8)) == 0
+    check("bold: the ground away from the letters is not touched", d[far].max() == 0)
+    check("bold: nothing is made lighter anywhere", float((o - a).max()) <= 1e-6)
+    o2, n2 = cc.strengthen_lettering(page(text=False), (0, 0, 1, 1), 1.0)
+    check("bold: a box with no lettering (an outline, a frame, art) changes nothing", n2 == 0)
+    o3, n3 = cc.strengthen_lettering(page(ground=(40, 40, 60), ink=(220, 220, 220)), (0, 0, 1, 1), 1.0)
+    check("bold: white letters on a dark panel are left (no light ground)", n3 == 0)
+    oa, _ = cc.strengthen_lettering(a, (0, 0, 1, 1), 0.5)
+    ob, _ = cc.strengthen_lettering(a, (0, 0, 1, 1), 1.5)
+    ma, mb = oa.mean(-1)[t_][ink].mean(), ob.mean(-1)[t_][ink].mean()
+    check("bold: Strength sets how much (50%%: %.2f, 100%%: %.2f, 150%%: %.2f)" % (ma, Lo[t_][ink].mean(), mb), ma > Lo[t_][ink].mean() > mb)
+    m = mutant(("    keep = _letter_pieces(st, h, w)", "    keep = np.arange(n) > 0"))
+    om, _ = m.strengthen_lettering(a, (0, 0, 1, 1), 1.0)
+    dm = np.abs(om - a).max(-1)
+    check("bold (mutant): every dark piece taken for a letter makes the art and outline bolder too - noticed", max(dm[360:540, 300:500].max(), dm[55:70, 300:500].max()) > 0.02)
+    m2 = mutant(("    res = np.where(letters[..., None], res * k_[..., None], res)", "    pass"))
+    om2, _ = m2.strengthen_lettering(a, (0, 0, 1, 1), 1.0)
+    inner = cv2.erode(ink.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    check("bold (mutant): letters that are only thickened, not darkened - noticed", np.abs(om2.mean(-1)[t_][inner] - L[t_][inner]).max() < 0.02)
+    # the window: a tool of the Letters group, an edit like the others (replayed, undone, named)
+    check("bold: Bold text (J) is in the Letters group", ("bold", "Bold text", "J") in g.GROUP_TOOLS["letter"] and g.TOOL_GROUP["bold"] == "letter")
+    a8 = cc.to_u8(a)
+    r = g.apply_edit(a8, None, None, {"kind": "bold", "box": (0, 0, 1, 1), "strength": 1.0})
+    check("bold: a recorded Bold text edit is replayed when the page is cleaned again", r is not None and r[1].get("bold_boxes") == 1 and np.abs(r[0].astype(int) - a8.astype(int)).max() > 10)
+    check("bold: its line in the hand-fix list reads 'Lettering made bolder'", "Lettering made bolder" in g.edit_label({"kind": "bold", "box": (0, 0, 1, 1)}))
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("bold: J switches it on, the box / brush / free-form all reach it, and it has a Strength", '("j", self.toggle_bold_mode)' in gui and '"bold": "bold_marked"' in gui
+          and "self.bold_marked((x0, y0, x1, y1))" in gui and g.STRENGTH_UI.get("bold") == (30, 170, "strength") and g.PAINTABLE.get("bold") == "bold")
+    check("bold: it is an edit like the others (Z undoes it, Reset page takes it off)", 'self._commit_edit(out, "bold_boxes"' in gui)
+    # Revert gone
+    check("revert: no Revert group, no R / K key", all(gk != "revert" for gk, _l, _i in g.TOOL_GROUPS) and "revert" not in g.GROUP_TOOLS
+          and '("r", self.toggle_keep_mode)' not in gui and '("k", self.toggle_keep_mode)' not in gui)
+    check("revert: an old Revert edit on a saved page still replays (kind 'keep')", 'if k == "keep":' in gui)
+    # layout
+    check("layout: COMPLETED is 25%% wider than QUEUE (%d / %d, %d / %d)" % (g.COMP_W, g.STRIP_W, g.COMP_W_NARROW, g.STRIP_W_NARROW),
+          abs(g.COMP_W - 1.25 * g.STRIP_W) <= 1 and abs(g.COMP_W_NARROW - 1.25 * g.STRIP_W_NARROW) <= 1)
+    check("layout: the picture is 75% of the size it was", g.PICTURE_SHARE == 0.75 and "int(PICTURE_SHARE * ((H - extra - 2 * FIT_MARGIN) * a * pages))" in gui)
+    check("layout: NEEDS REVIEW is one short row at the foot of the left column", 'self.belt_done.grid(row=3, column=1, sticky="sew"' in gui
+          and "self.belt_done.canvas.configure(height=REVIEW_H)" in gui and "line.rowconfigure(3, weight=0)" in gui)
+
+
 def v114_hex_brush_letters():
     """v0.37.22: #12 the hex colour box (#RRGGBB / RRGGBB, normalised, wrong codes refused); #15 the brush outline's radius kept between limits and
     its colour following the strength; #9 'Letters'; typing in a text box does not fire the number / Z / V / L / F keys. Broken copies must fail."""
@@ -8563,7 +8632,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

@@ -164,7 +164,7 @@ ERASER_OFF_TEXT, ERASER_ON_TEXT = "Eraser  (O)", "Eraser on - click to stop  (O)
 ERASER_HINT = ("Eraser: rub out smudges and marks on the paper. The rubbed pixels take the cleaned paper colour from right around them. "
                "With 'Leave black lines alone' on, black linework and printed colour are kept, so only the smudge goes. "
                "[ and ] change the brush size. Z undoes. Right-drag pans.")
-PAINTABLE = {"fix": "fix", "specks": "spots", "tape": "tape", "colour": "colour", "recover": "recover", "keepcol": "keepcol", "dots": "whitedots"}
+PAINTABLE = {"fix": "fix", "specks": "spots", "tape": "tape", "colour": "colour", "recover": "recover", "keepcol": "keepcol", "dots": "whitedots", "bold": "bold"}
 """v0.36.79: the box tools that can also be painted on with the brush (Mark with: Box / Brush), and the edit kind each records."""
 PAINT_KINDS = set(PAINTABLE.values())
 PAINT_UNGUARDED = {"keepcol"}       # Keep colour brings back dark colour that turned black: 'Leave black lines alone' would keep exactly that out
@@ -177,7 +177,7 @@ TOOL_BANNER = {"pencil": "Alt + click to pick a colour, then paint", "eraser": "
                "colour": "drag a box round pale colour", "recover": "drag a box round the washed-out area", "keepcol": "drag a box round the dark colour that turned black", "specks": "drag a box round the dust and white dots",
                "repair": "paint along the tear or crease", "redraw": "drag a box round the caption, then type its words",
                "tape": "drag a box just round the smudge", "dots": "drag a box round the area with white dots",
-               "black": "click a spot that should be true black"}
+               "black": "click a spot that should be true black", "bold": "drag a box round the lettering to make bolder"}
 TONE_OFF_TEXT, TONE_ON_TEXT = "Contrast / light  (Q)", "Contrast / light on - click to stop  (Q)"
 TONE_HINT = ("Contrast / light: set Contrast and Light in the row under the tools, then drag a box or draw round an area (or press Apply to whole "
              "page). Contrast deepens the darks and cleans the lights (or the reverse); Light makes it lighter or darker. The paper stays paper colour "
@@ -187,30 +187,30 @@ TOOL_BANNER["tone"] = "set Contrast / Light, then drag a box or draw round the a
 # v0.36.83 ('Have a toggle to turn on remove stain and then a dial or push level to select the intensity. The area would be selected either as a
 # pencil, box, or free-form selector'): the toolbar shows six groups; the row under it the tools of the group that is on (each keeps its key)
 TOOL_GROUPS = (("clean", "Clean", "fix_stain"), ("repair", "Repair", "repair"), ("colour", "Colour", "colour"),
-               ("letter", "Letters", "clean_text"), ("shape", "Shape", "trim"), ("revert", "Revert", "reset"))   # (v0.37.22: 'Letters' - 'Lettering' was cut off)
+               ("letter", "Letters", "clean_text"), ("shape", "Shape", "trim"))   # (v0.37.22: 'Letters' - 'Lettering' was cut off; v0.37.25: Revert gone)
 GROUP_TIPS = {"clean": "Clean: dirt on the page - Stain (X), Spots (D or H), Eraser (O)",
               "repair": "Repair: damage to the paper - Tear / crease (B), Tape smudge (G)",
               "colour": "Colour: Strengthen (C), Recover faded (E), Keep colour (N), True black (P), Add colour (I), Contrast / light (Q)",
-              "letter": "Lettering: Clean text (T), Redraw (W)", "shape": "Shape: Trim / rotate (M) - opens its window",
+              "letter": "Lettering: Clean text (T), Bold text (J), Redraw (W)", "shape": "Shape: Trim / rotate (M) - opens its window",
               "revert": "Revert (R): undo hand fixes in an area, or show the original scan there"}
 GROUP_TOOLS = {"clean": (("fix", "Stain", "X"), ("specks", "Spots", "D"), ("eraser", "Eraser", "O")),   # v0.36.98: Specks + White dots = Spots (H opens it too)
                "repair": (("repair", "Tear / crease", "B"), ("tape", "Tape smudge", "G")),
                "colour": (("colour", "Strengthen", "C"), ("recover", "Recover faded", "E"), ("keepcol", "Keep colour", "N"),
                           ("black", "True black", "P"), ("pencil", "Add colour", "I"), ("tone", "Contrast / light", "Q")),
-               "letter": (("text", "Clean text", "T"), ("redraw", "Redraw", "W")),
+               "letter": (("text", "Clean text", "T"), ("bold", "Bold text", "J"), ("redraw", "Redraw", "W")),   # (v0.37.25: Bold text)
                "shape": (("trim", "Trim / rotate", "M"),),
-               "revert": (("keep", "Revert area", "R"),)}
+               }   # (v0.37.25: 'Let's get rid of Revert (R), it seems redundant' - Undo fix and Reset page remain; old Revert edits still replay)
 TOOL_GROUP = {t: g for g, ts in GROUP_TOOLS.items() for t, _l, _k in ts}
 TOOL_LABEL = {t: l for ts in GROUP_TOOLS.values() for t, l, _k in ts}
 _ALL_MODES = ("brush", "box", "lasso")
 TOOL_MODES = {"fix": _ALL_MODES, "specks": _ALL_MODES, "dots": _ALL_MODES, "eraser": ("brush", "lasso"), "repair": ("brush", "lasso"), "tape": _ALL_MODES,
               "colour": _ALL_MODES, "recover": _ALL_MODES, "keepcol": _ALL_MODES, "black": (), "pencil": _ALL_MODES, "tone": ("box", "lasso"),
-              "text": ("box", "lasso"), "redraw": ("box",), "keep": ("box", "lasso")}
+              "text": ("box", "lasso"), "redraw": ("box",), "keep": ("box", "lasso"), "bold": _ALL_MODES}
 """v0.36.83: how each tool can be told where to work (Select with). True black is a click; it has none."""
 STRENGTH_UI = {"fix": (10, 100, "strength"), "keepcol": (10, 100, "strength"), "black": (10, 100, "strength"), "text": (10, 100, "strength"),
                "pencil": (10, 100, "coverage"), "colour": (30, 170, "strength"), "recover": (30, 170, "strength"),
                "specks": (30, 300, "sensitivity"), "dots": (30, 300, "sensitivity"), "tape": (30, 300, "sensitivity"),
-               "repair": (30, 300, "sensitivity")}
+               "repair": (30, 300, "sensitivity"), "bold": (30, 170, "strength")}
 """v0.36.83: the toolbar's Strength per tool (%, 100 = as the tool worked before): how much of its result is kept, the colour lift, or how faint /
 big a mark still counts. Tools not listed have none."""
 BLEND_KINDS = {"fix": "fix", "keepcol": "keepcol", "setblack": "black", "text": "text"}   # edit kind -> the tool whose Strength keeps that share of its result
@@ -228,6 +228,7 @@ SUB_HINT = {"fix": "the stain is replaced with the clean colour of the same ink 
             "pencil": "Alt + click a colour on the page, then paint it in, or drag a box / draw round an area to fill it. Texture copies the printing dots.",
             "tone": "set Contrast and Light, then drag a box or draw round an area, or press Apply to whole page.",
             "text": "the lettering inside is cleaned; the words are not changed.",
+            "bold": "the letters inside are made darker and a little thicker; balloon outlines, frames and drawn art stay as they are.",
             "redraw": "drag a box round a damaged caption, then type its words.",
             "keep": "hand fixes inside are undone (or the original scan is shown there)."}
 LASSO_BANNER = "draw round the area - a rough outline is fine, nothing outside it changes"
@@ -247,6 +248,10 @@ DOTS_HINT = ("Fill white dots: drag a box round the area. Tiny stray white dots 
              "that colour. Highlights, balloons, lettering, dots beside black ink, halftone / texture and page margins are left alone. "
              "Z undoes, V compares. Right-drag pans.")
 REDRAW_OFF_TEXT, REDRAW_ON_TEXT = "Redraw lettering  (W)", "Redrawing lettering - click to stop  (W)"
+BOLD_OFF_TEXT, BOLD_ON_TEXT = "Bold text  (J)", "Making text bolder - click to stop  (J)"
+BOLD_HINT = ("Bold text: drag a box (or paint, or draw round) faint or thin lettering. The letters are made darker and a little thicker; only "
+             "letters in rows on a light ground count, so balloon outlines, panel frames and drawn art are left as they are. The Strength "
+             "slider sets how much. Z undoes, Reset page takes every hand fix off. Right-drag pans.")
 REDRAW_HINT = ("Redraw lettering: drag a box round the caption, then type its words as they should read (one line per line). "
                "Lines that already match are kept as scanned; a line with missing letters is redrawn from the letters of this "
                "same page. Z undoes. Right-drag pans.")
@@ -937,6 +942,8 @@ def describe_changes(r, opts=None):
         rows.append((True, "Tear / crease repaired", "%d stroke(s) filled in from the surrounding colours and lines (nothing new drawn)" % r["repairs"]))
     if r.get("redraws"):
         rows.append((True, "Lettering redrawn from typed text", "%d line(s) redrawn from the page's own letters: %s" % (r["redraws"], r.get("redraw_text", ""))))
+    if r.get("bold_boxes"):
+        rows.append((True, "Lettering made bolder", "%d marked area(s): the letters darker and a little thicker (outlines, frames and art unchanged)" % r["bold_boxes"]))
     if r.get("text_boxes"):
         rows.append((True, "Text box cleaned", "%d caption(s): smudges and ghost text behind the lettering lifted%s; the wording is unchanged"
                      % (r["text_boxes"], ("; letters " + r["text_fixed"]) if r.get("text_fixed") else "")))
@@ -1157,6 +1164,9 @@ def _apply_edit_box(clean, ref, base, e, aux=None):
     if k == "whitedots":
         out, n = cc.fill_white_dots(f, e["box"], dots_params(e.get("sens")))
         return (cc.to_u8(out), {"dots_filled": n}) if n else None
+    if k == "bold":                                           # v0.37.25: Bold text
+        out, n = cc.strengthen_lettering(f, e["box"], float(e.get("strength", 1.0)))
+        return (cc.to_u8(out), {"bold_boxes": 1}) if n else None
     if k == "recover":
         if ref is None or ref.shape != clean.shape:
             return None
@@ -1468,9 +1478,12 @@ BELT_ROW_MIN = 130                 # v0.37.11 ('Lets make this area two rows so 
 BELT_ROWS_MAX = 3
 STRIP_W = 120                  # v0.37.23: the QUEUE and COMPLETED columns (STRIP_W_NARROW below WIDE_WINDOW px)
 STRIP_W_NARROW = 96
+COMP_W, COMP_W_NARROW = 150, 120   # v0.37.25 ('make the completion box on the right wider so the images are 25% bigger'): COMPLETED, 25% wider than QUEUE
 WIDE_WINDOW = 1800
 DETAILS_COL_MIN_NARROW = 250   # v0.37.23: the step list's narrowest in a window under WIDE_WINDOW px ('handles ~1560 px cleanly')
 REVIEW_SLOTS = 4               # v0.37.23 #6: NEEDS REVIEW shows this many pages
+PICTURE_SHARE = 0.75           # v0.37.25 ('Make the big picture 25% smaller and give the space to the What was done column')
+REVIEW_H = 150                 # v0.37.25: the height of NEEDS REVIEW's row of pages (it no longer takes all the height under the tools)
 
 
 COVER_WORDS = ("cover", "fc", "front")
@@ -2124,7 +2137,7 @@ def _edit_label(e):
         cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
     where = "%s %s" % ("top" if cy < 0.34 else ("bottom" if cy > 0.66 else "middle"),
                        "left" if cx < 0.34 else ("right" if cx > 0.66 else "centre"))
-    what = {"fix": "Stain fixed", "text": "Text box cleaned", "colour": "Colour strengthened", "recover": "Faded colour recovered", "keepcol": "Colour kept", "specks": "Specks removed", "spots": "Spots removed",
+    what = {"fix": "Stain fixed", "text": "Text box cleaned", "bold": "Lettering made bolder", "colour": "Colour strengthened", "recover": "Faded colour recovered", "keepcol": "Colour kept", "specks": "Specks removed", "spots": "Spots removed",
             "repair": "Tear / crease repaired", "redraw": "Lettering redrawn", "keep": "Reverted", "eraser": "Erased to paper",
             "pencil": "Pencil, texture" if e.get("src") else "Pencil, %s" % ("#%02X%02X%02X" % tuple(e["rgb"][:3]) if e.get("rgb") else "colour"),
             "tape": "Tape smudge removed", "whitedots": "White dots filled", "setblack": "True black set",
@@ -5053,6 +5066,7 @@ class App(_TkBase):
         self.black_mode = False                                                                                                 # Set true black (click)
         self.pencil_mode = self.eraser_mode = False                                                                             # v0.36.74 Pencil / Eraser
         self.tone_mode = False                                                                                                  # v0.36.83 Contrast / light
+        self.bold_mode = False                                                                                                  # v0.37.25 Bold text
         self._pct = {}                     # v0.36.83: the toolbar's Strength per tool (%, STRENGTH_UI; 100 = as before)
         self._group_last, self._group_on, self._sub_group = {}, "", None     # the tool last used in each group; the group that is on
         self._tone = {"contrast": 0, "light": 0}
@@ -5101,12 +5115,12 @@ class App(_TkBase):
         self.bind("<Home>", hk(self.go_first, slide=True))
         self.bind("<End>", hk(self.go_last, slide=True))
         self.bind("<Escape>", hk(self._escape))
-        for key, fn in (("x", self.toggle_fix_mode), ("k", self.toggle_keep_mode), ("r", self.toggle_keep_mode), ("t", self.toggle_text_mode),
+        for key, fn in (("x", self.toggle_fix_mode), ("t", self.toggle_text_mode),
                         ("c", self.toggle_colour_mode), ("e", self.toggle_recover_mode), ("n", self.toggle_keepcol_mode),
                         ("d", self.toggle_specks_mode), ("b", self.toggle_repair_mode), ("w", self.toggle_redraw_mode),
                         ("g", self.toggle_tape_mode), ("h", self.toggle_specks_mode), ("p", self.toggle_black_mode),   # (v0.36.98: H opens Spots too)
                         ("m", self.open_trim_rotate), ("s", self.toggle_view), ("a", self.open_contact_sheet),
-                        ("i", self.toggle_pencil_mode), ("o", self.toggle_eraser_mode), ("u", self.toggle_pencil_texture), ("q", self.toggle_tone_mode),
+                        ("i", self.toggle_pencil_mode), ("o", self.toggle_eraser_mode), ("u", self.toggle_pencil_texture), ("q", self.toggle_tone_mode), ("j", self.toggle_bold_mode),
                         ("bracketleft", lambda: self.brush_size(-1)), ("bracketright", lambda: self.brush_size(1))):   # (v0.37.22: no F - the tools are always open)
             self.bind(key, hk(fn))
         self.bind("<Tab>", self._tab_mark)                     # v0.36.79: Box / Brush for the box tool that is on
@@ -5232,8 +5246,8 @@ class App(_TkBase):
         # 3 Back | 4 the step list (all rows) | 5 COMPLETED (all rows)
         line.rowconfigure(0, weight=0)
         line.rowconfigure(1, weight=0)
-        line.rowconfigure(2, weight=1)
-        line.rowconfigure(3, weight=1)
+        line.rowconfigure(2, weight=1)                                     # (v0.37.25: the room between the tools and NEEDS REVIEW)
+        line.rowconfigure(3, weight=0)
         # v0.37.23 (the owner's approved mock-up): columns 0 QUEUE (the pages still to do, top to bottom, up / down) | 1 FIX TOOLS over NEEDS REVIEW |
         # 2 Next | 3 the page's name and view buttons, the picture, its buttons, the TO DO buttons, THIS PAGE | 4 Back | 5 the step list | 6 COMPLETED
         for c_, w_ in ((0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (5, 1), (6, 0)):
@@ -5250,7 +5264,8 @@ class App(_TkBase):
         self.belt_todo.grid(row=0, column=0, rowspan=4, sticky="nsew", padx=(0, 6))
         self.belt_done = Belt(line, "NEEDS REVIEW", self._activate_page, "left", on_select=self._strip_select,   # (v0.37.15: was CLEANED - 'how about Needs Review')
                               empty="Cleaned pages wait here for your OK", title_fg=STATE_COLOURS["flag"], cap=REVIEW_SLOTS)   # (v0.37.18: red; v0.37.23: 4 slots)
-        self.belt_done.grid(row=2, column=1, rowspan=2, sticky="nsew", pady=(8, 0))
+        self.belt_done.grid(row=3, column=1, sticky="sew", pady=(8, 0))     # v0.37.25 ('Make Needs Review shorter so that there is more room for the
+        self.belt_done.canvas.configure(height=REVIEW_H)                  # cleaning tools'): one short row at the foot; the tools get the height above it
         self._lcol, self._rcol = self.belt_todo, self.belt_done
         self._acts = ttk.Frame(ccol)                                         # this page's own buttons, under the picture
         self._todo_row = ttk.Frame(ccol)                                     # v0.37.23: the TO DO buttons (... Convert issue, Convert all, Finish remaining)
@@ -5266,7 +5281,7 @@ class App(_TkBase):
         self.lbl_acts_run = ttk.Frame(self._acts)                          # v0.37.5 ('the pause and stop button should be here and it should replace the text'):
                                                                             # during a run, under the picture: how far, Pause / Resume, Stop
         # v0.37.23 #2 ('Completed right strip with top/bottom paging arrows ... clicking loads the page'): the count on top, the saved pages under it
-        comp = PagedStrip(line, "COMPLETED", self._activate_page, width=STRIP_W, empty="Saved pages show here")
+        comp = PagedStrip(line, "COMPLETED", self._activate_page, width=COMP_W, empty="Saved pages show here")
         comp.grid(row=0, column=6, rowspan=4, padx=(8, 0), sticky="nsew")    # (v0.37.6: right of the step list, the window's height)
         self.comp_box = comp
         comp_in = tk.Frame(comp.head, bg=BELT_BG, cursor="hand2")
@@ -5407,6 +5422,7 @@ class App(_TkBase):
         self.var_tape, self.var_dots = tk.BooleanVar(value=False), tk.BooleanVar(value=False)
         self.var_keepcol = tk.BooleanVar(value=False)
         self.var_black = tk.BooleanVar(value=False)
+        self.var_bold = tk.BooleanVar(value=False)
 
         def group(title, where=None, key=""):   # v0.37.1: one line of the card - its name (and key), its controls (placed by _card_layout)
             where = bar2 if where is None else where
@@ -5481,6 +5497,7 @@ class App(_TkBase):
         self.btn_eraser = tool_button(g_page, "eraser", ERASER_OFF_TEXT, self.toggle_eraser_mode, self.var_eraser, self._icons)
         self.btn_text = tool_button(g_text, "clean_text", TEXT_OFF_TEXT, self.toggle_text_mode, self.var_text, self._icons)
         self.btn_redraw = tool_button(g_text, "redraw", REDRAW_OFF_TEXT, self.toggle_redraw_mode, self.var_redraw, self._icons)
+        self.btn_bold = tool_button(g_text, "clean_text", BOLD_OFF_TEXT, self.toggle_bold_mode, self.var_bold, self._icons)   # (not shown: the row under the toolbar has it)
         self.btn_colour = tool_button(g_col, "colour", COLOUR_OFF_TEXT, self.toggle_colour_mode, self.var_colour, self._icons)
         self.btn_recover = tool_button(g_col, "recover", RECOVER_OFF_TEXT, self.toggle_recover_mode, self.var_recover, self._icons)
         self.btn_keepcol = tool_button(g_col, "keepcol", KEEPCOL_OFF_TEXT, self.toggle_keepcol_mode, self.var_keepcol, self._icons)
@@ -6840,6 +6857,7 @@ class App(_TkBase):
         self.btn_specks.configure(state="normal" if tools or self.specks_mode else "disabled")
         self.btn_repair.configure(state="normal" if tools or self.repair_mode else "disabled")
         self.btn_redraw.configure(state="normal" if tools or self.redraw_mode else "disabled")
+        self.btn_bold.configure(state="normal" if tools or self.bold_mode else "disabled")
         self.btn_tape.configure(state="normal" if tools or self.tape_mode else "disabled")
         self.btn_dots.configure(state="normal" if tools or self.dots_mode else "disabled")
         self.btn_black.configure(state="normal" if tools or self.black_mode else "disabled")
@@ -8008,7 +8026,8 @@ class App(_TkBase):
                   "colour": (COLOUR_HINT, "Strengthen colour"), "recover": (RECOVER_HINT, "Recover faded colour"), "keepcol": (KEEPCOL_HINT, "Keep colour"), "specks": (SPECKS_HINT, "Spots"),
                   "repair": (REPAIR_HINT, "Repair tear / crease"), "redraw": (REDRAW_HINT, "Redraw lettering"),
                   "tape": (TAPE_HINT, "Remove tape smudge"), "dots": (DOTS_HINT, "Fill white dots"),
-                  "pencil": (PENCIL_HINT, "Add colour"), "eraser": (ERASER_HINT, "Eraser"), "tone": (TONE_HINT, "Contrast / light")}
+                  "pencil": (PENCIL_HINT, "Add colour"), "eraser": (ERASER_HINT, "Eraser"), "tone": (TONE_HINT, "Contrast / light"),
+                  "bold": (BOLD_HINT, "Bold text")}
 
     def _toggle_tool(self, name):
         """Switch one hand-fix tool on / off (only one can be on at a time)."""
@@ -8073,6 +8092,9 @@ class App(_TkBase):
 
     def toggle_black_mode(self):
         self._toggle_tool("black")
+
+    def toggle_bold_mode(self):
+        self._toggle_tool("bold")
 
     def toggle_tone_mode(self):
         self._toggle_tool("tone")
@@ -8235,7 +8257,7 @@ class App(_TkBase):
         if cur == "tone":
             return self.tone_marked(poly=poly)
         fn = {"specks": "specks_marked", "tape": "tape_marked", "colour": "colour_marked", "recover": "recover_marked", "keepcol": "keepcol_marked",
-              "dots": "dots_marked", "text": "text_marked", "keep": "keep_marked"}.get(cur)
+              "dots": "dots_marked", "text": "text_marked", "keep": "keep_marked", "bold": "bold_marked"}.get(cur)
         if cur != "fix" and fn is None:
             return
         box = cc.poly_box(job.clean.shape, poly)
@@ -8495,6 +8517,25 @@ class App(_TkBase):
                           % (n, ("; %d other white spot(s) kept (highlights, lettering, halftone, margins)" % kept) if kept else ""),
                           dict({"kind": "whitedots", "box": tuple(box)}, **({"sens": round(sens, 2)} if sens != 1.0 else {})), amount=n)
 
+    @safe_tool("Bold text")
+    def bold_marked(self, box):
+        """v0.37.25 (#10): Bold text - the letters inside the box darker and a little thicker (cc.strengthen_lettering). The Strength slider
+        sets how much (100% = as made). An edit like the others: Z undoes it, Reset page takes it off, a page cleaned again gets it back."""
+        job = self._cur()
+        if job is None or job.clean is None:
+            self.status.configure(text=self._tool_unavailable(job, "Bold text"))
+            return
+        strength = round(self._pct_of("bold") / 100.0, 2)
+        cur = job.clean.astype(np.float32) / 255.0
+        info = {}
+        out, n = cc.strengthen_lettering(cur, box, strength, info_out=info)
+        if not n:
+            self.status.configure(text="No lettering found in that box: Bold text looks for rows of letters on a light ground (a balloon, a caption). "
+                                       "Drag the box round whole lines of words.")
+            return
+        self._commit_edit(out, "bold_boxes", "Lettering made bolder (%d letter pixels, strength %d%%). Z undoes, V compares, Reset page takes it off."
+                          % (info.get("letters_px", 0), int(round(strength * 100))), {"kind": "bold", "box": tuple(box), "strength": strength})
+
     @safe_tool("Recover faded colour")
     def recover_marked(self, box):
         """Raise washed-out printed colour inside the box toward how rich the same hue is elsewhere on the page. Needs the
@@ -8615,7 +8656,7 @@ class App(_TkBase):
                 self.fix_marked()
             else:
                 getattr(self, {"specks": "specks_marked", "tape": "tape_marked", "colour": "colour_marked", "recover": "recover_marked",
-                               "keepcol": "keepcol_marked", "dots": "dots_marked"}[name])(box)
+                               "keepcol": "keepcol_marked", "dots": "dots_marked", "bold": "bold_marked"}[name])(box)
         finally:
             self._paint = None
         if len(job.edits) == n0:                                # nothing was done: the tool's own words, said for a painted stroke
@@ -8821,6 +8862,7 @@ class App(_TkBase):
         self.var_pencil.set(self.pencil_mode)
         self.var_eraser.set(self.eraser_mode)
         self.var_tone.set(self.tone_mode)
+        self.var_bold.set(self.bold_mode)
         anyon = self.fix_mode or self._other_tool()
         cur = self._cur_tool()
         mode = self._eff_mode(cur)
@@ -8882,7 +8924,8 @@ class App(_TkBase):
                                    (self.btn_dots, self.dots_mode, DOTS_ON_TEXT, DOTS_OFF_TEXT),
                                    (self.btn_black, self.black_mode, BLACK_ON_TEXT, BLACK_OFF_TEXT),
                                    (self.btn_pencil, self.pencil_mode, PENCIL_ON_TEXT, PENCIL_OFF_TEXT),
-                                   (self.btn_eraser, self.eraser_mode, ERASER_ON_TEXT, ERASER_OFF_TEXT)):
+                                   (self.btn_eraser, self.eraser_mode, ERASER_ON_TEXT, ERASER_OFF_TEXT),
+                                   (self.btn_bold, self.bold_mode, BOLD_ON_TEXT, BOLD_OFF_TEXT)):
             if not str(b.cget("image")):                   # text fallback only (no icon)
                 b.configure(text=t_on if on else t_off)
 
@@ -8948,6 +8991,9 @@ class App(_TkBase):
             return
         if self.recover_mode:
             self.recover_marked((x0, y0, x1, y1))
+            return
+        if self.bold_mode:
+            self.bold_marked((x0, y0, x1, y1))
             return
         if self.keepcol_mode:
             self.keepcol_marked((x0, y0, x1, y1))
@@ -9793,14 +9839,15 @@ class App(_TkBase):
         a = (img.width / float(img.height)) if img is not None and img.height else 0.68
         pages = 1 if self.view_mode == "slider" else 2
         extra = self._acts.winfo_reqheight() + self._rtools.winfo_reqheight() + 70   # (v0.37.6: the page's buttons and THIS PAGE are under the picture)
-        want = int((H - extra - 2 * FIT_MARGIN) * a * pages) + (16 + 2 * FIT_MARGIN) * pages
+        want = int(PICTURE_SHARE * ((H - extra - 2 * FIT_MARGIN) * a * pages)) + (16 + 2 * FIT_MARGIN) * pages   # (v0.37.25: 25% smaller; the step list gets the room)
         if self._card_wide:                                            # v0.37.1: the wide FIX TOOLS card only where the picture keeps 480 px beside it
             self._card_w_wide = max(self._card_w_wide, self._bar2.winfo_reqwidth())
         sw_, dmin = strip_widths(W)                                    # v0.37.23: QUEUE / COMPLETED and the step list narrower in a smaller window
-        for c_ in (0, 6):
-            if int(self._line.grid_columnconfigure(c_)["minsize"] or 0) != sw_:
-                self._line.columnconfigure(c_, minsize=sw_)
-        comp_w = max(sw_, self.comp_box.winfo_reqwidth()) + 8           # (the strips' own titles and arrows can ask for more)
+        cw_ = COMP_W if sw_ == STRIP_W else COMP_W_NARROW
+        for c_, m_ in ((0, sw_), (6, cw_)):
+            if int(self._line.grid_columnconfigure(c_)["minsize"] or 0) != m_:
+                self._line.columnconfigure(c_, minsize=m_)
+        comp_w = max(cw_, self.comp_box.winfo_reqwidth()) + 8           # (the strips' own titles and arrows can ask for more)
         queue_w = max(sw_, self.belt_todo.winfo_reqwidth()) + 6
         dmin += 12                                                      # (the step list's own padding)
         self._card_layout(W - self._card_w_wide - dmin - comp_w - queue_w - 2 * 80 >= 480)
