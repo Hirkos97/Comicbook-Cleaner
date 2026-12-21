@@ -40,7 +40,8 @@ in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Prop
            owner's PC (--other-computer) then showed 3 more pages changed by the same fix, all better: usfaf010_025 (a notch cut into the
            bottom-right panel by the page number), usfaf011_025 (a white bite out of the blue figure at the left edge), usfaf017_013 (the bottom
            frame line partly erased; keeping it leaves the page 4 px taller, so its size ceiling went from 1309x1987 to 1309x1992). All 3
-           accepted with the owner's OK. usfaf015_013 fails as it did at 0.37.23 (not accepted). v45_smudge_panel / v45_real_pages: the 0.36.45 mutants now
+           accepted with the owner's OK. usfaf015_013 (failing since 0.37.4: the white blotch over the pilot's eye and the glare across the slumped
+           man's arm are gone) accepted with the owner's OK ('I think it looks better'). Full set on the owner's PC: 0 of 80 expected. v45_smudge_panel / v45_real_pages: the 0.36.45 mutants now
            put the old wandering profile back too (it no longer wanders, so the protection they test could not show); without the page flag
            the strip is now kept as well (was painted).
         6. RESULTS. edge_tools_tests ALL PASS (0 failed); session_tests, tools_tests ALL PASS; cover_tests 18 passed; fuzz_tools 1722 runs, 0
