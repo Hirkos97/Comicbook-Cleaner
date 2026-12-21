@@ -4,6 +4,676 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.37.24 WEBSITE FOOTER BANNER CUT OFF; AN INSIDE PAGE NO LONGER TRIMMED LIKE A COVER OR PAINTED OVER AT ITS SIDES.
+        1. WHAT WAS WRONG. (#7) 'Auto-crop the black footer banner "Read more FREE comics on ReadComicOnline", with false-positive guards' (3 sample
+           pages from the owner). And the owner's sample 16 ('this is getting cropped weird on the sides', 'over-cropped on the left and right'):
+           three causes. (a) The page was the first file of its folder, so the window took it for the cover: the cover trim cut 83 px on the left
+           and 42 px on the right, down to the panel frames. (b) Cleaned as an inside page, the side rebuild measured the paper 75 px in - inside
+           the frame, on the pale sky - so the whole cream margin looked 'damaged' and 71 px were painted as paper, 20 px into the art. (c) With
+           (b) gone, the smudge step followed the left frame line where it broke off (a balloon over it) to a tree trunk and legs 20-40 px inside
+           the panel, and painted the frame, the balloon's edge and the first letters as paper.
+        2. FIX. comic_cleaner.py: find_footer_banner + Options.footer_banner (on): a band from the bottom edge up, black at both ends of every row,
+           1.2-8% of the page high, at least 3 all-black rows, a computer's black (median 12 or less; a scanned black is darker than that only
+           rarely), black and white only, white writing in the middle and clear of the ends - cut off first thing in clean_array (the report says
+           'website banner along the bottom cut off (N px)'). rebuild_sides: _frame_line_depth finds a printed frame - a dark line after at least
+           12 px of clean paper with something of another colour behind it (a spine fold or crease has the same paper behind it and does not
+           count); a side whose cut would reach a frame along 30% of it was measured against the art, not the paper, and is left alone. _frame_profile: a row whose
+           long run lies further than 0.5% of the side's length (6 px at least) inside the line's outermost point does not have the line; it is
+           filled in from the rows that do. comic_cleaner_gui.py first_page_is_cover: the first page of a folder is its cover unless its name
+           says it is a later page (its last number is 2 or more and counts the pages); 'cover', 'fc' or 'front' in the name is a cover.
+        3. NOT CHANGED. Covers (the first page named 0, 1, 000, cover, fc ...) are trimmed as before; the colour steps; Convert only pages are
+           copied as they are (a banner on them stays).
+        4. LIMITS. A single loose page named with a number of 2 or more (Scrooge 012.jpg) is taken for an inside page; set Page type to Cover
+           there. The banner check is for a black band with white writing; a banner of another colour is left. Sample 16's colour (strong blue sky)
+           is unchanged by this version.
+        5. TESTS. edge_tools_tests.py v116_banner_and_sides (20 checks): banner found on a made page (38-42 of 40 rows), not on a page without
+           one, a printed-black band, a dark-blue band or 20% black art - mutants: no pure-black check, no colour check - noticed; clean_array cuts
+           it and keeps it when switched off; first page 16 vs 01 / 000 / cover / fc / same number - mutant: every first page a cover - noticed;
+           side rebuild round a pale sky stays outside the frame - mutant: the sky as paper - noticed; frame line depth; a frame profile that
+           breaks off keeps the line's place - mutant: following the run inside - noticed. Tried on the owner's pages: the 3 banner pages lose
+           65-66 px at the foot, nothing else changes at the edges; the 80 golden pages and the regress pages (90 in all): no banner found.
+           Sample 16 as an inside page: frames and lettering kept on both sides (no side rebuilt; was 71 px on the right).
+           Golden quick set: 6 of 26 pages differ from the accepted pictures. 4 did already at 0.37.23 with the same numbers (secrom021_007,
+           usfaf011_013, usfaf015_013, valkyrie1_008: the 0.37.4 changes not yet accepted). 2 are new and are this fix at work: secrom022_013
+           (the right frame, part of a tree and the page number '2' are no longer painted out as paper) and youngbrides4_013 (the right frame of
+           two panels is no longer painted out). Both accepted with the owner's OK ('Accept the 2 pages'). The full set on the
+           owner's PC (--other-computer) then showed 3 more pages changed by the same fix, all better: usfaf010_025 (a notch cut into the
+           bottom-right panel by the page number), usfaf011_025 (a white bite out of the blue figure at the left edge), usfaf017_013 (the bottom
+           frame line partly erased; keeping it leaves the page 4 px taller, so its size ceiling went from 1309x1987 to 1309x1992). All 3
+           accepted with the owner's OK. usfaf015_013 (failing since 0.37.4: the white blotch over the pilot's eye and the glare across the slumped
+           man's arm are gone) accepted with the owner's OK ('I think it looks better'). Full set on the owner's PC: 0 of 80 expected. v45_smudge_panel / v45_real_pages: the 0.36.45 mutants now
+           put the old wandering profile back too (it no longer wanders, so the protection they test could not show); without the page flag
+           the strip is now kept as well (was painted).
+        6. RESULTS. edge_tools_tests ALL PASS (0 failed); session_tests, tools_tests ALL PASS; cover_tests 18 passed; fuzz_tools 1722 runs, 0
+           failures; window check 22 of 22. Golden quick: 6 of 26 differ (4 as at 0.37.23, 2 improved by this fix; see TESTS).
+
+0.37.23 THE APPROVED LAYOUT: QUEUE, NEEDS REVIEW (4 SLOTS), COMPLETED STRIP, TO DO BUTTONS UNDER THE PICTURE, APPROVE / CLEAN / ORIGINAL.
+        1. WHAT WAS WRONG. The owner's list, mock-up approved with adjustments: (#5) remove the TO DO box, put its buttons under a shorter picture,
+           a left QUEUE strip with up / down paging whose top item is the page being cleaned or converted; (#6) NEEDS REVIEW exactly 4 slots
+           ('4 of 21'), opening one takes it out and the next fills in, leaving it without an OK brings it back; (#2 / #3) COMPLETED a strip of
+           saved pages with paging arrows (greyed at the ends), a click opens the page, highlighted; (#4) THIS PAGE hidden while a fix tool is on;
+           (#11) Slider and Side by side next to the page's name, only while a page is shown; (#16) the main window empty after the last page;
+           (#17) on a page waiting for an OK: Approve (keep the saved file, off NEEDS REVIEW, next page or empty), Original (overwrite the saved
+           file with the untouched original, off NEEDS REVIEW, next), Clean (clean again to look at, nothing saved or moved on); (#8) a tool
+           click makes the page ready for editing. 'Make sure the layout handles ~1560 px cleanly'. Also found while testing: a tool clicked on a
+           saved page was silently ignored when the page had not got its saved copy on screen yet, and lost when the page was shown again as its
+           save finished.
+        2. FIX. comic_cleaner_gui.py: new PagedStrip (a column of thumbnails, up / down arrows one screenful at a time, greyed at the first / last
+           screenful; paged_start). Columns: 0 QUEUE (was the TO DO belt) | 1 FIX TOOLS over NEEDS REVIEW | 2 Next | 3 page name + view
+           buttons, picture, page buttons, TO DO buttons (..., Convert issue, Convert all, Finish remaining images), THIS PAGE | 4 Back | 5 the
+           step list | 6 COMPLETED (count, 'before / after' link, the saved pages). Belt(cap=4) draws 4 equal slots in one row, the first pages in
+           review_order (after the page on screen, then before it). Both button rows wrap at the picture's width (wrap_rows / _wrap_into) so
+           nothing is cut. strip_widths: under 1800 px the strips are 96 px and the step list's narrowest 250 px (120 / 300 above). _activate_page:
+           one path for QUEUE, NEEDS REVIEW and COMPLETED clicks. _page_card_shown hides THIS PAGE while a tool is on (errors stay on the status
+           line). _end_view: after the last page Save & next / Approve / Original leave the main window empty ('All pages are done'), tools off,
+           view buttons, page buttons, THIS PAGE and the step list cleared; opening any page brings them back. approve_page / original_page.
+           _toggle_tool: a saved page that is not ready gets ready and the tool comes on (or a status message says why not); show() keeps a
+           clicked tool when the same page is shown again. The page's name wraps so it and the view buttons fit the picture's width.
+        3. NOT CHANGED. 'What the cleaner did' / 'WHAT WAS DONE ON THIS PAGE' as they were; what is cleaned or saved; Next / Back; the ... menu.
+        4. LIMITS. Approve on a page saved by a run writes the same cleaned picture again (with any fix made on it) rather than leaving the file
+           untouched. Clean is the existing 'Clean again'. At 1560 px with a tool's own controls open the picture gets narrower (the tools card
+           widens). QUEUE shows thumbnails as they are made; the paging is by screenful, not page by page.
+        5. TESTS. edge_tools_tests.py v115_layout_queue_review_completed (27 checks): review slots in order, refill and give back - mutant: slots
+           out of order - noticed; wrap_rows - mutant: never wrapping - noticed; paged_start - mutant: paging past the end - noticed; 1560 px widths
+           - mutant: no narrowing - noticed; THIS PAGE hidden with a tool and on the empty window - mutant: kept up - noticed; Original keeps the
+           original and leaves NEEDS REVIEW - mutant: not switched - noticed; source checks. v95 / v102 layout texts updated. Window check: the
+           layout step (QUEUE | tools over NEEDS REVIEW | picture, buttons, THIS PAGE | step list | COMPLETED; a click on a review page opens it
+           and refills its slot) and 'NEEDS REVIEW: at most 4 slots in one row' replace the belt steps; 22 of 22 at 1560 x 900. Screenshots at
+           1918 x 1100 (scaling 1.67) and 1560 x 900: flagged page with Approve / Clean / Original, a tool on (THIS PAGE gone), the empty window
+           after Approve on the last page.
+        6. RESULTS. edge_tools_tests ALL PASS (0 failed); session_tests, tools_tests ALL PASS; cover_tests 18 passed; fuzz_tools 1722 runs, 0 failures;
+           window check 22 of 22 (1560 x 900). Golden set not run (the cleaning is unchanged: window only).
+
+0.37.22 HIDE (F) REMOVED; 'LETTERS'; BRUSH OUTLINE FOLLOWS SIZE AND STRENGTH; HEX COLOUR BOX FOR THE PENCIL.
+        1. WHAT WAS WRONG. The owner's list (items #1, #9, #12, #15): 'Fix tools are permanently static. Remove the Hide (F) button/label, the F
+           keyboard shortcut binding, and any unused visibility/toggle state'; 'Rename the truncated Lettering button'; 'entering/pasting a hex color
+           code (#RRGGBB / RRGGBB, validated and normalized with a live swatch)'; 'Scale the brush indicator ... with brush size, and adjust its
+           brightness/lightness with strength. Clamp extreme radii and keep a subtle contrast outline'. Also found: F was bound twice (fold, then
+           fit - fit won, so 'hide (F)' did nothing), and the number keys, Z / V / L and F fired while typing in a text box.
+        2. FIX. comic_cleaner_gui.py: (#1) no 'hide (F)' label; F no longer folds; the tools are always open and the fold is not read from or saved
+           to the settings (toggle_tools_section only makes sure the tools, and a tool's own row, show). F keeps 'fit the whole page'. (#9) the
+           group button reads 'Letters' (key, tips, action unchanged). (#12) the pencil row has a Hex box: a valid #RRGGBB / RRGGBB becomes the
+           pencil's colour (swatch, brush and box updated; normalised to #RRGGBB); Enter or leaving with a wrong code marks the box red and says why;
+           Pick / Alt + click fill the box in. (#15) the brush outline: radius kept between 3 px and 45% of the picture area's smaller side; a dark
+           3 px ring under the coloured one; the colour mixed toward grey at low strength, the tool's own colour at full strength; a centre dot.
+           Number keys, Z / V / L and F now go through the shortcut guard that stands aside while a text box has the keys.
+        3. NOT CHANGED. What the tools do; the pencil's Pick (Alt + click, which makes no stroke); the layout.
+        4. LIMITS. The brush outline is drawn in Tk (no transparency): 'lightness' is a mix toward grey, not opacity.
+        5. TESTS. v85_tools_fold rewritten (no label, F not bound to folding, not remembered; asked to fold the tools still show - mutant: a fold
+           that hides them - noticed); v114_hex_brush_letters (12 checks: hex codes normalised / refused - mutant: letters past F let through -
+           noticed; brush radius limits; colour follows strength - mutant: fixed colour - noticed; Letters; the key guards; source checks). Window
+           check: 'fix tools always open (no Hide / F)' replaces the fold step; 22 of 22. Tried: Hex '#00ff7f' / '00ff7f' -> #00FF7F, '12345G'
+           refused with the box red; screenshot of the card with 'Letters' unclipped at scaling 1.67.
+        6. RESULTS. v85 / v114 pass; window check 22 of 22. The full edge set runs with 0.37.23 (layout), next.
+
+0.37.21 SAVE & NEXT GOES TO THE NEXT PAGE IN NEEDS REVIEW AFTER A RUN.
+        1. WHAT WAS WRONG. 'When I hit Save and Next, it doesn't seem to load the next image to the big picture' - the owner's recording: after a
+           Finish remaining images run (85 pages, 21 flagged), Save & next on flagged page 84 said 'Saving page 84. That was the last page not
+           saved.' and stayed on page 84 while NEEDS REVIEW still held 20 pages; the same on page 73. A run saves every page, flagged ones too; they
+           stay on NEEDS REVIEW until looked at. Save & next went to the next page NOT SAVED (_next_unsaved), and there was none.
+        2. FIX. comic_cleaner_gui.py _next_unsaved(after, review=True): a saved page still waiting for your OK (flagged, not looked at:
+           needs_check) counts as a page to look at. Save & next OKs the page on screen and goes to the next such page; the status line reads
+           'Page 84: OK. Page 85 needs review (<why>) - fix it or press Enter.' The end-of-book check (summary) passes review=False (unsaved pages
+           only), as before.
+        3. NOT CHANGED. What is saved; flagging; the run.
+        4. LIMITS. Next / Back still go page by page through every page.
+        5. TESTS. edge_tools_tests.py v113_next_flagged (6 checks): after a run the next page is the next flagged one, wrapping round; the summary
+           check counts unsaved only; none left -> None (mutant: flagged saved pages not counted - Save & next stays - noticed). Tried after an
+           8-page run with pages 4 and 6 flagged: Save & next on 4 -> 6; on 6 it stays ('That was the last page not saved or waiting for your OK').
+           v84 / v88 stand-ins given needs_check.
+        6. RESULTS. Edge (all, after the v84 / v88 update), session, tools all pass; cover 18; fuzz 1722 runs / 0 failures; window 22 of 22.
+
+0.37.20 A CONVERTED PAGE ALREADY OF THE WANTED TYPE IS COPIED WITHOUT DECODING IT.
+        1. WHAT WAS WRONG. 'if the original image that is being converted is already the file type it is being converted to... simply copy it to
+           the cleaned area and save it without any processing'. Such a page was already copied byte for byte (0.36.69), but the saver first
+           decoded the whole picture (load_rgb) only to make sure the file could be read, then threw it away (0.1-0.4 s a page on the golden scans,
+           more on big ones).
+        2. FIX. comic_cleaner.py readable_quick: a light check that the file is whole - a JPEG read through at 1/8 size (a file cut short still
+           fails), other types by their own check (Image.verify: PNG CRCs ...). comic_cleaner_gui.py Saver: for a copy it runs that check instead of
+           load_rgb, then copies the file as it is.
+        3. NOT CHANGED. Which pages are copied (Convert only, same file type - .jpg/.jpeg and .tif/.tiff count as one); pages of another type are
+           still converted (decoded and saved in the chosen format); cleaned pages; the command line (it still decodes before copying).
+        4. LIMITS. A damaged file that the light check passes (a corrupt middle of a PNG whose CRCs still match) is copied as it is - it is the
+           original file either way.
+        5. TESTS. edge_tools_tests.py v112_convert_copy_as_is (5 checks): a whole JPEG passes the light check, one cut in half is refused (mutant:
+           header only - the cut file passes - noticed); the saver writes the original byte for byte and never calls load_rgb. Also: v102's
+           count check updated for 0.37.19's title line (0.37.19 was checked with v111 / v95 and the window check only).
+        6. RESULTS. Edge (all, after the v102 update), session, tools all pass; cover 18; fuzz 1722 runs / 0 failures; window 22 of 22.
+
+0.37.19 THE FLAGGED BUTTON ON NEEDS REVIEW IS REMOVED; ITS COUNT IS IN THE TITLE LINE.
+        1. WHAT WAS WRONG. 'I did mean the pending but seemed redundant. With how things work now I think it can be removed' - the 'Flagged (n)'
+           button on NEEDS REVIEW (it switched Next / Back to the flagged pages only); NEEDS REVIEW already shows every page waiting for an OK,
+           the flagged ones outlined in red.
+        2. FIX. comic_cleaner_gui.py: the button is no longer shown; the belt's title line reads '6 waiting for your OK - 2 flagged'.
+        3. NOT CHANGED. Which pages are flagged and why (THIS PAGE, the red outline); Next / Back go through all pages.
+        4. LIMITS. Flagged-only browsing (enter_review) is no longer reachable from the window; its code is kept.
+        5. TESTS. v111: the button is not packed and the title line counts the flagged pages. Window check 22 of 22.
+        6. RESULTS. As in TESTS.
+
+0.37.18 CLEANING / CONVERTING UNDER THE PAGE BEING WORKED ON; NEEDS REVIEW IN RED; THE FIX TOOL IS SWITCHED OFF ON ANOTHER PAGE.
+        1. WHAT WAS WRONG. (a) 'If it is in cleaning or converting mode... the image being worked on should say either clean or converting beneath
+           it.' A run marked its page 'Processing' (and a small page showed only its number); converted pages being written were not on a belt at
+           all. (b) 'Can we make the Needs Review word red so it pops?' (c) 'If I am using the cleaning tools and I move to the next image, I need to
+           adjust the setting for the tools to take effect. When I move to a new image, the tools should reset to default so that I can
+           re-activate it.' The fix tool stayed switched on from the page left.
+        2. FIX. comic_cleaner_gui.py: (a) in a run the page being cleaned reads '<n> - Cleaning' ('Converting' for a Convert only page); while
+           converted pages are saved (Convert issue / Convert all) the ones with the saver are first on TO DO, '<n> - Converting', until their
+           files are written (_converting_now). On a small page these two words go on a second line under the number (other words are still cut
+           to the number, BELT_BUSY_WORDS). (b) The NEEDS REVIEW title is red and bold (Belt title_fg). (c) show(): opening another page switches
+           the fix tool off (_tools_off) - pick it again on the new page; its strength / brush size stay as set.
+        3. NOT CHANGED. What is cleaned, converted or saved; the Flagged button (asked about, not removed).
+        4. LIMITS. (c) only the tool is switched off; Strength and Brush size keep their values. The 'Reprocess does not always enforce the
+           changes' report is not reproduced (tried: colour off -> the page changes by 12 levels on average, levels off -> 2, a whole-page
+           Contrast fix kept after Reprocess); waiting for the owner's example.
+        5. TESTS. edge_tools_tests.py v111_busy_words_red_tools (7 checks): the converted pages with the saver are the ones marked (mutant: none
+           marked - noticed); none without a conversion; source checks for Cleaning / Converting, the second line, the red title, the tool switched
+           off. v95 stand-in given _converting_now. Tried: TO DO read '1 - Converting' ... '4 - Converting' then '5'; a Clean tool on page 5 was off
+           after Next. v104's 'marked Processing' check now reads Cleaning.
+        6. RESULTS. Edge (all, after the v104 check was updated), session, tools all pass; cover 18; fuzz 1722 runs / 0 failures; window 22 of 22.
+
+0.37.17 A STEP CHANGE ON A SAVED PAGE NO LONGER CLEANS THE PAGE AT ONCE; 'CLEAN NOW' IS CALLED 'REPROCESS'.
+        1. WHAT WAS WRONG. 'When I change the what the cleaner did... it should not reprocess when a box changes but instead when I am done with my
+           selections and click reprocess'. Step changes already waited for 'Clean now' (0.36.65), but on a page shown from its saved copy - every
+           page after a Finish remaining images run, as the run frees each page once saved - the first change (tick, - / +, Default, force a 'not
+           needed' step on, Reset) first cleaned the whole page again to get the fix tools ready (_after_ready -> _when_tools_ready ->
+           _prepare_tools), and only then noted the change.
+        2. FIX. comic_cleaner_gui.py: _lazy_step_job - a saved page shown from its saved copy whose steps can be changed; _after_ready no longer gets
+           such a page ready for a step change, and _step_job takes it: the change is noted (the button 'Reprocess (n changes)' counts them) and the
+           page is cleaned once with all of them when Reprocess is pressed (or when another page is opened, as before). The button 'Clean now
+           (n changes waiting)' is now 'Reprocess (n changes)'; the status line says 'make all your choices, then press Reprocess'.
+        3. NOT CHANGED. Pages in memory (cleaned, not saved, or just saved) - they already waited. Hand-fix boxes and fix tools still get a saved
+           page ready (they need its cleaned picture). Going to another page with changes waiting still cleans the page with them.
+        4. LIMITS. On a page shown from its saved copy the step list shows the page's report as it was saved; what a change will do is seen after
+           Reprocess.
+        5. TESTS. edge_tools_tests.py v110_reprocess_when_asked (5 checks): a step change on a saved page is noted and the page is not cleaned
+           (mutant: the old get-ready-first - noticed); the change goes to that page; a page not saved yet is not taken this way; the button text and
+           status line. Tried after an 8-page run: page 2 from its saved copy, three changes started no clean, the button read 'Reprocess
+           (1 change)', pressing it cleaned the page once with the forced step ({'force': ('deskew',)}). Also: v73_slider_view's stand-in had no
+           _run_view_on (0.37.16 added it to _aligned; 0.37.16 was checked with its own test and the window check only) - added.
+        6. RESULTS. Edge (all, after the v73 stand-in fix), session, tools all pass; cover 18; fuzz 1722 runs / 0 failures; window check 22 of 22.
+
+0.37.16 THE SLIDER STAYS ON THE LAST CLEANED PAGE DURING A RUN.
+        1. WHAT WAS WRONG. 'How come when cleaning all, I sometimes have the slider and sometimes don't?' During Finish remaining images the big
+           picture shows the last cleaned page (0.37.5), but the slider took its original from the page being cleaned (_aligned used the page on
+           TO DO's first place), and from the page's own copy, which the run frees once the page is saved. So the slider showed only in the moment
+           between a page finishing and being saved, then went.
+        2. FIX. comic_cleaner_gui.py: when a page is done in a run, a copy of its lined-up original is kept (_run_ref) and the slider uses it while
+           that page is in the picture; none for a converted page (both sides are the original); dropped when the run ends.
+        3. NOT CHANGED. The slider outside a run; side by side; what is cleaned or saved.
+        4. LIMITS. One page's original is kept in memory during a run (the one in the picture).
+        5. TESTS. edge_tools_tests.py v109_run_slider (4 checks): the slider gets the last cleaned page's original after the run freed it; none
+           when the sizes differ (mutant: the page being cleaned - no slider - noticed); source checks. Watched a 7-page run: every page in the
+           picture had the slider, also after it was saved and freed. Window check 22 of 22.
+        6. RESULTS. As in TESTS.
+
+0.37.15 THE CLEANED BELT IS CALLED NEEDS REVIEW.
+        1. WHAT WAS WRONG. 'Instead of saying "Cleaned" how about "Needs Review"' - the belt of pages waiting for the owner's OK was titled CLEANED,
+           the same word as the picture's CLEANED view.
+        2. FIX. comic_cleaner_gui.py: the belt's title is NEEDS REVIEW. Its count ('6 waiting for your OK'), the Flagged button and what it holds
+           are as before.
+        3. NOT CHANGED. The picture's ORIGINAL / CLEANED labels; the word 'Cleaned' under a thumbnail; the TO DO belt.
+        4. LIMITS. Older README notes still name it the CLEANED belt.
+        5. TESTS. No test checks the title. Window check 22 of 22.
+        6. RESULTS. As in TESTS.
+
+0.37.14 NEXT AND BACK ARE GREYED WHILE CONVERTED PAGES ARE SAVED.
+        1. WHAT WAS WRONG. 'Next and Back to the sides of the big picture are still accessible' (0.37.13 refused the move with a status line, but
+           the two big buttons looked as usable as ever).
+        2. FIX. comic_cleaner_gui.py _set_nav: Next, Back (and first / last) are greyed while converted pages are being saved and not paused; the
+           state is set again when converting starts, on Pause / Resume, on Stop and when the last file is written.
+        3. NOT CHANGED. The 0.37.13 lock itself (keys, belts, Issues list refuse the move with the status line); a cleaning run.
+        4. LIMITS. The belts' pages and the Issues list are not greyed (a click is refused with the status line).
+        5. TESTS. v108: source check (greyed with the lock, set again at start / pause / stop / end). Tried with saves slowed to 1 s a page: Back /
+           Next normal before, both greyed while converting, Next usable when paused (Back grey there only because page 1 was on screen), greyed
+           again on Resume, back when done. v106 / v108 stand-ins updated. Window check 22 of 22.
+        6. RESULTS. As in TESTS.
+
+0.37.13 CONVERTING HAS PAUSE AND STOP; NO MOVING TO OTHER PAGES WHILE IT SAVES.
+        1. WHAT WAS WRONG. 'Maybe we should not allow navigation to a new page while images are processing?' - 'They have a pause and stop if they
+           need to move'. In 0.37.12 the picture followed the converted pages as they were saved, but a click elsewhere moved it away until the
+           next page landed; the save window could only be hidden; all converted pages went to the saver at once, so nothing could be held back;
+           a second Convert click during the saving unticked pages still in the queue (left neither saved nor cleaned).
+        2. FIX. comic_cleaner_gui.py: while converted pages are being saved (and not paused), Next / Back / the arrow keys, a click on a belt and the
+           Issues list do not change the page; the status line says 'Saving converted pages, N of M. Pause or Stop in the save window to move to
+           another page.' and the save window comes to the front. The save window has Pause / Resume and Stop (Hide removed; its X does nothing
+           until it is done). Converted pages go to the saver CONV_AHEAD (4) at a time; Pause hands over no more (those already handed over
+           finish); Stop takes the rest out of the queue - they stay ticked Convert only - and the window then reads 'Stopped: N more page(s)
+           saved, M not saved'. Convert issue / Convert all are refused while converted pages are being saved ('Stop in the save window first').
+        3. NOT CHANGED. A cleaning run (Finish remaining images) and its Pause / Stop; what is saved and where; 'Wait, then quit'.
+        4. LIMITS. Paused, the pages already handed over (up to 4) are still written. Zoom, the view toggle and the fix tools still work while
+           converting (on the page shown).
+        5. TESTS. edge_tools_tests.py v108_convert_pause_stop (11 checks): a click elsewhere refused while saving (mutant: allowed - noticed); the
+           picture still follows; paused, moving works; Stop empties the queue of the 4 held pages, keeps them ticked, lets the 2 being written
+           finish (mutant: queue kept - noticed); a second Convert click refused; source checks (4 at a time, none while paused; Pause / Stop, no
+           Hide). v106 / v84 stand-ins updated. Tried with saves slowed to 1 s a page, 8 pages: Next refused at 1 of 8; 4 with the saver and 3
+           waiting; paused at 5 of 8, then moving worked; Stop right after starting: 4 written, 4 not saved and still ticked.
+        6. RESULTS. Edge, session, tools all pass; cover 18; fuzz 1722 runs / 0 failures; window check 22 of 22.
+
+0.37.12 CONVERTED PAGES COME UP IN THE BIG PICTURE AS THEY ARE SAVED; A CONVERT ALL BUTTON BESIDE CONVERT ISSUE.
+        1. WHAT WAS WRONG. '1) The images should move into the big image as they are converted or cleaned. Right now If I click "Convert issue" it
+           stays on the page it was when I clicked it. 2) I would like a "Convert All" option to convert everything in the entire queue if
+           desired.' Converting showed only the save window; converting every issue was only in the ... menu ('Convert all issues').
+        2. FIX. comic_cleaner_gui.py: while converted pages are saved (Convert issue, Convert all), each page comes up in the big picture as its
+           file is written (_save_progress_tick); after the last one, the status line says 'All N converted page(s) are saved as originals in
+           <folder>', and Convert issue goes on to the next issue's first page to do 1.5 s later (it used to go there at once, before the files were
+           written). With 2 or more issues open, the TO DO belt shows 'Convert issue' and 'Convert all' (every page of every issue, saved at once,
+           nothing cleaned); with one issue it shows 'Convert all' only, as before.
+        3. NOT CHANGED. A run (Finish remaining images) keeps its own view (0.37.5/0.37.6: last cleaned or converted page); what is saved.
+        4. LIMITS. Moving to another page while converted pages are being saved: the next page written brings the picture back to the saving
+           (the save window's Hide does not stop that). 'Wait, then quit' does not move the picture.
+        5. TESTS. v106: the page just written comes up (mutant: never - noticed); the status line names the folder; the Convert all button.
+           v104: Convert issue remembers the next issue and moves there once the files are written. Tried with saves slowed to 1 s a page: the
+           big picture went page 1, 2, 3, 4 of Issue A, then Issue B's first page; Convert all saved all 8 pages. Window check 22 of 22.
+        6. RESULTS. As in TESTS.
+
+0.37.11 THE BELTS SHOW TWO (OR THREE) ROWS OF PAGES.
+        1. WHAT WAS WRONG. 'Lets make this area two rows so we can see more...' (the owner's TO DO belt: one row of 8 pages and the lower half empty).
+        2. FIX. comic_cleaner_gui.py Belt: belt_rows(canvas height) rows - 1 under 260 px, then one more row per BELT_ROW_MIN 130 px, BELT_ROWS_MAX 3.
+           The pages flow from the picture: the nearest at the right end of the top row, the next ones to its left, then on along the next row;
+           the last row scrolls when there are more pages. Each row has its own dashed belt line. Both belts (TO DO, CLEANED) do it.
+        3. NOT CHANGED. Which pages are on which belt, their order, clicking (Ctrl / Shift to pick), sizes in the top row.
+        4. LIMITS. Pages after the top row are drawn at the smallest size. A short belt (small window) keeps one row.
+        5. TESTS. edge_tools_tests.py v107_belt_rows (7 checks): row counts for 1 / 200 / 295 / 400 / 900 px (mutant: always one row - noticed); a
+           295 px belt with 30 pages: page 1 at the right end of the top row, page 2 left of it, page 26 in the second row, all 30 drawn (mutant:
+           pages that never go to the next row - noticed). Window check 22 of 22. Screenshot at 1918x1100 with 32 pages: pages 2-9 in the top row,
+           10-19 and on in the second.
+        6. RESULTS. As in TESTS.
+
+0.37.10 (2 of 2) SAVING IS SHOWN AS IT HAPPENS: A SAVE WINDOW FOR CONVERTED PAGES; COMPLETED COUNTS WRITTEN FILES; QUIT CAN WAIT.
+        1. WHAT WAS WRONG. 'the completed box is showing 34 pages saved so I exited. The images were still being written so I ended up with only a
+           handful in the directory folder. I think for conversion there should be a window pop-out that shows X of ## pages converted and
+           increments as they are saved. The count of the box should also be based on what is actually saved.' COMPLETED counted a page as saved
+           as soon as it was handed to the saver (_line_parts: saved or being saved); WebP lossless of a big digital page takes seconds and two are
+           written at a time, so 34 pages took minutes. The quit question counted only the saver's own queue, not the pages waiting to be handed
+           over, and its 'click Save unsaved pages' did not say where that is (the ... menu).
+        2. FIX. comic_cleaner_gui.py: COMPLETED's number is the pages whose file is written; pages still being written show under it in amber,
+           'N being saved...'. Convert issue / Convert all / Convert all issues open a small window 'Saving converted pages': '12 of 34 pages
+           converted', a bar, the file being written, 'Hide (saving goes on)'; it reads 'All 34 converted page(s) are saved' and closes by itself
+           (it stays open, with Close, if a page could not be saved). Quitting while any page is being written (handed over or in the saver)
+           asks: 'Wait, then quit' (the save window shows the pages; the program closes by itself when the last is written), 'Quit anyway',
+           'Keep working'. The 'not saved yet' quit message says 'Save unsaved pages (the ... menu on the TO DO belt)'.
+        3. NOT CHANGED. What is saved and where; the belts (a page being saved still leaves the line); Finish remaining images.
+        4. LIMITS. The save window is for Convert only pages (and for 'Wait, then quit'); a run's cleaned pages are counted in COMPLETED and the
+           run's own progress line. Closing the window with its X only hides it.
+        5. TESTS. edge_tools_tests.py v106_saving_shown (9 checks): the window reads '1 of 4 pages converted', bar 1 of 4, names the file being
+           written, ends with 'All 4 converted page(s) are saved' (mutant: counting pages handed over as written - noticed); source checks for
+           COMPLETED, the quit wait and the message. v104: Convert issue saves exactly its pages, opens the window, goes to the next issue, cleans
+           nothing. The 0.37.6 layout checks in the edge tests updated (11 checks that still read the 0.37.5 layout). Tried with saves slowed to
+           1.2 s a page: COMPLETED 1 with '3 being saved...', the window '1 of 4 pages converted - Writing page_02.webp ...', 'Wait, then quit'
+           closed the program after all 4 files were written.
+        6. RESULTS. Edge tests all pass (one, v84_review_flow, needed the new method in its cut-down window: its saves stopped and its temporary
+           folder could not be removed; it passes now), session, tools all pass, cover 18, fuzz 1722 runs / 0 failures, window check 22 of 22.
+
+0.37.10 (1 of 2) 'WEBP (SMALL FILES)' NEVER LARGER THAN LOSSLESS; FINE COLOUR HALFTONE NO LONGER FALLS BACK TO LOSSLESS.
+        1. WHAT WAS WRONG. 'How come Webp Lossless and Webp small are almost identical in size or sometimes small is bigger? I want slight compression
+           without losing image quality.' (a) The visual test had a colour-average limit of 0.6. Lossy WebP always halves the colour resolution, so on
+           fine colour halftone the colour error stays just over 0.6 at every quality (shadow1_022: 0.62-0.66 up to q99) and the page was saved
+           lossless - the same file as 'WebP (lossless)'. (b) The lossy file was written without comparing it with lossless: flat (digital) art can
+           be several times smaller lossless than lossy at a high quality (a flat test page: lossy q93 17,170 bytes, lossless 3,666).
+        2. FIX. comic_cleaner.py: VL_DC_MEAN 0.6 -> 1.0 (about where a colour difference can first be seen); the whole-page and worst-block structure
+           tests (lettering, fine lines), the brightness test and the worst-colour test are unchanged. save_image, automatic quality: when a fast
+           lossless pass (method 1, about 2 s on a big scan) is within WEBP_LOSSLESS_CHECK 1.5x of the lossy file, the real lossless file is made and
+           the smaller of the two is written ('webp lossless (smaller than lossy qNN)', pixel-exact). Ordinary scans skip that (no extra 6-11 s).
+        3. NOT CHANGED. 'WebP (lossless)' (pixel-exact, as before), PNG, JPG, Same as original; the cleaning; the quality search range 50-99.
+        4. LIMITS. Measured on scans here (5 golden originals) and a made-up flat page, not on the owner's digital pages (Arcadia). Lossless at the
+           slowest setting (method 6) was tried and saves under 1% for 7-13x the time, so it is not used. Pages whose lossy result still fails the
+           unchanged tests (very fine lines or lettering) are saved lossless as before. Saving with 'small files' takes up to about 2 s more on
+           pages close to the lossless size.
+        5. TESTS. edge_tools_tests.py v105_webp_small (10 checks): the limits (only the colour average changed); a flat page where lossy passes the
+           visual test (q93) is written lossless, pixel-exact, at the lossless size (mutant: no size comparison writes 17,170 vs 3,666 bytes -
+           noticed; mutant: a fast check that never makes the lossless file - noticed); shadow1_022 now saves lossy q94, 0.34 MB against 1.20 MB
+           lossless, still passing the structure / brightness tests (ssim 0.995, worst block 0.986, dL 2.14, colour 0.69) (mutant: the old 0.6
+           limit falls back to lossless - noticed). Measured: ad2000_065 0.8 -> 0.6 MB, lukecage3_004 4.4 -> 1.1, usfaf015_013 3.3 -> 1.1,
+           nast1890_0001 6.3 -> 1.8 (q92), shadow1_022 1.2 -> 0.34.
+        6. RESULTS. See the checks run for this version.
+
+0.37.9 WINDOW CHECK UPDATED FOR THE 0.37.6 LAYOUT.
+        1. WHAT WAS WRONG. The window check step 'construction line' still looked for the 0.37.5 order (CLEANED right of the picture): on 0.37.8
+           it read 'left to right in order False' (21 of 22 steps).
+        2. FIX. comic_cleaner_gui.py (window check only): the step now checks the 0.37.6 layout - TO DO, Next, the picture, Back, the step list,
+           COMPLETED from left to right; FIX TOOLS and both belts left of the picture, CLEANED under TO DO; FIX TOOLS, TO DO, CLEANED from the top;
+           the picture above its buttons above THIS PAGE.
+        3. NOT CHANGED. The program itself.
+        4. LIMITS. Unit tests (with mutants) for the 0.37.6-0.37.8 changes (layout, THIS PAGE refresh in a run, Convert issue saving and the Issues
+           list) are still to be written.
+        5. TESTS. Window check here: 22 of 22. The owner ran session, edge, tools, cover, fuzz and the window check on 0.37.8: all passed. Fuzz
+           here: 1722 runs, 0 failures.
+        6. RESULTS. As in TESTS.
+
+0.37.8 CONVERT ISSUE SAVES THE ISSUE AS ORIGINALS AND GOES TO THE NEXT ISSUE; AN ISSUES LIST IN THE TOP BAR.
+        1. WHAT WAS WRONG. 'I can't see all the issues imported. I think if I do "Convert Issue" it should convert and then stop on the next issue
+           or there should be a "Convert All". What happens now is the issue converts and then it goes right into cleaning.' Convert issue (0.37.5)
+           only ticked the pages; they were saved when Finish remaining images ran, and that run went on to clean every other page. The top bar
+           said only 'N folders', with no way to see or pick an issue.
+        2. FIX. comic_cleaner_gui.py: Convert issue ticks the pages of the issue on screen and saves them as originals at once (the same save
+           Finish remaining images does first); nothing is cleaned and no run starts; then the first page still to do of the next issue comes up
+           (round to the start; 'No other issue has pages to do' when there is none). Clicking it on an issue whose pages are all ticked unticks
+           them as before (files already saved stay). Convert all (one issue) and '... > Convert all issues' also save at once without cleaning.
+           A new 'Issues (n)' button in the top bar (2 or more issues) lists each issue - pages, saved, to do, Convert only; the issue on screen
+           is marked - and a click goes to its first page to do. With it shown, the folder line says only where pages are saved ('-> <folder>').
+        3. NOT CHANGED. Finish remaining images; single-page Convert only (saved with Enter / Finish remaining images as before); the cleaning.
+        4. LIMITS. Tests and the window check are still not run for 0.37.6-0.37.8 (the owner tests the interface first). In a narrow window
+           (1560 px) the output folder line is cut short (hover shows it). An issue is the first folder of a page's path in what was opened.
+        5. TESTS. None added yet. Tried with two issues of 4 pages: Convert issue on issue A saved its 4 pages, cleaned nothing, started no run,
+           and went to issue B's first page; the Issues list read 'Issue A - 4 page(s): 4 saved, 0 to do, 4 Convert only' and 'Issue B - 4
+           page(s): 0 saved, 4 to do'.
+        6. RESULTS. As in TESTS.
+
+0.37.7 THIS PAGE DURING A RUN SAID 'WAITING, NOT PROCESSED' FOR A PAGE THAT WAS CLEANED AND SAVED.
+        1. WHAT WAS WRONG. The owner's screenshot of a run (page 127, 'Last cleaned: Arcadia 009-0000.jpg', Completed 127): THIS PAGE read
+           'Waiting, not processed' - 'It is not obvious to me what it is waiting for'. The page was cleaned and saved. THIS PAGE read the page's
+           state the moment its cleaning finished, a moment before the run marks it processed and saves it, and was not read again (0.37.5 run view).
+        2. FIX. comic_cleaner_gui.py: THIS PAGE is read again after the run marks the page processed and each time a save is handed over or
+           written while a page is in the big picture. A page whose file is being written reads 'cleaned, being saved' (or 'converted, being
+           saved'), then 'Saved <time> (cleaned)'.
+        3. NOT CHANGED. Anything else; the 0.37.6 layout.
+        4. LIMITS. As 0.37.6: the tests and the window check have not been run for 0.37.6 / 0.37.7 (the owner tests the interface first).
+        5. TESTS. None added yet. Checked with a screenshot of a run at 1560x900: THIS PAGE reads 'Saved 08:22:09 (cleaned)'.
+        6. RESULTS. Screenshot only.
+
+0.37.6 NEW LAYOUT: THE STEP LIST DOWN THE RIGHT SIDE, THIS PAGE UNDER THE PICTURE, CLEANED UNDER TO DO.
+        1. WHAT WAS WRONG. The owner's layout request: 'what if the What was done went down the full right side. Then to the right of that was
+           the Completed box. Then the This page would go under the large picture'; 'Cleaned/Flagged would go below To do'; 'This page can be
+           shorter to allow more image. The image is going to show the last image cleaned or converted.' In 0.37.5 the step list ran across the
+           bottom (about a quarter of the window's height, three columns), THIS PAGE sat beside the picture with CLEANED under it, and a run
+           showed only cleaned pages in the big picture (Convert only pages were saved without being shown).
+        2. FIX. comic_cleaner_gui.py: the line of pictures is now: left side - FIX TOOLS, TO DO, CLEANED / Flagged (newest page at the right end,
+           by the picture); Next; the page's name, the picture, its buttons (Save & next ... / Pause and Stop in a run) and THIS PAGE; Back; the step
+           list (one column, the window's height: 'What the cleaner did' at its top, then WHAT WAS DONE ON THIS PAGE, its hint and Reset on lines of
+           their own); COMPLETED (the window's height). The left side is as wide as its tools need; the step list gets the rest (at least
+           DETAILS_COL_MIN 300 px); the picture is as wide as the page shape needs at the height left over. THIS PAGE is two lines: THIS PAGE, where
+           the page stands (a flagged page: 'Check this page: <why>', what to do as its hover text) and page n; then Page type, Test sample...,
+           Enrich..., Match... (shorter names). When that line is wider than the picture (small windows), Page type goes on a line of its own.
+           During Finish remaining images the Convert only pages saved at its start are shown first: the last one in the big picture, 'LAST
+           CONVERTED', name line 'Last converted: <page>', until the first cleaned page is done.
+        3. NOT CHANGED. The cleaning; what each button and belt does; the run, Pause, Stop and Finalize; the keys.
+        4. LIMITS. NOT CHECKED YET, by the owner's choice ('don't do all the post image tests though... I want to test the interface before we do'):
+           the edge, session, tools, cover and fuzz tests and the window check were not run for this version. The window check's layout steps
+           (left-to-right order, the step list's height, 'belts nearest the picture') expect the 0.37.5 layout and will need updating; DETAILS_SHARE /
+           details_height are no longer used for the step list. The COMPLETED column is mostly empty below its count. The step list is narrow in a
+           1560 px window: long step names wrap to two lines. A Convert only page is shown as its original read from disk (a very large scan, over
+           60 MB, is not shown).
+        5. TESTS. None added yet (see LIMITS); screenshots were taken at 1918x1100 (scaling 1.67) and 1560x900: a page opened, a page cleaned, a run
+           with a converted page, a run showing the last cleaned page.
+        6. RESULTS. Screenshots only.
+
+0.37.5 NOTHING IS CLEANED UNTIL YOU ASK; CONVERT ISSUE; THE LAST CLEANED PAGE STAYS IN THE PICTURE DURING A RUN.
+        1. WHAT WAS WRONG. (a) 'Images are cleaned before I can tell it to clean or convert. Should we stop that and only clean when a clean
+           remaining is selected?' - since 0.36.84 opening a page (once Next unsaved page had been pressed) cleaned it and the next page ahead,
+           and Enter on a page not cleaned yet cleaned it. (b) 'can we set it to allow convert all for that issue (all images in that particular
+           folder)? ... If there is a mix of clean and convert, I need to touch each image vs. the full folder' - Convert all ticked every page of
+           every folder open. (c) During Finish remaining images the big picture showed each page as it was being cleaned (blank, then
+           'CLEANING...'), so there was nothing finished to look at; the owner asked for 'Last cleaned page in the big picture with the one being
+           cleaned noted in the left incoming to do section'. (d) Under the picture a run showed only the note 'Saved by itself when it is done -
+           Pause to look at a page' while Pause and Stop were in THIS PAGE: 'the pause and stop button should be here and it should replace the
+           text'. (e) 'When I hit Save & Next, the large image does not automatically change to the next image' - not reproduced here (the next
+           page came up each time); the new window check step now checks it (below).
+        2. FIX. (a) CLEAN_ON_OPEN = False (comic_cleaner_gui.py): show() no longer cleans the page on screen or the one ahead; a waiting page shows
+           its original ('ORIGINAL - NOT PROCESSED YET'). Enter on a waiting page reads 'Next  (Enter)' and goes to the next page not saved, cleaning
+           nothing; the status line says Finish remaining images cleans it. The 'Clean this page' button is now always beside Enter on a waiting
+           page (before, Enter did that job and the button was hidden), so one page can still be cleaned by hand. (b) The TO DO belt button is
+           'Convert issue' when pages of more than one folder are open: it ticks (or, when all are ticked, unticks) the pages of the folder of the
+           page on screen. With one folder (or loose pages) it says just 'Convert all'. The ... menu has 'Convert all issues' for every page.
+           (c) During a run, once a page is cleaned it stays in the big picture (title 'LAST CLEANED', name line 'Last cleaned: <page>', THIS PAGE
+           describes it, the slider works) until the next one is done; the page being cleaned is first on the TO DO belt, next to the picture,
+           marked '<n> - Processing'. Clicking another page during a run still shows the last cleaned page (Pause to look at another page).
+           (d) The row under the picture holds 'Finishing - about N min left' (one line), Pause / Resume and Stop during a run; THIS PAGE no longer
+           holds them. After Pause or Stop the picture goes back to the page that was being cleaned, as before (Pause lets that page finish and
+           keeps its result).
+        3. NOT CHANGED. The cleaning itself (comic_cleaner.py has only the version number changed); Finish remaining images (it saves the Convert
+           only pages first, then cleans and saves the rest); a page that is cleaned is still cleaned again when one of its steps is changed (the
+           change could not be seen otherwise); clicking a fix tool on a page still gets the tools ready (which cleans that page); Finalize.
+        4. LIMITS. (e) is not reproduced: if the picture still stays on the old page after Save & next, a screenshot with the page name line and the
+           status line will help. 'Convert issue' goes by the first folder of each page's path inside what was opened: an issue split over
+           sub-folders of one folder counts as one issue. During a run the page shown is the last one finished, so a flagged page further back is
+           seen only after the run (CLEANED belt) or with Pause. CLEAN_ON_OPEN = True brings back the 0.36.84-0.37.4 way.
+        5. TESTS. edge_tools_tests.py v104_clean_only_when_asked (17 checks): Enter on a waiting page moves on and cleans nothing (mutant: the
+           0.37.4 way, CLEAN_ON_OPEN=True, cleans - noticed); Convert issue ticks only the folder on screen, again unticks, Convert all issues ticks
+           every page, one folder / loose pages count as one issue (mutant: an issue key without the folder ticks the other issue - noticed); the
+           run view is on only during a saving run with a page done and off when it stops (mutant: a view that outlives the run - noticed); source
+           checks for Processing first on TO DO, LAST CLEANED, Pause / Stop under the picture. v102 updated (Convert issue / Convert all).
+           Window check: the step 'Start cleaning: Convert only first, one page at a time, Enter saves' is replaced by 'Opening pages cleans
+           nothing; Enter goes on; Save and next shows the next picture' (Enter on a waiting page goes on, nothing cleaned; Clean this page cleans
+           it; Enter then saves it and page 4's picture and name come up); the Pause / Stop step now also checks the last cleaned page is in the
+           picture with LAST CLEANED, the page being cleaned is first on TO DO, Pause / Stop are under the picture and not in THIS PAGE, and Pause
+           goes back to the page being cleaned.
+        6. RESULTS. See the checks run for this version (all window check steps, edge, session, tools, cover, fuzz). No golden run: the engine is
+           unchanged since 0.37.4.
+
+0.37.4 THE 0.37.3 RULES NARROWED: THEY HAD MOVED 4 PAGES OF THE FULL GOLDEN SET FOR THE WORSE.
+        1. WHAT WAS WRONG. The owner's full golden run of 0.37.3 (80 pages, his computer): 6 pages beyond the limits. Two were the intended change
+           (cag006_001, usfaf015_013); four were not in the quick set and were made worse, all by the two 0.37.3 rules: cag006_020 (a text page:
+           26 cells of paper among dense text, 11-18 % darker, dropped as 'islands' - the whole page moved and it came out 1913x2738 instead of
+           1920x2727), shadow1_022 (dark uniforms 48 % darker dropped: the window light turned cream), valhallaw3_000 (a digital cover's pale
+           smoke dropped: 34 % of the cover moved) and shadow2_000 (a cover: the Newsstand-colour paper limit). The full set run here then also
+           showed shadow1_018 (a grey newspaper picture on near-white paper, 28-36 % darker, dropped: it went cream).
+        2. FIX (comic_cleaner.py).
+           - Islands: only on AGED paper (the paper's chroma PAPER_AGED_C or more - on white paper a grey picture is not taken for paper anyway),
+             only on inside pages (not covers), and only cells PAPER_ISLAND_DARK 20 % to PAPER_ISLAND_MAX 40 % darker than the paper round them
+             (was 10 % and up). Willie Williams' skin and hat cells are 25-33 %.
+           - Newsstand colour's paper limit (PAPER_ART_BAND): inside pages only (match_palette(art_band=not opts.cover)).
+        3. NOT CHANGED. Everything else of 0.37.3 (the T of TORANCE, the face, hat and running man are kept); no other step.
+        4. LIMITS. Tan or brown art 14-20 % darker than the paper round it is no longer caught (the lighter edge of a bleached patch may stay a
+           little lighter). Covers get neither rule.
+        5. TESTS. v103_stain_art (12 checks): a patch 12 % darker (paper among text) and one 60 % darker (dark ink) are kept, each with a mutant
+           (the old 10 % lower limit / no upper limit - caught); the 32 % tan patch and the three Willie pages as before.
+        6. RESULTS. edge_tools_tests, session_tests, tools_tests: all pass. cover_tests 18. fuzz_tools 1722 / 0. Golden, ALL 80 pages here
+           (strict limits): 12 changed beyond them, none for the worse that I could find: usfaf011_013, usfaf015_013, usfaf015_025, usfaf011_025,
+           usfaf017_025 (Willie Williams pages: the fix), secrom021_007 (the bleached window streak gone), valkyrie1_008 (closer to the scan),
+           and small changes (a spot of 11-23 or under 1 % of the page) on secrom020_025, secrom022_025, ad2000_258, valkyrie1_016,
+           youngbrides4_025. cag006_020, shadow1_018, shadow1_022, shadow2_000, valhallaw3_000 and cag006_001 are back to their accepted results.
+           Not accepted: the person decides.
+
+0.37.3 A STAIN IS TAKEN OFF THE PAPER, NOT OUT OF THE ART UNDER IT (WILLIE WILLIAMS 8, 13, 27).
+        1. WHAT WAS WRONG. The owner, three test samples of US Fighting Air Force (Willie Williams) on 0.37.1: page 8 'the man running in front of
+           the explosion got extremely washed out'; page 13 'The man in the upper left has part of his hat and face missing ... When a stain is
+           removed, it should not destroy the imagery. It should strip down the stain and then the image should be re-colored to look cleaner
+           and newer'; page 27 'when the stain was removed on the left, it lightened the image down that side ... the T in Torance and the smoke
+           plume ... the goal is to try to restore the coloring as much as possible so as to match the rest of the imagery'.
+           Causes, found on the three scans (regress_pages/willie2_08, _13, _27):
+           - Pages 8 and 13: bits of tan skin and a brown hat / jacket are close to aged paper in colour, so the paper network took parts of them
+             for paper. Far darker than the paper round them, each bit read as a deep stain, and the paper step's correction there went to its
+             limit (x3.2 in blue): the art was bleached in a patch (a hot spot in the correction map on the face, the hat, the running man). The
+             0.36.66 art limit did not act: it looks at the picture as a whole (95th percentile), and these spots are small.
+           - Page 27: the T and the R of TORANCE are one ink in the scan (L 57, a 35, b 30). Newsstand colour judges each ink on the original with
+             its paper made white by the LOCAL paper colour, and that map is spread from the paper into the picture: beside the browned left
+             margin it read dark brown, the T was whitened far harder, read pink (hue 1 degree against the R's 39), and was moved to pink ink.
+        2. FIX (comic_cleaner.py).
+           - paper_field_grid(islands=True), used by the paper step only: a paper cell is dropped when it is PAPER_ISLAND_DARK (10 %) darker than
+             the broad paper level there (read from paper with paper round it only) AND less than PAPER_ISLAND_COVER (45 %) of the 5 x 5 cells round
+             it are paper - an island in the picture. A stain on a margin or in a balloon has paper all round it and is corrected as before.
+           - _paper_rgb (Newsstand colour's paper map): inside the picture (away from paper cells) the map may read DARKER than the page's typical
+             paper by PAPER_ART_BAND (6 %, log, soft) at most; lighter is left alone. An ink is judged alike across the page.
+        3. NOT CHANGED. Lighting (uneven light): tried - the outer margins left out of its map, so a browned margin's brightening does not reach the
+           picture - and left out: it moved page 27's left side by only about 1 % and made a blocky pink patch round the red title on the Nast
+           1890 cover. The paper step's colour correction of ink in general (it still takes much of the yellow out of solid printed colour: see
+           LIMITS). No other step changed.
+        4. LIMITS. A tan or brown area big enough to have its own paper round it is still read as paper. Page 13 keeps a small light spot by the
+           man's eye (the original's pale glint on his glasses). The paper step still removes much of the yellow from solid ink (page 27's reds
+           go from b 30 to about b 10 before Newsstand colour rebuilds them): a broader 'keep the ink's own colour' change was tried in a
+           prototype and set aside for now; it would move most golden pages.
+        5. TESTS. edge_tools_tests v103_stain_art (8 checks): a made-up tan patch in the picture no longer reads as dark paper (mutant: rule off -
+           caught); Willie Williams 13's face and hat and 8's running man are brightened like the rest of the art (0.009 / -0.009 over the typical
+           lift; mutant: 0.145 / 0.120 - caught); 27's T is the same red as the R (hue 33 vs 39; mutant: 1 vs 39 - caught).
+        6. RESULTS. edge_tools_tests (with v103), session_tests, tools_tests: all pass. cover_tests: 18 pass. fuzz_tools: 1722 runs, 0
+           failures. Golden QUICK set: 8 of 26 pages changed beyond the limits - looked at one by one against 0.37.2's results at full size:
+           usfaf010_013, usfaf011_013, usfaf015_013 (the same Willie Williams story pages from other scans: the bleached hat, face and running
+           man are kept), cag006_001 (the caption card an even cream instead of white with yellow stain blotches), secrom021_007 (a white streak
+           through the window behind the woman's hair is gone), valkyrie1_008 (the background's warm brown kept instead of pushed orange-red),
+           secrom022_013 (small); cag008_021: the grey-wash coat's shading a little bluer (small; the only change not for the better). A first try
+           also smeared words on cag006_001's caption card and put a pink block behind the Nast 1890 cover's title: both found here and fixed
+           (the island rule kept out of Newsstand colour's map; the Lighting change left out). NOT accepted: the person decides (--accept), and
+           the FULL set (80 pages) must run before this goes to GitHub.
+
+0.37.2 FEWER COUNTS; A 'THIS PAGE' PANEL; THE DESIGN REVIEW'S FIVE CHANGES (ONE LOOK, ONE STATUS, ONE MEANING PER COLOUR).
+        1. WHAT WAS WRONG. The owner, on 0.37.1: (a) 'There are several places where it shows # of X images as things process. I do not think
+           this is needed so much' - during a run the same numbers showed up to four times (Page 7 of 108, a bar beside it, 'Finishing: 12 of 71
+           done', 'Finish remaining images (59)', 'Convert all (3 of 8)', the belts' counts). (b) 'How can we better utilize this space?' - the
+           empty space above CLEANED. (c) 'It seems to be a highly functional hodgepodge'; a design critique of four screenshots (idle, a tool
+           open, a flagged page, a run) found: with Colour > Add colour open the step list fell off the bottom of the window; during a run the
+           page said 'waiting, not processed' while the picture said CLEANING...; six panels in four styles; blue meant both 'selected' and
+           'main action', green both 'save' and 'progress'; Brush lit blue with grey letters while no tool was on; the folder path cut against
+           Start over; 'Waiting' under every TO DO page; 8 pt labels; four ways of writing a key.
+        2. FIX (comic_cleaner_gui.py; the owner chose each: 'Make the cuts', 'Let's go with 1', 'Do all five').
+           - Counts: each number has one home - COMPLETED (pages saved of all), TO DO (pages left), CLEANED (waiting for your OK), Flagged (n),
+             the saving window. Cut: 'Page 7 of 108:' before the name; 'x of n done' in the running line (Finishing / Paused and the time left);
+             the counts on Finish remaining images and Convert all (and in the ... menu); the small bar beside the name (kept, unshown).
+           - THIS PAGE, a card above CLEANED mirroring FIX TOOLS: where the page stands (large; red 'Check this page' when flagged, with why and
+             what to do); during a run the run itself (Finishing / Paused, time left, Pause / Resume, Stop - moved from the TO DO belt); what the
+             cleaner did, one item a line (6 lines, 3 in a window under 1000 px, then '... and n more'); Page type, Test sample, Enrich colour,
+             Match colour (moved from the summary line, which is gone - the step list gets its height).
+           - The step list keeps its room: packed from the bottom before the pictures, DETAILS_SHARE (28 %) of the window's height, 180-320 px.
+             A tall FIX TOOLS card squeezes the belts instead: their pages shrink to the room (belt_height, 40 px at least) and a small page shows
+             its number only. The FIX TOOLS card is shorter: no names on Tool and Undo in the narrow card, the names on the left in both cards,
+             what Strength means on the slider's line, the pencil in two lines, a group's name beside its tools. Next and Back sit at the
+             picture's middle, so they do not move when the tools open.
+           - One status: the page's name and THIS PAGE are set together (_set_page_label) and say 'being cleaned' while the picture is the
+             CLEANING... stand-in.
+           - One card look for all six panels (FIX TOOLS, THIS PAGE, TO DO, CLEANED, COMPLETED, the step list): black, a CARD_EDGE border
+             (#3a3a42, lighter than before), the title in 9 pt grey capitals; COMPLETED is such a card with a green number, its contents centred;
+             the line above the step list gave way to the step list's own card edge. Sections inside a card in sentence case, no colon.
+           - One meaning per colour: green = go / save (Finish remaining images and Clean now are green like Save & next), blue = selected / on
+             (the View button in use: Sel.TButton; a lit tool), red = Stop and flagged pages. A greyed choice is never lit blue; the note under
+             the picture during a run is grey; a Convert only page is lavender on the belt (was blue).
+           - Small fixes: the folder path is fitted by measuring its letters (was a 7 px guess) and shortened in the middle (middle_cut); TO DO
+             pages show their number only; 8 pt labels read in the window are 9 pt; keys written one way, '(key)' after the name ('(Tab)', 'hide
+             (F)'); the Save as box in the window's text size.
+        3. NOT CHANGED. What any button, tool or step does; the keys; the cleaning. No cleaning change.
+        4. LIMITS. With a tall tool open (Colour > Add colour) the belts are squeezed to small pages or, on a short window, to their titles - the
+           step list and the page's buttons win. THIS PAGE's notes are cut after 6 (3) lines - the rest is in the step list. The live progress
+           over the picture ('Cleaning... Safety check') and the step list's own 'Cleaning this page...' are still there beside THIS PAGE.
+           Convert all no longer says how many pages are ticked.
+        5. TESTS. edge_tools_tests v102_fewer_counts (32 checks): the running line has no count (mutant caught); the step list's height in a 1140
+           and a 900 px window (mutant: a fixed 320 - caught); belt pages shrink to fit (mutant: never shrink - caught); the path is cut in the
+           middle (mutant: the end cut off - caught); each design change is in the window. v95: Next / Back at the picture's middle, the step list
+           in its own card. --window-check: the run's controls inside THIS PAGE and its line with no count; every control in the FIX TOOLS card.
+        6. RESULTS. edge_tools_tests, session_tests, tools_tests: all pass. cover_tests: 18 pass. fuzz_tools: 1722 runs, 0 failures.
+           --window-check: 22 of 22 (its 1560 x 900 window first showed the belts squeezed out by a fixed 320 px step list, Finish remaining
+           images hidden, and 'none for this tool' past the card's edge - the step list's height now follows the window's). Golden set: not
+           needed (no cleaning change).
+
+0.37.1 THE FIX TOOLS IN ONE TIDY CARD.
+        1. WHAT WAS WRONG. The owner, on 0.37.0: 'Let's make the tool buttons look better and more aesthetic in their new location'. Each line of
+           tools (Tool, Select with, Strength, Brush size, Undo) was centred on its own, so their left edges zigzagged; the buttons were of mixed
+           widths; the sliders were short (60-80 px); the line of the group's own tools (Stain, Spots, Eraser ...) sat outside, under the tools, and
+           its hint ran past the right edge; with Colour on, its six tools and the pencil's controls did not fit beside the picture.
+        2. FIX (comic_cleaner_gui.py).
+           - One card with a 1 px border like the belts, titled FIX TOOLS ('F hides them' at the right), as wide as the TO DO belt under it.
+           - Wide card: the names (Tool, Select with, Strength, Brush size, Undo) in a column on the left, the key under each (Tab, [ ]), the
+             controls lined up beside them; the six tool buttons of one width, Brush / Box / Free-form of one width, Undo fix / Reset page / Show
+             before of one width; the Strength and Brush size sliders 150 px. What Strength means for the tool that is on ('Stain: strength') is
+             a small line under its slider.
+           - Narrow card (a window where the wide card would leave the picture under 480 px - the owner's 1918 px window included): each name
+             above its controls, the buttons at their own width, so the picture keeps its room.
+           - The tools of the group that is on are inside the card under a thin line: three to a line in one width (two in the narrow card);
+             Leave black lines alone, the pencil's colour (three short lines) and Contrast / Light (one under the other, then Apply to whole page)
+             each on a line of its own, lined up with the tools; the hint last, wrapped to the card's width.
+        3. NOT CHANGED. What any tool does, its keys, Strength values, the fold (F), the belts, the picture, the step list. No cleaning change.
+        4. LIMITS. The wide card shows only on windows wider than about 2050 px at the owner's text size; the switch between the two is by a fixed
+           rule (picture at least 480 px), not by taste. The pencil's controls take three lines, so with Add colour on the card is tall and the
+           belts sit lower.
+        5. TESTS. --window-check, step 'toolbar groups': every control shown in the card (Colour with Contrast / light, then with Add colour)
+           lies inside the card at its full width (mutant: the group's tools all on one line - the step fails, 21 of 22). edge_tools_tests v95:
+           the card, three (two) to a line, the narrow rule, the tool's controls inside the card, the card as wide as TO DO.
+        6. RESULTS. edge_tools_tests, session_tests, tools_tests: all pass. cover_tests: 18 pass. fuzz_tools: 1722 runs, 0 failures.
+           --window-check: 22 of 22 (its 1560 px window first showed Shape, Revert and Show before cut at the card's edge - the narrow card came
+           from that). Golden set: not needed (no cleaning change).
+
+0.37.0 THE LINE RUNS LEFT TO RIGHT; THE TOOLS SIT BESIDE THE PICTURE; THE PAGE'S NAME AND BUTTONS SPAN THE WINDOW.
+        1. WHAT WAS WRONG. The owner, on 0.36.98 (screenshots of their 1918 x 1137 window): 'I want the to be cleaned / converted images on the left
+           and the converted / cleaned images on the right'; 'The buttons at the top and bottom of the picture can extend past the picture...
+           there is room'; 'Put the tools in space on the left and the Select with thru Undo on the right'. The line ran right to left (TO DO on
+           the right); the page's name and buttons were held to the picture's width; the tools filled a row at the bottom while the space under
+           the belts beside the picture was empty.
+        2. FIX (comic_cleaner_gui.py).
+           - Left to right: TO DO (the next page beside the picture) | Next (its arrow into the picture) | the page | Back (its arrow into the
+             picture) | CLEANED (the newest beside the picture) | COMPLETED. The two sides are equally wide. The Right key is still Next.
+           - The page's name (row above) and its buttons (row below) span the window, centred; a long name wraps at 70 % of the window.
+           - Then, from the owner's next look: 'move the tools to above the to do and center it (move the to do downward)', the same for Select with
+             above CLEANED, 'Add the select all to convert back to an action button', 'Draw a line between the images and the what was done area',
+             'Add a gray box behind the large image to better see edges needing cleaning':
+           - Above TO DO, centred: the tool buttons (Clean, Repair, Colour, Lettering, Shape, Revert) and, under them, the tools of the group that
+             is on with their hint; under the tool buttons, Select with ('lets move the select tools to the left under the tool bar'), then
+             Strength, then Brush size, then Undo ('move strength, brush, and undo over too.. we can lower the to do images'), each on its own
+             line so the left side stays as narrow as the tool buttons. The two belts sit at
+             the same
+             height under them (grid rows: name | tools | belts | buttons; the picture spans tools and belts). F still folds the tools (both sides).
+           - Convert all is a button again, on the TO DO belt between ... and Finish remaining images ('Convert all (k of n)' when only some pages
+             are ticked; still in the ... menu too). The TO DO belt's buttons sit on a line of their own under its title (they did not fit
+             beside it on a 1560 px window).
+           - A line divides the pictures from the summary line and the details.
+           - A fitted page has a grey frame round it (FIT_MARGIN 14 px of the light grey VIEW_BG), so its edges show against the window.
+           - 'Why are these buttons off center? Can we slightly shorten the large image to give more room to the bottom section?': the page's name
+             and buttons are centred on the picture (columns 0-4; COMPLETED is outside them), and the details band is 320 px high (was 260).
+           - The page's details (the one list of steps) are taller (320 px): the tools left the bottom.
+           - The picture is as wide as the page's shape needs, leaving each side the room its tools need.
+        3. NOT CHANGED. What any button, key, tool or step does; the cleaning (comic_cleaner.py: version number only).
+        4. LIMITS. Folding the tools (F) no longer makes the picture bigger (they are beside it now); it only hides them. With the Pencil on, its
+           colour row is wider than the left side and widens it (the picture gets a little narrower while it is on). The grey frame makes a
+           fitted page about 28 px smaller.
+        5. TESTS. edge_tools_tests v95_construction_line: the layout checks now expect the new order, the tools above the belts, Convert all on
+           the TO DO belt, the dividing line, the grey frame, and the page's name and buttons centred on the picture, Select with on the left (16 places);
+           v85 fold: both parts of the tools fold (mutant: the tool's own row left showing). --window-check: 'construction line' checks the
+           left-to-right order and that the tools are left and right of the picture; 'fix tools expand and contract' checks the picture does not
+           shrink when they fold. Looked at the owner's window size with text enlarged 125 %.
+        6. RESULTS. edge_tools_tests: all pass (1410 checks; after the last layout touches - the TO DO buttons on their own line, Strength and
+           Brush size on separate lines - the layout groups v83, v85, v94, v95, v96 were run again: all pass). session_tests, tools_tests: all pass.
+           cover_tests: 18 pass. fuzz_tools: 1722 runs, 0 failures. --window-check: 22 of 22 (its 1560 px window first showed the TO DO belt's
+           Finish button cut off; fixed by the line of its own and by counting the belts' buttons in the picture's width). Golden set: not needed
+           (no cleaning change).
+
+0.36.99 'CONVERT ONLY' IS BACK; NO SECOND 'CLEAN THIS PAGE'; THE PAGE NAME WRAPS.
+        1. WHAT WAS WRONG. The owner, on 0.36.98: 'I am not seeing where to do a convert only and some buttons and words are cut off', then 'How do I
+           convert all?'. In 0.36.94 Convert only was renamed 'Keep original' and Convert all 'Keep all as originals (Convert all)' (in the ...
+           menu): not the owner's words. Under the picture of a page not cleaned yet two buttons both said 'Clean this page' (Enter's, and the
+           old Process this page) and the second was cut off at the edge of the picture's column; the page's name over the picture was cut off
+           ('[waiting, n'). The start-up and last-page messages still named Process images and Finalize images, which are no longer on screen.
+        2. FIX (comic_cleaner_gui.py). CONV_TEXT / CONV_ALL_TEXT are 'Convert only' / 'Convert all' again, in every message and tip.
+           _place_acts: under the picture, Save & next (Enter) and Convert only; the third button only when it does something Enter does not
+           (Clean again on a cleaned page, Clean selected (n) with pages picked); during Finish remaining images only the note. The picture's
+           column is widened to its buttons after they change, and the page name wraps to the column's width. The messages point to Enter and
+           Finish remaining images.
+        3. NOT CHANGED. What Convert only / Convert all do; the cleaning (comic_cleaner.py: version number only).
+        4. LIMITS. A very long page name now takes two lines over the picture (the picture is a little shorter then).
+        5. TESTS. edge_tools_tests: v96_one_list adds 4 checks on the page buttons (_place_acts: not cleaned yet = Enter + Convert only; cleaned =
+           + Clean again; during a run = the note only); v94 names test now expects 'Convert only' (mutant: the 0.36.94-98 name). Checked at the
+           owner's window size (1918 x 1100) with text enlarged 125 %: nothing cut off.
+        6. RESULTS. edge_tools_tests: all pass (1400 checks). session_tests, tools_tests: all pass. cover_tests: 18 pass. fuzz_tools: 1722 runs,
+           0 failures. --window-check: 22 of 22. Golden set: not needed (no cleaning change); the full set (80 pages) was run by the owner on
+           0.36.98 on their PC: 0 of 80 changed.
+
+0.36.98 SPOTS: SPECKS AND WHITE DOTS ARE ONE TOOL; A WHITE GAP BESIDE A LINE TAKES THE COLOUR.
+        1. WHAT WAS WRONG. The owner: 'For specks... what if the white is between a black line and a color? I think it should take on the color
+           rather than ignore it', then 'Let's merge white dots and specks and decide whether to keep the strengthen tools for clean'. White dots
+           (fill_white_dots) skipped any white with more than 12 % black ink in the ring round it ('beside ink') and every thin white sliver, so a
+           white gap between an outline and its colour (the colour plate printed off the line) stayed white; Specks skips anything near a line.
+        2. FIX.
+           - comic_cleaner.py, fill_white_dots: a white spot or thin sliver that has black ink round it, or is thin, is judged on the pixels it
+             TOUCHES (its one-pixel border): when at least 25 % of that border is coloured print (touch_colour) and at least 85 % is ink or colour
+             (gap_closed: not open to paper or a balloon) and at least 10 % black ink (gap_ink: a white streak inside colour with no line - a
+             highlight - is kept), it is filled with the median of the coloured pixels it touches (never black), and its soft fringe is kept off
+             the black line. A long sliver along a line counts when it is no wider than half the biggest dot (measured inside it, so a curved
+             gap counts too), up to 15 dot-widths long (gap_len, gap_width, gap_area). Crowding (halftone) is judged
+             on small white only for gaps, so open paper past the line does not count as texture (also in the many-candidates shortcut).
+             Kept as before: a white touching only ink (an eye white inside its outline, a letter's counter), halftone, white open to paper.
+           - comic_cleaner_gui.py: the Clean group is Stain (X), Spots (D; H opens it too), Eraser (O). Spots (spots_fix) removes dust specks
+             (remove_specks), then fills white dots and gaps (fill_white_dots) in the same box, brush or outline; one Z undoes it; the edit kind
+             'spots' replays both. Old 'specks' / 'whitedots' edits still replay. Strength stays for Stain (how much of the fix is kept) and Spots
+             (sensitivity: bigger and fainter spots); the Eraser has none (as before).
+        3. NOT CHANGED. Automatic cleaning (neither tool runs in it: the golden set cannot move). The White dots tool itself is still in the program
+           (unshown) for its key handling and checks; its edits replay.
+        4. LIMITS. A white eye or highlight drawn without an outline, touching skin or colour directly, now counts as a gap and takes the colour:
+           mark round such areas carefully, or Z undoes. A gap longer than about 15 dot-widths, or wider than half a dot, is still left.
+           Checked on made-up pages; please try it on a real page with a misregistered colour plate.
+        5. TESTS. edge_tools_tests v98_white_gap (19 checks, 6 mutants): a white gap, a small round gap and a long gap beside a line take the red
+           (mutant: long gaps not allowed), a highlight streak in colour with no line stays white (mutant: no ink needed), the line
+           stays black, an outlined eye white and a letter's counter stay, an ordinary dot in colour is still filled, halftone is left alone,
+           gaps are counted (mutants: the old rule; a fill that tints the line; filling every white beside ink); Spots removes a speck and fills
+           the gap in one mark, replays the same, Clean group and keys (mutant: Spots without white dots).
+        6. RESULTS. edge_tools_tests: all pass (1396 checks; v98_white_gap 19/19). session_tests, tools_tests: all pass. cover_tests: 18 pass.
+           fuzz_tools: 1722 runs, 0 failures. --window-check: 22 of 22 (its 'toolbar groups' step now expects Stain, Spots, Eraser and a 'spots'
+           fix). Golden set: not needed (neither tool runs in automatic cleaning).
+
 0.36.97 FORCE A 'NOT NEEDED' STEP ON BY HAND; 'NO BOX' IN WORDS; NO ABORT ON QUITTING DURING A CLEAN.
         1. WHAT WAS WRONG. In 0.36.96's list a step the cleaner judged 'not needed on this page' could not be ticked. The owner: 'Remove this
            limit. I want to be able to choose to override it if I am not happy with the cleaning.' And: a box-only row (Halftone Dots) read just

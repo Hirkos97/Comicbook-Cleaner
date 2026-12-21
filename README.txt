@@ -17,13 +17,13 @@ USING IT
   - The app opens empty: choose Open folder... or Add images... when you are ready.
   - Open folder(s)...  loads one folder of pages, or several at once (Ctrl + click them, or add all the sub-folders of a parent
     folder; each folder is cleaned as its own comic).   Add images...  lets you pick any files (Ctrl/Shift).
-  - Opening pages runs nothing. Tick "Keep original" (under the picture) on the pages that should only change their file type ("Keep all as originals" in the ... menu ticks every page).
+  - Opening pages runs nothing. Tick "Convert only" (under the picture) on the pages that should only change their file type ("Convert all" in the ... menu ticks every page).
   - Process images  cleans the pages that wait and are not ticked ("Clean this page" does one). Nothing is saved: you see ORIGINAL and
     CLEANED side by side, and can check and fix the pages. The word under each thumbnail says where a page stands: Waiting, Cleaned, Check, Convert, Saved.
   - Finalize images  saves: the cleaned pages, and the originals of the ticked pages, in the "Save as" file type. It is the only button that saves.
     Pages that were neither processed nor ticked are converted without cleaning, after a question. "Finalize when done" saves by itself after Process images.
   - Picking several pages: in the thumbnail strip, Ctrl + click adds or takes off a page and Shift + click picks a range (Ctrl + A: all pages,
-    Esc: none). Keep original and "Clean selected" then act on all the picked pages.
+    Esc: none). Convert only and "Clean selected" then act on all the picked pages.
   - Enter = looks good, next page (it does not save).  Every page opens fitted to the window. Zoom: click a spot on the picture to zoom in on it
     (click again to go closer), right-click to zoom out, mouse wheel zooms about the cursor, + / - step in and out, F or
     zooming all the way out returns to the whole page. Drag pans. (There are no Fit / 100% buttons any more.)
@@ -324,6 +324,33 @@ Version 0.36.15 note: a damaged cover loses the straightened corner wedges and a
 Version 0.36.16 note: skin tones and other printed colour that run off the page edge are no longer mistaken for stained paper (they were whitened).
 Version 0.36.17 note: Test sample now includes a step-by-step debug log, the batch profile, problem tags and a "came out right" flag.
 Version 0.36.33 note: CLEAN, VIVID COVERS ARE LEFT ALONE. A yellow cover with no stains and strong colour came out lemon-yellow, blotchy and too dark, with a brown horse crushed to black. Fixed in three places: a page with no paper is no longer stretched until its yellow reaches white (that clipped the red and turned gold into lemon); with no paper and no black read from the lettering, a dark brown is no longer taken for black ink; and a page that is already richly coloured and has no stain or fading to put right gets only a little colour enrichment (10%). Stained, faded or dull pages are cleaned as before. The cover is a new golden page and the 14 earlier ones come out the same. If you still want a clean page richer, pick a higher "Enrich colour" level; to leave colour alone, set it to 0.
+Version 0.37.24 note: A website's black banner at the foot of a page ('Read more FREE comics on ...') is cut off; a folder that starts at a later page (16.jpg) no longer has that page trimmed like a cover; the side clean-up no longer paints over the art beside a pale sky.
+Version 0.37.23 note: New layout - QUEUE on the left, NEEDS REVIEW shows 4 pages, COMPLETED shows the saved pages (arrows page through), the TO DO buttons are under the picture, Slider / Side by side by the page's name; Approve / Clean / Original on a page waiting for your OK; the main window empties after the last page.
+Version 0.37.22 note: Fix tools always open (Hide (F) removed); 'Letters' button; the brush outline follows size and strength; the pencil has a Hex colour box (#RRGGBB).
+Version 0.37.21 note: After a run, Save & next goes on to the next page in NEEDS REVIEW (it used to stay on the page, saying it was the last page not saved).
+Version 0.37.20 note: A Convert only page that already has the 'Save as' file type is copied as it is, without decoding the picture (only a quick check that the file is whole).
+Version 0.37.19 note: The Flagged button on NEEDS REVIEW is gone; its title line counts the flagged pages ('6 waiting for your OK - 2 flagged').
+Version 0.37.18 note: The page being worked on says Cleaning or Converting under it on TO DO; NEEDS REVIEW is red; moving to another page switches the fix tool off (pick it again).
+Version 0.37.17 note: Changing the steps of a saved page no longer cleans it at the first click: make all your choices, then press 'Reprocess (n changes)' (was 'Clean now').
+Version 0.37.16 note: During Finish remaining images the slider stays on the last cleaned page (it used to come and go).
+Version 0.37.15 note: The belt of cleaned pages waiting for your OK is now called NEEDS REVIEW (was CLEANED).
+Version 0.37.14 note: Next and Back beside the picture are greyed while converted pages are being saved (Pause to use them).
+Version 0.37.13 note: Converting has Pause and Stop in its save window; while converted pages are being saved you cannot move to other pages (Pause or Stop first).
+Version 0.37.12 note: Converted pages come up in the big picture one by one as they are saved; with several issues open, 'Convert issue' and 'Convert all' are both on the TO DO belt.
+Version 0.37.11 note: The TO DO and CLEANED belts show two (or three) rows of pages when there is room.
+Version 0.37.10 note: COMPLETED counts only pages whose file is written ('N being saved...' under it); converting shows a 'Saving converted pages' window counting up; quitting while pages are written offers 'Wait, then quit'. Also: 'WebP (small files)' is never larger than lossless, and pages with fine colour dots no longer fall back to lossless (typically a third of the lossless size, no visible change).
+Version 0.37.9 note: The window check now checks the new (0.37.6) layout.
+Version 0.37.8 note: Convert issue saves that issue's pages as originals right away (nothing is cleaned) and goes to the next issue. 'Issues (n)' in the top bar lists the issues open and goes to one.
+Version 0.37.7 note: During a run THIS PAGE now says where the page in the big picture stands (being saved, then saved) instead of 'Waiting, not processed'.
+Version 0.37.6 note: New layout - FIX TOOLS, TO DO and CLEANED on the left; the picture with THIS PAGE (two lines) under it in the middle; the step list down the right side with COMPLETED beside it. During a run the big picture also shows the last converted page.
+Version 0.37.5 note: Opening a page no longer cleans it; only Finish remaining images (or 'Clean this page') cleans. Enter on a waiting page goes to the next page. 'Convert issue' ticks the pages of the folder on screen ('Convert all issues' is in the ... menu). During a run the last cleaned page stays in the big picture, the page being cleaned is first on TO DO marked Processing, and Pause / Stop are under the picture.
+Version 0.37.4 note: The 0.37.3 stain rules now act only on inside pages on aged paper, and only on art 20-40% darker than the paper round it: covers, text pages and dark ink are cleaned as in 0.37.2.
+Version 0.37.3 note: Removing a stain no longer bleaches the art under it: bits of tan skin or a brown hat are not taken for stained paper (Willie Williams 8 and 13), and a browned margin no longer makes the ink beside it read as another colour (the T of TORANCE, page 27).
+Version 0.37.2 note: Fewer counts (each number has one home); a THIS PAGE panel above CLEANED (where the page stands, why it is flagged, the run's Pause / Stop, what the cleaner did, its buttons); every panel in one card look; green = go, blue = selected, red = Stop / flagged; the step list keeps its room when a tool is open.
+Version 0.37.1 note: The fix tools sit in one card titled FIX TOOLS, each name lined up with its controls, buttons of one width, longer Strength and Brush size sliders; the tools of the group that is on, and their hint, are inside the card too. In a narrower window each name sits above its controls.
+Version 0.37.0 note: The line runs left to right: pages to do on the left, the page in the middle, cleaned pages and the Completed count on the right. The tool buttons sit under the left belt and Select with ... Undo under the right one.
+Version 0.36.99 note: 'Convert only' (under the picture) and 'Convert all' (in the ... menu on the TO DO belt) have their old names back; a page not cleaned yet shows one Clean button.
+Version 0.36.98 note: Specks and White dots are now one Clean tool, Spots (D or H). A white gap between a black line and its colour now takes the colour.
 Version 0.36.97 note: In the step list, a step marked 'not needed on this page' can now be ticked to force it on for that page (untick to let the cleaner decide again).
 Version 0.36.96 note: Under the picture, one list of every cleaning step: ticked = done (with what it did), unticked = not done (with why); click a box to take a step off or put it back, and - / + to set its strength.
 Version 0.36.95 note: The window is now a construction line: cleaned pages waiting for your OK on the left, the page in the middle with Back / Next beside it, pages to do on the right, and a Completed count at the end; saved pages drop off the line into that count. The details and the fix tools are under it.

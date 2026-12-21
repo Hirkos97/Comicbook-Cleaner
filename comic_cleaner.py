@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.36.97"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.24"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -115,6 +115,7 @@ class Options:
     crop_cover: bool = True       # on a cover, crop off the plain pale paper strip along the sides (covers are printed to the edge)
     trim_edges: bool = True       # cut off black scanner / slide-mount strips along the page sides (before straightening)
     rotate_edges: str = "pad"     # after straightening: "pad" = nothing cut off (blank edges trimmed again on inside pages, border only where the tilt needs one), "crop" = trim the empty wedges, "same" = keep size
+    footer_banner: bool = True    # v0.37.24: a website's black banner along the bottom ('Read more FREE comics on ...') is cut off before cleaning
     remove_smudges: bool = True   # v0.36.40: older inside pages: grey smudges outside the art (dotted streaks) and smears in white word balloons are painted out
     smudge_mix: float = 1.0       # v0.36.46: how much of the smudge clean-up is kept (1 = all of it, the default and exactly as before; below 1 = blended back toward the page before it; 0 = none). Set by the step list's Balloon & Box Fill row.
     crease_fix: float = 0.0       # v0.36.44 (off by default): a fold cutting a page corner through blank paper is blended away (0 = off, 1 = on); see fix_corner_crease
@@ -187,9 +188,12 @@ def load_rgb(path: Path):
 VL_SSIM_MEAN = 0.98       # luminance structure, whole page
 VL_SSIM_BLOCK = 0.95      # ...and in the worst 16px block (protects lettering / fine lines)
 VL_DL_P999 = 3.0          # brightness error (CIE L, 0-100) in the worst 0.1% of pixels
-VL_DC_MEAN = 0.6          # colour error, measured at the scale the eye resolves colour
+VL_DC_MEAN = 1.0          # colour error, measured at the scale the eye resolves colour (v0.37.10: was 0.6 - lossy WebP halves the colour resolution, and on
+                          # fine colour halftone (shadow1_022: 0.62-0.66 at every quality) 0.6 sent the page to lossless; about 1 is where a colour difference
+                          # can first be seen. The lettering, line and brightness tests below are unchanged)
 VL_DC_P999 = 4.0          # ...and in the worst 0.1% of that
 VL_Q_MIN, VL_Q_MAX = 50, 99
+WEBP_LOSSLESS_CHECK = 1.5  # v0.37.10: the real lossless file is made (to keep the smaller) only when a fast lossless pass is within 1.5x of the lossy file
 
 
 def _ssim_map(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -291,6 +295,15 @@ def save_image(rgb_u8: np.ndarray, dst: Path, meta: dict, quality: int) -> str:
             if data is None:                     # nothing lossy is good enough -> lossless
                 im.save(dst, "WEBP", lossless=True, quality=100, method=4, exact=True, **kw)
                 return "webp lossless (lossy was visibly different)"
+            import io                            # v0.37.10 ('sometimes small is bigger'): never larger than lossless - flat (digital) art
+            quick = io.BytesIO()                 # can be smaller lossless than lossy at a high quality; then the exact file is written.
+            im.save(quick, "WEBP", lossless=True, quality=0, method=1, exact=True)   # a fast lossless pass (about 2 s for a big scan; at most ~20%
+            buf = io.BytesIO()                                                           # larger than the real one - method 0 is far off on flat art)
+            if quick.tell() <= WEBP_LOSSLESS_CHECK * len(data):
+                im.save(buf, "WEBP", lossless=True, quality=100, method=4, exact=True, **kw)
+            if buf.tell() and buf.tell() <= len(data):
+                dst.write_bytes(buf.getvalue())
+                return "webp lossless (smaller than lossy q%d)" % q
             dst.write_bytes(data)
             return "webp q%d" % q
         im.save(dst, "WEBP", quality=quality, method=4, **kw)
@@ -306,6 +319,18 @@ def same_file_type(a, b) -> bool:
     norm = {".jpeg": ".jpg", ".tiff": ".tif"}
     a, b = Path(a).suffix.lower(), Path(b).suffix.lower()
     return norm.get(a, a) == norm.get(b, b)
+
+
+def readable_quick(src):
+    """v0.37.20 ('if the original image that is being converted is already the file type it is being converted to... simply copy it ... without
+    any processing'): a light check that a page's file is whole before it is copied byte for byte - a JPEG is read through at 1/8 size (a cut-off
+    file still fails), other types by their own check (PNG CRCs, ...). Raises like load_rgb when it is not readable."""
+    with Image.open(src) as im:
+        if im.format == "JPEG":
+            im.draft("RGB", (max(1, im.width // 8), max(1, im.height // 8)))
+            im.load()
+        else:
+            im.verify()
 
 
 def copy_page(src, dst) -> str:
@@ -761,6 +786,7 @@ def _art_margins(img: np.ndarray, good=None, small_near: bool = True, legacy: bo
 
 SMUDGE_PAD = 4            # v0.36.40: a mark must be at least this far outside the art to count as a mark in the margin
 SMUDGE_FRAME_PAD = 2      # beyond a frame line that was followed along its length, a mark must be this far from the line to count
+SMUDGE_PROFILE_DRIFT = 0.005   # v0.37.24: a followed frame line stays within this share of the side's length of its outermost point (a straightened page leans < 0.3 deg); further in is art
 SMUDGE_BLACK = 26.0       # Lab lightness below which a pixel is black ink
 SMUDGE_MARGIN_DE = 5.0    # in the margin, anything this far (Lab) from the paper's colour that is not black ink or strong colour is dirt
 SMUDGE_BAND = 45          # px beyond a side frame line in which small black bits are dirt
@@ -819,6 +845,13 @@ def _frame_profile(lm: np.ndarray, side: str, g: int):
         pos = lo + (sub.shape[1] - 1 - np.argmax(sub[:, ::-1], axis=1)) + 1
     else:
         pos = lo + np.argmax(sub, axis=1)
+    # v0.37.24 ('this is getting cropped weird on the sides'): where the frame line breaks off (a balloon over it, a faint line) the first long run further in was taken for it - a
+    # tree trunk, a leg 20-40 px inside the panel - and everything outside that was painted as paper. A frame line only leans a little: a row whose run lies further than that from
+    # the line's outermost point does not have the line; it is filled in from the rows that do.
+    drift = max(6, int(np.ceil(SMUDGE_PROFILE_DRIFT * n)))
+    have = have & ((pos >= g - drift) if far else (pos <= g + drift))
+    if int(have.sum()) < 0.3 * n:
+        return None
     k = np.arange(n)
     prof = np.interp(k, k[have], pos[have].astype(np.float64))
     pad = 20
@@ -2714,7 +2747,7 @@ def _paper_network_core(rgb: np.ndarray, width: int = 900, ink_y: float = 0.40):
     return small, ls, net
 
 
-def paper_field_grid(small: np.ndarray, mask: np.ndarray, cell: int = 12, sigma: float = 1.0):
+def paper_field_grid(small: np.ndarray, mask: np.ndarray, cell: int = 12, sigma: float = 1.0, islands: bool = False):
     """Smooth per-channel paper colour on a coarse grid, measured on `mask` pixels only and
     interpolated (normalised convolution) where there is no paper. Returns (field[gh,gw,3], weights)."""
     h, w = mask.shape
@@ -2723,6 +2756,25 @@ def paper_field_grid(small: np.ndarray, mask: np.ndarray, cell: int = 12, sigma:
     frac = cv2.resize(m, (gw, gh), interpolation=cv2.INTER_AREA)
     mean = cv2.resize(small * m[..., None], (gw, gh), interpolation=cv2.INTER_AREA) / np.maximum(frac[..., None], 1e-4)
     wts = np.where(frac >= 0.25, frac, 0).astype(np.float32)
+    if islands and PAPER_ISLAND_DARK > 0.0 and (wts > 0).any():           # (the paper step only: Newsstand colour's paper map is left as it was)
+        # v0.37.3 (Willie Williams 8 and 13: 'the man running in front of the explosion got extremely washed out', 'part of his hat and face missing'):
+        # a tan face or a brown hat is close to aged paper in colour, so bits of it passed as paper. Being far darker than the paper round them, each
+        # such bit read as a deep stain and the correction there went to its limit (x3.2): the art was bleached in a patch. A paper cell is dropped
+        # when it is darker than the page's broad paper level there by PAPER_ISLAND_DARK AND few cells round it are paper (an island in the picture);
+        # a stain on a margin or in a balloon has paper all round it and stays.
+        ym = mean @ LUMA
+        cover = cv2.blur(frac, (5, 5))
+        firm = wts * (cover >= PAPER_ISLAND_COVER)                       # the broad level is read from paper with paper round it only
+        if float(firm.sum()) > 0.0:
+            den_ = cv2.GaussianBlur(firm, (0, 0), 6.0)
+            yb = np.where(den_ > 1e-3, cv2.GaussianBlur(ym * firm, (0, 0), 6.0) / np.maximum(den_, 1e-4), float(np.median(ym[firm > 0])))
+        else:
+            yb = np.full_like(ym, float(np.median(ym[wts > 0])))
+        island = ((wts > 0) & (ym < yb * (1.0 - PAPER_ISLAND_DARK)) & (ym >= yb * (1.0 - PAPER_ISLAND_MAX)) & (cover < PAPER_ISLAND_COVER))
+        # (the full golden set: text-dense paper reads 11-18 % darker (Calling All Girls 6 p.20 - dropping it moved the whole page and its size) and
+        #  dark uniforms 48 % darker (Shadow 1 p.22 - its window light turned cream); the skin and hat of Willie Williams 8 / 13 are 25-33 %)
+        if island.any() and island.sum() < 0.5 * (wts > 0).sum():
+            wts = np.where(island, 0, wts).astype(np.float32)
 
     def nconv(sg):
         num = cv2.GaussianBlur(mean * wts[..., None], (0, 0), sg)
@@ -2737,6 +2789,9 @@ def paper_field_grid(small: np.ndarray, mask: np.ndarray, cell: int = 12, sigma:
     return cv2.GaussianBlur(F.astype(np.float32), (0, 0), 0.8), wts
 
 
+PAPER_ISLAND_DARK = 0.20    # v0.37.3: a 'paper' cell this much darker than the broad paper level there ...
+PAPER_ISLAND_MAX = 0.40     # ... but not more than this (darker still is dark ink, where the old map was right) ...
+PAPER_ISLAND_COVER = 0.45   # ... with less than this share of paper in the 5 x 5 cells round it is art, not paper (0 = off)
 TINT_MIN_DE = 6.0          # a pale printed area (lemon-yellow text panel, cream box, pale sky) differs from the paper beside it by at least this (Lab a*b*)
 TINT_MIN_LIGHTER = 4.0     # ...and is lighter than that paper by at least this much (Lab L)
 TINT_MIN_CHROMA = 22.0     # ...and is clearly coloured (a near-neutral cream is paper, not print)
@@ -2892,7 +2947,12 @@ def correct_paper_field(rgb: np.ndarray, opts: Options, notes: list, profile=Non
     mask = mask & (np.linalg.norm(sab - med, axis=-1) < 5.0)
     if mask.mean() < 0.03:
         return None
-    F, wts = paper_field_grid(small, mask)
+    try:                                                                     # v0.37.3: the island rule is for AGED paper (a tan face looks like
+        _pl = cv2.cvtColor(np.median(small[mask], axis=0).reshape(1, 1, 3).astype(np.float32), cv2.COLOR_RGB2LAB)[0, 0]   # yellowed paper there; on white
+        _aged_paper = float(np.hypot(_pl[1], _pl[2])) >= PAPER_AGED_C   # paper a grey picture is not paper either way: Shadow 1 p.18's newspaper went cream)
+    except Exception:
+        _aged_paper = False
+    F, wts = paper_field_grid(small, mask, islands=_aged_paper and not opts.cover)   # (inside pages only - a cover's pale art moved, Valhalla 3)
     sel = wts > 0
     if sel.mean() < 0.10:
         return None
@@ -5949,6 +6009,13 @@ WHITE_DOT_PARAMS = dict(
     ink_max=0.12,      # at most this share of the ring may be black ink: a dot beside linework or inside a letter is left alone (v0.36.41: back to 12%; 0.36.40 had 18%)
     crowd=0.05,        # more white than this share of the neighbourhood (a 7-dot-wide window) = halftone / texture / paper, not a stray dot: left alone (v0.36.41: back to 5%; 0.36.40 had 7%)
     margin=0.03,       # on a whole page, the outer 3 % (paper margin, scan edge) is never touched
+    gap_fill=True,     # v0.36.98: a white gap between black ink and colour (the colour plate printed off the line) takes the colour it touches
+    touch_colour=0.25, # ... when at least this share of its one-pixel border is coloured print (an eye white or a letter's counter touches only ink: kept)
+    gap_closed=0.85,   # ... and at least this share of that border is ink or colour (a gap opening into white paper or a balloon is kept)
+    gap_len=15.0,      # ... a sliver along a line may be this many times the biggest dot long ...
+    gap_width=0.5,     # ... when it is no wider than this share of the biggest dot (measured inside it: a long curved gap too) ...
+    gap_area=12.0,     # ... and covers at most this many biggest-dot squares
+    gap_ink=0.10,      # a gap touches black ink for at least this share of its border: a white streak inside colour with no line (a highlight) is kept
 )
 
 
@@ -5963,7 +6030,7 @@ def fill_white_dots(out: np.ndarray, box=None, params: dict = None, info_out: di
     Returns (image, number of dots filled)."""
     P = dict(WHITE_DOT_PARAMS, **(params or {}))
     info = info_out if info_out is not None else {}
-    info.update({"filled": 0, "found": 0, "skipped": {"too big": 0, "not in colour": 0, "beside ink": 0, "crowded": 0, "margin": 0}})
+    info.update({"filled": 0, "found": 0, "gaps": 0, "skipped": {"too big": 0, "not in colour": 0, "beside ink": 0, "crowded": 0, "margin": 0, "thin": 0}})
     out0 = out
     out, back = _as_float(out)
     if out is None or min(out.shape[:2]) < 64:
@@ -5986,16 +6053,29 @@ def fill_white_dots(out: np.ndarray, box=None, params: dict = None, info_out: di
     area_max = math.pi * (d_max / 2.0) ** 2 * 1.6
     cand = []
     big = 0
+    sliver = set()                                                 # v0.36.98: long thin white along a line (judged as a possible gap only)
+    dist = None
     for i in range(1, n):
         x, y, w, h, a = (int(v) for v in st[i])
         if not (x0 <= x and y0 <= y and x + w <= x1 and y + h <= y1):
             continue
+        thin = max(w, h) > 2.2 * min(w, h) + 1                      # a thin white line, not a dot (v0.36.98: kept unless it is a gap between ink and colour)
         if a > area_max or max(w, h) > 1.8 * d_max:
-            if a > 0.2 * area_max:
-                big += 1
+            ok = False
+            if P["gap_fill"] and a <= P["gap_area"] * d_max * d_max and max(w, h) <= P["gap_len"] * d_max:
+                if dist is None:
+                    dist = cv2.distanceTransform(white.astype(np.uint8), cv2.DIST_L2, 3)
+                r_in = float(dist[y:y + h, x:x + w][lb[y:y + h, x:x + w] == i].max())
+                ok = 2.0 * r_in <= max(2.0, P["gap_width"] * d_max)
+            if not ok:
+                if a > 0.2 * area_max:
+                    big += 1
+                continue
+            sliver.add(i)
+        elif thin and not P["gap_fill"]:
             continue
-        if max(w, h) > 2.2 * min(w, h) + 1:                          # a thin white line, not a dot
-            continue
+        elif thin:
+            sliver.add(i)
         cand.append(i)
     info["found"] = len(cand)
     info["skipped"]["too big"] = big
@@ -6004,6 +6084,8 @@ def fill_white_dots(out: np.ndarray, box=None, params: dict = None, info_out: di
     # crowding: white dots everywhere (halftone gaps, paper texture) are not stray dots
     win = max(15, int(round(7 * d_max)))
     dens = cv2.blur(white.astype(np.float32), (win, win))              # how much of the neighbourhood is white at all
+    _small = white & (st[:, 4][lb] <= area_max) if P["gap_fill"] else None
+    dens_s = cv2.blur(_small.astype(np.float32), (win, win)) if _small is not None else dens   # v0.36.98: for a gap, only small white counts (open paper past the line does not)
     rr = max(2, int(round(0.6 * d_max)))
     k_ring = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * rr + 1, 2 * rr + 1))
     if len(cand) > 400:                                                # halftone / texture: thousands of white gaps. Settle the crowded ones in one go
@@ -6011,6 +6093,8 @@ def fill_white_dots(out: np.ndarray, box=None, params: dict = None, info_out: di
         cyy = np.clip(cent[ci, 1].round().astype(int), 0, H - 1)
         cxx = np.clip(cent[ci, 0].round().astype(int), 0, W - 1)
         crowded = (dens[cyy, cxx] - st[ci, 4] / float(win * win)) > P["crowd"]
+        if P["gap_fill"]:                                              # v0.36.98: open paper past a line is not texture: a gap is crowded only by small white
+            crowded &= (dens_s[cyy, cxx] - st[ci, 4] / float(win * win)) > P["crowd"]
         info["skipped"]["crowded"] += int(crowded.sum())
         cand = [int(c) for c in ci[~crowded]]
     res = f.copy()
@@ -6029,19 +6113,35 @@ def fill_white_dots(out: np.ndarray, box=None, params: dict = None, info_out: di
         lw, lcc, lwh = L[ya:yb, xa:xb][ringm], C[ya:yb, xa:xb][ringm], white[ya:yb, xa:xb][ringm]
         ink = (lw < 35.0) & (lcc < WHITE_DOT_INK_C)                    # v0.36.82: black ink is dark AND nearly colourless: a deep red (Ink density on a Golden Age page) is print
         coloured = ~lwh & ~ink
-        if float(ink.mean()) > P["ink_max"]:
-            info["skipped"]["beside ink"] += 1
-            continue
-        if float((~lwh).mean()) < P["ring_cover"] or not coloured.any() or float(lcc[coloured].mean()) < P["ring_chroma"]:
+        thin = i in sliver
+        gap_col = None
+        if float(ink.mean()) > P["ink_max"] or thin:
+            # v0.36.98 ('what if the white is between a black line and a color? I think it should take on the color rather than ignore it'):
+            # judged on the pixels the white touches. Touching coloured print (and closed in by ink and colour): it takes that colour.
+            touch = (cv2.dilate(comp, np.ones((3, 3), np.uint8)) > 0) & (comp == 0)
+            tl, tcc, tw = L[ya:yb, xa:xb][touch], C[ya:yb, xa:xb][touch], white[ya:yb, xa:xb][touch]
+            tink = (tl < 35.0) & (tcc < WHITE_DOT_INK_C)
+            tcol = ~tw & ~tink & (tcc >= P["ring_chroma"])
+            if (P["gap_fill"] and tcol.size and float(tcol.mean()) >= P["touch_colour"] and float((tink | tcol).mean()) >= P["gap_closed"]
+                    and float(tink.mean()) >= P["gap_ink"]):
+                gap_col = np.median(lab[ya:yb, xa:xb][touch][tcol], axis=0)
+            else:
+                info["skipped"]["thin" if (thin and float(ink.mean()) <= P["ink_max"]) else "beside ink"] += 1
+                continue
+        elif float((~lwh).mean()) < P["ring_cover"] or not coloured.any() or float(lcc[coloured].mean()) < P["ring_chroma"]:
             info["skipped"]["not in colour"] += 1
             continue
-        if float(dens[y:y + h, x:x + w].mean()) - float(comp.sum()) / float(win * win) > P["crowd"]:
+        if float((dens if gap_col is None else dens_s)[y:y + h, x:x + w].mean()) - float(comp.sum()) / float(win * win) > P["crowd"]:
             info["skipped"]["crowded"] += 1
             continue
         _rl = lab[ya:yb, xa:xb][ringm]
-        med = np.median(_rl[coloured], axis=0)                          # the print round the dot (0.36.82: a deep red under L 35 counts; black ink does not)
+        med = np.median(_rl[coloured], axis=0) if gap_col is None else gap_col   # the print round the dot (0.36.82: a deep red under L 35 counts; black ink does not)
+        if gap_col is not None:
+            info["gaps"] += 1
         rgb = cv2.cvtColor(med.reshape(1, 1, 3).astype(np.float32), cv2.COLOR_LAB2RGB).reshape(3)
         grown = cv2.dilate(comp, np.ones((3, 3), np.uint8)).astype(np.float32)           # one pixel more: the dot's soft fringe
+        if gap_col is not None:                                                          # v0.36.98: a gap's fringe never tints the black line beside it
+            grown *= ~((L[ya:yb, xa:xb] < 35.0) & (C[ya:yb, xa:xb] < WHITE_DOT_INK_C))
         a_ = cv2.GaussianBlur(grown, (0, 0), 0.6)[..., None]
         a_ = np.clip(a_ * 1.15, 0, 1) * (grown[..., None] > 0)
         res[ya:yb, xa:xb] = res[ya:yb, xa:xb] * (1 - a_) + rgb[None, None, :] * a_
@@ -6204,21 +6304,38 @@ def _lin_to_srgb(c):
     return np.where(c <= 0.0031308, c * 12.92, 1.055 * np.clip(c, 0, None) ** (1 / 2.4) - 0.055)
 
 
-def _paper_rgb(img: np.ndarray):
+PAPER_ART_BAND = 0.06     # v0.37.3: inside the picture the paper colour the original is whitened by (Newsstand colour) stays within this of the page's typical paper (log; 0 = off)
+
+
+def _paper_rgb(img: np.ndarray, art_band: bool = True):
     """Smooth full-size map of the paper's own colour (RGB) around every pixel, or None without usable paper (v0.36.78: art far from the paper's colour is not paper, see _paper_grid_checked)."""
     H, W = img.shape[:2]
     g = _paper_grid_checked(img)
     if g is None:
         return None
-    return cv2.resize(g[2].astype(np.float32), (W, H), interpolation=cv2.INTER_CUBIC)
+    F, wts = g[2].astype(np.float32), g[3]
+    if art_band and PAPER_ART_BAND > 0.0 and (wts > 0).any():
+        # v0.37.3 (Willie Williams 27: 'it lightened the image down that side ... the T in Torance'): the paper map is spread from the paper into the
+        # picture, so beside a browned outer margin the 'paper under the art' read dark brown. Newsstand colour whitens the original by it to judge
+        # each ink: the T (beside the margin) was whitened far harder than the R, read pink, and was moved to pink ink while the R stayed red. Away
+        # from paper the map may differ from the page's typical paper by PAPER_ART_BAND at most (log, per channel; soft): an ink is judged alike
+        # across the page.
+        ok = wts > 0
+        typ = np.median(F[ok], axis=0)
+        near = np.clip(cv2.GaussianBlur(ok.astype(np.float32), (0, 0), 2.0) * 3.0, 0.0, 1.0)[..., None]   # (a card dense with text, paper all round it, is paper)
+        lf, lt = np.log(np.maximum(F, 1e-3)), np.log(np.maximum(typ, 1e-3))
+        dv = np.minimum(lf - lt, 0.0)                                    # only paper DARKER (more stained) than typical is limited, never lighter
+        capped = lf - dv + PAPER_ART_BAND * np.tanh(dv / PAPER_ART_BAND)
+        F = np.exp(lf * near + capped * (1.0 - near)).astype(np.float32)
+    return cv2.resize(F, (W, H), interpolation=cv2.INTER_CUBIC)
 
 
-def whiten_like_chart(ref: np.ndarray, keep: float = PAL_INK_KEEP):
+def whiten_like_chart(ref: np.ndarray, keep: float = PAL_INK_KEEP, art_band: bool = True):
     """The original with its paper made white the way the palette chart's paper was (each colour divided by the local paper
     colour in linear light), except that printed ink keeps `keep` of the paper's tint: an ink layer is not see-through
     paper, so dividing the whole tint out of it (keep 0) turns orange-red titles pink and skin and yellows pale and cool.
     None when the paper cannot be found."""
-    pr = _paper_rgb(ref)
+    pr = _paper_rgb(ref, art_band)
     if pr is None:
         return None
     rl, pl = _srgb_to_lin(np.clip(ref.astype(np.float32), 0, 1)), np.maximum(_srgb_to_lin(np.clip(pr, 0.02, 1)), 0.02)
@@ -6266,7 +6383,7 @@ def _palette_lookup(eL, ea, eb):
     return out[0], out[1], out[2], out[3]
 
 
-def match_palette(rgb: np.ndarray, strength: float = 1.0, ref: np.ndarray = None):
+def match_palette(rgb: np.ndarray, strength: float = 1.0, ref: np.ndarray = None, art_band: bool = True):
     """'Newsstand colour': printed colour that is plausibly one of the Golden Age ink colours (COMIC_PALETTE) is moved
     toward it, so a cleaned page reads like the copy that stood on the newsstand, not like a scan of an aged one.
     Which palette colour a patch should be is judged from the ORIGINAL scan with its own paper made white (`ref`; falls
@@ -6305,7 +6422,7 @@ def match_palette(rgb: np.ndarray, strength: float = 1.0, ref: np.ndarray = None
     ev = None                                                           # colour evidence: the whitened original, else the page itself
     if ref is not None and ref.shape == rgb.shape:
         try:
-            wr = whiten_like_chart(ref)
+            wr = whiten_like_chart(ref, art_band=art_band)
             ev = None if wr is None else cv2.cvtColor(wr, cv2.COLOR_RGB2LAB)
         except Exception:
             ev = None
@@ -7901,6 +8018,88 @@ REBUILD_REF_MAX_DROP = 32.0   # v0.36.47: the 'paper' behind a side's rim must b
                               # 38 and 42 below. That art was painted over as a 'damaged rim', clipping 'ME.' and 'THE END'
 
 
+REBUILD_FRAME_SHARE = 0.30      # v0.37.24: a cut that would reach a printed frame line (a dark line after clean paper) along this share of the side: the side is left alone
+
+
+def _frame_line_depth(Lv: np.ndarray, maxd: int, light_run: int = 12, dark_L: float = 45.0, light_L: float = 62.0, art_de: float = 10.0) -> np.ndarray:
+    """v0.37.24: for each position along a side (Lv: depth x positions x Lab, depth 0 at the page edge), the depth of the first dark printed line that comes after at least
+    `light_run` px of light paper AND has something else than that paper right behind it (art: a pale sky, a wall) - a panel frame. A dark scan edge has no paper before it; a
+    spine fold or a crease has the same paper behind it, so neither counts. Positions with none get a large value. Judged on a 9-position average along the side, so lettering and
+    specks do not count."""
+    d = min(int(maxd) + 14, Lv.shape[0])
+    Lab = cv2.blur(np.ascontiguousarray(Lv[:d], dtype=np.float32), (9, 1))
+    L = Lab[..., 0]
+    light, dark = L > light_L, L < dark_L
+    n = L.shape[1]
+    big = 10 ** 6
+    out = np.full(n, big, np.int32)
+    run = np.zeros(n, np.int32)
+    seen = np.zeros(n, bool)
+    for r in range(min(int(maxd), d)):
+        run = np.where(light[r], run + 1, 0)
+        seen |= run >= light_run
+        hit = seen & dark[r] & (out == big)
+        out[hit] = r
+    k = np.nonzero(out < big)[0]
+    if k.size:
+        cs = np.concatenate([np.zeros((1, n, 3), np.float32), np.cumsum(Lab, axis=0)], 0)
+        r = out[k]
+        b0, b1 = np.maximum(0, r - light_run), np.maximum(1, r - 2)
+        a0, a1 = np.minimum(d - 1, r + 4), np.minimum(d, r + 12)
+        before = (cs[b1, k] - cs[b0, k]) / np.maximum(1, b1 - b0)[:, None]
+        after = (cs[a1, k] - cs[a0, k]) / np.maximum(1, a1 - a0)[:, None]
+        same = (np.hypot(after[:, 1] - before[:, 1], after[:, 2] - before[:, 2]) < art_de) | (a1 - a0 < 4)   # (colour, not lightness: a worn edge is lighter)
+        out[k[same]] = big                                  # the same paper behind the line: a fold or a crease, not a frame
+    return out
+
+
+BANNER_EDGE = 0.05             # v0.37.24 website footer banner: this share of the width at each end of every banner row is black ...
+BANNER_MIN = 0.012             # ... the banner is this share of the page height at least ...
+BANNER_MAX = 0.08              # ... and at most this
+BANNER_DARK = 45               # 'black' (grey 0..255)
+BANNER_PURE = 12               # the banner's black is a computer's black (0..12), not printed ink (a scanned black is 15 or more)
+
+
+def find_footer_banner(rgb: np.ndarray) -> int:
+    """v0.37.24 ('Auto-crop the black footer banner "Read more FREE comics on ReadComicOnline", with false-positive guards'): the rows of a website's banner along the bottom of a
+    page, or 0. A banner is a band from the bottom edge up whose rows are black at both ends (BANNER_EDGE of the width), BANNER_MIN - BANNER_MAX of the page high, with at least 3
+    all-black rows, black and white only (no colour), pure black (a scanned black is never that dark), white writing roughly in the middle and nowhere near the ends. Dark art running into the foot of a page goes on upward past BANNER_MAX: that is the page, not a banner."""
+    a = np.asarray(rgb)
+    if a.dtype != np.uint8:
+        a = np.clip(a * (255.0 if float(a.max()) <= 1.5 else 1.0), 0, 255).astype(np.uint8)
+    if a.ndim != 3 or a.shape[2] < 3:
+        return 0
+    h, w = a.shape[:2]
+    if h < 300 or w < 200:
+        return 0
+    g = cv2.cvtColor(np.ascontiguousarray(a[..., :3]), cv2.COLOR_RGB2GRAY).astype(np.int16)
+    e = max(8, int(round(BANNER_EDGE * w)))
+    lim = int(BANNER_MAX * h) + 2
+    t = h
+    for r in range(h - 1, max(-1, h - 1 - lim), -1):
+        if (g[r, :e] < BANNER_DARK).mean() >= 0.95 and (g[r, -e:] < BANNER_DARK).mean() >= 0.95:
+            t = r
+        else:
+            break
+    hb = h - t
+    if hb < BANNER_MIN * h or hb > BANNER_MAX * h:
+        return 0
+    gb = g[t:]
+    dark = gb < BANNER_DARK
+    if int(((dark.mean(1)) >= 0.98).sum()) < 3 or float(np.median(gb[dark])) > BANNER_PURE:
+        return 0
+    lab = cv2.cvtColor(np.ascontiguousarray(a[t:, :, :3]), cv2.COLOR_RGB2LAB).astype(np.float32)
+    if (np.hypot(lab[..., 1] - 128.0, lab[..., 2] - 128.0) > 25.0).mean() > 0.02:
+        return 0
+    white = gb > 170
+    if not (0.003 <= float(white.mean()) <= 0.30):
+        return 0
+    cols = np.nonzero(white.any(0))[0]
+    if cols.min() < e or cols.max() > w - e or not (0.35 <= cols.mean() / float(w) <= 0.65):
+        return 0
+    return int(hb)
+
+
 def rebuild_sides(rgb: np.ndarray, fracs=(0.07, 0.05, 0.035, 0.025), max_px: int = 110, dL_tol: float = 6.0,
                   dab_tol: float = 8.0, win: int = 31, dens_min: float = 0.4, cuts_in=None, angle=None, lines_out=None, lines_in=None):
     """Rebuild a damaged outer rim of the page as plain paper. Torn, shaded or hinge / staple strips, a dark edge line or
@@ -8011,6 +8210,9 @@ def rebuild_sides(rgb: np.ndarray, fracs=(0.07, 0.05, 0.035, 0.025), max_px: int
             uni_h = (z2h[..., 0].std(axis=0) < 5.0) & (np.hypot(z2hm[:, 1], z2hm[:, 2]) < 42.0)
             if uni_h.mean() >= 0.6 and _paper_rows(z2hm, uni_h).mean() >= 0.35:
                 cut = cut_hi
+        fl = _frame_line_depth(Lv, cut + 4)                 # v0.37.24 (sample 16: a cream margin measured against the pale sky inside the frame was all 'damaged'):
+        if (fl < cut + 4).mean() >= REBUILD_FRAME_SHARE:   # a cut that reaches a printed frame line after clean paper was measured against the art, not the
+            continue                                       # paper: the side is left as it is (its paper reference lay inside the frame)
         ln = _line_beyond(Lv, cut, D, min(H, W))
         if ln:
             lines[side] = ln
@@ -8829,6 +9031,20 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
 
     if trace is not None:
         trace_step(trace, "Original", "the scan as loaded", rgb, _t0)
+    if getattr(opts, "footer_banner", True) and not analyze_only and not _profile_only:
+        try:
+            _fb = find_footer_banner(rgb)
+        except Exception:
+            _fb = 0
+        if _fb:                                              # v0.37.24: a website's banner is not part of the page: cut before anything is measured
+            rgb = np.ascontiguousarray(rgb[:rgb.shape[0] - _fb])
+            rgb_as_received = rgb
+            H, W = rgb.shape[:2]
+            rep["width"], rep["height"] = W, H
+            rep["footer_banner"] = int(_fb)
+            notes.append("website banner along the bottom cut off (%d px)" % _fb)
+            if trace is not None:
+                trace_step(trace, "Website banner", "cut off the bottom (%d px)" % _fb, rgb, _t0)
     _pk = normalise_page_kind(getattr(opts, "page_kind", "auto"))       # v0.36.49: "auto" = the program decides (every earlier version); anything else is the person's word for this page
     if _pk != "auto":
         rep["page_kind_set"] = _pk
@@ -9382,7 +9598,7 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
         pf = 0.0
         try:
             ref_p = None if rep.get("printed_border") else _rot(rgb)       # (the original is judged with its 'paper' made white; a printed yellow border is not paper, and doing so turned faces pink)
-            out, pf = match_palette(out, opts.palette, ref=ref_p)
+            out, pf = match_palette(out, opts.palette, ref=ref_p, art_band=not opts.cover)   # (v0.37.3: inside pages only - Shadow 2's cover moved)
         except Exception:
             pf = 0.0
         rep["palette"] = round(pf, 4)

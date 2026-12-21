@@ -160,7 +160,7 @@ for _s in SLOTS:
 TOOL_ROW = {"fix": "page_2", "tape": "page_2", "text": "lettering_1", "redraw": "lettering_2", "colour": "colour_1", "recover": "colour_1",
             "keepcol": "colour_3", "black": "colour_3", "dots": "colour_4", "trim": "shape_1"}
 TOOL_KINDS = {"fix": ("fix",), "tape": ("tape",), "text": ("text",), "redraw": ("redraw",), "colour": ("colour",), "recover": ("recover",),
-              "keepcol": ("keepcol",), "black": ("setblack",), "dots": ("whitedots",), "trim": ("trim",), "specks": ("specks",),
+              "keepcol": ("keepcol",), "black": ("setblack",), "dots": ("whitedots",), "trim": ("trim",), "specks": ("specks", "spots"),
               "repair": ("repair",), "keep": ("keep",), "pencil": ("pencil",), "eraser": ("eraser",), "tone": ("tone",)}
 KIND_TO_ROW = {}
 for _t, _ks in TOOL_KINDS.items():
