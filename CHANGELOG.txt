@@ -36,7 +36,7 @@ in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Prop
            Golden quick set: 6 of 26 pages differ from the accepted pictures. 4 did already at 0.37.23 with the same numbers (secrom021_007,
            usfaf011_013, usfaf015_013, valkyrie1_008: the 0.37.4 changes not yet accepted). 2 are new and are this fix at work: secrom022_013
            (the right frame, part of a tree and the page number '2' are no longer painted out as paper) and youngbrides4_013 (the right frame of
-           two panels is no longer painted out). Not accepted: that is the owner's call. v45_smudge_panel / v45_real_pages: the 0.36.45 mutants now
+           two panels is no longer painted out). Both accepted with the owner's OK ('Accept the 2 pages'). v45_smudge_panel / v45_real_pages: the 0.36.45 mutants now
            put the old wandering profile back too (it no longer wanders, so the protection they test could not show); without the page flag
            the strip is now kept as well (was painted).
         6. RESULTS. edge_tools_tests ALL PASS (0 failed); session_tests, tools_tests ALL PASS; cover_tests 18 passed; fuzz_tools 1722 runs, 0

@@ -632,7 +632,7 @@
    ]
   }
  },
- "accepted_version": "0.36.89",
+ "accepted_version": "0.37.24",
  "quick_note": "v0.36.90: the quick set (golden_tests.py --quick), run after each change: a cover and an inside page of every book, plus the pages that caught side effects before (secrom022_013 khaki cap and uniform, usfaf011_013 khaki shirt, usfaf010_013 tan ground, secrom020_013 / usfaf015_013 faces, usfaf016_013 size ceiling). All pages are run before a version goes to GitHub.",
  "quick": [
   "ad2000_001",
