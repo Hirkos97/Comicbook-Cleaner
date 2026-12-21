@@ -3950,18 +3950,22 @@ def v45_smudge_panel():
     strip = float(dirt[330:530, 32:46].mean())
     check("smudge (v0.36.45): the edge strip of a panel whose frame profile wanders is not painted over (%.3f of it)" % strip, strip < 0.005, strip)
     check("smudge (v0.36.45): the black bits of art in that strip are kept", float(dirt[360:374, 34:44].mean()) < 0.01 and float(dirt[420:434, 34:44].mean()) < 0.01)
-    mA = mutant(("                    outside &= ~np.isin(_lb, _keep)", "                    pass"))
+    _wander = ("    have = have & ((pos >= g - drift) if far else (pos <= g + drift))", "    pass")   # (v0.37.24: the profile no longer wanders; the old wandering one is put back so the protection is still tested)
+    mA = mutant(("                    outside &= ~np.isin(_lb, _keep)", "                    pass"), _wander)
     rA = mA.margin_smudge_mask(im, panel_edge=True)
     sA = float(rA[0][330:530, 32:46].mean()) if rA else 0.0
     check("smudge (mutant): without the solid-ink protection the strip IS painted over (%.2f) - the check can fail" % sA, sA > 0.5, sA)
-    mB = mutant(("& band & outside       # (v0.36.45", "& band       # (v0.36.45"))
+    mB = mutant(("& band & outside       # (v0.36.45", "& band       # (v0.36.45"), _wander)
     rB = mB.margin_smudge_mask(im, panel_edge=True)
     sB = float(rB[0][330:530, 32:46].mean()) if rB else 0.0
     check("smudge (mutant): without '& outside' the black bits rule paints art black bits (%.2f) - the check can fail" % sB, sB > 0.1, sB)
     # without the flag (every page whose pale margin was not kept in front of dark art) the pass is exactly the 0.36.44 one: the golden pages changed when the protection ran everywhere
     r0 = cc.margin_smudge_mask(im)
     s0 = float(r0[0][330:530, 32:46].mean()) if r0 else 0.0
-    check("smudge (v0.36.45): without the page flag the pass is the 0.36.44 one (the wandering-profile strip is painted, %.2f)" % s0, s0 > 0.5, s0)
+    check("smudge (v0.37.24): without the page flag the strip is not painted either - the profile no longer wanders into the panel (%.2f)" % s0, s0 < 0.005, s0)
+    r0m = mutant(_wander).margin_smudge_mask(im)
+    s0m = float(r0m[0][330:530, 32:46].mean()) if r0m else 0.0
+    check("smudge (mutant): the wandering profile of 0.36.44 - 0.37.23 paints the strip (%.2f) - the check can fail" % s0m, s0m > 0.5, s0m)
     r00 = cc.margin_smudge_mask(_v45_fringe())
     p00 = float(r00[0][45:855, 570:580][(_v45_fringe()[45:855, 570:580].max(-1) < 0.6)].mean()) if r00 else 0.0
     check("smudge (v0.36.45): without the page flag the fringe beyond a frame line is removed as before (%.2f)" % p00, p00 > 0.4, p00)
@@ -4063,7 +4067,8 @@ def v45_real_pages():
     finally: rest()
     Lf = o_f.mean(-1)[255:500, 0:7]
     check("Special Ed. 05 (mutant): with no lightness floor the margin is cut (trim %s) and the strip turns dark (mean %.2f) - the check can fail" % (r_f.get("trim"), float(Lf.mean())), any(r_f.get("trim") or [0]) and float(Lf.mean()) < 0.6, (r_f.get("trim"), float(Lf.mean())))
-    mA = mutant(("                    outside &= ~np.isin(_lb, _keep)", "                    pass"))
+    _wander = ("    have = have & ((pos >= g - drift) if far else (pos <= g + drift))", "    pass")   # (v0.37.24: the profile no longer wanders; the old wandering one is put back so the protection is still tested)
+    mA = mutant(("                    outside &= ~np.isin(_lb, _keep)", "                    pass"), _wander)
     _r, o_a, _ra = run(mA, "bsg_se05")
     sh_a = float((o_a.mean(-1)[380:445, 8:14] > 0.75).mean())
     check("Special Ed. 05 (mutant): without the solid-ink protection the edge IS painted as paper (%.2f) - the check can fail" % sh_a, sh_a > 0.7, sh_a)
@@ -8202,6 +8207,80 @@ def v115_layout_queue_review_completed():
     check("Original (mutant): not switching to the original is noticed", not j2.conv)
 
 
+def v116_banner_and_sides():
+    """v0.37.24: the website footer banner is cut off (with its guards); an inside page that was the first file of its folder (16.jpg) is not taken for a cover; the side
+    rebuild no longer takes a pale sky inside the frame for the paper; a frame line that breaks off is not followed into the art by the smudge step."""
+    import cv2
+    import numpy as np
+    import comic_cleaner as cc
+    import comic_cleaner_gui as g
+
+    def page(h=900, w=620, band=None, band_val=0, band_col=None):
+        a = np.full((h, w, 3), (232, 214, 182), np.uint8)
+        cv2.rectangle(a, (50, 50), (w - 50, h - 120), (20, 20, 20), 3)
+        cv2.rectangle(a, (53, 53), (w - 53, h - 123), (120, 170, 220), -1)
+        if band:
+            col = band_col or (band_val, band_val, band_val)
+            a[h - band:] = col
+            cv2.putText(a, "Read more FREE comics on Example", (int(0.18 * w), h - band // 2 + 6), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+        return a
+    hb = cc.find_footer_banner(page(band=40))
+    check("banner: found (%d of 40 rows)" % hb, 38 <= hb <= 42, hb)
+    check("banner: a page without one - nothing", cc.find_footer_banner(page()) == 0)
+    check("banner: printed black (a scan's black, 28) - not a website banner", cc.find_footer_banner(page(band=40, band_val=28)) == 0)
+    check("banner: a dark blue band - colour, not a banner", cc.find_footer_banner(page(band=40, band_col=(0, 0, 50))) == 0)
+    check("banner: black art 20% of the page high - too tall for a banner", cc.find_footer_banner(page(band=180)) == 0)
+    m = mutant(("    if int(((dark.mean(1)) >= 0.98).sum()) < 3 or float(np.median(gb[dark])) > BANNER_PURE:",
+                "    if int(((dark.mean(1)) >= 0.98).sum()) < 3:"))
+    check("banner (mutant): printed black taken for a banner is noticed", m.find_footer_banner(page(band=40, band_val=28)) > 0)
+    m2 = mutant(("    if (np.hypot(lab[..., 1] - 128.0, lab[..., 2] - 128.0) > 25.0).mean() > 0.02:", "    if False:"))
+    check("banner (mutant): a coloured band taken for a banner is noticed", m2.find_footer_banner(page(band=40, band_col=(0, 0, 50))) > 0)
+    rgb = page(band=40).astype(np.float32) / 255.0
+    out, rep = cc.clean_array(rgb, cc.Options(denoise=0.0))
+    check("banner: the cleaner cuts it before anything else (%s -> %s, %s)" % (rgb.shape[:2], out.shape[:2], rep.get("footer_banner")),
+          rep.get("footer_banner") and out.shape[0] <= rgb.shape[0] - 38 and "website banner" in rep.get("notes", ""))
+    out2, rep2 = cc.clean_array(rgb, cc.Options(denoise=0.0, footer_banner=False))
+    check("banner: switched off, kept", not rep2.get("footer_banner"))
+    # the first file of a folder
+    check("cover: 16.jpg first of 16..20 is an inside page", not g.first_page_is_cover("16.jpg", ["16.jpg", "17.jpg", "18.jpg"]))
+    check("cover: 01.jpg / 000.jpg first is the cover", g.first_page_is_cover("01.jpg", ["01.jpg", "02.jpg"]) and g.first_page_is_cover("Book 012 - 000.jpg", ["Book 012 - 000.jpg", "Book 012 - 001.jpg"]))
+    check("cover: 'cover' / 'fc' in the name", g.first_page_is_cover("Scrooge 012 fc.jpg", ["Scrooge 012 fc.jpg", "Scrooge 012 02.jpg"]) and g.first_page_is_cover("cover.jpg", ["cover.jpg"]))
+    check("cover: the same number on every page (an issue number) is no page count - a cover", g.first_page_is_cover("Issue 5 a.jpg", ["Issue 5 a.jpg", "Issue 5 b.jpg"]))
+    m3 = gui_mutant(("    return not counts_pages", "    return True"))
+    check("cover (mutant): every first page a cover again is noticed", m3.first_page_is_cover("16.jpg", ["16.jpg", "17.jpg"]))
+    # side rebuild: a pale sky inside the frame is not the paper
+    H, W = 1400, 1000
+    a = np.full((H, W, 3), (230, 214, 190), np.uint8)
+    cv2.rectangle(a, (50, 50), (W - 51, H - 51), (25, 25, 25), 3)
+    cv2.rectangle(a, (53, 53), (W - 54, H - 54), (205, 225, 240), -1)
+    _o, _sh, cuts = cc.rebuild_sides(a.astype(np.float32) / 255.0)
+    check("sides: the margin outside a frame round a pale sky is not rebuilt into the art (%s)" % cuts, all(v < 50 for v in cuts.values()), cuts)
+    m4 = mutant(("        if (fl < cut + 4).mean() >= REBUILD_FRAME_SHARE:   # a cut that reaches a printed frame line after clean paper was measured against the art, not the",
+                 "        if False:"))
+    _o4, _s4, cuts4 = m4.rebuild_sides(a.astype(np.float32) / 255.0)
+    check("sides (mutant): the sky taken for the paper - cut into the frame - is noticed (%s)" % cuts4, any(v >= 50 for v in cuts4.values()), cuts4)
+    Lv = np.zeros((120, 40, 3), np.float32)
+    Lv[..., 0], Lv[..., 2] = 90.0, 15.0                 # cream paper ...
+    Lv[33:, :, 2] = -12.0                               # ... a pale blue sky behind the line
+    Lv[30:33, :, 0] = 10.0
+    check("frame line: found after the paper (%s)" % cc._frame_line_depth(Lv, 100)[:3], (cc._frame_line_depth(Lv, 100) == 30).all())
+    Lv[0:4, :, 0] = 5.0
+    check("frame line: a dark scan edge before the paper is not it", (cc._frame_line_depth(Lv, 100) == 30).all())
+    Lv[33:, :, 2] = 15.0
+    check("frame line: a fold with the same paper behind it is not a frame (secrom020)", (cc._frame_line_depth(Lv, 100) > 100).all())
+    m6 = mutant(("        out[k[same]] = big                                  # the same paper behind the line: a fold or a crease, not a frame", "        pass"))
+    check("frame line (mutant): a fold taken for a frame is noticed", (m6._frame_line_depth(Lv, 100) == 30).all())
+    # frame profile: a long run further in is not the frame line
+    vl = np.zeros((1500, 300), bool)
+    vl[500:1500, 90] = True
+    vl[0:400, 128] = True
+    prof = cc._frame_profile(vl, "left", 90)
+    check("profile: rows where the line breaks off keep its place, not a run 38 px inside (%d, %d)" % (prof[200], prof[1000]), prof is not None and prof[200] <= 98 and prof[1000] == 90)
+    m5 = mutant(("    have = have & ((pos >= g - drift) if far else (pos <= g + drift))", "    pass"))
+    p5 = m5._frame_profile(vl, "left", 90)
+    check("profile (mutant): following the run into the art is noticed (%d)" % p5[200], p5[200] > 110)
+
+
 def v114_hex_brush_letters():
     """v0.37.22: #12 the hex colour box (#RRGGBB / RRGGBB, normalised, wrong codes refused); #15 the brush outline's radius kept between limits and
     its colour following the strength; #9 'Letters'; typing in a text box does not fire the number / Z / V / L / F keys. Broken copies must fail."""
@@ -8481,7 +8560,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

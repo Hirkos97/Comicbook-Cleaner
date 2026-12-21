@@ -4,6 +4,44 @@ Every iteration gets a new number in comic_cleaner.py (__version__). The number 
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
 
+0.37.24 WEBSITE FOOTER BANNER CUT OFF; AN INSIDE PAGE NO LONGER TRIMMED LIKE A COVER OR PAINTED OVER AT ITS SIDES.
+        1. WHAT WAS WRONG. (#7) 'Auto-crop the black footer banner "Read more FREE comics on ReadComicOnline", with false-positive guards' (3 sample
+           pages from the owner). And the owner's sample 16 ('this is getting cropped weird on the sides', 'over-cropped on the left and right'):
+           three causes. (a) The page was the first file of its folder, so the window took it for the cover: the cover trim cut 83 px on the left
+           and 42 px on the right, down to the panel frames. (b) Cleaned as an inside page, the side rebuild measured the paper 75 px in - inside
+           the frame, on the pale sky - so the whole cream margin looked 'damaged' and 71 px were painted as paper, 20 px into the art. (c) With
+           (b) gone, the smudge step followed the left frame line where it broke off (a balloon over it) to a tree trunk and legs 20-40 px inside
+           the panel, and painted the frame, the balloon's edge and the first letters as paper.
+        2. FIX. comic_cleaner.py: find_footer_banner + Options.footer_banner (on): a band from the bottom edge up, black at both ends of every row,
+           1.2-8% of the page high, at least 3 all-black rows, a computer's black (median 12 or less; a scanned black is darker than that only
+           rarely), black and white only, white writing in the middle and clear of the ends - cut off first thing in clean_array (the report says
+           'website banner along the bottom cut off (N px)'). rebuild_sides: _frame_line_depth finds a printed frame - a dark line after at least
+           12 px of clean paper with something of another colour behind it (a spine fold or crease has the same paper behind it and does not
+           count); a side whose cut would reach a frame along 30% of it was measured against the art, not the paper, and is left alone. _frame_profile: a row whose
+           long run lies further than 0.5% of the side's length (6 px at least) inside the line's outermost point does not have the line; it is
+           filled in from the rows that do. comic_cleaner_gui.py first_page_is_cover: the first page of a folder is its cover unless its name
+           says it is a later page (its last number is 2 or more and counts the pages); 'cover', 'fc' or 'front' in the name is a cover.
+        3. NOT CHANGED. Covers (the first page named 0, 1, 000, cover, fc ...) are trimmed as before; the colour steps; Convert only pages are
+           copied as they are (a banner on them stays).
+        4. LIMITS. A single loose page named with a number of 2 or more (Scrooge 012.jpg) is taken for an inside page; set Page type to Cover
+           there. The banner check is for a black band with white writing; a banner of another colour is left. Sample 16's colour (strong blue sky)
+           is unchanged by this version.
+        5. TESTS. edge_tools_tests.py v116_banner_and_sides (20 checks): banner found on a made page (38-42 of 40 rows), not on a page without
+           one, a printed-black band, a dark-blue band or 20% black art - mutants: no pure-black check, no colour check - noticed; clean_array cuts
+           it and keeps it when switched off; first page 16 vs 01 / 000 / cover / fc / same number - mutant: every first page a cover - noticed;
+           side rebuild round a pale sky stays outside the frame - mutant: the sky as paper - noticed; frame line depth; a frame profile that
+           breaks off keeps the line's place - mutant: following the run inside - noticed. Tried on the owner's pages: the 3 banner pages lose
+           65-66 px at the foot, nothing else changes at the edges; the 80 golden pages and the regress pages (90 in all): no banner found.
+           Sample 16 as an inside page: frames and lettering kept on both sides (no side rebuilt; was 71 px on the right).
+           Golden quick set: 6 of 26 pages differ from the accepted pictures. 4 did already at 0.37.23 with the same numbers (secrom021_007,
+           usfaf011_013, usfaf015_013, valkyrie1_008: the 0.37.4 changes not yet accepted). 2 are new and are this fix at work: secrom022_013
+           (the right frame, part of a tree and the page number '2' are no longer painted out as paper) and youngbrides4_013 (the right frame of
+           two panels is no longer painted out). Not accepted: that is the owner's call. v45_smudge_panel / v45_real_pages: the 0.36.45 mutants now
+           put the old wandering profile back too (it no longer wanders, so the protection they test could not show); without the page flag
+           the strip is now kept as well (was painted).
+        6. RESULTS. edge_tools_tests ALL PASS (0 failed); session_tests, tools_tests ALL PASS; cover_tests 18 passed; fuzz_tools 1722 runs, 0
+           failures; window check 22 of 22. Golden quick: 6 of 26 differ (4 as at 0.37.23, 2 improved by this fix; see TESTS).
+
 0.37.23 THE APPROVED LAYOUT: QUEUE, NEEDS REVIEW (4 SLOTS), COMPLETED STRIP, TO DO BUTTONS UNDER THE PICTURE, APPROVE / CLEAN / ORIGINAL.
         1. WHAT WAS WRONG. The owner's list, mock-up approved with adjustments: (#5) remove the TO DO box, put its buttons under a shorter picture,
            a left QUEUE strip with up / down paging whose top item is the page being cleaned or converted; (#6) NEEDS REVIEW exactly 4 slots

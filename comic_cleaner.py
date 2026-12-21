@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.23"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.24"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -115,6 +115,7 @@ class Options:
     crop_cover: bool = True       # on a cover, crop off the plain pale paper strip along the sides (covers are printed to the edge)
     trim_edges: bool = True       # cut off black scanner / slide-mount strips along the page sides (before straightening)
     rotate_edges: str = "pad"     # after straightening: "pad" = nothing cut off (blank edges trimmed again on inside pages, border only where the tilt needs one), "crop" = trim the empty wedges, "same" = keep size
+    footer_banner: bool = True    # v0.37.24: a website's black banner along the bottom ('Read more FREE comics on ...') is cut off before cleaning
     remove_smudges: bool = True   # v0.36.40: older inside pages: grey smudges outside the art (dotted streaks) and smears in white word balloons are painted out
     smudge_mix: float = 1.0       # v0.36.46: how much of the smudge clean-up is kept (1 = all of it, the default and exactly as before; below 1 = blended back toward the page before it; 0 = none). Set by the step list's Balloon & Box Fill row.
     crease_fix: float = 0.0       # v0.36.44 (off by default): a fold cutting a page corner through blank paper is blended away (0 = off, 1 = on); see fix_corner_crease
@@ -785,6 +786,7 @@ def _art_margins(img: np.ndarray, good=None, small_near: bool = True, legacy: bo
 
 SMUDGE_PAD = 4            # v0.36.40: a mark must be at least this far outside the art to count as a mark in the margin
 SMUDGE_FRAME_PAD = 2      # beyond a frame line that was followed along its length, a mark must be this far from the line to count
+SMUDGE_PROFILE_DRIFT = 0.005   # v0.37.24: a followed frame line stays within this share of the side's length of its outermost point (a straightened page leans < 0.3 deg); further in is art
 SMUDGE_BLACK = 26.0       # Lab lightness below which a pixel is black ink
 SMUDGE_MARGIN_DE = 5.0    # in the margin, anything this far (Lab) from the paper's colour that is not black ink or strong colour is dirt
 SMUDGE_BAND = 45          # px beyond a side frame line in which small black bits are dirt
@@ -843,6 +845,13 @@ def _frame_profile(lm: np.ndarray, side: str, g: int):
         pos = lo + (sub.shape[1] - 1 - np.argmax(sub[:, ::-1], axis=1)) + 1
     else:
         pos = lo + np.argmax(sub, axis=1)
+    # v0.37.24 ('this is getting cropped weird on the sides'): where the frame line breaks off (a balloon over it, a faint line) the first long run further in was taken for it - a
+    # tree trunk, a leg 20-40 px inside the panel - and everything outside that was painted as paper. A frame line only leans a little: a row whose run lies further than that from
+    # the line's outermost point does not have the line; it is filled in from the rows that do.
+    drift = max(6, int(np.ceil(SMUDGE_PROFILE_DRIFT * n)))
+    have = have & ((pos >= g - drift) if far else (pos <= g + drift))
+    if int(have.sum()) < 0.3 * n:
+        return None
     k = np.arange(n)
     prof = np.interp(k, k[have], pos[have].astype(np.float64))
     pad = 20
@@ -8009,6 +8018,88 @@ REBUILD_REF_MAX_DROP = 32.0   # v0.36.47: the 'paper' behind a side's rim must b
                               # 38 and 42 below. That art was painted over as a 'damaged rim', clipping 'ME.' and 'THE END'
 
 
+REBUILD_FRAME_SHARE = 0.30      # v0.37.24: a cut that would reach a printed frame line (a dark line after clean paper) along this share of the side: the side is left alone
+
+
+def _frame_line_depth(Lv: np.ndarray, maxd: int, light_run: int = 12, dark_L: float = 45.0, light_L: float = 62.0, art_de: float = 10.0) -> np.ndarray:
+    """v0.37.24: for each position along a side (Lv: depth x positions x Lab, depth 0 at the page edge), the depth of the first dark printed line that comes after at least
+    `light_run` px of light paper AND has something else than that paper right behind it (art: a pale sky, a wall) - a panel frame. A dark scan edge has no paper before it; a
+    spine fold or a crease has the same paper behind it, so neither counts. Positions with none get a large value. Judged on a 9-position average along the side, so lettering and
+    specks do not count."""
+    d = min(int(maxd) + 14, Lv.shape[0])
+    Lab = cv2.blur(np.ascontiguousarray(Lv[:d], dtype=np.float32), (9, 1))
+    L = Lab[..., 0]
+    light, dark = L > light_L, L < dark_L
+    n = L.shape[1]
+    big = 10 ** 6
+    out = np.full(n, big, np.int32)
+    run = np.zeros(n, np.int32)
+    seen = np.zeros(n, bool)
+    for r in range(min(int(maxd), d)):
+        run = np.where(light[r], run + 1, 0)
+        seen |= run >= light_run
+        hit = seen & dark[r] & (out == big)
+        out[hit] = r
+    k = np.nonzero(out < big)[0]
+    if k.size:
+        cs = np.concatenate([np.zeros((1, n, 3), np.float32), np.cumsum(Lab, axis=0)], 0)
+        r = out[k]
+        b0, b1 = np.maximum(0, r - light_run), np.maximum(1, r - 2)
+        a0, a1 = np.minimum(d - 1, r + 4), np.minimum(d, r + 12)
+        before = (cs[b1, k] - cs[b0, k]) / np.maximum(1, b1 - b0)[:, None]
+        after = (cs[a1, k] - cs[a0, k]) / np.maximum(1, a1 - a0)[:, None]
+        same = (np.hypot(after[:, 1] - before[:, 1], after[:, 2] - before[:, 2]) < art_de) | (a1 - a0 < 4)   # (colour, not lightness: a worn edge is lighter)
+        out[k[same]] = big                                  # the same paper behind the line: a fold or a crease, not a frame
+    return out
+
+
+BANNER_EDGE = 0.05             # v0.37.24 website footer banner: this share of the width at each end of every banner row is black ...
+BANNER_MIN = 0.012             # ... the banner is this share of the page height at least ...
+BANNER_MAX = 0.08              # ... and at most this
+BANNER_DARK = 45               # 'black' (grey 0..255)
+BANNER_PURE = 12               # the banner's black is a computer's black (0..12), not printed ink (a scanned black is 15 or more)
+
+
+def find_footer_banner(rgb: np.ndarray) -> int:
+    """v0.37.24 ('Auto-crop the black footer banner "Read more FREE comics on ReadComicOnline", with false-positive guards'): the rows of a website's banner along the bottom of a
+    page, or 0. A banner is a band from the bottom edge up whose rows are black at both ends (BANNER_EDGE of the width), BANNER_MIN - BANNER_MAX of the page high, with at least 3
+    all-black rows, black and white only (no colour), pure black (a scanned black is never that dark), white writing roughly in the middle and nowhere near the ends. Dark art running into the foot of a page goes on upward past BANNER_MAX: that is the page, not a banner."""
+    a = np.asarray(rgb)
+    if a.dtype != np.uint8:
+        a = np.clip(a * (255.0 if float(a.max()) <= 1.5 else 1.0), 0, 255).astype(np.uint8)
+    if a.ndim != 3 or a.shape[2] < 3:
+        return 0
+    h, w = a.shape[:2]
+    if h < 300 or w < 200:
+        return 0
+    g = cv2.cvtColor(np.ascontiguousarray(a[..., :3]), cv2.COLOR_RGB2GRAY).astype(np.int16)
+    e = max(8, int(round(BANNER_EDGE * w)))
+    lim = int(BANNER_MAX * h) + 2
+    t = h
+    for r in range(h - 1, max(-1, h - 1 - lim), -1):
+        if (g[r, :e] < BANNER_DARK).mean() >= 0.95 and (g[r, -e:] < BANNER_DARK).mean() >= 0.95:
+            t = r
+        else:
+            break
+    hb = h - t
+    if hb < BANNER_MIN * h or hb > BANNER_MAX * h:
+        return 0
+    gb = g[t:]
+    dark = gb < BANNER_DARK
+    if int(((dark.mean(1)) >= 0.98).sum()) < 3 or float(np.median(gb[dark])) > BANNER_PURE:
+        return 0
+    lab = cv2.cvtColor(np.ascontiguousarray(a[t:, :, :3]), cv2.COLOR_RGB2LAB).astype(np.float32)
+    if (np.hypot(lab[..., 1] - 128.0, lab[..., 2] - 128.0) > 25.0).mean() > 0.02:
+        return 0
+    white = gb > 170
+    if not (0.003 <= float(white.mean()) <= 0.30):
+        return 0
+    cols = np.nonzero(white.any(0))[0]
+    if cols.min() < e or cols.max() > w - e or not (0.35 <= cols.mean() / float(w) <= 0.65):
+        return 0
+    return int(hb)
+
+
 def rebuild_sides(rgb: np.ndarray, fracs=(0.07, 0.05, 0.035, 0.025), max_px: int = 110, dL_tol: float = 6.0,
                   dab_tol: float = 8.0, win: int = 31, dens_min: float = 0.4, cuts_in=None, angle=None, lines_out=None, lines_in=None):
     """Rebuild a damaged outer rim of the page as plain paper. Torn, shaded or hinge / staple strips, a dark edge line or
@@ -8119,6 +8210,9 @@ def rebuild_sides(rgb: np.ndarray, fracs=(0.07, 0.05, 0.035, 0.025), max_px: int
             uni_h = (z2h[..., 0].std(axis=0) < 5.0) & (np.hypot(z2hm[:, 1], z2hm[:, 2]) < 42.0)
             if uni_h.mean() >= 0.6 and _paper_rows(z2hm, uni_h).mean() >= 0.35:
                 cut = cut_hi
+        fl = _frame_line_depth(Lv, cut + 4)                 # v0.37.24 (sample 16: a cream margin measured against the pale sky inside the frame was all 'damaged'):
+        if (fl < cut + 4).mean() >= REBUILD_FRAME_SHARE:   # a cut that reaches a printed frame line after clean paper was measured against the art, not the
+            continue                                       # paper: the side is left as it is (its paper reference lay inside the frame)
         ln = _line_beyond(Lv, cut, D, min(H, W))
         if ln:
             lines[side] = ln
@@ -8937,6 +9031,20 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
 
     if trace is not None:
         trace_step(trace, "Original", "the scan as loaded", rgb, _t0)
+    if getattr(opts, "footer_banner", True) and not analyze_only and not _profile_only:
+        try:
+            _fb = find_footer_banner(rgb)
+        except Exception:
+            _fb = 0
+        if _fb:                                              # v0.37.24: a website's banner is not part of the page: cut before anything is measured
+            rgb = np.ascontiguousarray(rgb[:rgb.shape[0] - _fb])
+            rgb_as_received = rgb
+            H, W = rgb.shape[:2]
+            rep["width"], rep["height"] = W, H
+            rep["footer_banner"] = int(_fb)
+            notes.append("website banner along the bottom cut off (%d px)" % _fb)
+            if trace is not None:
+                trace_step(trace, "Website banner", "cut off the bottom (%d px)" % _fb, rgb, _t0)
     _pk = normalise_page_kind(getattr(opts, "page_kind", "auto"))       # v0.36.49: "auto" = the program decides (every earlier version); anything else is the person's word for this page
     if _pk != "auto":
         rep["page_kind_set"] = _pk

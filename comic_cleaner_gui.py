@@ -1473,6 +1473,29 @@ DETAILS_COL_MIN_NARROW = 250   # v0.37.23: the step list's narrowest in a window
 REVIEW_SLOTS = 4               # v0.37.23 #6: NEEDS REVIEW shows this many pages
 
 
+COVER_WORDS = ("cover", "fc", "front")
+
+
+def _last_number(name):
+    nums = re.findall(r"\d+", Path(name).stem)
+    return int(nums[-1]) if nums else None
+
+
+def first_page_is_cover(first, names):
+    """v0.37.24 ('this is getting cropped weird on the sides': page 16 was the first file of its folder, taken for the cover and its sides trimmed like a cover's): the first page of
+    a folder is its cover unless its name says it is a later page - its last number is 2 or more and that number counts the pages (it differs from page to page). A name with
+    'cover', 'fc' or 'front' is a cover; a name with no number keeps the old rule (a cover)."""
+    stem = Path(first).stem.lower()
+    if re.search(r"(^|[^a-z])(%s)([^a-z]|$)" % "|".join(COVER_WORDS), stem):
+        return True
+    n = _last_number(first)
+    if n is None or n <= 1:
+        return True
+    nums = [_last_number(x) for x in names]
+    counts_pages = len(nums) < 2 or (None not in nums and len(set(nums)) == len(nums))
+    return not counts_pages
+
+
 def wrap_rows(widths, avail, gap=8):
     """v0.37.23: the row each button goes on when a row of buttons must fit in `avail` px (a row takes buttons until the next does not fit;
     a button wider than `avail` gets a row of its own)."""
@@ -6913,7 +6936,8 @@ class App(_TkBase):
         for j in self.jobs:                    # the first page of each folder is its cover (several folders are several comics)
             if j.rel.parts[0] not in seen_folders:
                 seen_folders.add(j.rel.parts[0])
-                j.cover = True
+                sibs_ = [x.rel.name for x in self.jobs if x.rel.parts[0] == j.rel.parts[0]]
+                j.cover = first_page_is_cover(j.rel.name, sibs_)    # v0.37.24: not when its name says it is a later page (16.jpg)
         for j in self.jobs:                    # hand edits from an earlier session, on pages not saved yet
             try:
                 saved = self._edits_db.get(str(j.path.resolve()))
