@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.29"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.30"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -8299,6 +8299,7 @@ BANNER_EDGE_TIGHT = 0.015      # v0.37.26: ... or this share, when the row is bl
 BANNER_BW = 0.75
 BANNER_DARK = 45               # 'black' (grey 0..255)
 BANNER_PURE = 12               # the banner's black is a computer's black (0..12), not printed ink (a scanned black is 15 or more)
+BANNER_SKIP = 2                # v0.37.30: up to this many rows in a row that are greyer (the soft bottom edge of JPEG letters) do not end the banner
 
 
 def find_footer_banner(rgb: np.ndarray) -> int:
@@ -8317,14 +8318,17 @@ def find_footer_banner(rgb: np.ndarray) -> int:
     e = max(8, int(round(BANNER_EDGE * w)))
     es = max(6, int(round(BANNER_EDGE_TIGHT * w)))         # v0.37.26 (sample 22: 'This should be removed 100% of the time'): the writing can start 3% from the
     lim = int(BANNER_MAX * h) + 2                          # edge; such a row still counts when only the outer 1.5% is black and the row is black and white only
-    t = h
+    t, miss = h, 0
     for r in range(h - 1, max(-1, h - 1 - lim), -1):
         if (g[r, :e] < BANNER_DARK).mean() >= 0.95 and (g[r, -e:] < BANNER_DARK).mean() >= 0.95:
-            t = r
+            t, miss = r, 0
         elif ((g[r, :es] < BANNER_DARK).mean() >= 0.95 and (g[r, -es:] < BANNER_DARK).mean() >= 0.95
               and (g[r] < BANNER_DARK).mean() >= 0.35 and ((g[r] < BANNER_DARK) | (g[r] > 170)).mean() >= BANNER_BW):
-            t = r
-        else:
+            t, miss = r, 0
+        elif (miss < BANNER_SKIP and (g[r, :es] < BANNER_DARK).mean() >= 0.95 and (g[r, -es:] < BANNER_DARK).mean() >= 0.95
+              and (g[r] < BANNER_DARK).mean() >= 0.35):
+            miss += 1                                      # v0.37.30 (sample 19, 'Did not remove bottom as it should have'): the bottom of the writing,
+        else:                                              # greyed by JPEG (63% black or white), ended the banner there; a row or two like it is skipped
             break
     hb = h - t
     if hb < BANNER_MIN * h or hb > BANNER_MAX * h:

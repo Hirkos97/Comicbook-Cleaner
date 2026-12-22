@@ -8636,6 +8636,40 @@ def v122_trim_adds_paper():
         root.destroy()
 
 
+def v123_banner_grey_text_rows():
+    """v0.37.30 (sample 19, 'Did not remove bottom as it should have'): the soft bottom edge of a banner's JPEG writing makes a row only 63% black or
+    white; that row ended the banner and only the strip below it was taken (27 px of 80, as a black scan edge). Up to BANNER_SKIP such rows in a row are
+    skipped now. Broken copies must fail."""
+    import cv2
+    import numpy as np
+    import comic_cleaner as cc
+
+    def page(grey_rows=1, h=1600, w=968):
+        a = np.full((h, w, 3), (200, 176, 148), np.uint8)
+        cv2.rectangle(a, (60, 60), (w - 60, h - 160), (20, 20, 20), 3)
+        cv2.rectangle(a, (63, 63), (w - 63, h - 163), (150, 190, 225), -1)
+        a[h - 80:] = 0
+        cv2.putText(a, "Read more FREE comics on ReadComicOnline", (30, h - 30), cv2.FONT_HERSHEY_SIMPLEX, 1.25, (255, 255, 255), 3, cv2.LINE_AA)
+        r0 = h - 26
+        for r in range(r0, r0 - grey_rows, -1):                       # the bottom of the writing, greyed: 45% black, 20% white, 35% grey
+            row = np.zeros((w, 3), np.uint8)
+            row[int(0.45 * w):int(0.65 * w)] = 255
+            row[int(0.65 * w):int(0.97 * w)] = 110
+            row[int(0.10 * w):int(0.13 * w)] = 110
+            a[r] = row
+        return a
+    hb = cc.find_footer_banner(page(1))
+    check("banner grey rows: one greyed row of writing - the whole 80 px banner found (%d)" % hb, 78 <= hb <= 82)
+    hb2 = cc.find_footer_banner(page(2))
+    check("banner grey rows: two greyed rows - still the whole banner (%d)" % hb2, 78 <= hb2 <= 82)
+    hb5 = cc.find_footer_banner(page(5))
+    check("banner grey rows: five greyed rows in a row (not writing) - the banner ends there, not taken whole (%d)" % hb5, hb5 < 78)
+    m = mutant(("BANNER_SKIP = 2  ", "BANNER_SKIP = 0  "))
+    check("banner grey rows (mutant): no row skipped (0.37.29) - only the strip below, noticed", m.find_footer_banner(page(1)) < 78)
+    m2 = mutant(("            miss += 1                                      # v0.37.30", "            pass                                           # v0.37.30"))
+    check("banner grey rows (mutant): skips never counted - noticed", m2.find_footer_banner(page(5)) >= 78)
+
+
 def v120_review_under_queue_and_tool_scroll():
     """v0.37.28 ('For the short windows issue ... That one works'): NEEDS REVIEW under QUEUE, its pages one above the other (as many as fit, at most 4,
     smaller rather than fewer); the tools take the whole height and scroll only when a short window cannot hold them. Broken copies must fail."""
@@ -9057,7 +9091,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

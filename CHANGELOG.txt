@@ -1,3 +1,22 @@
+0.37.30 THE WEBSITE FOOTER BANNER IS CUT WHOLE WHEN THE BOTTOM OF ITS WRITING IS GREYED BY JPEG.
+        1. WHAT WAS WRONG. Sample 19 ('Did not remove bottom as it should have', tag 'Edge or crop wrong'): the 80 px 'Read more FREE comics on
+           ReadComicOnline' banner was not found. find_footer_banner walks up from the bottom row while each row is banner-like; the soft bottom
+           edge of the white writing, greyed by JPEG, made one row only 63% black or white (it needs BANNER_BW 75%), so the walk stopped 26 rows up
+           and the 54 rows found were too few for the banner's own checks. Page edge then took the lowest 27 px as a black scan edge and painted
+           them as paper; the writing stayed. The owner trimmed 5.3% by hand.
+        2. FIX. comic_cleaner.py find_footer_banner: a row that has the black ends (BANNER_EDGE_TIGHT) and is at least 35% black but fails the
+           black-and-white share is skipped, up to BANNER_SKIP (2) such rows in a row; a third ends the banner as before. Every other check on the
+           band (at least 3 all-black rows, computer black, no colour, white writing in the middle, BANNER_MIN - BANNER_MAX of the page) is unchanged.
+        3. NOT CHANGED. Pages without such a banner: banner detection gives the same answer as 0.37.29 on all 80 golden pages and 10 regress pages
+           (none of them has a banner). The rest of the cleaning.
+        4. LIMITS. A banner whose writing leaves three or more greyed rows in a row is still cut short (none seen); then Trim / rotate by hand.
+           Sample 19's page is not in the test pages (it would go in the private zip); the test uses a made-up banner with the same greyed rows.
+        5. TESTS. v123_banner_grey_text_rows: one or two greyed rows - the whole 80 px banner; five in a row - not taken whole (mutant: no row
+           skipped - noticed; mutant: skips never counted - noticed). v118's banner checks (writing near the ends, colour, grey stripes) pass as before.
+        6. RESULTS. Sample 19: find_footer_banner 0 -> 80; cleaned, the page is 1504 px high with no banner (it was 1515 with the writing left after a
+           5.3% hand trim). Checks: edge, session, tools ALL PASS; cover 18; fuzz 1722 / 0; window 23 of 23. Golden: banner detection compared on
+           all 80 golden and 10 regress pages (no change); the full golden set is for the owner's PC.
+
 0.37.29 MOVE (H): PAN THE ZOOMED PICTURE WITH A TOOL CHOSEN; KEEP COLOUR'S FILL AREA WORKS ON THE BLACKENED AREA; TRIM CAN ADD A PAPER BORDER.
         1. WHAT WAS WRONG / ASKED. (a) 'The Cleaner should have a selector so that when you zoom into the image you can move it around. If you
            select a cleaning tool, currently that tool stays active and it becomes challenging to move the zoomed picture around without enacting
