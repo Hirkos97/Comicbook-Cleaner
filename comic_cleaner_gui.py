@@ -1487,6 +1487,7 @@ DETAILS_COL_MIN_NARROW = 250   # v0.37.23: the step list's narrowest in a window
 REVIEW_SLOTS = 4               # v0.37.23 #6: NEEDS REVIEW shows this many pages
 CARD_TALL = True               # v0.37.26 ('Move the image further left ... Make the Cleaning tools expand vertically'): the narrow, tall FIX TOOLS card
 PICTURE_SHARE = 0.75           # v0.37.25 ('Make the big picture 25% smaller and give the space to the What was done column')
+REVIEW_MIN_H = 64              # v0.37.28: NEEDS REVIEW's pages (under QUEUE) get smaller to fit, but not under this height
 REVIEW_H = 150                 # v0.37.25: the height of NEEDS REVIEW's row of pages (it no longer takes all the height under the tools)
 
 
@@ -1628,15 +1629,17 @@ class Belt(tk.Frame):
     side='right' (TO DO): the page next up sits at the left end, next to the picture; side='left' (CLEANED): the newest at the right end.
     Thumbnails get smaller away from the picture. Click a page to open it; Ctrl / Shift + click pick pages as in the old strip."""
 
-    def __init__(self, master, title, on_pick, side, on_select=None, empty="", extra_below=False, title_fg=None, cap=None):
+    def __init__(self, master, title, on_pick, side, on_select=None, empty="", extra_below=False, title_fg=None, cap=None, vertical=False):
         super().__init__(master, bg=BELT_BG, highlightbackground=CARD_EDGE, highlightthickness=1)
         self.on_pick, self.on_select, self.side, self.empty = on_pick, on_select, side, empty
         self.cap = cap                                       # v0.37.23: NEEDS REVIEW shows exactly `cap` slots (4), one row
+        self.vertical = vertical                             # v0.37.28: ... or one above the other, as many as fit (at most `cap`), in a narrow column
         head = tk.Frame(self, bg=BELT_BG)
-        head.pack(fill="x", padx=10, pady=(6, 2))
-        tk.Label(head, text=title, bg=BELT_BG, fg=title_fg or MUTED, font=CARD_TITLE_FONT if not title_fg else (CARD_TITLE_FONT[0], CARD_TITLE_FONT[1], "bold")).pack(side="left")
-        self.lbl_sub = tk.Label(head, text="", bg=BELT_BG, fg=FG, font=("Segoe UI", 9))
-        self.lbl_sub.pack(side="left", padx=(8, 0))
+        head.pack(fill="x", padx=4 if vertical else 10, pady=(6, 2))
+        tk.Label(head, text=title, bg=BELT_BG, fg=title_fg or MUTED, font=CARD_TITLE_FONT if not title_fg else (CARD_TITLE_FONT[0], CARD_TITLE_FONT[1], "bold")).pack(
+            side="top" if vertical else "left")
+        self.lbl_sub = tk.Label(head, text="", bg=BELT_BG, fg=FG, font=("Segoe UI", 9), wraplength=110 if vertical else 0, justify="center")
+        self.lbl_sub.pack(side="top" if vertical else "left", padx=(0 if vertical else 8, 0))
         self.extra = ttk.Frame(self if extra_below else head)  # the belt's own buttons (Flagged; ... Convert all, Finish remaining images)
         if extra_below:                                      # (v0.37.0: on a line of their own under the title - they do not fit beside it)
             self.extra.pack(padx=8, pady=(0, 4))
@@ -1719,15 +1722,32 @@ class Belt(tk.Frame):
         n = int(self.cap)
         Hc = max(1, c.winfo_height())
         gap = 10
-        sw = max(20, (W - gap * (n + 1)) // n)
-        sh = max(30, min(Hc - 34, int(sw / 0.68)))
-        sw = min(sw, int(sh * 0.68)) if sh < sw / 0.68 else sw
-        x0_all = (W - (n * sw + (n - 1) * gap)) // 2
-        top = max(4, (Hc - sh - 24) // 2)
-        if not self.items:
+        if self.vertical:                                    # v0.37.28: one above the other, as many as the column's height holds
+            sw = max(20, W - 2 * gap)
+            room = Hc - 6 - (56 if not self.items else 0)
+            want_n = max(1, min(n, len(self.items) or 1))
+            for n in range(want_n, 0, -1):                     # smaller pages so the waiting ones fit (not under REVIEW_MIN_H tall)
+                sh = min(int(sw / 0.68), room // n - 24 - gap)
+                if sh >= REVIEW_MIN_H:
+                    break
+            sh = max(30, sh)
+            sw = min(sw, int(sh * 0.68))
+            if not self.items:
+                c.create_text(W // 2, 20, text=self.empty, fill=MUTED, font=("Segoe UI", 9), width=max(40, W - 8), justify="center")
+        else:
+            sw = max(20, (W - gap * (n + 1)) // n)
+            sh = max(30, min(Hc - 34, int(sw / 0.68)))
+            sw = min(sw, int(sh * 0.68)) if sh < sw / 0.68 else sw
+        x0_all = (W - (n * sw + (n - 1) * gap)) // 2 if not self.vertical else (W - sw) // 2
+        top = max(4, (Hc - sh - 24) // 2) if not self.vertical else 6
+        if not self.items and not self.vertical:
             c.create_text(W // 2, top + sh + 14, text=self.empty, fill=MUTED, font=("Segoe UI", 9))
         for s_ in range(n):
-            x0 = x0_all + s_ * (sw + gap)
+            x0 = x0_all + s_ * (sw + gap) if not self.vertical else x0_all
+            if self.vertical:
+                top = 6 + s_ * (sh + 24 + gap) + (56 if not self.items else 0)
+                if top + sh > Hc and s_ > 0:
+                    break
             if s_ >= len(self.items):
                 c.create_rectangle(x0, top, x0 + sw, top + sh, outline="#2d2d33", width=1, dash=(4, 4))
                 continue
@@ -5271,18 +5291,36 @@ class App(_TkBase):
         ccol = ttk.Frame(line)                                               # v0.37.6: the picture, the page's buttons and THIS PAGE, one column
         ccol.grid(row=1, column=3, rowspan=3, sticky="ns", padx=4)
         self._ccol = ccol
-        self._ltools, self._rtools = ttk.Frame(line), ttk.Frame(ccol)
-        self._ltools.grid(row=1, column=1, sticky="new", pady=(4, 10))    # v0.37.0: the tools above the belts (v0.37.1: as wide as TO DO) ('move the to do downward')
+        # v0.37.28 ('For the short windows issue ... That one works'): the tools have the left column's whole height (NEEDS REVIEW went under QUEUE);
+        # if a short window still cannot hold them, they scroll (a scroll bar shows only then)
+        lwrap = ttk.Frame(line)
+        lwrap.grid(row=1, column=1, rowspan=3, sticky="nsew", pady=(4, 10))
+        self._lcanvas = tk.Canvas(lwrap, bg=BG, highlightthickness=0, width=1, height=1)
+        self._lcanvas.pack(side="left", fill="both", expand=True)
+        self._lsb = ttk.Scrollbar(lwrap, orient="vertical", command=self._lcanvas.yview)
+        self._lcanvas.configure(yscrollcommand=self._lsb.set)
+        self._ltools, self._rtools = ttk.Frame(self._lcanvas), ttk.Frame(ccol)
+        self._lwin = self._lcanvas.create_window(0, 0, window=self._ltools, anchor="nw")
+        self._ltools.bind("<Configure>", lambda e: self._ltools_fit(), add="+")
+        self._lcanvas.bind("<Configure>", lambda e: self._ltools_fit(), add="+")
+        for ev_ in ("<MouseWheel>", "<Button-4>", "<Button-5>"):             # (the wheel scrolls the tools when the pointer is over them and they scroll)
+            self.bind_all(ev_, self._ltools_wheel, add="+")
         self._rtools.pack(side="bottom", fill="x", pady=(6, 0))           # (v0.37.6: THIS PAGE under the picture and its buttons)
         # v0.37.23 #5 ('Remove the TO DO box ... add a left queue strip with up/down paging'): the TO DO belt is now the QUEUE column; its buttons
         # moved under the picture (self._todo_row)
-        self.belt_todo = PagedStrip(line, "QUEUE", self._activate_page, width=STRIP_W, empty="Nothing left to do")
-        self.belt_todo.grid(row=0, column=0, rowspan=4, sticky="nsew", padx=(0, 6))
-        self.belt_done = Belt(line, "NEEDS REVIEW", self._activate_page, "left", on_select=self._strip_select,   # (v0.37.15: was CLEANED - 'how about Needs Review')
-                              empty="Cleaned pages wait here for your OK", title_fg=STATE_COLOURS["flag"], cap=REVIEW_SLOTS)   # (v0.37.18: red; v0.37.23: 4 slots)
-        self.belt_done.grid(row=3, column=1, sticky="sew", pady=(8, 0))     # v0.37.25 ('Make Needs Review shorter so that there is more room for the
-        self.belt_done.canvas.configure(height=REVIEW_H, width=1)   # (v0.37.26: as wide as the tools card, not wider)
-        #                # cleaning tools'): one short row at the foot; the tools get the height above it
+        lcol = tk.Frame(line, bg=BG)                                         # v0.37.28: QUEUE over NEEDS REVIEW, the left edge of the window
+        lcol.grid(row=0, column=0, rowspan=4, sticky="nsew", padx=(0, 6))
+        self._lcol_box = lcol
+        self.belt_todo = PagedStrip(lcol, "QUEUE", self._activate_page, width=STRIP_W, empty="Nothing left to do")
+        lcol.rowconfigure(0, weight=1, uniform="lcol")                        # (the two halves of the column)
+        lcol.rowconfigure(1, weight=1, uniform="lcol")
+        lcol.columnconfigure(0, weight=1)
+        self.belt_todo.grid(row=0, column=0, sticky="nsew")
+        self.belt_done = Belt(lcol, "NEEDS REVIEW", self._activate_page, "left", on_select=self._strip_select,   # (v0.37.15: was CLEANED - 'how about Needs Review')
+                              empty="Cleaned pages wait here for your OK", title_fg=STATE_COLOURS["flag"], cap=REVIEW_SLOTS,   # (v0.37.18: red; v0.37.23: 4 slots)
+                              extra_below=True, vertical=True)                 # v0.37.28: under QUEUE, the pages one above the other
+        self.belt_done.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
+        self.belt_done.canvas.configure(height=1, width=1)
         self._lcol, self._rcol = self.belt_todo, self.belt_done
         self._acts = ttk.Frame(ccol)                                         # this page's own buttons, under the picture
         self._todo_row = ttk.Frame(ccol)                                     # v0.37.23: the TO DO buttons (... Convert issue, Convert all, Finish remaining)
@@ -9956,7 +9994,7 @@ class App(_TkBase):
         queue_w = max(sw_, self.belt_todo.winfo_reqwidth()) + 6
         dmin += 12                                                      # (the step list's own padding)
         self._card_layout(not CARD_TALL and W - self._card_w_wide - dmin - comp_w - queue_w - 2 * 80 >= 480)   # (v0.37.26: the tall card)
-        side = max(self._ltools.winfo_reqwidth(), 240)                # (the tools always fit beside the picture)
+        side = max(self._ltools.winfo_reqwidth(), 240) + (self._lsb.winfo_reqwidth() if self._lsb.winfo_manager() else 0)   # (the tools always fit beside the picture)
         # v0.37.6: the left side is as wide as its tools need; the step list (at least dmin) takes what the picture leaves
         if abs(int(self._line.grid_columnconfigure(1)["minsize"] or 0) - side) > 2:
             self._line.columnconfigure(1, minsize=side)
@@ -9972,6 +10010,36 @@ class App(_TkBase):
                 self._wrap_into(fr_, every_, want_, w + 40)            # (v0.37.23: the button rows wrap at the picture's width)
         vb_ = self._view_box.winfo_reqwidth() + 20 if self._view_box.winfo_manager() else 0   # v0.37.23: the name and the view buttons share the picture's width
         self.lbl_page.configure(wraplength=max(140, w - vb_))                # (v0.37.6: as wide as the picture: a long name wraps over it)   # v0.36.99 / 0.37.0: a long page name wraps instead of being cut (it spans the window now)
+
+    def _ltools_fit(self):
+        """v0.37.28: the tools' scroll area as wide as the tools; a scroll bar only when the window is too short to hold them."""
+        try:
+            rw, rh = self._ltools.winfo_reqwidth(), self._ltools.winfo_reqheight()
+            c = self._lcanvas
+            if int(c.cget("width")) != rw:
+                c.configure(width=rw)
+            c.itemconfigure(self._lwin, width=rw)
+            c.configure(scrollregion=(0, 0, rw, rh))
+            hc = c.winfo_height()
+            need = hc > 20 and rh > hc + 2
+            if need and not self._lsb.winfo_manager():
+                self._lsb.pack(side="right", fill="y")
+                self.after_idle(self._fit_centre)
+            elif not need and self._lsb.winfo_manager():
+                self._lsb.pack_forget()
+                c.yview_moveto(0.0)
+                self.after_idle(self._fit_centre)
+        except Exception:
+            pass
+
+    def _ltools_wheel(self, e):
+        try:
+            if not self._lsb.winfo_manager() or not str(e.widget).startswith(str(self._lcanvas)):
+                return
+            up = getattr(e, "delta", 0) > 0 or getattr(e, "num", 0) == 4
+            self._lcanvas.yview_scroll(-2 if up else 2, "units")
+        except Exception:
+            pass
 
     def _pc_rows(self, w):
         """v0.37.6: THIS PAGE's buttons in one line under the picture, or - when the picture is narrower than that line - Page type on its own line."""
@@ -10972,12 +11040,13 @@ class WindowCheck:
             idx = app.idx
             every = sorted(todo + cleaned + done + ([idx] if idx not in done else [])) == list(range(len(app.jobs)))
             slots = review_order(cleaned, idx)[:REVIEW_SLOTS]     # v0.37.23: QUEUE shows the first screenful, NEEDS REVIEW 4 slots
+            nrev = len(app.belt_done.shown)                       # (v0.37.28: under QUEUE, as many slots as the height holds)
             shown = (app.belt_todo.shown == todo[:len(app.belt_todo.shown)] and (len(app.belt_todo.shown) > 0) == bool(todo)
-                     and app.belt_done.shown == slots and app.lbl_comp.cget("text") == str(len(done)))
+                     and app.belt_done.shown == slots[:nrev] and (nrev > 0) == bool(slots) and app.lbl_comp.cget("text") == str(len(done)))
             x = lambda w: w.winfo_rootx()
             y = lambda w: w.winfo_rooty()
             order = (x(app.belt_todo) < x(app._bar2) < x(app.btn_next) < x(app._centre) < x(app.btn_back) < x(app._details) < x(app.comp_box)   # v0.37.23 layout
-                     and abs(x(app.belt_done) - x(app._bar2)) < 30 and y(app._bar2) < y(app.belt_done)                          # (FIX TOOLS over NEEDS REVIEW)
+                     and abs(x(app.belt_done) - x(app.belt_todo)) < 10 and y(app.belt_todo) < y(app.belt_done)                  # (v0.37.28: QUEUE over NEEDS REVIEW)
                      and y(app._centre) < y(app._acts) < y(app._todo_row) < y(app._page_card))                                 # (picture, its buttons, TO DO's, THIS PAGE)
             right = app.winfo_rootx() + app.winfo_width()
             inside = all(w.winfo_ismapped() and x(w) + w.winfo_width() <= right + 2
@@ -10993,12 +11062,12 @@ class WindowCheck:
                     c.event_generate("<Button-1>", x=int((bb[0] + bb[2]) / 2 - c.canvasx(0)), y=int((bb[1] + bb[3]) / 2))
                     self.pump(lambda: app.idx == k, 30)
                 app.refresh_strip(); pause(0.4)
-                opened = app.idx == k and k not in app.belt_done.shown and len(app.belt_done.shown) == min(REVIEW_SLOTS, len(cleaned) - 1 + (idx in cleaned))
+                opened = app.idx == k and k not in app.belt_done.shown and len(app.belt_done.shown) == min(nrev, len(cleaned) - 1 + (idx in cleaned))
                 app._goto(idx); pause(0.4)
             return (every and shown and order and inside and opened,
                     "each page in one place %s; QUEUE %s, NEEDS REVIEW %s of %s, COMPLETED %s (%s); left to right in order %s; inside the window %s; a click on a review page opened it and refilled its slot %s" % (
                         every, todo[:6], slots, len(cleaned), len(done), shown, order, inside, opened))
-        self.step("layout: QUEUE | tools over NEEDS REVIEW | picture, buttons, THIS PAGE | step list | COMPLETED", line)
+        self.step("layout: QUEUE over NEEDS REVIEW | tools | picture, buttons, THIS PAGE | step list | COMPLETED", line)
 
         def toolbar():
             app.toggle_tools_section(True)                 # (v0.36.85: the tools can be folded away)
@@ -11042,11 +11111,12 @@ class WindowCheck:
             boxes = [c.bbox("b%d" % k) for k in app.belt_done.shown]
             hs = [bb[3] - bb[1] for bb in boxes if bb]
             tops_ = [bb[1] for bb in boxes if bb]
-            row = not tops_ or max(tops_) - min(tops_) <= 12
-            inside = all(bb[2] <= c.winfo_width() + 2 for bb in boxes if bb)
+            lefts_ = [bb[0] for bb in boxes if bb]
+            row = not lefts_ or (max(lefts_) - min(lefts_) <= 12 and tops_ == sorted(tops_))      # (v0.37.28: one above the other, under QUEUE)
+            inside = all(bb[2] <= c.winfo_width() + 2 and bb[3] <= c.winfo_height() + 2 for bb in boxes if bb)
             ok = len(app.belt_done.shown) <= REVIEW_SLOTS and row and inside and (max(hs) - min(hs) <= 40 if hs else True)
-            return (ok and h_pic >= 420, "NEEDS REVIEW %d pages, heights %s, one row %s, inside %s; the picture %d px tall" % (len(hs), hs, row, inside, h_pic))
-        self.step("NEEDS REVIEW: at most 4 slots in one row", belt_size)
+            return (ok and h_pic >= 420, "NEEDS REVIEW %d pages, heights %s, one column %s, inside %s; the picture %d px tall" % (len(hs), hs, row, inside, h_pic))
+        self.step("NEEDS REVIEW: at most 4 slots, one above the other", belt_size)
 
         def merged():                                      # v0.36.96: one list of every step; a click on a box takes a step off and puts it back
             pause = lambda s_: self.pump((lambda t: lambda: time.time() - t > s_)(time.time()))

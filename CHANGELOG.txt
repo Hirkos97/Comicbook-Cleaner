@@ -1,3 +1,23 @@
+0.37.28 NEEDS REVIEW UNDER QUEUE; THE TOOLS HAVE THE LEFT COLUMN'S WHOLE HEIGHT (AND SCROLL IF STILL SHORT).
+        1. WHAT WAS WRONG. 0.37.27 LIMITS: on a window 900 px high, Add colour's controls pushed NEEDS REVIEW below the bottom of the left
+           column. Asked how to handle it; the owner picked 'NEEDS REVIEW at the bottom of the QUEUE column' ('That one works'), with a scroll bar
+           on the tools as the last resort.
+        2. FIX. comic_cleaner_gui.py: column 0 is QUEUE over NEEDS REVIEW, two equal halves. Belt(vertical=True): NEEDS REVIEW's pages one
+           above the other, as many as the half holds (at most REVIEW_SLOTS 4); they get smaller to fit, down to REVIEW_MIN_H (64 px) tall,
+           before one is left out; title, count and Flagged on lines of their own. The FIX TOOLS card has rows 1-3 of column 1 (the whole height)
+           inside a scroll area (_lcanvas): _ltools_fit keeps it as wide as the card and shows a scroll bar only when the card is taller than
+           the room; the mouse wheel scrolls it then.
+        3. NOT CHANGED. Which pages NEEDS REVIEW shows and in what order; a click opens a page; QUEUE paging; the tools themselves.
+        4. LIMITS. At 900 px high NEEDS REVIEW shows 2 or 3 pages (it said 4 in a row before); the count above them still says how many wait.
+           With Add colour on at 900 px the tools are 14 px taller than the room, so the thin scroll bar shows.
+        5. TESTS. v120_review_under_queue_and_tool_scroll (real widgets): 3 waiting pages in one column inside the half (mutant: the old row
+           layout - noticed; mutant: pages never made smaller - noticed), at most 4, a short column shows fewer not cut pages; no scroll bar when
+           the tools fit, one when they do not (mutant: never - noticed). Window check: QUEUE over NEEDS REVIEW, slots one above the other.
+           v95 / v115 / v118 layout text checks updated.
+        6. RESULTS. Window at 1560x900: QUEUE, then NEEDS REVIEW with 2 of 2 waiting pages, the tools down the whole column. Checks: edge ALL
+           PASS after three old text checks were brought up to date (v81, v102, v111); session, tools ALL PASS; cover 18; fuzz 1722 / 0;
+           window 22 of 22. Golden not run (no cleaning change).
+
 0.37.27 PROCESS REMAINING IMAGES; SLIDER ON A PROCESSED PAGE WHEN PAUSED; FILL AREA REPLACES FREE-FORM; DEEPER RICH ENRICHMENT.
         1. WHAT WAS WRONG / ASKED. (a) 'Change Finish Remaining Images to Process Remaining Images.' (b) 'When I pause and select an already processed
            image, I should see the slider so I can view the difference between clean and not.' A page saved during a run went straight to the output
