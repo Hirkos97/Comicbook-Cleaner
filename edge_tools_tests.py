@@ -167,7 +167,7 @@ def geometry():
     check("trim: keep-size gives back the same size", k is not None and k.shape == pg.shape)
     check("trim: ... and the middle of the page is unchanged", np.array_equal(k[60:H - 60, 40:W - 40], pg[60:H - 60, 40:W - 40]))
     check("trim: ... and the added margin is paper colour (no art copied)", float(k[:, :30].std(axis=(0, 1)).max()) < 0.06)
-    for bad in ({"frac": [0.3, 0, 0.3, 0]}, {"frac": [0, 0.3, 0, 0.3]}, {"frac": [0, 0, 0, 0]}, {"frac": [-0.1, 0, 0, 0]},
+    for bad in ({"frac": [0.3, 0, 0.3, 0]}, {"frac": [0, 0.3, 0, 0.3]}, {"frac": [0, 0, 0, 0]}, {"frac": [-0.5, 0, 0, 0]},   # (v0.37.29: -0.1 adds paper now; past -30 % is refused)
                 {"frac": [float("nan"), 0, 0, 0]}, {"frac": [0.1, 0]}, {"frac": "abc"}, {}):
         check("trim: refused %r" % (bad,), cc.geometry_edit(pg, dict(bad, kind="trim")) is None)
     check("trim: a page that would be left under 64 px is refused", cc.geometry_edit(np.zeros((70, 70, 3), np.float32), {"kind": "trim", "frac": [0.1, 0, 0, 0]}) is None)
@@ -7532,9 +7532,9 @@ def v98_white_gap():
     m = gui_mutant(("    out, n2 = cc.fill_white_dots(out, box, dots_params(s), di)", "    n2, di = 0, {}"))
     check("spots (mutant): Spots that only removes specks is noticed - the check can fail", m.spots_fix(sp, box)[0][410, 311].min() > 0.95)
     gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
-    check("spots: the Clean group is Stain, Spots, Eraser; D and H both open Spots",
+    check("spots: the Clean group is Stain, Spots, Eraser; D opens Spots (v0.37.29: H is Move)",
           [t for t, _l, _k in g.GROUP_TOOLS["clean"]] == ["fix", "specks", "eraser"] and g.TOOL_LABEL["specks"] == "Spots"
-          and '("h", self.toggle_specks_mode)' in gui and '("d", self.toggle_specks_mode)' in gui)
+          and '("h", self.toggle_move)' in gui and '("d", self.toggle_specks_mode)' in gui)
 
 
 def v97_forced_steps():
@@ -8441,7 +8441,7 @@ def v119_fill_area_slider_enrich():
     check("fill: every tool that had Free-form has Fill area", all("lasso" not in v for v in g.TOOL_MODES.values()) and "fill" in g.TOOL_MODES["specks"])
     gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
     check("fill: the button is called Fill area and a saved Free-form choice becomes Fill area",
-          'text="Fill area", width=9, value="fill"' in gui and '_mw = {"lasso": "fill"}.get(cfg.get("mark_with")' in gui)
+          'text="Fill area", width=8, value="fill"' in gui and '_mw = {"lasso": "fill"}.get(cfg.get("mark_with")' in gui)
     check("fill: the Brush size line is Colour match while Fill area is on", 'self.lbl_size_name.configure(text="Colour match" if fill else "Brush size")' in gui)
     # the slider's original during a run
     class Saver:
@@ -8500,6 +8500,140 @@ def v119_fill_area_slider_enrich():
     check("enrich (mutant): no pale-wash lift at Rich - noticed", chroma(m4.enrich_colour(wash, 1.8)[0])[0] < c18 - 1.5)
     check("enrich: the default level gives exactly what it gave before (0.7 untouched by the change)",
           np.array_equal(cc.enrich_colour(wash, 0.7)[0], m4.enrich_colour(wash, 0.7)[0]))
+
+
+def v121_move_and_keepcol_fill():
+    """v0.37.29 ('a selector so that when you zoom into the image you can move it around' / 'Keep Color ... should also have a pick tool that
+    behaves like add color but instead restores colors within the black outlined border. Same rules'): Move keeps the tool chosen while dragging
+    only moves the picture; Keep colour's Fill area finds the dark area that Deep black ink turned black, up to its black outline. Broken copies
+    must fail."""
+    import numpy as np
+    import comic_cleaner as cc
+
+    def pages():
+        rng = np.random.default_rng(5)
+        before = np.clip(np.array([226, 205, 160], np.float32) + rng.normal(0, 2, (400, 500, 3)), 0, 255)
+        before[100:300, 100:400] = (32, 36, 52)                  # a very dark navy jacket, as it was before Deep black ink (dark enough
+                                                                 #  that the ordinary Fill area takes it for ink even there) ...
+        before[95:100, 95:405] = before[300:305, 95:405] = 5     # ... its black outline ...
+        before[100:300, 95:100] = before[100:300, 400:405] = 5
+        before[198:203, 100:400] = 5                             # ... and a black line across it (two areas)
+        clean = before.copy()
+        clean[100:300, 100:400] = (18, 19, 24)                    # what Deep black ink made of it: black
+        clean[198:203, 100:400] = 5
+        return before.astype(np.uint8), clean.astype(np.uint8)
+    before, clean = pages()
+
+    def area(mod):
+        m = mod.keepcol_fill_area(before, clean, 250 / 500.0, 150 / 400.0)
+        if m is None:
+            return None, 0.0, 0.0
+        top = (m[100:198, 100:400] > 0).mean()
+        rest = (m[205:300, 100:400] > 0).mean() + (m[:90] > 0).mean() + (m[310:] > 0).mean()
+        return m, top, rest
+    plain = cc.fill_area(clean, 250 / 500.0, 150 / 400.0)
+    check("keep colour fill: the ordinary Fill area takes the blackened jacket for a black line (why it needs its own)", plain is None)
+    m, top, rest = area(cc)
+    check("keep colour fill: the clicked half of the jacket is the area (%.2f), the other half and the page are not (%.3f)" % (top, rest),
+          m is not None and top > 0.97 and rest < 0.01)
+    mm = mutant(("        ink0[np.asarray(not_ink, dtype=bool)] = 0", "        pass"))
+    m2, top2, _r2 = area(mm)
+    check("keep colour fill (mutant): what Deep black ink darkened still a wall - noticed", m2 is None or top2 < 0.9)
+    mm2 = mutant(("    return fill_area(b, x, y, tol=tol, gap=gap, not_ink=changed)", "    return fill_area(c, x, y, tol=tol, gap=gap)"))
+    m3, top3, _r3 = area(mm2)
+    check("keep colour fill (mutant): found on the cleaned page - noticed", m3 is None or top3 < 0.9)
+
+    gm = gui_mutant()
+    if gm is None:
+        print("  skipped: tkinter is not installed"); return
+
+    def fake(mod, mark):
+        a = type("A", (), {})()
+        a._v = mark
+        a.var_mark = type("V", (), {"get": lambda s: a._v, "set": lambda s, v: setattr(a, "_v", v)})()
+        a.status = type("S", (), {"configure": lambda s, **k: setattr(a, "_said", k.get("text"))})()
+        a._cur_tool = lambda: "keepcol"
+        a._eff_mode = lambda t: mod.App._eff_mode(a, t)
+        return a
+    a = fake(gm, "move")
+    check("move: a tool that is on, with Move chosen, does not work on the page (mode %s)" % gm.App._eff_mode(a, "keepcol"),
+          gm.App._eff_mode(a, "keepcol") == "move")
+    check("move: with no tool on there is nothing to keep chosen", gm.App._eff_mode(a, None) is None)
+    a = fake(gm, "fill")
+    gm.App.toggle_move(a)
+    went = a._v
+    gm.App.toggle_move(a)
+    check("move: H switches Move on (%s) and back to the way used before it (%s)" % (went, a._v), went == "move" and a._v == "fill")
+    a = fake(gm, "move")
+    gm.App._tab_mark(a, None)
+    check("move: Tab from Move goes to the tool's first way of selecting (%s)" % a._v, a._v == gm.TOOL_MODES["keepcol"][0])
+    m4 = gui_mutant(('        if tool and self.var_mark.get() == "move":\n            return "move"',
+                     '        if False:\n            return "move"'))
+    a = fake(m4, "move")
+    check("move (mutant): Move ignored, the tool keeps working - noticed", m4.App._eff_mode(a, "keepcol") != "move")
+    m5 = gui_mutant(('            back = getattr(self, "_mark_before_move", None) or "box"', '            back = "box"'))
+    a = fake(m5, "fill")
+    m5.App.toggle_move(a)
+    m5.App.toggle_move(a)
+    check("move (mutant): H always goes back to Box - noticed", a._v != "fill")
+
+
+def v122_trim_adds_paper():
+    """v0.37.29 ('Allow trim to use negative values to add paper border to pages when needed'): in Trim / rotate a negative side adds a border
+    of plain paper that wide (the page's own edge colour); positive still cuts; both can be mixed. Broken copies must fail."""
+    import numpy as np
+    import comic_cleaner as cc
+    import restoration_session as rs
+    rng = np.random.default_rng(1)
+    a = np.clip(np.array([0.93, 0.90, 0.82]) + rng.normal(0, 0.004, (400, 300, 3)), 0, 1).astype(np.float32)
+    a[100:300, 80:220] = (0.6, 0.2, 0.2)                                   # art in the middle
+    e = {"kind": "trim", "frac": [-0.1, 0.0, 0.05, -0.2], "keep": False}
+    o = cc.geometry_edit(a, e)
+    ok_shape = o is not None and o.shape == (400 + 80, 300 + 30 - 15, 3)
+    check("trim: left 10%% and bottom 20%% added, right 5%% cut (%s)" % (None if o is None else o.shape,), ok_shape)
+    if ok_shape:
+        paper = np.median(np.concatenate([a[0], a[-1], a[:, 0]]), axis=0)
+        added = np.concatenate([o[:, :30].reshape(-1, 3), o[400:].reshape(-1, 3)])
+        check("trim: the added border is plain paper (largest difference %.3f)" % float(np.abs(added - paper).max()),
+              float(np.abs(added - paper).max()) < 0.03)
+        check("trim: the page itself is kept, moved by the added left border",
+              np.allclose(o[100:300, 30 + 80:30 + 220], a[100:300, 80:220], atol=1e-6))
+    check("trim: only additions is still a change (not refused)", cc.geometry_edit(a, {"kind": "trim", "frac": [0, -0.05, 0, 0]}) is not None)
+    check("trim: more than the most it adds is refused", cc.geometry_edit(a, {"kind": "trim", "frac": [-0.5, 0, 0, 0]}) is None)
+    m = mutant(("        if al or at or ar or ab:\n            out = extend_page(out, (al, at, ar, ab))", "        pass"))
+    o2 = m.geometry_edit(a, e)
+    check("trim (mutant): the paper never added - noticed", o2 is None or o2.shape != (480, 315, 3))
+    eff = rs.trim_effective({"kind": "trim", "frac": (-0.1, 0, 0.05, -0.2), "pad": 5}, (300, 400))
+    check("trim: the page margin setting moves the cuts only, not what is added (%s)" % (eff,),
+          eff is not None and eff["frac"][0] == -0.1 and eff["frac"][3] == -0.2 and abs(eff["frac"][2] - (15 - 5) / 300.0) < 1e-4)
+    check("trim: an addition is kept even when the margin leaves nothing to cut",
+          rs.trim_effective({"kind": "trim", "frac": (-0.1, 0, 0, 0), "pad": 30}, (300, 400)) is not None)
+    gm = gui_mutant()
+    if gm is None:
+        print("  skipped: tkinter is not installed"); return
+    import tkinter as tk
+    try:
+        root = tk.Tk()
+    except Exception:
+        print("  skipped: no display"); return
+    try:
+        job = type("J", (), {"clean": (a * 255).astype(np.uint8)})()
+        d = gm.TrimRotateDialog(root, job, lambda edits: True)
+        d.vars["left"].set(-10.0); d.vars["right"].set(5.0)
+        root.update()
+        ed = d.result_edits()
+        check("trim dialog: -10 on the left is kept as an addition (%s)" % (ed,), ed and ed[-1]["frac"] == [-0.1, 0.0, 0.05, 0.0])
+        check("trim dialog: says what is added (%s)" % d.lbl_px["left"].cget("text"), "added" in str(d.lbl_px["left"].cget("text")))
+        d.destroy()
+        m2 = gui_mutant(('        return tuple(round(self._num(self.vars[k], self.MIN_PCT, self.MAX_PCT) / 100.0, 4) for _n, k in self.SIDES)',
+                         '        return tuple(round(self._num(self.vars[k], 0.0, self.MAX_PCT) / 100.0, 4) for _n, k in self.SIDES)'))
+        d2 = m2.TrimRotateDialog(root, job, lambda edits: True)
+        d2.vars["left"].set(-10.0)
+        root.update()
+        check("trim dialog (mutant): negatives turned into 0 - noticed", not d2.result_edits())
+        d2.destroy()
+    finally:
+        root.destroy()
 
 
 def v120_review_under_queue_and_tool_scroll():
@@ -8923,7 +9057,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

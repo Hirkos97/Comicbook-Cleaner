@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.28"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.29"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -4128,10 +4128,12 @@ FILL_SPECK = 40        # a hole in the area with at most this many dark pixels (
 FILL_TOL = 12.0        # how far (Lab units) a colour may be from the clicked one and still count as the same area (the Colour match slider)
 
 
-def fill_area(rgb, x: float, y: float, tol: float = FILL_TOL, gap: int = FILL_GAP):
+def fill_area(rgb, x: float, y: float, tol: float = FILL_TOL, gap: int = FILL_GAP, not_ink=None):
     """v0.37.27 ('perform the cleaning item within the section that is contained by black ink or is all the same contiguous color set'): the area
     round the clicked point (`x`, `y`: page fractions) like a colouring book's - it stops at black ink (with small gaps in the ink closed) and
-    where the colour changes by more than `tol`. Returns a uint8 mask 0 / 255, or None when the click is on black ink."""
+    where the colour changes by more than `tol`. Returns a uint8 mask 0 / 255, or None when the click is on black ink.
+    v0.37.29: `not_ink` (a bool mask, optional) marks pixels that are never a wall whatever their darkness (Keep colour: what Deep black ink made
+    black - the dark jacket itself - is the area, not its outline)."""
     a = np.asarray(rgb)
     if a.dtype != np.uint8:
         a = to_u8(a)
@@ -4142,6 +4144,8 @@ def fill_area(rgb, x: float, y: float, tol: float = FILL_TOL, gap: int = FILL_GA
     lab8 = cv2.cvtColor(a, cv2.COLOR_RGB2LAB).astype(np.int16)
     chroma = np.hypot(lab8[..., 1] - 128, lab8[..., 2] - 128)
     ink0 = (((g < FILL_INK) & (chroma < FILL_INK_CHROMA)) | (g < FILL_BLACK)).astype(np.uint8)   # (a dark red or blue is colour, not ink)
+    if not_ink is not None:
+        ink0[np.asarray(not_ink, dtype=bool)] = 0
     gap = int(max(0, gap))
     ink = cv2.dilate(ink0, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * gap + 1, 2 * gap + 1))) if gap else ink0
     r = 8                                                    # a click on a line or on its thickened edge: the nearest open pixel
@@ -4177,6 +4181,23 @@ def fill_area(rgb, x: float, y: float, tol: float = FILL_TOL, gap: int = FILL_GA
         if take.any():
             reg = (reg | take[lab2].astype(np.uint8)).astype(np.uint8)
     return reg * 255
+
+
+KEEPCOL_FILL_CHANGED = 12   # v0.37.29 Keep colour, Fill area: a pixel Deep black ink moved by more than this (0..255) is part of an area, not a wall
+
+
+def keepcol_fill_area(before, clean, x: float, y: float, tol: float = FILL_TOL, gap: int = FILL_GAP):
+    """v0.37.29 ('Keep Color ... should also have a pick tool that behaves like add color but instead restores colors within the black outlined
+    border. Same rules'): Fill area for Keep colour. A dark jacket that Deep black ink turned black is black ink to the ordinary Fill area, so the
+    area is found on the page as it was before that step (`before`), where it still has its colour; and whatever that step darkened is never a
+    wall, so only the lines that were black already (the outlines) stop it. Returns a uint8 mask 0 / 255 or None, like fill_area."""
+    b, c = np.asarray(before), np.asarray(clean)
+    if b.dtype != np.uint8:
+        b = to_u8(b)
+    if c.dtype != np.uint8:
+        c = to_u8(c)
+    changed = np.abs(b[..., :3].astype(np.int16) - c[..., :3].astype(np.int16)).max(axis=-1) > KEEPCOL_FILL_CHANGED
+    return fill_area(b, x, y, tol=tol, gap=gap, not_ink=changed)
 
 
 def fill_rings(mask, min_area: float = 6.0):
@@ -5785,15 +5806,20 @@ def geometry_edit(rgb, e):
     if k == "trim":
         try:
             fr = [float(v) for v in e.get("frac", (0, 0, 0, 0))]
-            assert len(fr) == 4 and all(math.isfinite(v) and v >= 0.0 for v in fr)
+            assert len(fr) == 4 and all(math.isfinite(v) and v >= -TRIM_ADD_MAX for v in fr)
         except Exception:
             return None
-        l, t, r, b = int(round(fr[0] * W)), int(round(fr[1] * H)), int(round(fr[2] * W)), int(round(fr[3] * H))
-        if l + r > 0.4 * W or t + b > 0.4 * H or W - l - r < 64 or H - t - b < 64 or not (l or t or r or b):
+        cut = [max(v, 0.0) for v in fr]                      # v0.37.29: a negative side ADDS a strip of plain paper that wide
+        add = [max(-v, 0.0) for v in fr]
+        l, t, r, b = int(round(cut[0] * W)), int(round(cut[1] * H)), int(round(cut[2] * W)), int(round(cut[3] * H))
+        al, at, ar, ab = int(round(add[0] * W)), int(round(add[1] * H)), int(round(add[2] * W)), int(round(add[3] * H))
+        if l + r > 0.4 * W or t + b > 0.4 * H or W - l - r < 64 or H - t - b < 64 or not (l or t or r or b or al or at or ar or ab):
             return None
         out = np.ascontiguousarray(f[t:H - b, l:W - r])
         if e.get("keep"):
             out = extend_page(out, (l, t, r, b))
+        if al or at or ar or ab:
+            out = extend_page(out, (al, at, ar, ab))
         return back(np.ascontiguousarray(out))
     return None
 
@@ -8976,6 +9002,9 @@ def trim_cover_margin(rgb: np.ndarray, max_frac: float = 0.08):
     if not (l or t or r or b):
         return rgb, (0, 0, 0, 0)
     return np.ascontiguousarray(rgb[t:H - b, l:W - r]), (l, t, r, b)
+
+
+TRIM_ADD_MAX = 0.30   # v0.37.29: Trim / rotate - a negative side adds at most this share of the side's length as plain paper
 
 
 def extend_page(rgb: np.ndarray, trim) -> np.ndarray:

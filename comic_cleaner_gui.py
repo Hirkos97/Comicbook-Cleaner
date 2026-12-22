@@ -145,9 +145,9 @@ RECOVER_HINT = ("Recover faded colour: drag a box round a washed-out area or pan
                 "colour is elsewhere on this page; paper, highlights, black ink and linework are left alone and lightness is not changed. "
                 "Colour only - nothing is drawn. The Strength slider sets how far; drag again to go further. Z undoes, V compares. Right-drag pans.")
 KEEPCOL_OFF_TEXT, KEEPCOL_ON_TEXT = "Keep colour  (N)", "Keeping colour - click to stop  (N)"
-KEEPCOL_HINT = ("Keep colour: drag a box round a dark area that should keep its own colour (a navy jacket turned black). Inside the box Deep "
-                "black ink is undone, so it shows the colour it had before that step; nothing outside the box changes. "
-                "Z undoes, V compares. Right-drag pans.")
+KEEPCOL_HINT = ("Keep colour: a dark area that should keep its own colour (a navy jacket turned black) - drag a box round it, paint over it (Brush), "
+                "or click inside it (Fill area: up to its black outline, like Add colour). There Deep black ink is undone, so it shows the colour it had "
+                "before that step; nothing else changes. Z undoes, V compares. H or right-drag moves the picture.")
 SPECKS_OFF_TEXT, SPECKS_ON_TEXT = "Spots  (D)", "Removing spots - click to stop  (D)"   # v0.36.98: Specks and White dots are one tool
 SPECKS_HINT = ("Spots: drag a box, paint, or click inside an area (Fill area). Dust specks (dark or light) in flat colour or on blank paper are filled in from "
                "around them, and white dots inside coloured print take that colour - a white gap between a black line and its colour too. "
@@ -233,6 +233,10 @@ SUB_HINT = {"fix": "the stain is replaced with the clean colour of the same ink 
             "keep": "hand fixes inside are undone (or the original scan is shown there)."}
 LASSO_BANNER = "draw round the area - a rough outline is fine, nothing outside it changes"
 FILL_BANNER = "click inside an area - fixed up to its black lines"   # v0.37.27
+MOVE_BANNER = "Move: drag to move the picture (H to work again)"   # v0.37.29
+MOVE_HINT = ("Move (H): the tool stays chosen, but dragging only moves the zoomed picture and nothing on the page changes. Click zooms in, "
+             "right-click zooms out. Press H again, or pick Brush, Box or Fill area, to work with the tool again. (Dragging with the right "
+             "button moves the picture with any tool, too.)")
 HINT_WRAP_TALL = 300          # v0.37.27: the tool's hint in the tall FIX TOOLS card wraps at this (px)
 MATCH_RANGE = (4.0, 40.0)     # v0.37.27: the Colour match slider (Fill area): how different a colour may be and still be the same area (Lab units)
 BLACK_OFF_TEXT, BLACK_ON_TEXT = "Set true black  (P)", "Setting true black - click to stop  (P)"
@@ -246,7 +250,7 @@ TAPE_OFF_TEXT, TAPE_ON_TEXT = "Remove tape smudge  (G)", "Removing tape smudge -
 TAPE_HINT = ("Remove tape smudge: drag a box just round the smudge, with a little clean art around it. The brown / yellow stain is found "
              "and rebuilt from the clean artwork or paper next to it (halftone dots included); ink lines that cross it stay. It never "
              "copies from the smudge, ink or a different colour. Z undoes, V compares. Right-drag pans.")
-DOTS_OFF_TEXT, DOTS_ON_TEXT = "Fill white dots  (H)", "Filling white dots - click to stop  (H)"
+DOTS_OFF_TEXT, DOTS_ON_TEXT = "Fill white dots", "Filling white dots - click to stop"   # (v0.37.29: H is Move)
 DOTS_HINT = ("Fill white dots: drag a box round the area. Tiny stray white dots completely surrounded by coloured print are filled with "
              "that colour. Highlights, balloons, lettering, dots beside black ink, halftone / texture and page margins are left alone. "
              "Z undoes, V compares. Right-drag pans.")
@@ -1274,7 +1278,11 @@ def geometry_text(e):
     fr = list(e.get("frac", (0, 0, 0, 0)))
     names = ("left", "top", "right", "bottom")
     bits = ["%s %.1f%%" % (n, 100 * float(v)) for n, v in zip(names, fr) if float(v) > 0]
-    return "trimmed " + ", ".join(bits) + ("; paper margin added back to keep the page size" if e.get("keep") else "")
+    adds = ["%s %.1f%%" % (n, -100 * float(v)) for n, v in zip(names, fr) if float(v) < 0]      # v0.37.29: negative = paper added
+    txt = ("trimmed " + ", ".join(bits) + ("; paper margin added back to keep the page size" if e.get("keep") else "")) if bits else ""
+    if adds:
+        txt += ("; " if txt else "") + "paper border added: " + ", ".join(adds)
+    return txt or "trimmed"
 
 
 THUMB_H = 150                      # v0.36.86: was 72; the picture gave back that height so the pages in the strip are easier to see
@@ -2612,6 +2620,7 @@ class TrimRotateDialog(tk.Toplevel):
 
     SIDES = (("Left", "left"), ("Top", "top"), ("Right", "right"), ("Bottom", "bottom"))
     MAX_PCT = 30.0
+    MIN_PCT = -30.0     # v0.37.29 ('Allow trim to use negative values to add paper border to pages when needed'): below 0 adds plain paper
 
     def __init__(self, app, job, on_apply):
         super().__init__(app)
@@ -2649,16 +2658,17 @@ class TrimRotateDialog(tk.Toplevel):
         self.view.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
         side = ttk.Frame(body)
         side.grid(row=0, column=1, sticky="n")
-        ttk.Label(side, text="Trim a strip off each side", font=FONT_B).pack(anchor="w", pady=(0, 6))
+        ttk.Label(side, text="Trim a strip off each side", font=FONT_B).pack(anchor="w", pady=(0, 2))
+        ttk.Label(side, text="A negative number adds a border of plain paper instead", foreground=MUTED).pack(anchor="w", pady=(0, 6))
         grid = ttk.Frame(side)
         grid.pack(anchor="w")
         for r, (name, key) in enumerate(self.SIDES):
             ttk.Label(grid, text=name + ":", width=8).grid(row=r, column=0, sticky="w", pady=3)
-            sp = ttk.Spinbox(grid, from_=0.0, to=self.MAX_PCT, increment=0.1, textvariable=self.vars[key], width=6, format="%.1f",
+            sp = ttk.Spinbox(grid, from_=self.MIN_PCT, to=self.MAX_PCT, increment=0.1, textvariable=self.vars[key], width=6, format="%.1f",
                              command=self._draw)
             sp.grid(row=r, column=1, pady=3)
             ttk.Label(grid, text="%").grid(row=r, column=2, padx=(4, 8))
-            self.lbl_px[key] = ttk.Label(grid, text="", foreground=MUTED, width=10)
+            self.lbl_px[key] = ttk.Label(grid, text="", foreground=MUTED, width=14)
             self.lbl_px[key].grid(row=r, column=3, sticky="w")
             self.vars[key].trace_add("write", lambda *a: self._draw())
         ttk.Checkbutton(side, text="Fill the cut strip with plain paper\ninstead of cropping (keeps page size)", variable=self.var_keep).pack(anchor="w", pady=(8, 2))
@@ -2700,7 +2710,7 @@ class TrimRotateDialog(tk.Toplevel):
         return min(max(v, lo), hi) if math.isfinite(v) else 0.0
 
     def fractions(self):
-        return tuple(round(self._num(self.vars[k], 0.0, self.MAX_PCT) / 100.0, 4) for _n, k in self.SIDES)
+        return tuple(round(self._num(self.vars[k], self.MIN_PCT, self.MAX_PCT) / 100.0, 4) for _n, k in self.SIDES)
 
     def angle(self):
         return round(self._num(self.var_angle, -10.0, 10.0), 2)
@@ -2723,7 +2733,7 @@ class TrimRotateDialog(tk.Toplevel):
         if self.quarter or abs(ang) >= 0.01:
             edits.append({"kind": "rotate", "quarter": int(self.quarter), "angle": ang, "mode": mode})
         fr = self.fractions()
-        if any(v > 0 for v in fr):
+        if any(v != 0 for v in fr):
             edits.append({"kind": "trim", "frac": list(fr), "keep": bool(self.var_keep.get())})
         return edits
 
@@ -2745,21 +2755,32 @@ class TrimRotateDialog(tk.Toplevel):
         try:
             img = self._preview()
             cw, ch = max(self.view.winfo_width(), 100), max(self.view.winfo_height(), 100)
-            sc = min((cw - 8) / img.width, (ch - 8) / img.height, 1.5)
+            l, t, r, b = self.fractions()
+            al, at, ar, ab = (max(-v, 0.0) for v in (l, t, r, b))          # v0.37.29: paper added round the page (shown in paper colour)
+            l, t, r, b = (max(v, 0.0) for v in (l, t, r, b))
+            sc = min((cw - 8) / (img.width * (1 + al + ar)), (ch - 8) / (img.height * (1 + at + ab)), 1.5)
             w, h = max(1, int(img.width * sc)), max(1, int(img.height * sc))
             shown = img.resize((w, h), Image.BILINEAR)
             self._photo = ImageTk.PhotoImage(shown)
-            x0, y0 = (cw - w) // 2, (ch - h) // 2
+            x0 = (cw - int(w * (1 + al + ar))) // 2 + int(al * w)
+            y0 = (ch - int(h * (1 + at + ab))) // 2 + int(at * h)
             self.view.delete("all")
+            if al or at or ar or ab:
+                try:
+                    px_ = np.asarray(img.convert("RGB"))
+                    paper = "#%02x%02x%02x" % tuple(int(v) for v in np.median(np.concatenate([px_[0], px_[-1], px_[:, 0], px_[:, -1]]), axis=0))
+                except Exception:
+                    paper = "#f4f1e8"
+                self.view.create_rectangle(x0 - al * w, y0 - at * h, x0 + w + ar * w, y0 + h + ab * h, fill=paper, outline="#30d158", dash=(4, 3))
             self.view.create_image(x0, y0, anchor="nw", image=self._photo)
-            l, t, r, b = self.fractions()
             for (ax, ay, bx, by) in ((0, 0, l * w, h), (0, 0, w, t * h), (w - r * w, 0, w, h), (0, h - b * h, w, h)):
                 if bx - ax > 0.5 and by - ay > 0.5:
                     self.view.create_rectangle(x0 + ax, y0 + ay, x0 + bx, y0 + by, fill="#ff3b30", stipple="gray50", outline="")
             self.view.create_rectangle(x0, y0, x0 + w, y0 + h, outline="#6b6b6b")
             ow, oh = img.width * self.k, img.height * self.k
             for (_n, k), full in zip(self.SIDES, (ow, oh, ow, oh)):
-                self.lbl_px[k].configure(text="~%d px" % round(self._num(self.vars[k], 0.0, self.MAX_PCT) / 100.0 * full) if full else "")
+                v_ = self._num(self.vars[k], self.MIN_PCT, self.MAX_PCT) / 100.0 * full
+                self.lbl_px[k].configure(text=("~%d px added" % round(-v_) if v_ < 0 else "~%d px" % round(v_)) if full else "")
             self.lbl_turn.configure(text="Turned: %d\u00b0 %s" % (90 * self.quarter, "anticlockwise") if self.quarter else "Not turned")
         except Exception:
             pass
@@ -5154,7 +5175,7 @@ class App(_TkBase):
         for key, fn in (("x", self.toggle_fix_mode), ("t", self.toggle_text_mode),
                         ("c", self.toggle_colour_mode), ("e", self.toggle_recover_mode), ("n", self.toggle_keepcol_mode),
                         ("d", self.toggle_specks_mode), ("b", self.toggle_repair_mode), ("w", self.toggle_redraw_mode),
-                        ("g", self.toggle_tape_mode), ("h", self.toggle_specks_mode), ("p", self.toggle_black_mode),   # (v0.36.98: H opens Spots too)
+                        ("g", self.toggle_tape_mode), ("h", self.toggle_move), ("p", self.toggle_black_mode),   # (v0.37.29: H is Move; Spots is D)
                         ("m", self.open_trim_rotate), ("s", self.toggle_view), ("a", self.open_contact_sheet),
                         ("i", self.toggle_pencil_mode), ("o", self.toggle_eraser_mode), ("u", self.toggle_pencil_texture), ("q", self.toggle_tone_mode), ("j", self.toggle_bold_mode),
                         ("bracketleft", lambda: self.brush_size(-1)), ("bracketright", lambda: self.brush_size(1))):   # (v0.37.22: no F - the tools are always open)
@@ -5505,12 +5526,14 @@ class App(_TkBase):
         g_sel = group("Select with", l2_, "(Tab)")
         self.mark_box = ttk.Frame(g_sel)
         self.mark_box.pack(side="left")
-        self.rb_brush = ttk.Radiobutton(self.mark_box, text="Brush", width=9, value="brush", variable=self.var_mark, style="Toolbutton", padding=(8, 5))
-        self.rb_box = ttk.Radiobutton(self.mark_box, text="Box", width=9, value="box", variable=self.var_mark, style="Toolbutton", padding=(8, 5))
-        self.rb_lasso = ttk.Radiobutton(self.mark_box, text="Fill area", width=9, value="fill", variable=self.var_mark, style="Toolbutton", padding=(8, 5))
-        for i_, rb_ in enumerate((self.rb_brush, self.rb_box, self.rb_lasso)):
+        self.rb_move = ttk.Radiobutton(self.mark_box, text="Move", width=5, value="move", variable=self.var_mark, style="Toolbutton", padding=(6, 5))
+        self.rb_brush = ttk.Radiobutton(self.mark_box, text="Brush", width=6, value="brush", variable=self.var_mark, style="Toolbutton", padding=(6, 5))
+        self.rb_box = ttk.Radiobutton(self.mark_box, text="Box", width=5, value="box", variable=self.var_mark, style="Toolbutton", padding=(6, 5))
+        self.rb_lasso = ttk.Radiobutton(self.mark_box, text="Fill area", width=8, value="fill", variable=self.var_mark, style="Toolbutton", padding=(6, 5))
+        for i_, rb_ in enumerate((self.rb_move, self.rb_brush, self.rb_box, self.rb_lasso)):   # v0.37.29: Move first
             rb_.pack(side="left", padx=(0 if i_ == 0 else 3, 0))
         hover_text(self.mark_box, lambda s_: self.status.configure(text=s_),
+                   "Move (H): drag to move the zoomed picture; the tool stays chosen and nothing changes. "
                    "Brush: paint over it; only the painted pixels change. Box: drag a box round the area. Fill area: click inside an area, like a colouring "
                    "book - the tool works up to the black lines round it (small gaps in a line count as closed) or where the colour changes, and nothing "
                    "outside it changes; Colour match sets how alike the colours must be. Tab switches.", tip=True)
@@ -5573,7 +5596,7 @@ class App(_TkBase):
                       (self.btn_text, "Clean text box (T): drag a box round smudged lettering"),
                       (self.btn_keep, "Revert (R): drag a box to undo a hand fix there, or to show the original scan again"),
                       (self.btn_tape, "Remove tape smudge (G): drag a box just round a tape smudge; it is rebuilt from the clean art or paper around it"),
-                      (self.btn_dots, "Fill white dots (H): drag a box; tiny stray white dots inside coloured print are filled with the colour around them"),
+                      (self.btn_dots, "Fill white dots: drag a box; tiny stray white dots inside coloured print are filled with the colour around them"),
                       (self.btn_colour, "Strengthen colour (C): drag a box round pale colour; it is made clearly stronger (see the Strength slider)"),
                       (self.btn_recover, "Recover faded colour (E): drag a box round a washed-out area; its colour is raised toward the same colour elsewhere on the page"),
                       (self.btn_keepcol, "Keep colour (N): drag a box round a dark area that turned black but should keep its colour (a navy jacket)"),
@@ -8195,11 +8218,27 @@ class App(_TkBase):
 
     def _eff_mode(self, tool):
         """How the tool that is on is told where to work: 'brush', 'box' or 'lasso' (Select with, as far as the tool offers it), or None."""
+        if tool and self.var_mark.get() == "move":
+            return "move"                                            # v0.37.29: Move - the tool stays on, dragging moves the picture
         modes = TOOL_MODES.get(tool, ()) if tool else ()
         if not modes:
             return None
         m = self.var_mark.get()
         return m if m in modes else modes[0]
+
+    def toggle_move(self):
+        """v0.37.29 ('a selector so that when you zoom into the image you can move it around ... without enacting a cleaning tool'): H switches
+        Move on, and off again back to the way of selecting used before it."""
+        if self.var_mark.get() == "move":
+            back = getattr(self, "_mark_before_move", None) or "box"
+            self.var_mark.set(back)
+            cur = self._cur_tool()
+            self.status.configure(text="Move is off: %s works again (%s)." % (TOOL_LABEL.get(cur, cur), {"brush": "Brush", "box": "Box", "fill": "Fill area"}.get(
+                self._eff_mode(cur) or back, back)) if cur else "Move is off.")
+        else:
+            self._mark_before_move = self.var_mark.get()
+            self.var_mark.set("move")
+            self.status.configure(text=MOVE_HINT)
 
     def _switch_to(self, tool):
         fn = getattr(self, "toggle_%s_mode" % tool, None)
@@ -8308,6 +8347,7 @@ class App(_TkBase):
         modes = TOOL_MODES.get(cur, ()) if cur else ()
         for m, rb in (("brush", self.rb_brush), ("box", self.rb_box), ("fill", self.rb_lasso)):
             rb.state(["!disabled"] if m in modes else ["disabled"])
+        self.rb_move.state(["!disabled"] if cur else ["disabled"])            # v0.37.29: Move works with every tool
         if mode and self.var_mark.get() != mode:
             self.var_mark.set(mode)                                  # (its trace saves it and calls _sync_tools once more: then nothing changes)
         ui = STRENGTH_UI.get(cur) if cur else None
@@ -8338,7 +8378,10 @@ class App(_TkBase):
         for w_ in (self.btn_size_minus, self.btn_size_plus, self.scl_brush):
             w_.state(["!disabled"] if on else ["disabled"])
         self._show_size()
-        if cur:
+        if cur and mode == "move":
+            self.lbl_tool_hint.configure(text="%s (Move): drag to move the picture; nothing on the page changes. H, Brush, Box or Fill area to work "
+                                              "with the tool again." % TOOL_LABEL.get(cur, cur))
+        elif cur:
             how = {"brush": "Brush", "box": "Box", "fill": "Fill area"}.get(mode, "")
             self.lbl_tool_hint.configure(text="%s%s: %s" % (TOOL_LABEL.get(cur, cur), (" (%s)" % how) if how else "",
                                                            ("click inside an area; " if mode == "fill" else "") + SUB_HINT.get(cur, "")))
@@ -8402,7 +8445,11 @@ class App(_TkBase):
         if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
             return
         tol = float(self.var_match.get())
-        m = cc.fill_area(job.clean, x, y, tol=tol)
+        kc = getattr(job, "keepcol", None)
+        if cur == "keepcol" and kc is not None and kc.shape == job.clean.shape:
+            m = cc.keepcol_fill_area(kc, job.clean, x, y, tol=tol)      # v0.37.29: the dark area that turned black is the area, its outline the wall
+        else:
+            m = cc.fill_area(job.clean, x, y, tol=tol)
         rings = cc.fill_rings(m) if m is not None else []
         if not rings:
             self.status.configure(text="That is a black line. Click inside the area next to it.")
@@ -8719,10 +8766,10 @@ class App(_TkBase):
         out, n = cc.keep_region(kc.astype(np.float32) / 255.0, cur, box)
         diff = float(np.abs(out - cur).max()) if n else 0.0
         if not n or diff <= 0.004:
-            self.status.configure(text="Nothing changed in that box: Deep black ink did not touch it. Drag a box round the "
-                                       "dark area that turned black.")
+            self.status.configure(text="Nothing changed there: Deep black ink did not touch it. Mark the dark area that turned black "
+                                       "(Box, Brush, or Fill area: click inside it).")
             return
-        self._commit_edit(out, "kept_colours", "Colour kept inside that box (Deep black ink is undone there). Z undoes, V compares.",
+        self._commit_edit(out, "kept_colours", "Colour kept there (Deep black ink is undone there). Z undoes, V compares.",
                           {"kind": "keepcol", "box": tuple(box)})
 
     @safe_tool("Spots")
@@ -8767,7 +8814,7 @@ class App(_TkBase):
         if isinstance(getattr(e, "widget", None), _TEXT_OWNERS) or len(modes) < 2:
             return None
         m = self._eff_mode(cur)
-        self.var_mark.set(modes[(modes.index(m) + 1) % len(modes)])       # v0.36.83: the next way the tool offers (Brush, Box, Free-form)
+        self.var_mark.set(modes[(modes.index(m) + 1) % len(modes)] if m in modes else modes[0])   # v0.36.83 (v0.37.29: from Move: the first)
         self.status.configure(text="%s: %s." % (TOOL_LABEL.get(cur, cur), {"brush": "paint over the area; only the painted pixels change ([ and ] set the brush size)",
                                                                               "box": "drag a box round the area",
                                                                               "fill": "click inside an area - it is fixed up to the black lines round it"}[self.var_mark.get()]))
@@ -9023,7 +9070,9 @@ class App(_TkBase):
         brush = ((self.repair_mode or self.pencil_mode or self.eraser_mode) and mode == "brush") or painting
         lasso = False                                                # (v0.37.27: Free-form is gone; Fill area is a click)
         fill = mode == "fill"
-        if fill and cur:
+        if mode == "move" and cur:
+            self.pane_c.set_banner(MOVE_BANNER)
+        elif fill and cur:
             self.pane_c.set_banner("%s: %s" % (TOOL_LABEL.get(cur, cur), FILL_BANNER))
         elif mode == "box" and cur in ("pencil", "tone"):
             self.pane_c.set_banner("%s: %s" % (TOOL_LABEL.get(cur, cur), "drag a box round the area" + (" to fill it" if cur == "pencil" else "")))
@@ -9053,7 +9102,8 @@ class App(_TkBase):
         else:
             pc.brush_level = None
         pc.brush_fill = (self._pencil_hex() or "#ffd60a") if self.pencil_mode else ("#f4f1e8" if self.eraser_mode else (PAINT_RING if painting else "#ff3b30"))
-        self.pane_c.set_fix_mode(anyon, brush=brush, lasso=lasso, fill=fill)   # (brush includes a box tool painted, v0.36.79; lasso: v0.36.83)
+        self.pane_c.set_fix_mode(anyon and mode != "move", brush=brush, lasso=lasso, fill=fill)   # (brush includes a box tool painted, v0.36.79; lasso:
+        #                                                                       v0.36.83; v0.37.29: Move - the picture pans, the tool stays chosen)
         for b, on, t_on, t_off in ((self.btn_fix, self.fix_mode, FIX_ON_TEXT, FIX_OFF_TEXT),
                                    (self.btn_keep, self.keep_mode, KEEP_ON_TEXT, KEEP_OFF_TEXT),
                                    (self.btn_text, self.text_mode, TEXT_ON_TEXT, TEXT_OFF_TEXT),
@@ -9375,7 +9425,8 @@ class App(_TkBase):
             before = (job.clean, dict(job.report))
             g = geometry_job(job, e)
             if g is None:
-                self.status.configure(text="Trim / rotate: that cannot be done (a strip can take at most 40% across, and the page must stay at least 64 px).")
+                self.status.configure(text="Trim / rotate: that cannot be done (strips cut can take at most 40% across, a border added at most 30% of a side, and the page "
+                                               "must stay at least 64 px).")
                 break
             new8, delta, snap = g
             job.history.append(before + (snap,))
@@ -11102,6 +11153,56 @@ class WindowCheck:
             st["fold"] = (h_open, 0)
             return (shown and row, "after F the tools are still shown %s; a tool's own row shows %s" % (shown, row))
         self.step("fix tools always open (no Hide / F)", fold)
+
+        def move_and_keepcol():                            # v0.37.29: Move (H) pans with a tool chosen; Keep colour's Fill area on a blackened area
+            pause = lambda s_: self.pump((lambda t: lambda: time.time() - t > s_)(time.time()))
+            job = app._cur()
+            if job is None or job.clean is None:
+                app.toggle_specks_mode()
+                self.pump(lambda: app._cur() is not None and app._cur().clean is not None, 60)
+                job = app._cur()
+            if job is None or job.clean is None:
+                return False, "no cleaned page on screen"
+            app.pick_group("colour"); app.pick_sub("keepcol")
+            self.pump(lambda: app._cur_tool() == "keepcol", 60)        # (a saved page is made ready for the tools first)
+            job = app._cur()
+            app.var_mark.set("box"); pause(0.3)
+            pc = app.pane_c
+            pc.step_zoom(1, pc.winfo_width() // 2, pc.winfo_height() // 2); pause(0.3)
+            app.toggle_move(); pause(0.4)                    # (what H does; key presses do not reach a window without focus here)
+            moving = app.var_mark.get() == "move" and app._cur_tool() == "keepcol" and not pc.fix_mode and app.rb_move.instate(["selected"])
+            n0, cx0 = len(job.edits), pc.view["cx"]
+            ev = lambda x_, y_: type("E", (), {"x": x_, "y": y_})()
+            x0_, y0_ = pc.winfo_width() // 2, pc.winfo_height() // 2
+            pc._press(ev(x0_, y0_)); pc._move(ev(x0_ - 60, y0_)); pc._move(ev(x0_ - 120, y0_)); pc._release(ev(x0_ - 120, y0_)); pause(0.3)
+            panned = pc.view["cx"] > cx0 and len(job.edits) == n0
+            app.toggle_move(); pause(0.4)
+            back = app.var_mark.get() == "box" and pc.fix_mode
+            H_, W_ = job.clean.shape[:2]                     # a blackened jacket inside a black outline, and the picture it had before Deep black ink
+            y0, y1, x0, x1 = int(0.30 * H_), int(0.45 * H_), int(0.25 * W_), int(0.75 * W_)
+            saved_c, saved_k = job.clean.copy(), getattr(job, "keepcol", None)
+            kc = job.clean.copy()
+            kc[y0:y1, x0:x1] = (40, 51, 113)
+            job.clean[y0:y1, x0:x1] = (20, 21, 28)
+            for img_ in (kc, job.clean):
+                cv2.rectangle(img_, (x0 - 3, y0 - 3), (x1 + 3, y1 + 3), (5, 5, 5), 3)
+            job.keepcol = kc
+            app.pane_c.set_image(Image.fromarray(job.clean))
+            app.var_mark.set("fill"); pause(0.3)
+            app._fill_done(0.5, (y0 + y1) / 2.0 / H_)
+            e_ = job.edits[-1] if len(job.edits) > n0 else {}
+            got = job.clean[(y0 + y1) // 2, W_ // 2]
+            restored = e_.get("kind") == "keepcol" and bool(e_.get("poly")) and int(got[2]) > 90
+            outside = int(job.clean[max(y0 - 20, 0), W_ // 2].astype(int).sum()) == int(saved_c[max(y0 - 20, 0), W_ // 2].astype(int).sum())
+            for _ in range(len(job.edits) - n0):
+                app.undo_fix()
+            job.clean, job.keepcol = saved_c, saved_k
+            app.pane_c.set_image(Image.fromarray(job.clean))
+            app.var_mark.set("box"); app._tools_off(); pause(0.3)
+            return (moving and panned and back and restored and outside,
+                    "H: Move on with Keep colour still chosen %s; a drag moved the picture and changed nothing %s; H again back to Box %s; "
+                    "Fill area on a blackened jacket gave its colour back %s (now %s), outside it unchanged %s" % (moving, panned, back, restored, tuple(int(v) for v in got), outside))
+        self.step("Move (H) pans with a tool chosen; Keep colour Fill area", move_and_keepcol)
 
         def belt_size():                                   # v0.37.23: NEEDS REVIEW - at most 4 slots of one size, in one row; the picture keeps its height
             h_pic = st.get("fold", (0, 0))[0]

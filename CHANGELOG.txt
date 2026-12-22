@@ -1,3 +1,52 @@
+0.37.29 MOVE (H): PAN THE ZOOMED PICTURE WITH A TOOL CHOSEN; KEEP COLOUR'S FILL AREA WORKS ON THE BLACKENED AREA; TRIM CAN ADD A PAPER BORDER.
+        1. WHAT WAS WRONG / ASKED. (a) 'The Cleaner should have a selector so that when you zoom into the image you can move it around. If you
+           select a cleaning tool, currently that tool stays active and it becomes challenging to move the zoomed picture around without enacting
+           a cleaning tool.' A left drag always worked the tool that was on; only a right drag panned, and nothing said so in the card. (b) 'Keep
+           Color doesn't have any sub tools like brush or box. It only generates a box. It should also have a pick tool that behaves like add color
+           but instead restores colors within the black outlined border. Same rules.' Keep colour did offer Brush / Box / Fill area, but every
+           message said 'box' (also after a Brush stroke), and Fill area could not work: the dark jacket it is for has been turned black by Deep
+           black ink, so Fill area took it for a black line ('That is a black line. Click inside the area next to it').
+        2. FIX. (a) comic_cleaner_gui.py: Select with starts with Move. With Move the tool stays chosen (its Strength and everything else kept)
+           but the picture is told no tool works there: a drag moves the zoomed picture, a click zooms in, right-click zooms out, and nothing on
+           the page changes. H switches Move on and back to the way of selecting used before it (Brush, Box or Fill area); picking one of those
+           works too; Tab from Move goes to the tool's first way. Banner 'Move: drag to move the picture (H to work again)'. H opened Spots too
+           (as D does); it is Move now. The four buttons are narrower so the card is no wider than before. (b) comic_cleaner.py
+           keepcol_fill_area: Fill area for Keep colour finds the area on the page as it was before Deep black ink (where the jacket still has
+           its colour), and anything that step darkened by more than KEEPCOL_FILL_CHANGED (12) is never a wall (fill_area's new not_ink), so only
+           lines that were black already - the outline - stop it; same Colour match, gap closing and speck rules as Fill area. The window uses it
+           for Keep colour; the colour comes back inside the area only (the edit records the area, replayed after a re-clean). Keep colour's
+           hint and messages name Box, Brush and Fill area and no longer say 'box' after a stroke or a click.
+           (c) Asked while this was being built: 'Allow trim to use negative values to add paper border to pages when needed.' Trim / rotate
+           took 0 - 30 % per side and could only cut (or paint the cut strip as paper, keeping the size).
+           FIX (c): comic_cleaner.py geometry_edit: a trim side below 0 adds a border of plain paper that wide (a share of that side's length,
+           at most TRIM_ADD_MAX 30 %), made with extend_page (the page's own edge colour, smoothed along the side, no art copied); positive sides
+           cut as before; both can be mixed (cut first, then the border). restoration_session.trim_effective: the page margin setting moves
+           only the cut sides; an addition is kept even when nothing is left to cut. Window: the side boxes go from -30 to 30 with 'A negative
+           number adds a border of plain paper instead', '~N px added', and the preview shows the added paper round the page (green dashed
+           edge); the report says 'paper border added: left 10.0%'.
+        3. NOT CHANGED. Every tool's Brush / Box / Fill area; Fill area for the other tools; right-drag panning; the mouse wheel zoom; Keep
+           colour's Box and Brush results; the cleaning.
+        4. LIMITS. The added border is one plain colour per side (taken from that side's edge); a page whose art runs to the edge gets that
+           art's colour smoothed into the border, so pick a cut first there. Keep colour's Fill area needs the page as it was before Deep black ink, like the tool itself (not there when that step did not
+           change the page). A jacket whose outline Deep black ink also darkened a lot (a grey outline turned black) has no wall there, so the area
+           can run on past it: Box or Brush then. Move is not remembered after closing the program (it starts on Box, as before).
+        5. TESTS. v121_move_and_keepcol_fill: a very dark navy jacket split by a line - the ordinary Fill area takes it for ink; Keep colour's
+           finds the clicked half and nothing else (mutants: what Deep black ink darkened still a wall - noticed; found on the cleaned page -
+           noticed); Move: the tool chosen does not work (mutant: Move ignored - noticed), no tool nothing to keep, H on and back to the way
+           used before (mutant: always Box - noticed), Tab from Move. Window check: H turns Move on with Keep colour chosen, a drag moves the
+           zoomed picture and changes nothing, H goes back to Box, and Keep colour's Fill area gives a blackened jacket its colour back.
+           v122_trim_adds_paper: left 10 % and bottom 20 % added with the right 5 % cut gives the right size, the border is plain paper, the
+           page is kept, additions alone work, too much is refused (mutant: paper never added - noticed); the margin setting moves cuts only;
+           the dialog keeps -10 as an addition and says '~30 px added' (mutant: negatives turned into 0 - noticed). Old checks brought up to
+           date: v98 (H is Move, D opens Spots), v119 (Fill area button width).
+        6. RESULTS. A dark navy area that Deep black ink turned black, split by a line: Fill area (Keep colour) gives the clicked half its colour
+           back (40, 51, 113) and leaves the other half and the page as they were; Brush changes only the stroke. Move: with Keep colour chosen a
+           drag moved the zoomed picture and changed nothing. Trim: -10 % left, -20 % bottom, 5 % right gives a 480 x 315 page from 400 x 300
+           with a plain paper border. The Select with row is four narrower buttons; the card is as wide as before. Checks: edge ALL PASS after
+           three old checks were brought up to date (v98 H key, v119 button width, geometry: -10 % is no longer refused, -50 % is); session,
+           tools ALL PASS; cover 18; fuzz 1722 / 0; window 23 of 23 (new step: Move and Keep colour Fill area). Golden not run (no cleaning
+           change).
+
 0.37.28 NEEDS REVIEW UNDER QUEUE; THE TOOLS HAVE THE LEFT COLUMN'S WHOLE HEIGHT (AND SCROLL IF STILL SHORT).
         1. WHAT WAS WRONG. 0.37.27 LIMITS: on a window 900 px high, Add colour's controls pushed NEEDS REVIEW below the bottom of the left
            column. Asked how to handle it; the owner picked 'NEEDS REVIEW at the bottom of the QUEUE column' ('That one works'), with a scroll bar
