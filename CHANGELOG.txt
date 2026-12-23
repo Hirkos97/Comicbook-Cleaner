@@ -1,3 +1,28 @@
+0.37.34 TWO-PAGE SPREADS: KEPT WHOLE, THE TWO HALVES MATCHED AT THE FOLD WHEN THEY WERE SCANNED DIFFERENTLY.
+        1. WHAT WAS ASKED. 'Item 5 I want to keep the double spread whole but agree the two sides should match or blend in quality.' / spreads matched to each
+           other, and to the book if paper. A spread is already cleaned as one page (never split). Tried on made-up spreads: a full-bleed spread whose right
+           half was scanned 12% darker came out of the cleaning with the step GROWN to 42% in red (the colour steps read the two halves as different
+           colours); on paper spreads (the Shadow pages put side by side, the Valkyrie spread darkened on one side) the paper step already evened most of it.
+        2. FIX. match_spread_halves(), run right after straightening and before anything is measured on the page, on pages at least 1.25 times wider than
+           tall (not covers, not digital originals; Options.spread_match, on): row by row, the art just left and just right of the fold (narrow bands 1.2%
+           of the width out, past the binding's shadow) is the same picture, so the median of right / left per colour channel is the scan step. It is
+           read only on rows where the art is even on each side (SPREAD_FLAT), and it must be clear (4% or more), at most 25%, even from row to row
+           (SPREAD_STEP_X) and the same at the top, middle and bottom of the page (SPREAD_EVEN). Then each half is moved half the way toward the other
+           (a gain per channel), meeting at the fold over a 2% ramp. The step is in the notes, the debug log ('Spread halves') and the window's list of
+           what was done (with 'Book match' for 0.37.33). A spread is a paper page like any other for Book match (0.37.33) and 'match pages'.
+        3. NOT CHANGED. Spreads are never split or resized; pages that are not spreads; spreads whose halves already match; the golden spread
+           (valkyrie1_016: nothing found, as before).
+        4. LIMITS. The step is read where the art runs across the fold through even rows (a sky, a ground, a panel crossing the fold); when the fold runs
+           through busy art only, or the two halves are separate pictures, nothing is done (the darkened Valkyrie spread: not found; its paper step already
+           evened most of it). Two different pictures that meet at the fold with a steady difference from top to bottom would be read as a step (the
+           top / middle / bottom rule catches the usual case, two grounds shading differently). Only brightness and colour are matched, not sharpness or
+           grain; the halves are found by the page's centre (a spread cut off-centre is compared off its fold).
+        5. TESTS. v127_spread_halves: the step read (-12.8/-11.7/-7.3% made, -12.8/-11.6/-7.2% read); no step, two different pictures meeting at the fold, halves
+           40% apart and a page not wide enough - nothing done; cleaned, the darker half meets the other like a spread scanned in one go (-0.022/-0.009/-0.004
+           against -0.026/-0.001/0.001) while with the step off it stays (-0.54 in red); named in the notes; no line at the fold (largest column jump 0.002).
+           Mutants: top/middle/bottom rule removed (two different pictures 'matched') - noticed; gains the wrong way round (the step grows) - noticed.
+        6. RESULTS. (filled in below)
+
 0.37.33 BOOK MATCH: A BOOK'S PAGES ALL GET THE SAME PAPER (CREAM OR WHITE).
         1. WHAT WAS ASKED. 'I like item 1 but only for books with white pages... some modern books have art that bleeds to the edge.'; old paper too ('Yes,
            any paper border'); 'On automatically'. Measured on the golden pages: Shadow 1 came out with pages 9 and 13 WHITE (#FAFAFA) and pages 4, 18 and

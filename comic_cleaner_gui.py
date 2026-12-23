@@ -1001,6 +1001,10 @@ def describe_changes(r, opts=None):
         rows.append((False, "Sharpen / deblur", "not needed"))
     if r.get("edge_paper"):
         rows.append((True, "Edge stain on paper", "brown/yellow/pink stain cleaned from the page margin and edges (%.1f%% of the page)" % (100 * r["edge_paper"])))
+    if r.get("spread_match"):                                       # v0.37.34
+        rows.append((True, "Spread halves", "two-page spread: the halves were scanned differently; both brought halfway to meet at the fold"))
+    if r.get("book_tone"):                                          # v0.37.33
+        rows.append((True, "Book match", "paper %s like the rest of the book" % ("toned cream" if r["book_tone"] == "cream" else "kept white")))
     if (r.get("palette") or 0) > 0.001:
         rows.append((True, "Newsstand colour", "printed colour moved toward the Golden Age comic inks (%.0f%% of the page; halftone, paper, black ink and linework unchanged)" % (100 * r["palette"])))
     _ba = r.get("black_anchor")

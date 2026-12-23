@@ -8828,6 +8828,65 @@ def v126_book_match():
     check("book match (mutant): the book ignored - the near-white page stays white (b %.1f) - noticed" % _bm_paper(out_m2)[2], _bm_paper(out_m2)[2] < 5.0)
 
 
+def _sp_page(dark=None, two=False, seed=1, H=900, W=1500):
+    """A made-up two-page spread: a sky running across the fold with framed panels in the lower half; `two`: two different pictures side by side (a blue sky
+    on the left, another blue sky on the right that lightens toward the bottom at another rate: they meet at the fold but are not one picture);
+    `dark` multiplies the right half (a second scan, darker / tinted)."""
+    rng = np.random.default_rng(seed)
+    y = np.linspace(0, 1, H, dtype=np.float32)[:, None, None]
+    img = (0.25 + 0.45 * y) * np.array([0.55, 0.7, 1.0], np.float32) + np.zeros((1, W, 1), np.float32)
+    if two:
+        img[:, W // 2:] = (0.22 + 0.5 * y ** 1.5) * np.array([0.55, 0.7, 1.0], np.float32)
+    for _k in range(9):
+        x0 = int(rng.integers(0, W - 200)); y0 = int(rng.integers(H // 2, H - 150))
+        img[y0:y0 + 150, x0:x0 + 200] = rng.uniform(0.15, 0.8, 3)
+        cv2.rectangle(img, (x0, y0), (x0 + 200, y0 + 150), (0.03, 0.03, 0.03), 4)
+    img = np.clip(img + rng.normal(0, 0.01, img.shape).astype(np.float32), 0, 1)
+    if dark is not None:
+        img[:, W // 2:] *= np.array(dark, np.float32)
+    return img
+
+
+def _sp_step(out):
+    c = out.shape[1] // 2
+    L = out[:300, c - 60:c - 15].reshape(-1, 3).mean(0); R = out[:300, c + 15:c + 60].reshape(-1, 3).mean(0)
+    return np.log(R / L)
+
+
+def v127_spread_halves():
+    """v0.37.34 ('Item 5 I want to keep the double spread whole but agree the two sides should match or blend in quality'): a spread whose right half was scanned
+    darker / tinted gets both halves brought halfway to meet at the fold, before the cleaning measures anything (measured after, the colour steps had made a 12% step
+    into a 42% one in red). Pages that are not spreads, spreads that already match and spreads whose fold runs through busy art are left as they are. Broken copies must fail."""
+    dark = (0.88, 0.89, 0.93)
+    raw = cc.match_spread_halves(_sp_page(dark))
+    check("spread: the step at the fold is read (%s; made -12.8/-11.7/-7.3%%)" % (raw[1] or {}).get("step"),
+          raw[1] is not None and np.allclose(raw[1]["step"], np.log(dark), atol=0.015))
+    check("spread: no step - nothing done", cc.match_spread_halves(_sp_page())[1] is None)
+    check("spread: two different pictures meeting at the fold - nothing done (%s)" % (cc.match_spread_halves(_sp_page(two=True))[1],),
+          cc.match_spread_halves(_sp_page(two=True))[1] is None)
+    big = _sp_page(); big[:, big.shape[1] // 2:] *= 0.6
+    check("spread: halves 40 percent apart are not a scan step - nothing done", cc.match_spread_halves(big)[1] is None)
+    tall = _sp_page(dark)[:, :1000]
+    check("spread: a page that is not a spread (not wide enough) - nothing done", cc.match_spread_halves(tall)[1] is None)
+    o_even, _r = cc.clean_array(_sp_page(), cc.Options())
+    o_dark, r_dark = cc.clean_array(_sp_page(dark), cc.Options())
+    o_off, r_off = cc.clean_array(_sp_page(dark), cc.Options(spread_match=False))
+    se, sd, so = _sp_step(o_even), _sp_step(o_dark), _sp_step(o_off)
+    check("spread: cleaned, the darker half meets the other at the fold like a spread scanned in one go (%s vs %s)" % (sd.round(3), se.round(3)),
+          float(np.abs(sd - se).max()) < 0.03 and r_dark.get("spread_match"))
+    check("spread: with Spread halves off the step stays (%s)" % so.round(3), float(np.abs(so - se).max()) > 0.06 and not r_off.get("spread_match"))
+    check("spread: the step is named in the notes", "two-page spread" in r_dark.get("notes", ""))
+    cols = [int(o_dark.shape[1] * f) for f in (0.47, 0.49, 0.5, 0.51, 0.53)]
+    jumps = [float(np.abs(o_dark[:300, x + 1].mean(0) - o_dark[:300, x].mean(0)).max()) for x in cols]
+    check("spread: no line at the fold (largest jump between columns %.3f)" % max(jumps), max(jumps) < 0.02)
+    m = mutant(("    if len(parts) < 2 or float(np.ptp(np.array(parts), axis=0).max()) > SPREAD_EVEN * size + 0.01:\n        return img, None\n", ""))
+    check("spread (mutant): an uneven step accepted - two different pictures 'matched' (%s) - noticed" % (m.match_spread_halves(_sp_page(two=True))[1] is not None,),
+          m.match_spread_halves(_sp_page(two=True))[1] is not None)
+    m2 = mutant(("    gl, gr = np.exp(s_ch / 2.0), np.exp(-s_ch / 2.0)", "    gl, gr = np.exp(-s_ch / 2.0), np.exp(s_ch / 2.0)"))
+    o_m2, _r = m2.clean_array(_sp_page(dark), m2.Options())
+    check("spread (mutant): gains the wrong way round - the step grows (%s) - noticed" % _sp_step(o_m2).round(3), float(np.abs(_sp_step(o_m2) - se).max()) > 0.06)
+
+
 def v124_apply_similar_why_golden():
     """v0.37.31 ('Do apply to and #2' - 'Both but make samples becoming tests optional' / 'Trim / rotate only'): a trim offered to the pages of the book
     that have the same strip (mirrored for facing pages), 'Why did it do that?' (which steps changed a spot), and a test sample kept as a NEW golden page
@@ -9368,7 +9427,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

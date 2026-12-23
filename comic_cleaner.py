@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.33"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.34"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -91,6 +91,7 @@ class Options:
     max_angle: float = 3.0       # never rotate by more than this (degrees)
     min_angle: float = 0.15      # smaller skews are not worth the resampling
     white_target: int = 250      # paper brightness after correction (0-255)
+    spread_match: bool = True    # v0.37.34: a two-page spread whose halves were scanned differently (one darker or tinted) gets both halves matched where they meet
     paper_tone: float = 1.0      # v0.36.37: paper of a VINTAGE page (aged paper that was corrected) ends cream newsprint #F2EBD9 instead of white: 1 = full cream, 0 = white. Modern pages with white paper are never toned
     max_gain: float = 3.2        # cap on per-channel paper correction (stains can need a lot)
     consistency: bool = True     # match pages of one batch to each other (paper reference, black point)
@@ -4715,6 +4716,75 @@ def paper_weight(out: np.ndarray) -> np.ndarray:
     lab = cv2.cvtColor(np.ascontiguousarray(out, np.float32), cv2.COLOR_RGB2LAB)
     C = np.hypot(lab[..., 1], lab[..., 2])
     return np.clip((lab[..., 0] - PAPER_TONE_L0) / PAPER_TONE_LRAMP, 0, 1) * np.clip((PAPER_TONE_C0 - C) / PAPER_TONE_CRAMP, 0, 1)
+
+
+SPREAD_ASPECT = 1.25          # v0.37.34: a page this much wider than tall (width / height) is a two-page spread
+SPREAD_GAP = 0.012            # the halves are compared row by row on narrow bands this share of the width each side of the fold (past the binding's shadow) ...
+SPREAD_BAND = 0.006           # ... each band this share of the width wide (rows averaged over 9 px of an 800 px high copy)
+SPREAD_MIN_STEP = 0.04        # the halves differ when, row by row, the right band is brighter or darker than the left by at least this much (log of the ratio, about 6%) in a channel ...
+SPREAD_FLAT = 0.06            # ... measured only on the rows where the art is even on each side (bands 3x the gap out differ by less than this): a ground, a sky ...
+SPREAD_ROWS = 0.08            # ... at least this share of the rows, or nothing is done (the fold runs through busy art or a gutter)
+SPREAD_STEP_X = 2.0           # ... and the step is this many times what it varies from row to row (one even step: one exposure or tint, not the picture changing)
+SPREAD_EVEN = 0.35            # ... and the same at the top, middle and bottom of the page (the even rows in three parts differ by no more than this share of it): two different
+                              # pictures that meet at the fold (one sky darkening faster than the other) differ by more in some rows than in others
+SPREAD_MAX = 0.25             # a larger difference (more than about 28%) is not a scan step: nothing is done
+SPREAD_RAMP = 0.02            # the correction changes from one half to the other over this share of the width at the fold (no visible line)
+
+
+def match_spread_halves(img: np.ndarray, paper=None, use=None):
+    """v0.37.34 ('Item 5 I want to keep the double spread whole but agree the two sides should match or blend in quality'): a spread scanned as two pages (or
+    from a curled book) can come out with one half darker or tinted against the other: a step where the art runs across the fold. Row by row, the art just left
+    and just right of the fold is the same picture, so the bands there should match: the median over the rows of right / left, per colour channel, is the
+    step, read on the rows where the art is even on both sides (SPREAD_FLAT). When it is clear (SPREAD_MIN_STEP) and even (SPREAD_STEP_X), each half is moved half
+    the way toward the other (a gain per channel), meeting at the fold over a short ramp. Paper (`paper`: weight 0..1, paper_weight) keeps its colour: the paper
+    steps already evened it. `use` (an info returned before) applies the same gains to another copy of the page (Keep colour). Returns (image, info) - info None
+    when nothing was done (not a spread, no step, or the picture changes there)."""
+    if img.ndim != 3 or img.shape[1] < SPREAD_ASPECT * img.shape[0] or img.shape[0] < 200:
+        return img, None
+    H, W = img.shape[:2]
+    if use is not None:
+        gl, gr, info = np.asarray(use["gain_left"], np.float32), np.asarray(use["gain_right"], np.float32), use
+        return _spread_apply(img, gl, gr, paper), info
+    k = min(1.0, 800.0 / H)
+    sm = cv2.resize(np.ascontiguousarray(img, np.float32), (max(8, round(W * k)), max(8, round(H * k))), interpolation=cv2.INTER_AREA) if k < 1 else np.ascontiguousarray(img, np.float32)
+    sm = cv2.blur(sm, (1, 9))
+    w = sm.shape[1]
+    c, g, b = w / 2.0, SPREAD_GAP * w, max(2.0, SPREAD_BAND * w)
+    band = lambda x0: np.maximum(sm[:, int(round(x0)):int(round(x0)) + int(round(b))].mean(axis=1), 0.02)
+    L1, R1, L2, R2 = band(c - g - b), band(c + g), band(c - 3 * g - b), band(c + 3 * g)
+    dl, dr, d = np.log(L1 / L2), np.log(R2 / R1), np.log(R1 / L1)
+    flat = (np.abs(dl).max(axis=1) < SPREAD_FLAT) & (np.abs(dr).max(axis=1) < SPREAD_FLAT)   # rows where the art is even on both sides of the fold (a ground, a sky)
+    info = {"rows": round(float(flat.mean()), 3)}
+    if flat.mean() < SPREAD_ROWS or flat.sum() < 20:
+        return img, None
+    s_ch = np.median(d[flat], axis=0)                                     # the step per channel (right vs left) on those rows
+    spread_ = np.median(np.abs(d[flat] - s_ch[None, :]), axis=0)          # how much it varies from row to row
+    size = float(np.abs(s_ch).max())
+    info.update(step=[round(float(v), 4) for v in s_ch], var=[round(float(v), 4) for v in spread_])
+    if size < SPREAD_MIN_STEP or size > np.log(1.0 + SPREAD_MAX):
+        return img, None
+    if size < SPREAD_STEP_X * float(spread_.max()):
+        return img, None
+    rows = np.flatnonzero(flat)                                           # one exposure / tint: the same step at the top, middle and bottom of the page
+    parts = [np.median(d[r], axis=0) for r in np.array_split(rows, 3) if len(r) >= 5]
+    if len(parts) < 2 or float(np.ptp(np.array(parts), axis=0).max()) > SPREAD_EVEN * size + 0.01:
+        return img, None
+    gl, gr = np.exp(s_ch / 2.0), np.exp(-s_ch / 2.0)                   # left brightened toward the right by half, right toward the left by half
+    info["gain_left"] = [round(float(v), 4) for v in gl]
+    info["gain_right"] = [round(float(v), 4) for v in gr]
+    return _spread_apply(img, gl, gr, paper), info
+
+
+def _spread_apply(img, gl, gr, paper=None):
+    H, W = img.shape[:2]
+    x = (np.arange(W, dtype=np.float32) - W / 2.0) / max(1.0, SPREAD_RAMP * W)
+    t = (1.0 / (1.0 + np.exp(-np.clip(x * 4.0, -40.0, 40.0))))[None, :, None]                 # 0 on the left, 1 on the right
+    gain = gl[None, None, :] * (1 - t) + gr[None, None, :] * t
+    new = np.asarray(img, np.float32) * gain
+    if paper is not None:
+        pw = paper[..., None] if paper.shape == img.shape[:2] else cv2.resize(paper, (W, H), interpolation=cv2.INTER_LINEAR)[..., None]
+        new = new * (1 - pw) + np.asarray(img, np.float32) * pw
+    return np.clip(new, 0, 1).astype(img.dtype)
 
 
 def even_cover_ground(img: np.ndarray):
@@ -9525,6 +9595,20 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
             r_ = np.ascontiguousarray(r_[t_:h_ - b_, l_:w_ - rr_])
         _rot_memo["last"] = (key, img, r_)
         return r_.copy()
+
+    # --- v0.37.34: the two halves of a spread brought together at the fold, before anything is measured on the page
+    if opts.color and getattr(opts, "spread_match", True) and not opts.cover and not _profile_only and not rep.get("digital_original") \
+            and out.shape[1] >= SPREAD_ASPECT * out.shape[0]:
+        _p("Spread halves")
+        try:
+            out, _si = match_spread_halves(out)
+        except Exception:
+            _si = None
+        rep["spread_match"] = _si
+        _pct = lambda v: "/".join("%+.0f" % (100 * (np.exp(x) - 1)) for x in v)
+        if _si:
+            notes.append("two-page spread: the halves were scanned differently (the right half %s%% R/G/B at the fold); both brought halfway to meet" % _pct(_si["step"]))
+        _p("Spread halves", "halves matched at the fold (right half %s%% R/G/B)" % _pct(_si["step"]) if _si else "halves already match")
 
     # --- paper colour / stains / illumination
     lum_gain = 1.0
