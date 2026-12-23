@@ -21,7 +21,11 @@
            40% apart and a page not wide enough - nothing done; cleaned, the darker half meets the other like a spread scanned in one go (-0.022/-0.009/-0.004
            against -0.026/-0.001/0.001) while with the step off it stays (-0.54 in red); named in the notes; no line at the fold (largest column jump 0.002).
            Mutants: top/middle/bottom rule removed (two different pictures 'matched') - noticed; gains the wrong way round (the step grows) - noticed.
-        6. RESULTS. (filled in below)
+        6. RESULTS (0.37.32-0.37.34). Two older tests brought up to date: v90 (the golden script's page cleaning now takes the recorder; the quick-set
+           run uses --all) and v97 (its mutant names the new _vint reading). Then: edge tools ALL PASS, session ALL PASS, tools ALL PASS, cover 18 passed,
+           fuzz 1722 runs 0 failures, window check 24 of 24. Golden set not run here as a whole (the owner runs it on the PC; the first run there is a full
+           one and writes the records 0.37.32 uses); shadow1_009 and lukecage3_016 ok; valkyrie1_016 fails here with 0.37.31 too (this computer's rounding,
+           not this version: the spread step finds nothing on it).
 
 0.37.33 BOOK MATCH: A BOOK'S PAGES ALL GET THE SAME PAPER (CREAM OR WHITE).
         1. WHAT WAS ASKED. 'I like item 1 but only for books with white pages... some modern books have art that bleeds to the edge.'; old paper too ('Yes,

@@ -7569,7 +7569,7 @@ def v97_forced_steps():
     o3, _ = run(cc, ("paper_tone",))
     check("force: a forced Cream newsprint tones white (modern) paper; normally it is left white", float(o0.mean() - o3.mean()) > 0.01,
           round(float(o0.mean() - o3.mean()), 4))
-    mu = mutant(('(min(_pb) < PAPER_MODERN_MIN or forced(opts, "paper_tone"))', "min(_pb) < PAPER_MODERN_MIN"))
+    mu = mutant(('(_vint or forced(opts, "paper_tone"))', "_vint"))           # (v0.37.33: the page's own vintage reading is _vint, Book match may change it)
     check("force (mutant): a forced Cream newsprint that is skipped is noticed - the check can fail", float(run(mu)[0].mean() - run(mu, ("paper_tone",))[0].mean()) <= 0.01)
     import restoration_session as rs
     se = rs.RestorationSession()
@@ -7952,12 +7952,12 @@ def v90_quick_golden():
         g = types.ModuleType("gt_q"); g.__file__ = str(here / "golden_tests.py")
         exec(compile(src, str(here / "golden_tests.py"), "exec"), g.__dict__)
         seen = []
-        def fake(cc_, man_, sid):
+        def fake(cc_, man_, sid, recorder=None):
             seen.append(sid)
             raise RuntimeError("not cleaned in this test")
         g.run_one = fake
         with contextlib.redirect_stdout(io.StringIO()) as buf:
-            g.main(["--quick", "--jobs", "1"])
+            g.main(["--quick", "--jobs", "1", "--all"])          # (v0.37.32: --all, so no page is passed over for having the same code)
         return seen, buf.getvalue()
     src = (here / "golden_tests.py").read_text(encoding="utf-8")
     seen, txt = ran(src)
