@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.34"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.35"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -41,6 +41,7 @@ import json
 import math
 import multiprocessing
 import os
+import warnings
 import queue
 import re
 import shutil
@@ -160,9 +161,145 @@ def hexcol(rgb01) -> str:
 # --------------------------------------------------------------------------- #
 # I/O
 # --------------------------------------------------------------------------- #
+class PageError(Exception):
+    """v0.37.35 (harden): a page that cannot be cleaned, said in plain words (too big for this computer, ...)."""
+
+
+PAGE_GB_PER_MPX = 0.36        # v0.37.35: memory one cleaning needs, measured: 6.3 Mpx -> 2.2 GB at its peak (a 24 Mpx page ran a 7 GB machine out of memory)
+PAGE_GB_BASE = 0.3            # ... plus this for the program itself
+PAGE_RAM_SHARE = 0.75         # a page is refused when it would need more than this share of the computer's memory on its own
+
+
+def ram_gb():
+    """The computer's memory (GB), or None when it cannot be read."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            class _MS(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong), ("ullTotalPhys", ctypes.c_ulonglong),
+                            ("ullAvailPhys", ctypes.c_ulonglong), ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong), ("sullAvailExtendedVirtual", ctypes.c_ulonglong)]
+            ms = _MS()
+            ms.dwLength = ctypes.sizeof(_MS)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):
+                return ms.ullTotalPhys / 2 ** 30
+            return None
+        total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2 ** 30
+        try:                                               # a container's own limit, when lower (Linux cgroups)
+            for f in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+                if os.path.exists(f):
+                    v = open(f).read().strip()
+                    if v.isdigit() and int(v) < total * 2 ** 30:
+                        total = int(v) / 2 ** 30
+                    break
+        except Exception:
+            pass
+        return total
+    except Exception:
+        return None
+
+
+def page_gb(mpx: float) -> float:
+    """About how much memory cleaning a page of `mpx` megapixels needs at its peak (GB)."""
+    return PAGE_GB_BASE + PAGE_GB_PER_MPX * max(0.0, float(mpx))
+
+
+def page_size(path):
+    """(width, height) from the file's header, without decoding the picture; None when it is not a readable picture."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", Image.DecompressionBombWarning)   # (only the size is read here; check_page_fits decides)
+            with Image.open(path) as im:
+                return im.size
+    except Exception:
+        return None
+
+
+def check_page_fits(path, ram=None):
+    """v0.37.35: refuse, before it is decoded, a page too big to clean on this computer (a 9000 x 14000 scan needed ~46 GB and stopped
+    the whole run when the computer ran out of memory). Raises PageError."""
+    sz = page_size(path)
+    if not sz:
+        return
+    mpx = sz[0] * sz[1] / 1e6
+    ram = ram_gb() if ram is None else ram
+    need = page_gb(mpx)
+    if ram and need > PAGE_RAM_SHARE * ram:
+        raise PageError("too big to clean on this computer: %d x %d pixels (%.0f megapixels) would need about %.0f GB of memory, and this computer "
+                        "has %.0f GB. Scan it smaller (600 dpi or less: about %.0f megapixels fit)"
+                        % (sz[0], sz[1], mpx, need, ram, max(1.0, (PAGE_RAM_SHARE * ram - PAGE_GB_BASE) / PAGE_GB_PER_MPX)))
+
+
+def output_whole(path) -> bool:
+    """v0.37.35: True when a page already in the output folder is a whole picture file (not empty, not cut off)."""
+    try:
+        if Path(path).stat().st_size == 0:
+            return False
+        readable_quick(path)
+        return True
+    except Exception:
+        return False
+
+
+def max_mpx(paths, ram=None) -> float:
+    """The biggest page's megapixels (pages too big to be cleaned at all are left out: they are refused)."""
+    ram = ram_gb() if ram is None else ram
+    m = 0.0
+    for p in paths:
+        sz = page_size(p)
+        if sz:
+            mp = sz[0] * sz[1] / 1e6
+            if not ram or page_gb(mp) <= PAGE_RAM_SHARE * ram:
+                m = max(m, mp)
+    return m
+
+
+def memory_workers(paths, wanted: int, ram=None) -> int:
+    """v0.37.35: how many pages may be cleaned at once so that `wanted` of the biggest ones fit in memory together (at least 1)."""
+    ram = ram_gb() if ram is None else ram
+    if not ram:
+        return wanted
+    need = page_gb(max_mpx(paths, ram))
+    return max(1, min(wanted, int((0.85 * ram - 1.0) // max(need, 0.5))))
+
+
+def friendly_error(e) -> str:
+    """v0.37.35 (harden): what went wrong with a page, in plain words, with the technical message after it in brackets."""
+    tech = "%s: %s" % (type(e).__name__, e)
+    msg = "%s" % e
+    if isinstance(e, PageError):
+        return msg
+    if isinstance(e, MemoryError):
+        return "not enough memory to clean this page - close other programs, or clean fewer pages at once (%s)" % tech
+    if isinstance(e, FileNotFoundError):
+        return "the file is gone - it was moved, renamed or deleted after it was chosen (%s)" % tech
+    if isinstance(e, PermissionError):
+        return "Windows did not allow the file to be read or written - it may be open in another program, read-only, or in a protected folder (%s)" % tech
+    if isinstance(e, OSError) and getattr(e, "errno", None) == 28 or "No space left" in msg:
+        return "the disk is full (%s)" % tech
+    if type(e).__name__ == "UnidentifiedImageError":
+        try:
+            fn = getattr(e, "filename", None) or msg.split("'")[1]
+            if Path(fn).is_file() and Path(fn).stat().st_size == 0:
+                return "the file is empty (0 bytes) - it was not copied or downloaded fully (%s)" % tech
+        except Exception:
+            pass
+        return "not a picture file, or the file is damaged (%s)" % tech
+    if "truncated" in msg or "broken data stream" in msg or "image file is truncated" in msg:
+        return "the file is cut off or damaged: part of the picture is missing. Copy or download it again (%s)" % tech
+    if type(e).__name__ == "DecompressionBombError":
+        return "the picture is far too big to open (%s)" % tech
+    return tech
+
+
 def load_rgb(path: Path):
-    """Return (float32 RGB in 0..1, meta dict)."""
-    with Image.open(path) as im:
+    """Return (float32 RGB in 0..1, meta dict). v0.37.35: a page too big for this computer's memory is refused first (PageError)."""
+    check_page_fits(path)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", Image.DecompressionBombWarning)      # (the size was checked just above against this computer's memory)
+        im0 = Image.open(path)
+    with im0 as im:
         im.load()
         meta = dict(
             dpi=im.info.get("dpi"),
@@ -256,10 +393,41 @@ def encode_webp_visually_lossless(im: Image.Image, kw: dict):
     return best if best else (None, None)
 
 
+def replace_file(tmp, dst, tries=40):
+    """Give a finished file its real name (one step: the old file stays whole until then). Windows does not replace a file another program
+    has open: wait a moment and try again (about 2 s)."""
+    for left in range(tries, -1, -1):
+        try:
+            os.replace(tmp, dst)
+            return
+        except PermissionError:
+            if not left:
+                raise
+            time.sleep(0.05)
+
+
 def save_image(rgb_u8: np.ndarray, dst: Path, meta: dict, quality: int) -> str:
     """Write the image. For WebP: quality 0 = smallest file that looks identical
     (searched per image), 100 = lossless, 1-99 = fixed lossy quality.
-    Returns a short description of what was written (e.g. 'webp q92')."""
+    Returns a short description of what was written (e.g. 'webp q92').
+    v0.37.35 (harden: 'never lose work'): written to <name>.tmp and only then given its name, so a crash, a power cut or a full disk while
+    it is written never leaves a half file - and never spoils the earlier good one it replaces. The .tmp is removed when writing fails."""
+    dst = Path(dst)
+    tmp = dst.with_name(dst.name + ".tmp")
+    try:
+        msg = _save_image(rgb_u8, dst, meta, quality, tmp)
+        replace_file(tmp, dst)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    return msg
+
+
+def _save_image(rgb_u8: np.ndarray, dst: Path, meta: dict, quality: int, into: Path) -> str:
+    """save_image's writing: the file type comes from `dst`, the bytes go to `into`."""
     im = Image.fromarray(rgb_u8, "RGB")
     if meta.get("gray"):
         im = im.convert("L")
@@ -270,12 +438,12 @@ def save_image(rgb_u8: np.ndarray, dst: Path, meta: dict, quality: int) -> str:
     if ext in (".jpg", ".jpeg"):
         if meta.get("icc"):
             kw["icc_profile"] = meta["icc"]
-        im.save(dst, "JPEG", quality=quality, subsampling=0, optimize=True, **kw)
+        im.save(into, "JPEG", quality=quality, subsampling=0, optimize=True, **kw)
         return "jpg q%d" % quality
     elif ext == ".png":
         if meta.get("icc"):
             kw["icc_profile"] = meta["icc"]
-        im.save(dst, "PNG", compress_level=6, **kw)
+        im.save(into, "PNG", compress_level=6, **kw)
         return "png"
     elif ext == ".webp":
         if meta.get("icc"):
@@ -289,12 +457,12 @@ def save_image(rgb_u8: np.ndarray, dst: Path, meta: dict, quality: int) -> str:
             except Exception:
                 pass
         if quality >= 100:                       # lossless: pixel-exact
-            im.save(dst, "WEBP", lossless=True, quality=100, method=4, exact=True, **kw)
+            im.save(into, "WEBP", lossless=True, quality=100, method=4, exact=True, **kw)
             return "webp lossless"
         if quality <= 0:                         # automatic: lowest quality that looks identical
             data, q = encode_webp_visually_lossless(im, kw)
             if data is None:                     # nothing lossy is good enough -> lossless
-                im.save(dst, "WEBP", lossless=True, quality=100, method=4, exact=True, **kw)
+                im.save(into, "WEBP", lossless=True, quality=100, method=4, exact=True, **kw)
                 return "webp lossless (lossy was visibly different)"
             import io                            # v0.37.10 ('sometimes small is bigger'): never larger than lossless - flat (digital) art
             quick = io.BytesIO()                 # can be smaller lossless than lossy at a high quality; then the exact file is written.
@@ -303,14 +471,14 @@ def save_image(rgb_u8: np.ndarray, dst: Path, meta: dict, quality: int) -> str:
             if quick.tell() <= WEBP_LOSSLESS_CHECK * len(data):
                 im.save(buf, "WEBP", lossless=True, quality=100, method=4, exact=True, **kw)
             if buf.tell() and buf.tell() <= len(data):
-                dst.write_bytes(buf.getvalue())
+                into.write_bytes(buf.getvalue())
                 return "webp lossless (smaller than lossy q%d)" % q
-            dst.write_bytes(data)
+            into.write_bytes(data)
             return "webp q%d" % q
-        im.save(dst, "WEBP", quality=quality, method=4, **kw)
+        im.save(into, "WEBP", quality=quality, method=4, **kw)
         return "webp q%d" % quality
     else:
-        im.save(dst, **kw)
+        im.save(into, format=Image.registered_extensions().get(ext) or ext.lstrip(".").upper(), **kw)
         return ext.lstrip(".")
     return ""
 
@@ -338,8 +506,15 @@ def copy_page(src, dst) -> str:
     """Copy a page's file byte for byte (nothing is encoded again); the copy only takes its name once it is complete."""
     dst = Path(dst)
     tmp = dst.with_name(dst.name + ".tmp")
-    shutil.copyfile(src, tmp)
-    os.replace(tmp, dst)
+    try:
+        shutil.copyfile(src, tmp)
+        replace_file(tmp, dst)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
     return "copied as it is"
 
 
@@ -10853,7 +11028,8 @@ def _work(job):
                     rep["auto_sample"] = {"status": "failed", "path": None, "reason": rep.get("review"),
                                           "message": "test sample NOT saved: %s: %s" % (type(e).__name__, e)}
     except Exception as e:  # keep going on a bad file
-        rep["error"] = "%s: %s" % (type(e).__name__, e)
+        rep["error"] = friendly_error(e)                   # v0.37.35: in plain words (the technical message in brackets)
+        rep["error_kind"] = "disk_full" if (isinstance(e, OSError) and getattr(e, "errno", None) == 28) else type(e).__name__
     rep["seconds"] = round(time.perf_counter() - t0, 1)
     return rep
 
@@ -12029,11 +12205,21 @@ def main(argv=None) -> int:
     first_of = {}                                  # the first page of EACH folder is its cover (several folders = several comics)
     for f, rel in pairs:
         first_of.setdefault(rel.parts[0], f)
+    unfinished = 0
     for f, rel in pairs:
         dst = _out_path(rel, out_dir, opts.fmt)
+        if not a.analyze:
+            _stale = dst.with_name(dst.name + ".tmp")     # v0.37.35: a file an earlier run was writing when it stopped (power cut, crash)
+            if _stale.exists():
+                try:
+                    _stale.unlink()
+                except OSError:
+                    pass
         if not a.analyze and dst.exists() and not a.overwrite:
-            skipped += 1
-            continue
+            if output_whole(dst):
+                skipped += 1
+                continue
+            unfinished += 1                                # an empty or cut-off file (from an older version, or copied badly): made again
         cmp_dst = (cmp_dir / rel).with_suffix(".jpg") if (a.compare and not a.analyze) else None
         page_opts = replace(opts, cover=True) if (f == first_of[rel.parts[0]] and not a.no_cover) else opts    # the first page of a folder is always the cover
         jobs.append((f, rel, dst, cmp_dst, page_opts, a.analyze, None) + (
@@ -12046,6 +12232,8 @@ def main(argv=None) -> int:
                                         "" if a.analyze else "  ->  %s" % target))
     if skipped:
         print("skipping %d page(s) already present in the output folder (use --overwrite to redo)" % skipped)
+    if unfinished:
+        print("making %d page(s) again: their file in the output folder is empty or damaged" % unfinished)
 
     if canvas_pick != "off":
         print("Canvas: %s (300 DPI)" % ("era told from each folder's pages" if canvas_pick == "auto" else canvas_pick + " " + "x".join(str(v) for v in CANVAS_ERAS[canvas_pick])), flush=True)
@@ -12083,21 +12271,55 @@ def main(argv=None) -> int:
         jobs = [j[:6] + (profiles.get(j[1].parts[0]),) + j[7:] for j in jobs]
     workers = a.jobs or 1
     workers = max(1, min(workers, len(jobs) or 1))
+    if workers > 1:                                # v0.37.35 (harden): as many pages at once as fit in memory with the biggest of them
+        fit = memory_workers([j[0] for j in jobs], workers)
+        if fit < workers:
+            print("cleaning %d page(s) at a time, not %d: the biggest pages need about %.1f GB each and this computer has %.0f GB"
+                  % (fit, workers, page_gb(max_mpx([j[0] for j in jobs])), ram_gb() or 0), flush=True)
+            workers = fit
     results = []
     t0 = time.perf_counter()
+    stopped = None
+
+    def _full(r):                                  # v0.37.35: a full disk stops the run (every later page would fail the same way)
+        return r.get("error_kind") == "disk_full"
     if workers == 1:
         for i, j in enumerate(jobs, 1):
             r = _work(j)
             results.append(r)
             print(fmt_line(i, len(jobs), r), flush=True)
+            if _full(r):
+                stopped = i
+                break
     else:
         with ProcessPoolExecutor(max_workers=workers, initializer=_init_worker,
                                  mp_context=multiprocessing.get_context("spawn")) as ex:   # same on every system (a forked worker can hang after OpenCV has used its threads)
             futs = [ex.submit(_work, j) for j in jobs]
             for i, fu in enumerate(as_completed(futs), 1):
-                r = fu.result()
+                try:
+                    r = fu.result()
+                except Exception as e:             # v0.37.35: a worker that died (out of memory) is one failed page, not the end of the run
+                    r = {"file": "?", "error": "a cleaning process stopped unexpectedly - most likely the computer ran out of memory (%s)" % friendly_error(e)}
+                    for f_, j_ in zip(futs, jobs):
+                        if f_ is fu:
+                            r["file"] = str(j_[1])
+                    if "BrokenProcessPool" in type(e).__name__:
+                        results.append(r)
+                        print(fmt_line(i, len(jobs), r), flush=True)
+                        print("the cleaning processes stopped (out of memory?): try again with fewer pages at once (-j 1)", flush=True)
+                        stopped = i
+                        break
                 results.append(r)
                 print(fmt_line(i, len(jobs), r), flush=True)
+                if _full(r):
+                    stopped = i
+                    for f_ in futs:
+                        f_.cancel()
+                    break
+    if stopped is not None and stopped < len(jobs):
+        print("STOPPED after %d of %d page(s): %s. The pages saved so far are complete; run again (after making room) and the rest are "
+              "cleaned - the finished ones are skipped." % (stopped, len(jobs), "the disk is full" if any(_full(r) for r in results) else "see above"),
+              flush=True)
 
     results.sort(key=lambda r: natural_key(Path(r["file"])))
     for r in results:

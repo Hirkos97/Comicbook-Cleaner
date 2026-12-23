@@ -56,12 +56,22 @@ def _edits_file() -> Path:
 
 
 def load_edits() -> dict:
-    """Hand edits of pages not yet saved, kept between sessions: {original path: [edit, ...]}."""
+    """Hand edits of pages not yet saved, kept between sessions: {original path: [edit, ...]}. v0.37.35 (harden): a damaged file is kept
+    aside as hand_edits.damaged-<time>.json (not written over by the next save), so nothing in it is lost for good."""
+    f = _edits_file()
     try:
-        with open(_edits_file(), "r", encoding="utf-8") as fh:
+        with open(f, "r", encoding="utf-8") as fh:
             d = json.load(fh)
         return d if isinstance(d, dict) else {}
+    except FileNotFoundError:
+        return {}
     except Exception:
+        try:
+            if f.exists() and f.stat().st_size:
+                os.replace(f, f.with_name("hand_edits.damaged-%s.json" % time.strftime("%Y%m%d-%H%M%S")))
+                log_error("hand_edits.json could not be read; kept as %s" % f.with_name("hand_edits.damaged-*.json").name)
+        except Exception:
+            pass
         return {}
 
 
@@ -3568,6 +3578,36 @@ def default_workers():
     return max(1, min(3, by_cpu, by_ram))
 
 
+class MemoryGate:
+    """v0.37.35 (harden: 'long runs stay steady'): the workers clean only as many pages at once as fit in the computer's memory - a big scan
+    waits until the others are done instead of running the computer out of memory. A page bigger than the whole budget is cleaned alone."""
+
+    def __init__(self, budget_gb=None):
+        ram = cc.ram_gb()
+        self.budget = budget_gb if budget_gb is not None else (max(1.0, 0.85 * ram - 2.5) if ram else 1e9)   # (room for the window and its pictures)
+        self.used = 0.0
+        self.n = 0
+        self.cv = threading.Condition()
+
+    def take(self, gb, stop=None):
+        with self.cv:
+            while self.n and self.used + gb > self.budget:
+                if stop is not None and stop.is_set():
+                    break
+                self.cv.wait(0.5)
+            self.used += gb
+            self.n += 1
+
+    def give(self, gb):
+        with self.cv:
+            self.used = max(0.0, self.used - gb)
+            self.n = max(0, self.n - 1)
+            self.cv.notify_all()
+
+
+MEMORY_GATE = MemoryGate()
+
+
 class Cleaner(threading.Thread):
     """Processes requested jobs in order. Re-queues work when settings change."""
 
@@ -3802,7 +3842,7 @@ class Cleaner(threading.Thread):
             except BaseException as e:          # nothing may kill the worker: the page gets an error message and the next one carries on
                 log_error("Cleaning thread: " + traceback.format_exc())
                 try:
-                    job.error = "%s: %s" % (type(e).__name__, e)
+                    job.error = cc.friendly_error(e)          # v0.37.35: in plain words
                     job.generation, job.done_sig = self.generation, job.want_sig
                     job.done.set()
                 except Exception:
@@ -3812,9 +3852,19 @@ class Cleaner(threading.Thread):
                     self._finish_claim(job)
 
     def _do(self, job):
+        """Clean one page. v0.37.35 (harden): only as many pages at once as fit in memory (MEMORY_GATE)."""
+        if not self._claim(job):                           # another worker is on this very page: it will say when it is done
+            return False
+        sz = cc.page_size(job.path)
+        need = cc.page_gb(sz[0] * sz[1] / 1e6) if sz else cc.page_gb(4.0)
+        MEMORY_GATE.take(need, self._stop_evt)
+        try:
+            return self._do_page(job)
+        finally:
+            MEMORY_GATE.give(need)
+
+    def _do_page(self, job):
         if True:
-            if not self._claim(job):                       # another worker is on this very page: it will say when it is done
-                return False
             gen = self.generation
             want = job.want_sig
             if job.generation == gen and job.clean is not None and job.done_sig == want:
@@ -3856,7 +3906,7 @@ class Cleaner(threading.Thread):
                     except Exception:
                         log_error("Auto test sample hook: " + traceback.format_exc())
             except Exception as e:
-                job.error = "%s: %s" % (type(e).__name__, e)
+                job.error = cc.friendly_error(e)              # v0.37.35: in plain words
                 job.generation = gen          # settled: don't retry until settings change
                 job.done_sig = want
                 traceback.print_exc()
@@ -3947,6 +3997,7 @@ class Saver(threading.Thread):
         self._eras = {}              # folder key -> the era its sample pages vote for (v0.36.44: the 300 DPI canvas of 'Auto')
         self.result = {}             # v0.36.53: file -> ("ok" | "error", "HH:MM:SS", text) of the newest write that finished (what the page shows as its save status)
         self.now = {}                # v0.36.77: writer thread -> the finished page it is writing now (shown in the Finalize box)
+        self.full = set()            # v0.37.35 (harden): folders found on a full disk: later pages for them fail at once (no encoding), until a new Finalize
 
     def era_of(self, key, paths):
         """The era the pages of one folder agree on (cached: up to 6 scans are read the first time)."""
@@ -3965,6 +4016,8 @@ class Saver(threading.Thread):
         """`stage` (v0.36.71): keep a processed page (`dst` is its working copy, nothing goes to the output folder). `load`: read the picture when its turn comes, from this working copy
         or, with "original", from `src` (a whole book can then be queued without holding it in memory). `src` (v0.36.70): the original page; given, its older copies of another file type are taken away once this one is written. `copy_from` (v0.36.69): write a byte copy of this file instead of encoding `arr` (a page that is only converted and already has the wanted type)."""
         with self._lock:
+            if not self._busy:                     # v0.37.35: a new round of saving: try a disk that was full again
+                self.full.clear()
             self._seq += 1
             seq = self._seq
             self._latest[str(dst)] = self._page_latest[os.path.splitext(str(dst))[0]] = seq
@@ -4016,6 +4069,8 @@ class Saver(threading.Thread):
                         if not stage:
                             self.done.append((label, "replaced by a newer save"))   # a later request for the same file will write it
                         continue
+                    if not stage and str(dst.parent) in self.full:
+                        raise OSError(28, "No space left on device (found when an earlier page of this folder was written)")
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     if stage:
                         self._note(dst, "ok", cc.write_working(arr, dst))
@@ -4056,9 +4111,12 @@ class Saver(threading.Thread):
                             except Exception:
                                 pass
             except Exception as e:
-                (self.stage_errors if stage else self.errors).append((label, "%s: %s" % (type(e).__name__, e)))
-                self._note(dst, "error", "%s: %s" % (type(e).__name__, e))
-                traceback.print_exc()
+                if isinstance(e, OSError) and getattr(e, "errno", None) == 28:
+                    self.full.add(str(Path(dst).parent))
+                (self.stage_errors if stage else self.errors).append((label, cc.friendly_error(e)))     # v0.37.35: in plain words
+                self._note(dst, "error", cc.friendly_error(e))
+                if not (isinstance(e, OSError) and getattr(e, "errno", None) == 28):
+                    traceback.print_exc()
             finally:
                 with self._lock:
                     self.now.pop(threading.get_ident(), None)
@@ -7644,6 +7702,11 @@ class App(_TkBase):
     def _goto(self, k, follow=False):
         if not follow and self._nav_blocked():
             return
+        if getattr(self, "auto_accept", False) and not follow:   # v0.37.35 (harden): opening another page during Process stopped the run without a word
+            self.accept_all()                              # and left the button saying Stop: now it stops the same way the Stop button does ...
+            self.after(0, lambda: self.status.configure(    # ... and says so (after the page has been shown)
+                text="Processing paused because another page was opened. Pages already processed are kept; press the Process button to carry on "
+                     "with the rest."))
         self._set_batch(False)
         self.sel, self._anchor = set(), k                 # (Ctrl / Shift + click put the picked pages back after this)
         self.idx = k

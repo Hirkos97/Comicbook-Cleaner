@@ -1,3 +1,56 @@
+0.37.35 HARDENING: ODD OR BROKEN FILES, NEVER LOSE WORK, LONG RUNS STAY STEADY, THE WINDOW NEVER STALLS.
+        1. WHAT WAS ASKED. 'Do a harden on comic cleaner' (all four: odd or broken files; never lose work; long runs stay steady; window never
+           freezes). First tried what breaks: 27 odd files (cut-off, empty and text-as-.jpg files, CMYK, 16-bit grey and colour PNG / TIFF, grey,
+           palette, transparent, 1-bit, 32-bit float TIFF, 12 x 18 and 40 x 3000 pages, progressive and EXIF-turned JPEGs, a name with accents,
+           Japanese, # & and ', a PNG named .jpg, WebP, a 2-page TIFF, blank, black, noise, flat grey, .JPG, a 9000 x 14193 scan) through the
+           command line and the window; a full disk; a damaged earlier output; 30 real pages in the window with clicks and keys all the way.
+           Found: (a) the 9000 x 14193 page (128 megapixels) ran the computer out of memory while the sample pages were measured: the whole run
+           died (cleaning needs about 0.36 GB per megapixel at its peak: 6.3 Mpx -> 2.2 GB); (b) pages were written straight to their name:
+           a crash or power cut while one was written left a half file, and the command line then skipped it next time as 'already there';
+           a failed write over an earlier page spoiled the good one; (c) a full disk: every page was still cleaned and failed in turn (40 s of
+           work each in a long book); (d) broken files said 'UnidentifiedImageError: cannot identify image file'; (e) in the window, opening
+           another page (arrow keys, Home / End, the strip) while Process was running stopped the run without a word and the button kept
+           saying Stop; (f) a damaged hand_edits.json was silently written over by the next save (its edits lost for good). Everything else
+           above was already handled: the odd formats clean; tiny pages are left as they are; the originals' folder is never written to.
+        2. FIX. (a) check_page_fits(): before a page is decoded its size is read from the file's header; a page that would need more than 75%
+           of the computer's memory is refused in plain words ('too big to clean on this computer: 9000 x 14193 pixels (128 megapixels) would
+           need about 46 GB ... Scan it smaller'); the command line cleans only as many pages at once (-j) as fit with the biggest of them
+           (memory_workers, said when it lowers -j), and a cleaning process that dies is one failed page, not the end of the run; the window's
+           workers take memory from MemoryGate (85% of the memory less 2.5 GB for the window): a big page waits until the others are done, one
+           bigger than the whole budget is cleaned alone. (b) save_image and copy_page write <name>.tmp and only then rename it (replace_file:
+           one step, retried for about 2 s when Windows has the file open); a failed write removes its .tmp and leaves the earlier file whole.
+           The command line removes .tmp files a stopped run left, and makes again an output that is empty or cut off (output_whole) instead of
+           skipping it. (c) A full disk stops the command line at once ('STOPPED after 3 of 120 page(s): the disk is full. ... run again and the
+           rest are cleaned'); in the window the rest of that folder's pages fail at once instead of each being encoded first (until the next
+           Finalize). (d) friendly_error(): 'the file is cut off or damaged: part of the picture is missing. Copy or download it again', 'the
+           file is empty (0 bytes)', 'not a picture file, or the file is damaged', 'the disk is full', 'Windows did not allow the file to be read
+           or written - it may be open in another program...', 'not enough memory...', 'the file is gone...' - with the technical message in
+           brackets; on the command line, in the window's page list and its save errors. (e) Opening another page during Process stops it the
+           way Stop does (the button reads Process remaining images) and says 'Processing paused because another page was opened. Pages already
+           processed are kept; press the Process button to carry on'. (f) A damaged hand_edits.json is kept as hand_edits.damaged-<time>.json.
+        3. NOT CHANGED. The cleaning (no page changes); file types and names; Finalize, Process and the hand tools; what a run does with good
+           files; the originals are never written to (as before).
+        4. LIMITS. The memory need is a measured average (0.36 GB per megapixel); a page of unusual content can need more. A cut-off file is
+           refused, not rescued (no half pages are made). The window can still be busy for up to about a second while a big page is drawn
+           (measured: no pause over 1 s in a 30-page run with constant clicking; many of 0.5-1 s on this 2-core test machine while pages were
+           being cleaned). A crash in the window still loses pages processed but not finalized (their working copies are temporary; the
+           hand edits are kept, as before); a run is started again with Process.
+        5. TESTS. v128_harden: cut-off, empty and not-a-picture files, a full disk, a locked file and out of memory said in plain words with the
+           technical text kept (mutant: technical only - noticed); a page too big for the memory refused from its header, a normal one fits,
+           pages at once that fit (32 GB: 3; 2.2 GB: 1); a write that fails leaves the earlier file whole and no .tmp (mutant: written straight to
+           its name, the earlier file spoiled - noticed); jpg / png / webp / tif / bmp all through the .tmp; empty and cut-off outputs are not
+           whole; the command line stops after the first page on a full disk (mutant: every page tried - noticed); run again, an empty earlier
+           output is made again and a left .tmp removed; MemoryGate makes the second big page wait and lets one bigger than the budget run
+           alone (mutant: no waiting - noticed); a damaged hand-edits file kept aside. Probes (not in the test files): the 27 odd files through
+           the command line and the window (0 window errors); opening pages during Process (paused with the message, button Process remaining
+           images); 30 real pages in the window (memory and pauses: see RESULTS).
+        6. RESULTS. The 27 odd files: the command line and the window clean every readable one and say in plain words what is wrong with the
+           cut-off, empty and text files; the 9000 x 14193 page is refused from its header (the run goes on). 30 real pages in the window:
+           all processed in 533 s, memory 0.9-2.9 GB while pages were cleaned and back to about 1.1 GB after (no growth), no pause over 1 s.
+           One older test brought up to date (v108: its stand-in window has no run flag). Then: edge tools ALL PASS, session ALL PASS, tools
+           ALL PASS, cover 18 passed, fuzz 1722 runs 0 failures, window check 24 of 24. Golden set not run here (no page changes in this
+           version; the owner runs it on the PC).
+
 0.37.34 TWO-PAGE SPREADS: KEPT WHOLE, THE TWO HALVES MATCHED AT THE FOLD WHEN THEY WERE SCANNED DIFFERENTLY.
         1. WHAT WAS ASKED. 'Item 5 I want to keep the double spread whole but agree the two sides should match or blend in quality.' / spreads matched to each
            other, and to the book if paper. A spread is already cleaned as one page (never split). Tried on made-up spreads: a full-bleed spread whose right

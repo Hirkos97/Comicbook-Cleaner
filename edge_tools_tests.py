@@ -8887,6 +8887,168 @@ def v127_spread_halves():
     check("spread (mutant): gains the wrong way round - the step grows (%s) - noticed" % _sp_step(o_m2).round(3), float(np.abs(_sp_step(o_m2) - se).max()) > 0.06)
 
 
+def v128_harden():
+    """v0.37.35 ('Do a harden on comic cleaner': odd or broken files, never lose work, long runs stay steady, window never freezes):
+    broken files are said in plain words; a page too big for the computer's memory is refused before it is read; pages are written to a
+    .tmp and renamed when whole; a damaged earlier output is made again; a full disk stops the run; only as many pages at once as fit in
+    memory; a damaged hand-edits file is kept aside. Broken copies must fail."""
+    import io
+    import tempfile
+    import threading
+    import time as _t
+    import comic_cleaner_gui as g
+    import contextlib
+    import shutil
+    from PIL import Image
+    td = Path(tempfile.mkdtemp(prefix="harden_"))
+    pg = (np.random.default_rng(3).random((150, 100, 3)) * 255).astype(np.uint8)
+    good = td / "good.jpg"
+    Image.fromarray(pg).save(good, quality=90)
+    buf = io.BytesIO(); Image.fromarray(pg).save(buf, "JPEG", quality=90)
+    (td / "cut.jpg").write_bytes(buf.getvalue()[: len(buf.getvalue()) // 2])
+    (td / "empty.jpg").write_bytes(b"")
+    (td / "text.jpg").write_bytes(b"not a picture\n" * 50)
+
+    def err(path):
+        try:
+            cc.load_rgb(path)
+            return ""
+        except Exception as e:
+            return cc.friendly_error(e)
+    check("harden: a cut-off file is said in plain words (%s)" % err(td / "cut.jpg")[:60], err(td / "cut.jpg").startswith("the file is cut off"))
+    check("harden: an empty file (%s)" % err(td / "empty.jpg")[:40], err(td / "empty.jpg").startswith("the file is empty"))
+    check("harden: not a picture (%s)" % err(td / "text.jpg")[:40], err(td / "text.jpg").startswith("not a picture file"))
+    check("harden: a full disk", cc.friendly_error(OSError(28, "No space left on device")).startswith("the disk is full"))
+    check("harden: a file open elsewhere / read-only", cc.friendly_error(PermissionError(13, "denied")).startswith("Windows did not allow"))
+    check("harden: out of memory", cc.friendly_error(MemoryError()).startswith("not enough memory"))
+    check("harden: the technical message is kept in brackets", "(OSError: [Errno 28]" in cc.friendly_error(OSError(28, "No space left on device")))
+    m = mutant(('    if isinstance(e, PageError):\n        return msg\n', '    return tech\n'))
+    check("harden (mutant): technical messages only - noticed", not m.friendly_error(OSError(28, "No space left on device")).startswith("the disk is full"))
+    # too big for the computer: refused from the file's header (nothing decoded)
+    try:
+        cc.check_page_fits(good, ram=0.3)
+        big = ""
+    except cc.PageError as e:
+        big = str(e)
+    check("harden: a page too big for this computer's memory is refused (%s)" % big[:70], big.startswith("too big to clean on this computer"))
+    ok_ = True
+    try:
+        cc.check_page_fits(good, ram=8)
+    except cc.PageError:
+        ok_ = False
+    check("harden: a normal page fits", ok_)
+    check("harden: pages at once that fit (32 GB: 3 of 3; 2.2 GB: 1)",
+          cc.memory_workers([good], 3, ram=32) == 3 and cc.memory_workers([good], 3, ram=2.2) == 1)
+    # written whole or not at all
+    dst = td / "out.png"
+    cc.save_image(pg, dst, {}, 90)
+    before = dst.read_bytes()
+    real = cc._save_image
+
+    def dies(rgb, d, meta, q, into):
+        Path(into).write_bytes(b"\x89PNG half")
+        raise OSError(28, "No space left on device")
+    cc._save_image = dies
+    try:
+        try:
+            cc.save_image(pg[::-1].copy(), dst, {}, 90)
+        except OSError:
+            pass
+    finally:
+        cc._save_image = real
+    check("harden: a write that fails leaves the earlier file whole and no .tmp behind",
+          dst.read_bytes() == before and not list(td.glob("*.tmp")))
+    m2 = mutant(("        msg = _save_image(rgb_u8, dst, meta, quality, tmp)\n        replace_file(tmp, dst)", "        msg = _save_image(rgb_u8, dst, meta, quality, dst)"))
+    m2._save_image = lambda rgb, d, meta, q, into: (Path(into).write_bytes(b"\x89PNG half"), (_ for _ in ()).throw(OSError(28, "full")))
+    try:
+        m2.save_image(pg, dst, {}, 90)
+    except OSError:
+        pass
+    check("harden (mutant): written straight to its name - the earlier file is spoiled - noticed", dst.read_bytes() != before)
+    dst.write_bytes(before)
+    for ext in (".jpg", ".png", ".webp", ".tif", ".bmp"):
+        cc.save_image(pg, td / ("t" + ext), {}, 90)
+    check("harden: every file type is written through the .tmp (%s)" % sorted(p.name for p in td.glob("t.*")),
+          len(list(td.glob("t.*"))) == 5 and not list(td.glob("*.tmp")) and all(cc.output_whole(p) for p in td.glob("t.*")))
+    check("harden: an empty or cut-off earlier output is not whole", not cc.output_whole(td / "empty.jpg") and not cc.output_whole(td / "cut.jpg") and cc.output_whole(good))
+    # the command line: a full disk stops the run; a damaged earlier output is made again
+    src = td / "src" / "Book"
+    src.mkdir(parents=True)
+    for k in range(4):
+        Image.fromarray(np.roll(pg, k * 7, axis=1)).save(src / ("p%d.jpg" % k), quality=90)
+    calls = []
+
+    def full(rgb, d, meta, q, into):
+        calls.append(d)
+        raise OSError(28, "No space left on device")
+    cc._save_image = full
+    out_ = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out_):
+            cc.main([str(src), "-o", str(td / "o1"), "--no-consistency", "--format", "png"])
+    finally:
+        cc._save_image = real
+    check("harden: a full disk stops the run after the first page (%d tried)" % len(calls), len(calls) == 1 and "STOPPED after 1 of 4" in out_.getvalue())
+    m3 = mutant(('        return r.get("error_kind") == "disk_full"', '        return False'))
+    calls3 = []
+    m3._save_image = lambda rgb, d, meta, q, into: (calls3.append(d), (_ for _ in ()).throw(OSError(28, "No space left on device")))
+    with contextlib.redirect_stdout(io.StringIO()):
+        m3.main([str(src), "-o", str(td / "o3"), "--no-consistency", "--format", "png"])
+    check("harden (mutant): a full disk not noticed - every page is tried (%d) - noticed" % len(calls3), len(calls3) == 4)
+    with contextlib.redirect_stdout(io.StringIO()):
+        cc.main([str(src), "-o", str(td / "o2"), "--no-consistency", "--format", "png"])
+    done_ = td / "o2" / "Book" / "p1.png"
+    done_.write_bytes(b"")
+    (td / "o2" / "Book" / "p2.png.tmp").write_bytes(b"left by a crash")
+    out_ = io.StringIO()
+    with contextlib.redirect_stdout(out_):
+        cc.main([str(src), "-o", str(td / "o2"), "--no-consistency", "--format", "png"])
+    check("harden: run again, an empty earlier output is made again and a left .tmp removed (%s)" % [l for l in out_.getvalue().splitlines() if "again" in l][:1],
+          cc.output_whole(done_) and not (td / "o2" / "Book" / "p2.png.tmp").exists() and "making 1 page(s) again" in out_.getvalue())
+    # the window: only as many pages at once as fit
+    gate = g.MemoryGate(budget_gb=4.0)
+    order = []
+
+    def page(name, gb, hold):
+        gate.take(gb)
+        order.append(name + "+")
+        _t.sleep(hold)
+        order.append(name + "-")
+        gate.give(gb)
+    a = threading.Thread(target=page, args=("A", 3.0, 0.3)); a.start(); _t.sleep(0.05)
+    b = threading.Thread(target=page, args=("B", 3.0, 0.05)); b.start()
+    c = threading.Thread(target=page, args=("C", 9.0, 0.05)); a.join(); b.join(); c.start(); c.join()
+    check("harden: the second big page waits for the first; one bigger than the whole budget runs alone (%s)" % order,
+          order[:2] == ["A+", "A-"] and order[-2:] == ["C+", "C-"])
+    import types
+    gsrc = Path(g.__file__).read_text(encoding="utf-8")
+    old4 = "            while self.n and self.used + gb > self.budget:"
+    assert gsrc.count(old4) == 1
+    i4, j4 = gsrc.index("class MemoryGate:"), gsrc.index("MEMORY_GATE = MemoryGate()")
+    m4 = types.ModuleType("gate_mutant"); m4.__dict__.update(threading=threading, cc=cc)
+    exec(compile(gsrc[i4:j4].replace(old4, "            while False:"), "gate_mutant", "exec"), m4.__dict__)
+    gate4, order4 = m4.MemoryGate(budget_gb=4.0), []
+
+    def page4(name, gb, hold):
+        gate4.take(gb); order4.append(name + "+"); _t.sleep(hold); order4.append(name + "-"); gate4.give(gb)
+    a = threading.Thread(target=page4, args=("A", 3.0, 0.3)); a.start(); _t.sleep(0.05)
+    b = threading.Thread(target=page4, args=("B", 3.0, 0.05)); b.start(); a.join(); b.join()
+    check("harden (mutant): no waiting - both big pages at once (%s) - noticed" % order4, order4[:2] == ["A+", "B+"])
+    # a damaged hand-edits file is kept aside
+    real_f = g._edits_file
+    ef = td / "cfg" / "hand_edits.json"
+    ef.parent.mkdir()
+    ef.write_text('{"C:/a.jpg": [{"kind": "spot"', encoding="utf-8")
+    g._edits_file = lambda: ef
+    try:
+        got = g.load_edits()
+    finally:
+        g._edits_file = real_f
+    kept = list(ef.parent.glob("hand_edits.damaged-*.json"))
+    check("harden: a damaged hand-edits file is kept aside, not written over (%s)" % [p.name for p in kept], got == {} and len(kept) == 1 and not ef.exists())
+    shutil.rmtree(td, ignore_errors=True)
+
+
 def v124_apply_similar_why_golden():
     """v0.37.31 ('Do apply to and #2' - 'Both but make samples becoming tests optional' / 'Trim / rotate only'): a trim offered to the pages of the book
     that have the same strip (mirrored for facing pages), 'Why did it do that?' (which steps changed a spot), and a test sample kept as a NEW golden page
@@ -9427,7 +9589,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
