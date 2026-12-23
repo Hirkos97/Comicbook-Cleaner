@@ -8772,6 +8772,62 @@ def v125_golden_only_changed_code():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _bm_page(paper, seed=3, size=(1100, 760)):
+    """A made-up paper page for the Book match tests: three framed panels and lines of lettering on `paper` (RGB 0..1)."""
+    rng = np.random.default_rng(seed)
+    H, W = size
+    pg = np.empty((H, W, 3), np.float32); pg[:] = paper
+    for (y0, y1, x0, x1, c) in ((70, 480, 60, W - 60, (0.75, 0.25, 0.2)), (540, H - 100, 60, W // 2 - 20, (0.2, 0.35, 0.7)),
+                                (540, H - 100, W // 2 + 20, W - 60, (0.85, 0.75, 0.3))):
+        pg[y0:y1, x0:x1] = c; cv2.rectangle(pg, (x0, y0), (x1, y1), (0.05, 0.05, 0.05), 5)
+    for y in range(120, 440, 24):
+        pg[y:y + 5, 100:400] = 0.06
+    return np.clip(pg + rng.normal(0, 0.008, pg.shape).astype(np.float32), 0, 1)
+
+
+def _bm_paper(out):
+    small, net, _wm = cc.paper_network(out)
+    return np.median(cv2.cvtColor(np.ascontiguousarray(small, np.float32), cv2.COLOR_RGB2LAB)[net], axis=0)
+
+
+def v126_book_match():
+    """v0.37.33 ('I like item 1 but only for books with white pages... some modern books have art that bleeds to the edge' / 'Yes, any paper border' / 'On automatically'):
+    a page whose paper reads near the line between white and vintage stock takes its book's paper (cream or white), so a book no longer mixes white and cream pages
+    (Shadow 1: pages 9 and 13 white, 4, 18, 22 cream). Clearly yellowed and clearly white pages, full-bleed / printed-ground / digital pages and covers decide for
+    themselves. Broken copies must fail."""
+    st = lambda pb, kinds=("paper",): {"pb": pb, "kinds": list(kinds)}
+    check("book vote: 3 of 5 plain pages vintage -> cream", cc.book_tone_vote([st("#EFEEEA"), st("#EFF1EE"), st("#F3F3F2"), st("#EDEDEB"), st("#F0F0E9")]) == "cream")
+    check("book vote: all white -> white", cc.book_tone_vote([st("#F8F8F6")] * 4) == "white")
+    check("book vote: half and half -> none (each page decides)", cc.book_tone_vote([st("#EFEEEA"), st("#EDEDEB"), st("#F3F3F2"), st("#F8F8F8")]) is None)
+    check("book vote: full-bleed / cover pages do not vote (too few plain pages -> none)",
+          cc.book_tone_vote([st("#EFEEEA", ("full_bleed",)), st("#EDEDEB", ("cover",)), st("#EFEEEA"), st("#EDEDEB")]) is None)
+    rep_ = lambda pb, **kw: dict({"paper_before": pb}, **kw)
+    check("book tone: a full-bleed page decides for itself", cc.book_tone_for_page(rep_("#EFF1EE", full_bleed=True), {"tone": "cream"}) is None)
+    check("book tone: a printed-ground page decides for itself", cc.book_tone_for_page(rep_("#EFF1EE", printed_ground=True), {"tone": "cream"}) is None)
+    check("book tone: a cover decides for itself", cc.book_tone_for_page(rep_("#EFF1EE"), {"tone": "cream"}, cover=True) is None)
+    res = {}
+    for name, paper in (("near-white", (0.937, 0.945, 0.933)), ("near-cream", (0.937, 0.933, 0.918)), ("aged", (0.88, 0.82, 0.66))):
+        for tone in (None, "cream", "white"):
+            out, rep = cc.clean_array(_bm_page(paper), cc.Options(), profile={"tone": tone} if tone else None)
+            res[(name, tone)] = (_bm_paper(out), rep.get("book_tone"))
+    cream = lambda k: res[k][0][2] > 5.0
+    check("book match: near-white page alone -> white (b %.1f)" % res[("near-white", None)][0][2], not cream(("near-white", None)))
+    check("book match: near-white page in a cream book -> cream (b %.1f, %s)" % (res[("near-white", "cream")][0][2], res[("near-white", "cream")][1]),
+          cream(("near-white", "cream")) and res[("near-white", "cream")][1] == "cream")
+    check("book match: near-cream page in a white book -> white (b %.1f)" % res[("near-cream", "white")][0][2], not cream(("near-cream", "white")))
+    check("book match: the cream is the same cream as the book's own cream pages (L %.1f / %.1f)" % (res[("near-white", "cream")][0][0], res[("near-cream", None)][0][0]),
+          abs(float(res[("near-white", "cream")][0][0] - res[("near-cream", None)][0][0])) < 1.0)
+    check("book match: a clearly yellowed page stays cream in a white book (b %.1f)" % res[("aged", "white")][0][2], cream(("aged", "white")))
+    out_off, rep_off = cc.clean_array(_bm_page((0.937, 0.945, 0.933)), cc.Options(consistency=False), profile={"tone": "cream"})
+    check("book match: off with 'match pages' (consistency) off (b %.1f)" % _bm_paper(out_off)[2], _bm_paper(out_off)[2] < 5.0 and not rep_off.get("book_tone"))
+    m = mutant(("    return tone if lo <= min(pb) < hi else None", "    return tone"))
+    out_m, _r = m.clean_array(_bm_page((0.88, 0.82, 0.66)), m.Options(), profile={"tone": "white"})
+    check("book match (mutant): no band - a yellowed page whitened in a white book (b %.1f) - noticed" % _bm_paper(out_m)[2], _bm_paper(out_m)[2] < 5.0)
+    m2 = mutant(("        if _bt is not None and _vint != (_bt == \"cream\"):", "        if False:"))
+    out_m2, _r = m2.clean_array(_bm_page((0.937, 0.945, 0.933)), m2.Options(), profile={"tone": "cream"})
+    check("book match (mutant): the book ignored - the near-white page stays white (b %.1f) - noticed" % _bm_paper(out_m2)[2], _bm_paper(out_m2)[2] < 5.0)
+
+
 def v124_apply_similar_why_golden():
     """v0.37.31 ('Do apply to and #2' - 'Both but make samples becoming tests optional' / 'Trim / rotate only'): a trim offered to the pages of the book
     that have the same strip (mirrored for facing pages), 'Why did it do that?' (which steps changed a spot), and a test sample kept as a NEW golden page
@@ -9312,7 +9368,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

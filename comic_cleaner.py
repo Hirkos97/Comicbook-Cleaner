@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.32"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.33"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -3429,7 +3429,47 @@ def make_profile(stats: list) -> dict:
         close = [c for c in cores if float(np.abs(c - med).max()) <= 2 * PROFILE_BLACK_TOL]
         if len(close) >= 2:
             prof["black"] = {"core": [float(x) for x in np.median(close, axis=0)], "n": len(close)}
+    prof["tone"] = book_tone_vote(stats)
     return prof
+
+
+BOOK_TONE_MIN = 3             # v0.37.33 Book match: at least this many of the measured pages are plain paper pages (paper margin, not full bleed / printed ground / digital / cover)
+BOOK_TONE_SHARE = 0.6         # ... and at least this share of them agree (vintage paper -> cream, or white stock -> white); otherwise the book is mixed and each page decides
+BOOK_TONE_BAND = (0.86, 0.97)  # ... a page follows the book only when its own paper (darkest channel, before cleaning) is in this band: near the line PAPER_MODERN_MIN where a
+                               # page's own reading tips either way. Clearly yellowed paper always goes cream, clearly white coated stock (an insert) stays white.
+
+
+def book_tone_vote(stats: list):
+    """v0.37.33 ('I like item 1 but only for books with white pages... some modern books have art that bleeds to the edge'; old paper too: 'Yes, any paper
+    border'; 'On automatically'): Shadow 1 came out with pages 9 and 13 white and 4, 18 and 22 cream, because each page's paper read just above or just below
+    PAPER_MODERN_MIN (#EFF1EE white, #EFEEEA cream). The book's measured pages vote: 'cream', 'white', or None (too few plain paper pages, or no clear majority)."""
+    votes = []
+    for st in stats or []:
+        pb = _hex_to_rgb01((st or {}).get("pb"))
+        if pb is None or list((st or {}).get("kinds") or ["paper"]) != ["paper"]:
+            continue
+        votes.append(min(pb) < PAPER_MODERN_MIN)
+    if len(votes) < BOOK_TONE_MIN:
+        return None
+    share = sum(votes) / float(len(votes))
+    if share >= BOOK_TONE_SHARE:
+        return "cream"
+    if share <= 1.0 - BOOK_TONE_SHARE:
+        return "white"
+    return None
+
+
+def book_tone_for_page(rep: dict, profile, cover: bool = False):
+    """v0.37.33: the book's paper tone for this page ('cream' / 'white'), or None when the page decides for itself: no book vote, the page is not a plain paper
+    page, or its own paper is clearly yellowed or clearly white (outside BOOK_TONE_BAND)."""
+    tone = (profile or {}).get("tone")
+    if tone not in ("cream", "white") or cover:
+        return None
+    pb = _hex_to_rgb01((rep or {}).get("paper_before"))
+    if pb is None or page_kinds_of(rep, cover) != ["paper"]:
+        return None
+    lo, hi = BOOK_TONE_BAND
+    return tone if lo <= min(pb) < hi else None
 
 
 def pick_samples(n: int, k: int = 6):
@@ -3450,7 +3490,8 @@ def build_profile(paths, opts: Options, progress=None, workers: int = 1) -> dict
         try:
             rgb, _ = load_rgb(Path(paths[i]))
             _, r = clean_array(rgb, popts, _guard=False, _profile_only=True)
-            return {"ref": r.get("ref_paper_rgb"), "bp": r.get("bp"), "black": r.get("black_core")}
+            return {"ref": r.get("ref_paper_rgb"), "bp": r.get("bp"), "black": r.get("black_core"),
+                    "pb": r.get("paper_before"), "kinds": page_kinds_of(r)}          # (v0.37.33: for the book's paper tone)
         except Exception:
             return None
 
@@ -10242,7 +10283,13 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
         _p("Cover ground colour", "pale ground evened in colour on %.0f%% of the page" % (100 * _eg) if _eg > 0.005 else "no uneven ground")
     if opts.color and opts.paper_tone > 0 and not analyze_only:
         _pb = _hex_to_rgb01(rep.get("paper_before"))
-        if _pb is not None and (min(_pb) < PAPER_MODERN_MIN or forced(opts, "paper_tone")) and rep.get("paper_after"):          # vintage stock (its paper was tinted): cream newsprint, not white
+        _vint = _pb is not None and min(_pb) < PAPER_MODERN_MIN
+        _bt = book_tone_for_page(rep, profile if opts.consistency else None, bool(opts.cover)) if _pb is not None else None
+        if _bt is not None and _vint != (_bt == "cream"):                  # v0.37.33 Book match: a page near the line follows its book
+            _vint = _bt == "cream"
+            rep["book_tone"] = _bt
+            notes.append("paper %s like the rest of the book (its own paper was near the line between white and vintage stock)" % ("toned cream" if _vint else "kept white"))
+        if _pb is not None and (_vint or forced(opts, "paper_tone")) and rep.get("paper_after"):          # vintage stock (its paper was tinted): cream newsprint, not white
             _p("Paper tone")
             _pt, _pg = 0.0, None
             try:
@@ -11942,6 +11989,8 @@ def main(argv=None) -> int:
                   % (len(pick_samples(len(files))), " of %s" % folder if len(by_folder) > 1 else ""), flush=True)
             profile = build_profile(files, opts)
             profiles[folder] = profile
+            if profile.get("tone"):                               # v0.37.33 Book match
+                print("  book paper: %s (pages near the line between white and vintage stock follow it)" % profile["tone"])
             if profile.get("ref") is not None or profile.get("bp") is not None or profile.get("black") is not None:
                 print("  shared black ink %s" % ("/".join("%d" % round(v * 255) for v in profile["black"]["core"]) if profile.get("black") else "-"))
                 print("  shared paper reference %s, shared black point %s" % (

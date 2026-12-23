@@ -1,3 +1,26 @@
+0.37.33 BOOK MATCH: A BOOK'S PAGES ALL GET THE SAME PAPER (CREAM OR WHITE).
+        1. WHAT WAS ASKED. 'I like item 1 but only for books with white pages... some modern books have art that bleeds to the edge.'; old paper too ('Yes,
+           any paper border'); 'On automatically'. Measured on the golden pages: Shadow 1 came out with pages 9 and 13 WHITE (#FAFAFA) and pages 4, 18 and
+           22 CREAM (#F2EBD9, Lab L 93 b 10). Each page decided alone: its paper before cleaning read #EFF1EE / #F3F3F2 (just above PAPER_MODERN_MIN 0.93:
+           white stock) or #EFEEEA / #EDEDEB / #F0F0E9 (just below: vintage). The other books' pages already agreed.
+        2. FIX. The sample pages measured for 'match pages' (consistency, on by default; per folder) now also vote on the book's paper: build_profile keeps
+           each sample's paper and kind, book_tone_vote() says 'cream' when at least 60% of at least 3 plain paper pages read vintage, 'white' when at least
+           60% read white, otherwise nothing (a mixed book: each page decides as before). At the Paper tone step a plain paper page whose own paper is near
+           the line (darkest channel 0.86-0.97, BOOK_TONE_BAND) follows the book (book_tone_for_page): toned to the same cream, or kept white; the report
+           gets book_tone and a note. The command line prints 'book paper: cream'.
+        3. NOT CHANGED. Pages that decide for themselves: full bleed, printed ground, digital, modern release, covers, clearly yellowed paper (always
+           cream), clearly white coated stock (an insert: stays white); a page cleaned on its own or with 'match pages' off; how cream or white the paper
+           comes out; the golden pages (their saved batch profiles have no vote, so they clean exactly as before).
+        4. LIMITS. The vote is taken from the up to 6 pages 'match pages' measures (evenly spaced through the folder). A book of mixed stock (half
+           newsprint, half glossy) gets no vote. Only the paper's tone is matched; ink darkness and colour strength already share the book's black
+           point and paper reference ('match pages'). A folder is a book: two comics in one folder share one vote.
+        5. TESTS. v126_book_match: the vote (3 of 5 vintage -> cream, all white -> white, half and half -> none, full-bleed and cover pages do not vote);
+           full-bleed, printed-ground and cover pages decide for themselves; made-up pages cleaned: near-white page alone white, in a cream book cream (the
+           same cream, L 93.0 / 93.0); near-cream page in a white book white; a clearly yellowed page stays cream in a white book; nothing changes with
+           'match pages' off. Mutants: no band (a yellowed page whitened) - noticed; the book ignored - noticed. Real pages: Shadow 1's 5 golden pages
+           with a profile built from them: vote cream; pages 9 and 13 now cream like 4 (paper L 93.3 b 10.0 on all three).
+        6. RESULTS. See 0.37.34.
+
 0.37.32 GOLDEN CHECK: ONLY THE PAGES A CHANGE CAN AFFECT ARE CLEANED AGAIN.
         1. WHAT WAS ASKED. 'Item 4 would be amazing' (quicker golden checks on the PC): all 80 pages take 25-35 minutes, every time, even
            for a change that only touches the window or one cleaning step.
