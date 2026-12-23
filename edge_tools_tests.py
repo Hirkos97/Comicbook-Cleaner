@@ -8670,6 +8670,108 @@ def v123_banner_grey_text_rows():
     check("banner grey rows (mutant): skips never counted - noticed", m2.find_footer_banner(page(5)) >= 78)
 
 
+def golden_mutant(*pairs):
+    """golden_tests.py with source edits applied (each old text exactly once), for mutation checks of the golden tools."""
+    import types
+    src = (Path(cc.__file__).parent / "golden_tests.py").read_text(encoding="utf-8")
+    for old, new in pairs:
+        assert src.count(old) == 1, old
+        src = src.replace(old, new)
+    m = types.ModuleType("golden_mutant"); m.__file__ = str(Path(cc.__file__).parent / "golden_tests.py")
+    sys.modules["golden_mutant"] = m
+    exec(compile(src, "golden_mutant", "exec"), m.__dict__)
+    return m
+
+
+def v125_golden_only_changed_code():
+    """v0.37.32 ('Item 4 would be amazing': quicker golden checks on the PC): a page whose code did not change is not cleaned again.
+    What a page ran is noted; a change to a function it ran, a constant one of them names, or a default it took, makes it run again;
+    a change elsewhere does not. Broken copies must fail."""
+    import importlib
+    import json
+    import shutil
+    import tempfile
+    if getattr(sys, "monitoring", None) is None:
+        print("  skipped: this Python has no sys.monitoring (3.12 or newer)"); return
+    sys.path.insert(0, str(Path(cc.__file__).parent))
+    gt = importlib.import_module("golden_tests")
+    tmp = Path(tempfile.mkdtemp(prefix="uses_"))
+    try:
+        base = ("from dataclasses import dataclass\n"
+                "LIMIT = 3.0   # a constant\n"
+                "OTHER = 1\n"
+                "@dataclass\n"
+                "class Opts:\n"
+                "    strength: float = 1.0\n"
+                "    unused: int = 2\n"
+                "class Box:\n"
+                "    SIDE = 4\n"
+                "    def area(self):\n"
+                "        return self.SIDE * self.SIDE\n"
+                "def helper(x):\n"
+                "    return [v * LIMIT for v in x]\n"
+                "def clean(x):\n"
+                "    return sum(helper(x)) + Box().area()\n"
+                "def never(x):\n"
+                "    return OTHER\n")
+        modfile = tmp / "fakemod.py"
+        modfile.write_text(base, encoding="utf-8")
+        spec = importlib.util.spec_from_file_location("fakemod_uses", modfile)
+        fm = importlib.util.module_from_spec(spec); spec.loader.exec_module(fm)
+
+        def record(g, once=True, pages=2):
+            rec = g.UsesRecorder(tmp, one_at_a_time=once)
+            ok = rec.start()
+            out = []
+            try:
+                for _ in range(pages):
+                    rec.begin_page(); fm.clean([1, 2]); out.append(rec.end_page())
+            finally:
+                rec.stop()
+            return ok, out
+        ok, seen = record(gt)
+        idx = {"fakemod.py": gt.code_index(modfile)}
+        uses = gt.page_uses(seen[0], idx, ["fakemod.py:Opts.<field>.strength"])
+        names = sorted(k.split(":", 1)[1] for k in uses)
+        check("uses: the functions a page ran, its class body and the default it took are noted (%s)" % names,
+              ok and {"clean", "helper", "Box.area", "Box.<body>", "<module>", "Opts.<field>.strength"} <= set(names) and "never" not in names)
+        check("uses: the second page in a row is noted in full too (%d / %d)" % (len(seen[0]), len(seen[1])), seen[0] == seen[1] and len(seen[0]) >= 3)
+        tag, inp = gt.runtime_tag(), "x"
+        rec0 = {"runtime": tag, "input": inp, "uses": uses}
+
+        def verdict(new_src, g=gt):
+            modfile.write_text(new_src, encoding="utf-8")
+            return g.why_changed(rec0, {"fakemod.py": g.code_index(modfile)}, tag, inp)
+        cases = {
+            "nothing": (base, False),
+            "a comment on a constant's line": (base.replace("# a constant", "# the limit"), False),
+            "a function the page never ran": (base.replace("return OTHER", "return OTHER + 1"), False),
+            "a default it did not take": (base.replace("unused: int = 2", "unused: int = 5"), False),
+            "a constant a function it ran names": (base.replace("LIMIT = 3.0", "LIMIT = 3.5"), True),
+            "a function it ran": (base.replace("v * LIMIT", "v * LIMIT + 0"), True),
+            "a default it took": (base.replace("strength: float = 1.0", "strength: float = 1.5"), True),
+            "its class body": (base.replace("SIDE = 4", "SIDE = 5"), True),
+            "an import": (base.replace("from dataclasses import dataclass", "from dataclasses import dataclass, field"), True),
+        }
+        for what, (src_, want) in cases.items():
+            v = verdict(src_)
+            check("uses: %s changed -> %s (%s)" % (what, "cleaned again" if want else "not cleaned again", v), (v is not None) == want)
+        check("uses: no record yet -> cleaned", gt.why_changed(None, idx, tag, inp) is not None)
+        check("uses: another numpy -> cleaned", gt.why_changed(dict(rec0, runtime=dict(tag, numpy="0")), idx, tag, inp) is not None)
+        check("uses: another original / settings / accepted result -> cleaned", gt.why_changed(rec0, idx, tag, "y") is not None)
+        m1 = golden_mutant(('used = sorted(n for n in names_in(ch) if n in consts or n in classes)', 'used = []'))
+        modfile.write_text(base, encoding="utf-8")
+        rec0["uses"] = m1.page_uses(seen[0], {"fakemod.py": m1.code_index(modfile)}, [])
+        check("uses (mutant): constants not counted - a changed constant is missed, so the check can fail",
+              verdict(base.replace("LIMIT = 3.0", "LIMIT = 3.5"), m1) is None)
+        m2 = golden_mutant(("            sys.monitoring.restart_events()\n", "            pass\n"))
+        ok2, seen2 = record(m2)
+        check("uses (mutant): without restarting the events the second page is noted empty (%d) - the check can fail" % len(seen2[1]),
+              ok2 and len(seen2[1]) < len(seen2[0]))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def v124_apply_similar_why_golden():
     """v0.37.31 ('Do apply to and #2' - 'Both but make samples becoming tests optional' / 'Trim / rotate only'): a trim offered to the pages of the book
     that have the same strip (mirrored for facing pages), 'Why did it do that?' (which steps changed a spot), and a test sample kept as a NEW golden page
@@ -9210,7 +9312,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

@@ -1,3 +1,30 @@
+0.37.32 GOLDEN CHECK: ONLY THE PAGES A CHANGE CAN AFFECT ARE CLEANED AGAIN.
+        1. WHAT WAS ASKED. 'Item 4 would be amazing' (quicker golden checks on the PC): all 80 pages take 25-35 minutes, every time, even
+           for a change that only touches the window or one cleaning step.
+        2. FIX. golden_tests.py notes, for each page it accepts or that passes, which functions of the program ran while it was cleaned
+           (sys.monitoring, Python 3.12 and newer; with --jobs 1 each function is noted once, so the check is not slower) and a fingerprint
+           of each one: its text with the text of every module constant (NAME = value) it names, the class body of a method, the defaults
+           the page took from Options (fields its settings.json does not give), and everything outside the functions (imports and the like).
+           Saved in golden/expected/<id>.uses.json with the Python / OpenCV / numpy versions and a fingerprint of the page's original,
+           settings, profile and accepted result. Next time a page whose fingerprints all match is not cleaned: it is listed 'ok (same
+           code, last passed with x.y.z)'. Any difference - a function it ran, a constant one of them names, a default it took, another
+           Python / OpenCV / numpy, a re-accepted or restored page, no record yet - cleans it as before. A page that fails loses its record
+           (it is always cleaned until it passes). --all cleans every page. The first run after this version is a full one (no records yet).
+        3. NOT CHANGED. How a page is compared and the limits; --accept, --quick, --only, --samples, --report; the cleaning itself.
+        4. LIMITS. A change of a comment or docstring inside a function counts as a change (the page is cleaned; never the other way
+           round). Code reached in an unusual way (a constant read with globals()['NAME'], a value set on the module from outside) is not
+           followed; nothing in the cleaning does that today. Python older than 3.12 cleans every page each time (said at the end). The
+           records are private like the pages (golden/expected/ is not in git).
+        5. TESTS. v125_golden_only_changed_code, on a small made-up module: the functions a page ran, a method's class body and a default
+           it took are noted, and a second page in a row in full; not cleaned again when nothing changed, a comment on a constant's line,
+           a function it never ran, a default it did not take; cleaned again for a constant a function it ran names, that function, a
+           default it took, its class body, an import, no record, another numpy, another original. Mutants: constants not counted (a
+           changed constant missed - noticed); events not restarted between pages (the second page noted empty - noticed). Real run here
+           on two golden pages: first run cleaned both and noted 137 parts for one; second run cleaned none (0 s); a change to WHY_SEEN
+           (used by neither) cleaned none; a change to PAPER_GROUND_DROP cleaned only the page that ran _dark_ground_split. Recording
+           cost: 36 s with and without for the same page.
+        6. RESULTS. See 0.37.34 (checks run once for 0.37.32-0.37.34).
+
 0.37.31 APPLY A TRIM / ROTATE TO SIMILAR PAGES; WHY? (Y) SHOWS WHAT CHANGED A SPOT; A TEST SAMPLE CAN BECOME A GOLDEN PAGE (OPTIONAL).
         1. WHAT WAS ASKED. 'Do apply to and #2' / 'Both but make samples becoming tests optional. I have 80 images now.' / 'Trim / rotate only'
            (from 'fix once, apply to the whole book', 'Test samples become permanent tests' and 'Why did it do that? on the page'). A hand trim or
