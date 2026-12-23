@@ -33,7 +33,7 @@ from tkinter import filedialog, messagebox, ttk
 
 import cv2
 import numpy as np
-from PIL import Image, ImageTk
+from PIL import Image, ImageDraw, ImageOps, ImageTk
 
 import comic_cleaner as cc
 import restoration_session as rs
@@ -234,6 +234,9 @@ SUB_HINT = {"fix": "the stain is replaced with the clean colour of the same ink 
 LASSO_BANNER = "draw round the area - a rough outline is fine, nothing outside it changes"
 FILL_BANNER = "click inside an area - fixed up to its black lines"   # v0.37.27
 MOVE_BANNER = "Move: drag to move the picture (H to work again)"   # v0.37.29
+WHY_BANNER = "Why? click a spot to see what changed it (Y to stop)"   # v0.37.31
+WHY_HINT = ("Why? (Y): click any spot on the cleaned page to see which cleaning steps changed it, how much and which way (lighter, darker, colour), "
+            "and whether a hand fix did. Nothing on the page changes. Y again, or any tool, to stop.")
 MOVE_HINT = ("Move (H): the tool stays chosen, but dragging only moves the zoomed picture and nothing on the page changes. Click zooms in, "
              "right-click zooms out. Press H again, or pick Brush, Box or Fill area, to work with the tool again. (Dragging with the right "
              "button moves the picture with any tool, too.)")
@@ -1255,6 +1258,100 @@ def geometry_job(job, e):
         setattr(job, n, new_al[n])
     job._ref_img = None
     return new_clean, {"geometry": 1, "geometry_text": geometry_text(e)}, snap
+
+
+# ---------------------------------------------------------------- v0.37.31: apply a trim / rotate to similar pages
+SIMILAR_SIDE_GREY = 28.0      # a cut strip 'matches' on another page when its mean grey (0..255) is this close ...
+SIMILAR_SIDE_DARK = 0.25      # ... its share of dark pixels (grey < 70) this close ...
+SIMILAR_SIDE_CHROMA = 12.0    # ... its colourfulness (Lab chroma) this close ...
+SIMILAR_SIDE_STEP = 18.0      # ... and it stands apart from the band just inside it the same way (strip minus inside, grey) within this
+SIMILAR_SIZE = 0.03           # pages count as the same scan size when width and height are within 3 %
+SIMILAR_LOAD_PX = 700         # pages are compared at this height (fast; a strip of 1 % is still 7 px)
+SIDE_NAMES = ("left", "top", "right", "bottom")
+
+
+def side_strip(g, chroma, side: int, frac: float):
+    """(strip, band just inside it) of a grey picture and its chroma, for side 0..3 (left, top, right, bottom) and a strip `frac` of that side."""
+    h, w = g.shape[:2]
+    n = max(1, int(round(frac * (w if side in (0, 2) else h))))
+    if side == 0:
+        sl, il = (slice(None), slice(0, n)), (slice(None), slice(n, 2 * n))
+    elif side == 2:
+        sl, il = (slice(None), slice(w - n, w)), (slice(None), slice(max(0, w - 2 * n), w - n))
+    elif side == 1:
+        sl, il = (slice(0, n), slice(None)), (slice(n, 2 * n), slice(None))
+    else:
+        sl, il = (slice(h - n, h), slice(None)), (slice(max(0, h - 2 * n), h - n), slice(None))
+    return (g[sl], chroma[sl]), (g[il], chroma[il])
+
+
+def strip_signature(rgb, side: int, frac: float):
+    """What a cut strip looks like: (mean grey, share dark, mean chroma, strip grey minus the band inside it)."""
+    a = np.asarray(rgb)[..., :3]
+    if a.dtype != np.uint8:
+        a = cc.to_u8(a)
+    g = cv2.cvtColor(np.ascontiguousarray(a), cv2.COLOR_RGB2GRAY).astype(np.float32)
+    lab = cv2.cvtColor(np.ascontiguousarray(a), cv2.COLOR_RGB2LAB).astype(np.float32)
+    ch = np.hypot(lab[..., 1] - 128.0, lab[..., 2] - 128.0)
+    (sg, sc), (ig, _ic) = side_strip(g, ch, side, frac)
+    return (float(sg.mean()), float((sg < 70).mean()), float(sc.mean()), float(sg.mean() - (ig.mean() if ig.size else sg.mean())))
+
+
+def strips_match(a, b) -> bool:
+    return (abs(a[0] - b[0]) <= SIMILAR_SIDE_GREY and abs(a[1] - b[1]) <= SIMILAR_SIDE_DARK and abs(a[2] - b[2]) <= SIMILAR_SIDE_CHROMA
+            and abs(a[3] - b[3]) <= SIMILAR_SIDE_STEP)
+
+
+def mirror_edit(e: dict) -> dict:
+    """The same trim with left and right swapped (the facing page of a book has its gutter on the other side)."""
+    m = json.loads(json.dumps(e))
+    if m.get("kind") == "trim":
+        f = list(m["frac"])
+        m["frac"] = [f[2], f[1], f[0], f[3]]
+    m.pop("id", None)
+    return m
+
+
+def similar_verdict(src, cand, edits) -> tuple:
+    """Does page `cand` (RGB, any size) need the trim / rotate made on page `src` (RGB, the page before that edit)? Returns
+    (pick: bool, mirrored: bool, why: str). A trim's cut sides must look the same on both pages (or, mirrored left <-> right, on a facing page);
+    a trim that only adds paper, or a rotation, is suggested for pages of the same scan size."""
+    sh, sw = src.shape[:2]
+    ch_, cw_ = cand.shape[:2]
+    same_size = abs(ch_ / float(sh) - 1.0) <= SIMILAR_SIZE and abs(cw_ / float(sw) - 1.0) <= SIMILAR_SIZE
+    trims = [e for e in edits if e.get("kind") == "trim"]
+    cuts = [(i, float(v)) for e in trims for i, v in enumerate(e["frac"]) if float(v) > 0]
+    if not cuts:
+        return (same_size, False, "same scan size" if same_size else "a different size")
+    best = None
+    for mirrored in (False, True):
+        ok, names = True, []
+        for i, v in cuts:
+            j = {0: 2, 2: 0}.get(i, i) if mirrored else i
+            if not strips_match(strip_signature(src, i, v), strip_signature(cand, j, v)):
+                ok = False
+                break
+            names.append(SIDE_NAMES[j])
+        if ok:
+            best = (True, mirrored, "the same strip at the " + " and ".join(names) + (" (mirrored: a facing page)" if mirrored else ""))
+            break
+    return best or (False, False, "its edge looks different")
+
+
+def load_small(path, h: int = SIMILAR_LOAD_PX):
+    """A page's scan as RGB uint8, about `h` px high (JPEG draft mode: quick), or None."""
+    try:
+        with Image.open(path) as im:
+            try:
+                im.draft("RGB", (max(1, int(im.width * h / max(im.height, 1))), h))
+            except Exception:
+                pass
+            im = ImageOps.exif_transpose(im).convert("RGB")
+            if im.height > h:
+                im = im.resize((max(1, int(round(im.width * h / im.height))), h), Image.BILINEAR)
+            return np.asarray(im)
+    except Exception:
+        return None
 
 
 def restore_geometry(job, snap):
@@ -2613,6 +2710,176 @@ class FoldersDialog(tk.Toplevel):
         self.on_open(items)
 
 
+class WhyPopup(tk.Toplevel):
+    """v0.37.31 'Why did it do that?': what changed one spot of the page - the original colour, each cleaning step that moved it (largest first marked
+    with a bar), any hand fix there, and the colour now. Read from the small step pictures, so it is a guide, not exact pixel values."""
+
+    def __init__(self, app, x, y, steps, hand, now, orig, moved, have_trace):
+        super().__init__(app)
+        self.title("Why did it do that?")
+        self.configure(bg=BG)
+        try:
+            self.transient(app)
+        except Exception:
+            pass
+        self.steps, self.hand = steps, hand
+        hexc = lambda c: "#%02x%02x%02x" % tuple(int(min(max(v, 0), 255)) for v in c[:3])
+        top = ttk.Frame(self, padding=(14, 12, 14, 4))
+        top.pack(fill="x")
+        ttk.Label(top, text="What changed this spot (%d%% across, %d%% down)" % (round(x * 100), round(y * 100)), font=FONT_B).pack(anchor="w")
+        sw = ttk.Frame(self, padding=(14, 2, 14, 6))
+        sw.pack(fill="x")
+        for name, c in (("Original", orig), ("Now", now)):
+            if c is None:
+                continue
+            tk.Label(sw, bg=hexc(c), width=4, relief="flat").pack(side="left", padx=(0, 4))
+            ttk.Label(sw, text="%s %s" % (name, hexc(c).upper())).pack(side="left", padx=(0, 16))
+        body = ttk.Frame(self, padding=(14, 0, 14, 6))
+        body.pack(fill="both", expand=True)
+        if not have_trace:
+            ttk.Label(body, foreground=MUTED, wraplength=520, justify="left",
+                      text="This page's cleaning steps are not known any more (it was cleaned in an earlier session). Process it again to see them.").pack(anchor="w")
+        elif not steps:
+            ttk.Label(body, foreground=MUTED, text="No cleaning step changed this spot noticeably.").pack(anchor="w")
+        else:
+            big = max(d["moved"] for d in steps)
+            for d in steps:
+                row = ttk.Frame(body)
+                row.pack(fill="x", pady=1)
+                cv = tk.Canvas(row, width=90, height=12, bg=BG, highlightthickness=0)
+                cv.pack(side="left", padx=(0, 8))
+                cv.create_rectangle(0, 2, max(2, int(88 * d["moved"] / max(big, 1e-6))), 10, fill="#0a84ff" if d is not max(steps, key=lambda t: t["moved"]) else "#ff9f0a", width=0)
+                tk.Label(row, bg=hexc(d["before"]), width=2).pack(side="left")
+                ttk.Label(row, text="\u2192").pack(side="left")
+                tk.Label(row, bg=hexc(d["after"]), width=2).pack(side="left", padx=(0, 8))
+                way = "lighter" if d["lighter"] > 1.5 else ("darker" if d["lighter"] < -1.5 else "colour only")
+                ttk.Label(row, text="%s: %s (changed %d of 255, %s)%s" % (d["step"], d["detail"], round(d["moved"]), way,
+                                                                    "  ~position approximate" if d.get("approx") else ""), wraplength=470, justify="left").pack(side="left", anchor="w")
+        if hand:
+            ttk.Label(body, text="Hand fixes here: " + "; ".join(hand), wraplength=560, justify="left").pack(anchor="w", pady=(8, 0))
+        ttk.Label(self, foreground=MUTED, padding=(14, 4, 14, 0), wraplength=560, justify="left",
+                  text="Read from small step pictures, so the colours are a guide. To change what a step does, use its row in the Changes list.").pack(anchor="w")
+        bar = ttk.Frame(self, padding=(14, 8, 14, 12))
+        bar.pack(fill="x")
+        ttk.Button(bar, text="Close", command=self.destroy, padding=(16, 5)).pack(side="right")
+        self.bind("<Escape>", lambda e: self.destroy())
+        try:
+            px_, py_ = app.winfo_pointerx(), app.winfo_pointery()
+            self.update_idletasks()
+            self.geometry("+%d+%d" % (max(0, px_ + 20), max(0, py_ - 40)))
+        except Exception:
+            pass
+
+
+class SimilarPagesDialog(tk.Toplevel):
+    """v0.37.31 ('fix once, apply to the whole book'): the pages of the book that look like they need the trim / rotate just made, each with a tick box
+    (the ones that match are ticked), a small picture with the cut (red) or added paper (green) drawn on it, and why it was or wasn't picked."""
+    THUMB = 150
+
+    def __init__(self, app, rows, edits, on_apply):
+        super().__init__(app)
+        self.title("Apply to similar pages")
+        self.configure(bg=BG)
+        self.app, self.rows, self.edits, self.on_apply = app, rows, edits, on_apply
+        self._photos = []
+        try:
+            self.transient(app)
+        except Exception:
+            pass
+        what = "; ".join(geometry_text(e) for e in edits)
+        ttk.Label(self, text="Apply the same trim / rotate to other pages of this book", font=FONT_B, padding=(14, 12, 14, 2)).pack(anchor="w")
+        ttk.Label(self, foreground=MUTED, padding=(14, 0, 14, 8), wraplength=760, justify="left",
+                  text="This page: %s. Ticked pages look like they need the same (the same strip along that edge, or the same scan size). "
+                       "Untick any that don't. A processed page is processed again with it; the others get it when they are processed. "
+                       "Each page can undo it on its own (Changes list or Z)." % what).pack(anchor="w")
+        bar = ttk.Frame(self, padding=(14, 8, 14, 14))
+        bar.pack(fill="x", side="bottom")
+        self.btn_ok = ttk.Button(bar, text="Apply", command=self._ok, padding=(18, 6))
+        self.btn_ok.pack(side="right")
+        ttk.Button(bar, text="Cancel", command=self.destroy, padding=(18, 6)).pack(side="right", padx=(0, 10))
+        ttk.Button(bar, text="Tick all", command=lambda: self._all(True)).pack(side="left")
+        ttk.Button(bar, text="Untick all", command=lambda: self._all(False)).pack(side="left", padx=(8, 0))
+        self.lbl_n = ttk.Label(bar, text="", foreground=MUTED)
+        self.lbl_n.pack(side="left", padx=(14, 0))
+        body = ttk.Frame(self, padding=(14, 0, 14, 0))
+        body.pack(fill="both", expand=True)
+        self.cv = tk.Canvas(body, bg=BG, highlightthickness=0, width=780, height=520)
+        sb = ttk.Scrollbar(body, orient="vertical", command=self.cv.yview)
+        self.cv.configure(yscrollcommand=sb.set)
+        self.cv.pack(side="left", fill="both", expand=True)
+        sb.pack(side="left", fill="y")
+        self.inner = ttk.Frame(self.cv)
+        self.cv.create_window(0, 0, anchor="nw", window=self.inner)
+        self.inner.bind("<Configure>", lambda e: self.cv.configure(scrollregion=self.cv.bbox("all")))
+        self.cv.bind("<MouseWheel>", lambda e: self.cv.yview_scroll(-1 if e.delta > 0 else 1, "units"))
+        self.vars = []
+        per = 4
+        for k, r in enumerate(rows):
+            v = tk.BooleanVar(value=bool(r["pick"]))
+            v.trace_add("write", lambda *a: self._count())
+            self.vars.append(v)
+            cell = ttk.Frame(self.inner, padding=6)
+            cell.grid(row=k // per, column=k % per, sticky="nw")
+            img = self._thumb(r)
+            if img is not None:
+                lbl = tk.Label(cell, image=img, bg=BG, cursor="hand2")
+                lbl.pack()
+                lbl.bind("<Button-1>", lambda e, v=v: v.set(not v.get()))
+            ttk.Checkbutton(cell, text=r["name"], variable=v).pack(anchor="w")
+            ttk.Label(cell, text=r["why"], foreground=MUTED, wraplength=self.THUMB + 20, justify="left").pack(anchor="w")
+        self._count()
+        self.bind("<Escape>", lambda e: self.destroy())
+        try:
+            self.grab_set()
+        except Exception:
+            pass
+
+    def _thumb(self, r):
+        im = r.get("thumb")
+        if im is None:
+            return None
+        try:
+            im = im.convert("RGB").copy()
+            im.thumbnail((self.THUMB, self.THUMB))
+            d = ImageDraw.Draw(im)
+            w, h = im.size
+            for e in self.edits:
+                if e.get("kind") != "trim":
+                    continue
+                f = list(e["frac"])
+                if r.get("mirrored"):
+                    f = [f[2], f[1], f[0], f[3]]
+                for i, v in enumerate(f):
+                    if v == 0:
+                        continue
+                    n = max(2, int(round(abs(v) * (w if i in (0, 2) else h))))
+                    box = [(0, 0, n, h), (0, 0, w, n), (w - n, 0, w, h), (0, h - n, w, h)][i]
+                    d.rectangle(box, outline=(255, 69, 58) if v > 0 else (48, 209, 88), width=2)
+            ph = ImageTk.PhotoImage(im)
+            self._photos.append(ph)
+            return ph
+        except Exception:
+            return None
+
+    def _all(self, on):
+        for v in self.vars:
+            v.set(on)
+
+    def _count(self):
+        n = sum(1 for v in self.vars if v.get())
+        self.lbl_n.configure(text="%d of %d page(s) ticked" % (n, len(self.vars)))
+        self.btn_ok.configure(text="Apply to %d page(s)" % n, state="normal" if n else "disabled")
+
+    def picked(self):
+        return [r for r, v in zip(self.rows, self.vars) if v.get()]
+
+    def _ok(self):
+        rows = self.picked()
+        self.destroy()
+        if rows:
+            self.on_apply(rows, self.edits)
+
+
 class TrimRotateDialog(tk.Toplevel):
     """'Trim / rotate': cut a strip off any side and turn / straighten the page. Each side is a percentage of that side's length, so what you
     see is what is cut whatever the page size; a red band on the preview shows each strip. Rotation: 90-degree turns and a fine straighten
@@ -2648,6 +2915,8 @@ class TrimRotateDialog(tk.Toplevel):
         bar.pack(fill="x", side="bottom")
         self.btn_apply = ttk.Button(bar, text="Apply", command=self._apply, padding=(18, 6))
         self.btn_apply.pack(side="right")
+        self.btn_similar = ttk.Button(bar, text="Apply + similar pages...", command=lambda: self._apply(similar=True), padding=(12, 6))
+        self.btn_similar.pack(side="right", padx=(0, 10))          # v0.37.31: this page, then the pages of the book that need the same
         ttk.Button(bar, text="Close", command=self.destroy, padding=(18, 6)).pack(side="right", padx=(0, 10))
         ttk.Button(bar, text="Reset", command=self._reset, padding=(14, 6)).pack(side="left")
         body = ttk.Frame(self, padding=(16, 12, 16, 0))
@@ -2785,7 +3054,7 @@ class TrimRotateDialog(tk.Toplevel):
         except Exception:
             pass
 
-    def _apply(self):
+    def _apply(self, similar=False):
         mode = "pad"
         try:
             mode = self.app.rotate_mode()
@@ -2797,6 +3066,11 @@ class TrimRotateDialog(tk.Toplevel):
             return
         if self.on_apply(edits):
             self.destroy()
+            if similar:
+                try:
+                    self.app.apply_to_similar(edits)
+                except Exception:
+                    log_error("Apply to similar pages: " + traceback.format_exc())
 
 
 ENRICH_LEVELS = (("Off", 0.0), ("Gentle", 0.7), ("Medium", 1.0), ("Rich", 1.8))   # v0.37.27 ('I want the highest value to be a much deeper colour enrichment. I would place
@@ -2822,8 +3096,19 @@ class TestSampleDialog(tk.Toplevel):
         ttk.Button(bar, text="Save sample", command=self._save, padding=(18, 6)).pack(side="right")
         ttk.Button(bar, text="Cancel", command=self.destroy, padding=(18, 6)).pack(side="right", padx=(0, 10))
         self.var_orig = tk.BooleanVar(value=True)
+        has_gold = (cc.golden_dir() / "manifest.json").exists()           # v0.37.31: only where the golden test pages are
+        try:
+            keep = bool(cc.load_config().get("sample_to_golden", False))
+        except Exception:
+            keep = False
+        self.var_gold = tk.BooleanVar(value=keep and has_gold)
+        cb = ttk.Checkbutton(self, text="Also keep it as a golden test page (checked by golden_tests.py from now on)" if has_gold
+                             else "Also keep it as a golden test page (the golden test pages are not next to this program)", variable=self.var_gold)
+        cb.pack(side="bottom", anchor="w", padx=16, pady=(0, 6))
+        if not has_gold:
+            cb.state(["disabled"])
         ttk.Checkbutton(self, text="Include the original scan (needed to test it)", variable=self.var_orig).pack(
-            side="bottom", anchor="w", padx=16, pady=(4, 6))
+            side="bottom", anchor="w", padx=16, pady=(4, 2))
         self.var_good = tk.BooleanVar(value=False)
         self.var_tags = [tk.BooleanVar(value=False) for _t in self.TAGS]
         tg = ttk.Frame(self, padding=(16, 0, 16, 0))
@@ -2866,7 +3151,9 @@ class TestSampleDialog(tk.Toplevel):
         except Exception:
             text = ""
         tags = [t for t, v in zip(self.TAGS, self.var_tags) if v.get()]
-        if self.on_save(str(text), bool(self.var_orig.get()), tags, bool(self.var_good.get())) is not None:
+        gold = bool(self.var_gold.get()) and bool(self.var_orig.get())
+        cc.save_config({"sample_to_golden": bool(self.var_gold.get())})      # (the choice is remembered for next time)
+        if self.on_save(str(text), bool(self.var_orig.get()), tags, bool(self.var_good.get()), gold) is not None:
             self.destroy()
 
 
@@ -5194,6 +5481,8 @@ class App(_TkBase):
             row_key = hk(lambda n=_n: self.assistant.toggle_row_number(n))   # (v0.37.22: not while typing - the hex colour box takes digits)
             pop.bind(str(_n), row_key)
             self.bind(str(_n), row_key)
+        self.bind("y", hk(self.toggle_why))                       # v0.37.31: Why? - what changed the spot you click
+        self.bind("M", hk(self.apply_to_similar))                 # v0.37.31: Shift+M - this page's trim / rotate onto the similar pages of the book
         self.bind("f", hk(self.fit))                              # keyboard only: back to the whole page (there is no Fit button) (v0.37.22: not while typing)
         for key, direction in (("plus", 1), ("equal", 1), ("KP_Add", 1), ("minus", -1), ("KP_Subtract", -1)):
             self.bind(key, lambda e, d=direction: self.pane_c.step_zoom(d))
@@ -5601,7 +5890,8 @@ class App(_TkBase):
                       (self.btn_recover, "Recover faded colour (E): drag a box round a washed-out area; its colour is raised toward the same colour elsewhere on the page"),
                       (self.btn_keepcol, "Keep colour (N): drag a box round a dark area that turned black but should keep its colour (a navy jacket)"),
                       (self.btn_black, "Set true black (P): click a spot that should be pure black (a grey black is deepened; a dark blue / purple / brown ink is turned black)"),
-                      (self.btn_trim, "Trim / rotate (M): cut a strip off the left, top, right or bottom, turn the page 90 degrees, or straighten it"),
+                      (self.btn_trim, "Trim / rotate (M): cut a strip off the left, top, right or bottom (or add paper), turn the page 90 degrees, or straighten it. "
+                                     "Shift+M: put this page's trim / rotate on the similar pages of the book"),
                       (self.btn_specks, "Spots (D or H): dust specks are removed and white dots / gaps in colour take that colour"),
                       (self.btn_repair, "Repair tear / crease (B): paint along the damage to fill it in from its surroundings"),
                       (self.btn_pencil, "Pencil (I): Alt + click to take a colour from the page, then paint spots in; Texture (U) copies the printing dots too"),
@@ -5616,7 +5906,10 @@ class App(_TkBase):
                    "Reset page: take every hand fix and every step / strength change off this page and show it as first cleaned. "
                    "Undo (Z) brings it all back.", tip=True)
         self.btn_peek = ttk.Button(g_undo, text="Show before (V)", command=self.peek_before)
-        for i_, b_ in enumerate((self.btn_undo, self.btn_full, self.btn_peek)):
+        self.why_mode, self.var_why = False, tk.BooleanVar(value=False)       # v0.37.31: 'Why did it do that?'
+        self.btn_why = ttk.Checkbutton(g_undo, text="Why? (Y)", style="Toolbutton", variable=self.var_why, command=self.toggle_why)
+        hover_text(self.btn_why, lambda s, t=None: self.status.configure(text=s), WHY_HINT, tip=True)
+        for i_, b_ in enumerate((self.btn_undo, self.btn_full, self.btn_peek, self.btn_why)):
             b_.configure(width=14)                                        # (v0.37.1: three buttons of one width)
             b_.pack(side="left", padx=(0 if i_ == 0 else 3, 0))
         self._card_layout(not CARD_TALL)
@@ -6899,9 +7192,9 @@ class App(_TkBase):
         for k_, b_ in enumerate(self.group_btns.values()):
             b_.configure(width=7)
             b_.grid(row=0 if wide else k_ // 3, column=k_ if wide else k_ % 3, padx=(0, 3), pady=(0, 0 if wide else 3))
-        for b_ in (self.btn_undo, self.btn_full, self.btn_peek):
+        for b_ in (self.btn_undo, self.btn_full, self.btn_peek, self.btn_why):
             b_.pack_forget()                                           # (all first: grid and pack cannot share a frame)
-        for k_, b_ in enumerate((self.btn_undo, self.btn_full, self.btn_peek)):
+        for k_, b_ in enumerate((self.btn_undo, self.btn_full, self.btn_peek, self.btn_why)):
             b_.configure(width=14 if wide else 13)
             b_.grid(row=0 if wide else k_ // 2, column=k_ if wide else k_ % 2, padx=(0, 3), pady=(0, 0 if wide else 3))
         for rb_ in (self.rb_brush, self.rb_box, self.rb_lasso):
@@ -8434,10 +8727,65 @@ class App(_TkBase):
             self.status.configure(text=t)
 
     @safe_tool("Fill area")
+    def toggle_why(self):
+        """v0.37.31 ('Why did it do that?' - 'Click any spot on a cleaned page and see which steps changed it and by how much'): Y or the Why? button;
+        while it is on a click on the cleaned page lists what changed that spot (WhyPopup). Any tool switched on turns it off."""
+        if self._convert_blocks():
+            self.var_why.set(False)
+            return
+        if not self.why_mode and self._when_tools_ready(self.toggle_why):
+            return
+        self.why_mode = not self.why_mode
+        if self.why_mode:
+            for t in self.TOOL_HINTS:
+                setattr(self, t + "_mode", False)
+            self.status.configure(text=WHY_HINT)
+        self._sync_tools()
+
+    def _why_at(self, x, y):
+        job = self._cur()
+        if job is None or job.clean is None:
+            return None
+        steps = cc.trace_at(getattr(job, "trace", None), x, y)
+        hand = []
+        try:
+            H_, W_ = job.clean.shape[:2]
+            px, py = int(round(x * (W_ - 1))), int(round(y * (H_ - 1)))
+            base = job.base if job.base is not None and job.base.shape == job.clean.shape else None
+            moved = (float(np.abs(job.clean[max(0, py - 2):py + 3, max(0, px - 2):px + 3].astype(np.float32)
+                                  - base[max(0, py - 2):py + 3, max(0, px - 2):px + 3].astype(np.float32)).mean(axis=(0, 1)).max())
+                     if base is not None else None)
+            for e in job.edits:
+                b = e.get("box")
+                if e.get("enabled", True) is False or e.get("kind") in GEOM_KINDS:
+                    continue
+                if b and len(b) == 4 and b[0] <= px <= b[2] and b[1] <= py <= b[3]:
+                    hand.append(edit_label(e))
+            if moved is not None and moved > cc.WHY_SEEN and not hand:
+                hand.append("a hand fix")
+            if base is None and any(e.get("kind") in GEOM_KINDS for e in job.edits):
+                hand.append("(the page was trimmed / turned by hand, so hand fixes are not compared pixel by pixel)")
+        except Exception:
+            moved = None
+        orig = None
+        try:
+            o = job.ref if getattr(job, "ref", None) is not None else None      # (the original scan, in the cleaned page's geometry)
+            if o is not None:
+                oh, ow = o.shape[:2]
+                orig = [int(v) for v in o[int(round(y * (oh - 1))), int(round(x * (ow - 1)))][:3]]
+        except Exception:
+            orig = None
+        now = [int(v) for v in job.clean[int(round(y * (job.clean.shape[0] - 1))), int(round(x * (job.clean.shape[1] - 1)))][:3]]
+        return WhyPopup(self, x, y, steps, hand, now, orig, moved, bool(getattr(job, "trace", None)))
+
     def _fill_done(self, x, y):
         """v0.37.27 ('replace Freeform with a function where if I click ... it will perform the cleaning task more like a coloring book section ... within
         the section that is contained by black ink or is all the same contiguous color set'): the area round the click (cc.fill_area: black ink with small
         gaps closed, and a colour change bigger than Colour match, stop it) goes to the tool that is on as its outlines, the way a free-form outline did."""
+        if self.why_mode and self._cur_tool() is None:                 # v0.37.31: 'Why?' is on - the click asks about the spot
+            if 0.0 <= x <= 1.0 and 0.0 <= y <= 1.0:
+                self._why_at(x, y)
+            return
         job = self._cur()
         cur = self._cur_tool()
         if job is None or job.clean is None or cur is None:
@@ -9102,7 +9450,13 @@ class App(_TkBase):
         else:
             pc.brush_level = None
         pc.brush_fill = (self._pencil_hex() or "#ffd60a") if self.pencil_mode else ("#f4f1e8" if self.eraser_mode else (PAINT_RING if painting else "#ff3b30"))
-        self.pane_c.set_fix_mode(anyon and mode != "move", brush=brush, lasso=lasso, fill=fill)   # (brush includes a box tool painted, v0.36.79; lasso:
+        if anyon and self.why_mode:                                   # v0.37.31: a tool came on - 'Why?' goes off
+            self.why_mode = False
+        self.var_why.set(self.why_mode)
+        if self.why_mode:
+            self.pane_c.set_banner(WHY_BANNER)
+            fill = True
+        self.pane_c.set_fix_mode((anyon and mode != "move") or self.why_mode, brush=brush and not self.why_mode, lasso=lasso, fill=fill)   # (brush includes a box tool painted, v0.36.79; lasso:
         #                                                                       v0.36.83; v0.37.29: Move - the picture pans, the tool stays chosen)
         for b, on, t_on, t_off in ((self.btn_fix, self.fix_mode, FIX_ON_TEXT, FIX_OFF_TEXT),
                                    (self.btn_keep, self.keep_mode, KEEP_ON_TEXT, KEEP_OFF_TEXT),
@@ -9398,6 +9752,71 @@ class App(_TkBase):
         job = self._cur()
         m = getattr(job.opts if job is not None and job.opts is not None else self.opts, "rotate_edges", "pad")
         return m if m in ("pad", "same", "crop") else "pad"
+
+    def apply_to_similar(self, edits=None):
+        """v0.37.31 ('fix once, apply to the whole book'; first for Trim / rotate): offer the trim / rotate of the page on screen to the other pages of the same
+        book that look like they need it (SimilarPagesDialog). `edits`: the ones just made (default: this page's trim / rotate edits)."""
+        job = self._page()                                       # (the page on screen, also when only its saved copy is shown)
+        if job is None or self.auto_accept:
+            self.status.configure(text="Apply to similar pages: pause the run first." if self.auto_accept else "")
+            return None
+        if edits is None:
+            edits = [e for e in job.edits if e.get("kind") in GEOM_KINDS and e.get("enabled", True) is not False]
+        edits = [{k: v for k, v in e.items() if k not in ("id", "skipped", "enabled")} for e in edits if e.get("kind") in GEOM_KINDS]
+        if not edits:
+            self.status.configure(text="Apply to similar pages: this page has no trim / rotate to copy (Trim / rotate, M).")
+            return None
+        src = load_small(job.path)
+        if src is None:
+            self.status.configure(text="Apply to similar pages: this page's scan could not be read.")
+            return None
+        book = job.rel.parts[0] if len(job.rel.parts) > 1 else None
+        cands = [j for j in self.jobs if j is not job and not j.conv and j.state != "skipped"
+                 and (j.rel.parts[0] if len(j.rel.parts) > 1 else None) == book]
+        if not cands:
+            self.status.configure(text="Apply to similar pages: there are no other pages in this book.")
+            return None
+        self.status.configure(text="Comparing %d page(s) with this one..." % len(cands))
+        self.update_idletasks()
+        rows = []
+        for j in cands:
+            img = load_small(j.path)
+            own = [e for e in j.edits if e.get("kind") in GEOM_KINDS]
+            if img is None:
+                pick, mir, why = False, False, "could not be read"
+            else:
+                pick, mir, why = similar_verdict(src, img, edits)
+                if own:
+                    pick, why = False, "has its own trim / rotate already"
+            rows.append({"job": j, "name": j.rel.name, "pick": pick, "mirrored": mir, "why": why,
+                         "thumb": Image.fromarray(img) if img is not None else None})
+        n = sum(1 for r in rows if r["pick"])
+        self.status.configure(text="%d of %d page(s) look like they need the same." % (n, len(rows)))
+        return SimilarPagesDialog(self, rows, edits, self._apply_similar)
+
+    def _apply_similar(self, rows, edits):
+        """Add the edits to each picked page: a processed page is processed again with them, the others get them when they are processed."""
+        self._stash(self._page())
+        again = 0
+        for r in rows:
+            j = r["job"]
+            new = [mirror_edit(e) if r.get("mirrored") else json.loads(json.dumps(e)) for e in edits]
+            for e in new:
+                e.pop("id", None)
+                e["copied"] = True                              # (from another page: 'Apply to similar pages')
+            j.edits.extend(new)
+            self._ensure_ids(j)
+            self._persist_edits(j)
+            if j.state == "saved":
+                j.generation = -1
+                j.resave, j.resave_asked = True, False
+                again += 1
+        if again:
+            self._start_resave()
+        self._sync_counts()
+        self.status.configure(text="Trim / rotate added to %d page(s)%s. Each can undo it on its own in its Changes list." % (
+            len(rows), ("; %d processed page(s) are being processed again" % again) if again else ""))
+        return len(rows)
 
     def open_trim_rotate(self):
         if self._convert_blocks():
@@ -9760,7 +10179,7 @@ class App(_TkBase):
             return None
         return cc.auto_sample_summary(self.sampler.results_since(self._sample0), self.sampler.pending())
 
-    def save_test_sample(self, note="", include_original=True, tags=None, good=False):
+    def save_test_sample(self, note="", include_original=True, tags=None, good=False, golden=False):
         """Bundle the page on screen (original, cleaned result as shown with any hand edits, report, settings, Changes list, note)
         into one zip beside the output folder, with the debug log of the cleaning (what every step did to the page), the batch profile
         and the problem tags. Returns the zip's Path, or None (with the reason in the status line)."""
@@ -9776,7 +10195,14 @@ class App(_TkBase):
                 z = cc.build_test_sample(root, job.path, job.clean, job.report, settings, changes, note, include_original,
                                          trace=job.trace, profile=job.profile_used, tags=tags,
                                          verdict="good" if good else None)
-                self.status.configure(text="Test sample saved: %s  (in %s). Send me that zip." % (z.name, z.parent))
+                msg = "Test sample saved: %s  (in %s). Send me that zip." % (z.name, z.parent)
+                if golden:                                         # v0.37.31: also a NEW golden test page (optional)
+                    try:
+                        sid = cc.add_sample_to_golden(z, note=note, tags=tags)
+                        msg += " Also kept as golden test page %s (new: accept it with golden_tests.py --accept %s once it looks right)." % (sid, sid)
+                    except Exception as e:
+                        msg += " It could not be kept as a golden test page: %s." % e
+                self.status.configure(text=msg)
                 return z
             except Exception as e:
                 last = e
@@ -11203,6 +11629,38 @@ class WindowCheck:
                     "H: Move on with Keep colour still chosen %s; a drag moved the picture and changed nothing %s; H again back to Box %s; "
                     "Fill area on a blackened jacket gave its colour back %s (now %s), outside it unchanged %s" % (moving, panned, back, restored, tuple(int(v) for v in got), outside))
         self.step("Move (H) pans with a tool chosen; Keep colour Fill area", move_and_keepcol)
+
+        def why_and_similar():                             # v0.37.31: Why? lists the steps that changed a spot; Apply to similar pages opens with the book's pages
+            pause = lambda s_: self.pump((lambda t: lambda: time.time() - t > s_)(time.time()))
+            job = app._cur()
+            if job is None or job.clean is None:
+                return False, "no cleaned page on screen"
+            app.toggle_why(); pause(0.4)
+            on = app.why_mode and app.pane_c.fix_mode and app.pane_c.fill and app.var_why.get()
+            app._fill_done(0.5, 0.5); pause(0.5)
+            pops = [w for w in app.winfo_children() if isinstance(w, WhyPopup)]
+            listed = bool(pops) and (bool(pops[0].steps) or not getattr(job, "trace", None))
+            names = [d["step"] for d in pops[0].steps] if pops else []
+            for w in pops:
+                w.destroy()
+            app.toggle_why(); pause(0.3)
+            off = not app.why_mode and not app.pane_c.fix_mode
+            n0 = len(job.edits)
+            ok_ = app.apply_geometry([{"kind": "trim", "frac": [0.02, 0.0, 0.0, 0.0], "keep": False}])
+            pause(0.4)
+            d = app.apply_to_similar()
+            pause(0.6)
+            rows = len(d.rows) if d is not None else -1
+            others = len([j for j in app.jobs if j is not job and not j.conv and j.state != "skipped"])
+            if d is not None:
+                d.destroy()
+            for _ in range(len(job.edits) - n0):
+                app.undo_fix()
+            pause(0.4)
+            return (on and listed and off and ok_ and rows == others and len(job.edits) == n0,
+                    "Why? on (click asks) %s; the spot's steps listed %s %s; off again %s; Apply + similar pages: the dialog lists the book's "
+                    "%d other page(s) (%d); trim undone %s" % (on, listed, names[:4], off, others, rows, len(job.edits) == n0))
+        self.step("Why? (Y) lists what changed a spot; Apply to similar pages", why_and_similar)
 
         def belt_size():                                   # v0.37.23: NEEDS REVIEW - at most 4 slots of one size, in one row; the picture keeps its height
             h_pic = st.get("fold", (0, 0))[0]

@@ -28,6 +28,11 @@ report pictures (--report DIR), and if they are better, accept them:  python gol
   python golden_tests.py --module-dir PATH     test another copy of comic_cleaner.py (e.g. an older version, to see what it would flag)
   python golden_tests.py --other-computer     wider LOCAL limits for a computer other than the one the accepted results were made on
   python golden_tests.py --jobs N              pages cleaned at the same time (default: up to 4)
+  python golden_tests.py --samples             only the pages added from test samples (v0.37.31: the tick box in Save test sample)
+
+v0.37.31: a page added from a test sample is NEW until it is accepted: it is cleaned and listed, but it is not counted as passed or
+failed. Look at it (--report DIR --all-reports writes its picture) and, once it is fixed and looks right, accept it:
+python golden_tests.py --accept <id>. Until then the other pages are checked as usual.
 """
 from __future__ import annotations
 
@@ -243,6 +248,7 @@ def main(argv=None):
     ap.add_argument("--other-computer", action="store_true",
                     help="allow for the small differences another computer makes (use it anywhere but where the accepted results were made)")
     ap.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1))
+    ap.add_argument("--samples", action="store_true", help="only the pages added from test samples (v0.37.31)")
     a = ap.parse_args(argv)
 
     if not (GOLD / "manifest.json").exists() or not (GOLD / "inputs").is_dir():
@@ -257,6 +263,11 @@ def main(argv=None):
         print('no quick set in golden/manifest.json (key "quick")')
         return 2
     want = a.only if a.only else (a.accept if a.accept else (list(man["quick"]) if a.quick else ids))
+    if a.samples:                                                 # v0.37.31: the pages added from test samples
+        want = [s for s in want if man["samples"][s].get("from_sample")]
+        if not want:
+            print("no pages added from test samples yet (tick 'Also keep it as a golden test page' in Save test sample)")
+            return 0
     for s in want:
         if s not in man["samples"]:
             print("unknown page id: %s (known: %s)" % (s, ", ".join(ids)))
@@ -265,8 +276,11 @@ def main(argv=None):
     ids = [s for s in ids if (sample_dir(man, s) / "original.jpg").exists()]
     exp_dir = GOLD / "expected"
     accepting = a.accept is not None
+    new = []
     if not accepting:
         missing = [s for s in ids if not (exp_dir / (s + ".npz")).exists()]
+        new = [s for s in missing if man["samples"][s].get("new")]         # v0.37.31: added from a test sample, not accepted yet
+        missing = [s for s in missing if s not in new]
         if missing:
             print("no accepted result yet for: %s (run: python golden_tests.py --accept)" % ", ".join(missing))
             return 2
@@ -299,7 +313,9 @@ def main(argv=None):
             np.savez_compressed(exp_dir / (s + ".npz"), version=np.array(ver), seconds=np.array(round(secs, 1)), **fp)
             cv2.imwrite(str(exp_dir / (s + ".jpg")), thumb(out.astype(np.float32) / 255.0)[..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, 85])
             print("  %-20s accepted  %dx%d  %.0fs" % (s, int(fp["size"][0]), int(fp["size"][1]), secs))
-        man["accepted_version"] = ver
+            man["samples"][s].pop("new", None)                     # (v0.37.31: a page from a test sample is no longer new)
+        if not a.accept:                                          # (v0.37.31: accepting a few pages does not relabel the whole set)
+            man["accepted_version"] = ver
         with open(GOLD / "manifest.json", "w", encoding="utf-8") as f:
             json.dump(man, f, indent=1)
         print("accepted with comic_cleaner %s" % ver)
@@ -316,6 +332,14 @@ def main(argv=None):
             failed.append(s)
             continue
         fp, secs, rgb, out = r
+        if s in new:                                             # v0.37.31: nothing accepted to compare with yet
+            print("  %-20s %7s %7s %7s %6s %6s %7s %5.0f  %s" % (s, "-", "-", "-", "-", "-", "-", secs, "NEW (not accepted yet)"))
+            if rep_dir:                                          # its original and how it comes out now, side by side
+                a_, b_ = label(thumb(rgb.astype(np.float32) / 255.0), "original"), label(thumb(out.astype(np.float32) / 255.0), "now (new page)")
+                hh = max(a_.shape[0], b_.shape[0])
+                pad = lambda im: np.pad(im, ((0, hh - im.shape[0]), (0, 0), (0, 0)))
+                cv2.imwrite(str(rep_dir / (s + "_new.jpg")), np.hstack([pad(a_), pad(b_)])[..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, 88])
+            continue
         with np.load(exp_dir / (s + ".npz")) as z:
             exp = {k: z[k] for k in ("size", "lab", "energy", "fine")}
         m, problems = compare(exp, fp, man["samples"][s].get("max_size"))
@@ -331,7 +355,9 @@ def main(argv=None):
             tp = exp_dir / (s + ".jpg")
             et = cv2.imread(str(tp))[..., ::-1] if tp.exists() else None
             write_report(rep_dir / (s + "_compare.jpg"), s, rgb.astype(np.float32) / 255.0, out.astype(np.float32) / 255.0, et, m, problems)
-    print("%d of %d page(s) changed too much, %.0fs" % (len(failed), len(ids), time.perf_counter() - t0))
+    print("%d of %d page(s) changed too much, %.0fs" % (len(failed), len(ids) - len(new), time.perf_counter() - t0))
+    if new:
+        print("NEW pages from test samples, not checked until accepted (look at them, then: python golden_tests.py --accept %s)" % " ".join(new))
     if a.quick:
         print("QUICK SET only (%d of %d pages): run all pages (without --quick) before a version goes to GitHub." % (len(ids), len(man["samples"])))
     if failed:

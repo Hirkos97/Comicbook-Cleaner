@@ -1,3 +1,39 @@
+0.37.31 APPLY A TRIM / ROTATE TO SIMILAR PAGES; WHY? (Y) SHOWS WHAT CHANGED A SPOT; A TEST SAMPLE CAN BECOME A GOLDEN PAGE (OPTIONAL).
+        1. WHAT WAS ASKED. 'Do apply to and #2' / 'Both but make samples becoming tests optional. I have 80 images now.' / 'Trim / rotate only'
+           (from 'fix once, apply to the whole book', 'Test samples become permanent tests' and 'Why did it do that? on the page'). A hand trim or
+           rotation belonged to one page; the debug log of what every step did was only in sample zips; a sample's page never became a test.
+        2. FIX. (a) Apply to similar pages: Trim / rotate has 'Apply + similar pages...' (and Shift+M does it for the page's trim / rotate later).
+           Every other page of the same book is compared at 700 px (load_small, side_strip, strip_signature, strips_match): a cut side must show
+           the same strip there (mean grey within 28, dark share within 25 %, colourfulness within 12, and standing apart from the band inside it
+           the same way within 18), or the same strip on the other side - a facing page, which then gets the trim mirrored (mirror_edit); a trim
+           that only adds paper, or a rotation, is offered to pages of the same scan size (3 %). SimilarPagesDialog shows each page with a tick
+           box (matches ticked; pages with their own trim / rotate not), a small picture with the cut (red) or added paper (green) on it, and why.
+           Apply adds the edits to each ticked page as its own copy (marked 'copied'): a processed page is processed again with them, a waiting
+           page gets them when it is processed; each page can undo or switch them off in its own Changes list. (b) Why? (Y, or the 'Why? (Y)'
+           button beside Undo / Reset / Show before): while on, a click on the cleaned page opens WhyPopup: the original and present colour there,
+           every cleaning step that moved that spot by more than 6 of 255 with its before / after colour, how much (a bar; the largest in
+           orange) and which way (lighter, darker, colour only), and any hand fix whose box holds the spot (cc.trace_at, read from the step
+           pictures the debug log keeps; ~position approximate for steps before a crop). Nothing changes; any tool turns it off. (c) Save test
+           sample has 'Also keep it as a golden test page' (off unless it was ticked last time; greyed out when the golden pages are not next to
+           the program): cc.add_sample_to_golden puts the sample's original, settings and profile in golden/inputs/<id>/ with a manifest entry
+           marked new and from_sample. golden_tests.py lists a new page as 'NEW (not accepted yet)' and does not count it as passed or failed
+           (with --report it writes <id>_new.jpg: the original and the result now); --accept <id> makes it an ordinary page; --samples checks
+           only the pages added this way. Accepting a few pages no longer relabels the whole set's accepted version.
+        3. NOT CHANGED. The cleaning; the existing golden pages and how they are checked; Trim / rotate itself; every other tool.
+        4. LIMITS. Apply to similar pages covers Trim / rotate only (as asked); it compares the scans, so a page whose own automatic edge trim
+           differs a lot can still need a look - untick it. Why? needs the page cleaned in this session (a page shown from its saved copy is made
+           ready first); colours are read from small step pictures, a guide rather than exact values; 'Centre art' shows as a change where it moved
+           the art. A golden page from a sample is only a test after it is accepted on the owner's PC; it is private like every test page and is
+           never put in git.
+        5. TESTS. v124_apply_similar_why_golden: the same strip picked, a facing page picked mirrored, no strip / another side not picked, added
+           paper offered by scan size (mutants: never mirrored - noticed; every page matches - noticed); a processed page gets its own copy and is
+           processed again, a waiting one only gets the edit; Why?: the step that lightened the top and the one that coloured the bottom-left are
+           told apart, no step for an untouched spot (mutant: every step everywhere - noticed); a sample becomes a NEW golden page, twice gives a
+           second id, no golden set - refused. Window check: Why? on, a click lists the spot's steps, off again; Apply + similar pages lists the
+           book's other pages. golden_tests.py run end to end on sample 19 added as a new page: NEW, then accepted, then ok.
+        6. RESULTS. edge tools ALL PASS, session ALL PASS, tools ALL PASS, cover 18 passed, fuzz 1722 runs 0 failures, window check 24 of 24
+           (new step: Why? and Apply to similar pages). Golden set not run here (the owner runs it on the PC); the cleaning did not change.
+
 0.37.30 THE WEBSITE FOOTER BANNER IS CUT WHOLE WHEN THE BOTTOM OF ITS WRITING IS GREYED BY JPEG.
         1. WHAT WAS WRONG. Sample 19 ('Did not remove bottom as it should have', tag 'Edge or crop wrong'): the 80 px 'Read more FREE comics on
            ReadComicOnline' banner was not found. find_footer_banner walks up from the bottom row while each row is banner-like; the soft bottom

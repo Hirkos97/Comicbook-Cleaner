@@ -8670,6 +8670,125 @@ def v123_banner_grey_text_rows():
     check("banner grey rows (mutant): skips never counted - noticed", m2.find_footer_banner(page(5)) >= 78)
 
 
+def v124_apply_similar_why_golden():
+    """v0.37.31 ('Do apply to and #2' - 'Both but make samples becoming tests optional' / 'Trim / rotate only'): a trim offered to the pages of the book
+    that have the same strip (mirrored for facing pages), 'Why did it do that?' (which steps changed a spot), and a test sample kept as a NEW golden page
+    when asked. Broken copies must fail."""
+    import json
+    import shutil
+    import tempfile
+    import zipfile
+    import numpy as np
+    import comic_cleaner as cc
+    gm = gui_mutant()
+    if gm is None:
+        print("  skipped: tkinter is not installed"); return
+    rng = np.random.default_rng(4)
+
+    def page(strip=None, k=0, size=(600, 400)):
+        a = np.clip(np.array([226, 205, 160], np.float32) + rng.normal(0, 3, (size[0], size[1], 3)), 0, 255)
+        a[40:size[0] - 40, 40:size[1] - 40] = (90 + 10 * k, 140, 200)
+        if strip == "left":
+            a[:, :25] = (60, 55, 50)
+        if strip == "right":
+            a[:, -25:] = (60, 55, 50)
+        if strip == "bottom":
+            a[-25:] = (110, 95, 70)
+        return a.astype(np.uint8)
+    src = page("left")
+    trim = [{"kind": "trim", "frac": [0.07, 0.0, 0.0, 0.0], "keep": False}]
+    got = {n: gm.similar_verdict(src, page(st, k), trim) for k, (n, st) in enumerate(
+        (("same", "left"), ("facing", "right"), ("plain", None), ("other edge", "bottom")))}
+    check("similar: the same dark strip on the left - picked (%s)" % (got["same"],), got["same"][0] and not got["same"][1])
+    check("similar: the strip on the right (facing page) - picked, mirrored (%s)" % (got["facing"],), got["facing"][0] and got["facing"][1])
+    check("similar: no strip - not picked (%s)" % (got["plain"],), not got["plain"][0])
+    check("similar: a strip on another side - not picked (%s)" % (got["other edge"],), not got["other edge"][0])
+    check("similar: a mirrored trim swaps left and right", gm.mirror_edit(trim[0])["frac"] == [0.0, 0.0, 0.07, 0.0])
+    add = [{"kind": "trim", "frac": [-0.05, 0.0, 0.0, 0.0], "keep": False}]
+    check("similar: added paper - the pages of the same scan size (%s / %s)" % (gm.similar_verdict(src, page(None, 1), add)[0],
+                                                                                gm.similar_verdict(src, page(None, 1, (700, 400)), add)[0]),
+          gm.similar_verdict(src, page(None, 1), add)[0] and not gm.similar_verdict(src, page(None, 1, (700, 400)), add)[0])
+    m = gui_mutant(("            j = {0: 2, 2: 0}.get(i, i) if mirrored else i", "            j = i"))
+    check("similar (mutant): facing pages never mirrored - noticed", not m.similar_verdict(src, page("right", 1), trim)[0])
+    m2 = gui_mutant(("    return (abs(a[0] - b[0]) <= SIMILAR_SIDE_GREY", "    return True or (abs(a[0] - b[0]) <= SIMILAR_SIDE_GREY"))
+    check("similar (mutant): every page matches - noticed", m2.similar_verdict(src, page(None, 1), trim)[0])
+
+    class J:
+        def __init__(self, st):
+            self.edits, self.state, self.generation, self.resave, self.resave_asked = [], st, 3, False, False
+    a = type("A", (), {})()
+    a._stash = lambda *x: None
+    a._page = lambda: None
+    a._ensure_ids = lambda j: [e.setdefault("id", "x%d" % i) for i, e in enumerate(j.edits)]
+    a._persist_edits = lambda j: None
+    a._start_resave = lambda: setattr(a, "started", True)
+    a._sync_counts = lambda: None
+    a.status = type("S", (), {"configure": lambda s, **k: None})()
+    a.started = False
+    done, waiting = J("saved"), J("pending")
+    n = gm.App._apply_similar(a, [{"job": done, "mirrored": True}, {"job": waiting, "mirrored": False}], trim)
+    check("similar: both pages get the trim (the facing one mirrored), each its own copy",
+          n == 2 and done.edits[0]["frac"] == [0.0, 0.0, 0.07, 0.0] and waiting.edits[0]["frac"] == [0.07, 0.0, 0.0, 0.0]
+          and done.edits[0] is not waiting.edits[0] and done.edits[0].get("copied"))
+    check("similar: a processed page is processed again, a waiting one is not touched",
+          done.resave and done.generation == -1 and not waiting.resave and waiting.generation == 3 and a.started)
+
+    # Why did it do that?
+    base = np.full((200, 160, 3), 0.8, np.float32)
+    tr = []
+    cc.trace_step(tr, "Original", "", base)
+    s1 = base.copy(); s1[:100] = (0.95, 0.95, 0.95)                 # step 1 lightens the top half
+    cc.trace_step(tr, "Paper colour", "lighter paper", s1)
+    s2 = s1.copy(); s2[100:, :80] = (0.2, 0.3, 0.6)                   # step 2 colours the bottom-left
+    cc.trace_step(tr, "Colour", "blue", s2)
+    cc.trace_close(tr, s2)
+    top, bl, br = cc.trace_at(tr, 0.5, 0.2), cc.trace_at(tr, 0.2, 0.8), cc.trace_at(tr, 0.8, 0.8)
+    check("why: the top was changed by Paper colour only, lighter (%s)" % [(d["step"], d["lighter"]) for d in top],
+          [d["step"] for d in top] == ["Paper colour"] and top[0]["lighter"] > 5)
+    check("why: the bottom-left by Colour only, darker (%s)" % [(d["step"], d["lighter"]) for d in bl], [d["step"] for d in bl] == ["Colour"] and bl[0]["lighter"] < -5)
+    check("why: the bottom-right by no step", br == [])
+    m3 = mutant(("            if moved <= WHY_SEEN:\n                continue", "            pass"))
+    check("why (mutant): every step listed everywhere - noticed", len(m3.trace_at(tr, 0.8, 0.8)) >= 2)
+
+    # a sample kept as a new golden page
+    tmp = Path(tempfile.mkdtemp())
+    try:
+        gold = tmp / "golden"
+        (gold / "inputs").mkdir(parents=True)
+        (gold / "manifest.json").write_text(json.dumps({"format": 1, "samples": {"old_1": {"why": "x"}}}), encoding="utf-8")
+        zp = tmp / "sample_19_20261222-151632.zip"
+        with zipfile.ZipFile(zp, "w") as z:
+            z.writestr("original.jpg", b"JPEGDATA")
+            z.writestr("settings.json", json.dumps({"options": {}, "cover": False}))
+            z.writestr("profile.json", "{}")
+            z.writestr("info.json", json.dumps({"original_file": "19.jpg"}))
+        sid = cc.add_sample_to_golden(zp, gold, note="Did not remove bottom\nmore", tags=["Edge or crop wrong"])
+        man = json.loads((gold / "manifest.json").read_text(encoding="utf-8"))
+        e = man["samples"].get(sid, {})
+        check("golden: the sample is a NEW page (%s: %s)" % (sid, e.get("why", "")[:60]),
+              e.get("new") and e.get("from_sample") and e.get("from") == "19.jpg" and (gold / "inputs" / sid / "original.jpg").read_bytes() == b"JPEGDATA"
+              and (gold / "inputs" / sid / "settings.json").exists() and "Did not remove bottom" in e.get("why", ""))
+        sid2 = cc.add_sample_to_golden(zp, gold)
+        check("golden: the same sample twice - a second id, nothing overwritten (%s)" % sid2, sid2 != sid and "old_1" in json.loads((gold / "manifest.json").read_text())["samples"])
+        nog = tmp / "nogold"
+        nog.mkdir()
+        try:
+            cc.add_sample_to_golden(zp, nog)
+            raised = False
+        except FileNotFoundError:
+            raised = True
+        check("golden: no golden set here - refused, nothing made", raised and not (nog / "inputs").exists())
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    import golden_tests as gt
+    src_g = (Path(__file__).resolve().parent / "golden_tests.py").read_text(encoding="utf-8")
+    check("golden: a new page is listed, not failed, and --accept makes it an ordinary page",
+          'new = [s for s in missing if man["samples"][s].get("new")]' in src_g and 'man["samples"][s].pop("new", None)' in src_g and hasattr(gt, "main"))
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("golden: the tick box is off unless chosen before, and only where the golden pages are",
+          'cc.load_config().get("sample_to_golden", False)' in gui and "self.var_gold = tk.BooleanVar(value=keep and has_gold)" in gui)
+
+
 def v120_review_under_queue_and_tool_scroll():
     """v0.37.28 ('For the short windows issue ... That one works'): NEEDS REVIEW under QUEUE, its pages one above the other (as many as fit, at most 4,
     smaller rather than fewer); the tools take the whole height and scroll only when a short window cannot hold them. Broken copies must fail."""
@@ -9091,7 +9210,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

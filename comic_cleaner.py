@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.30"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.31"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -9184,6 +9184,54 @@ def trace_close(trace, out, t0=None):
         trace[-1].pop("_th", None)
 
 
+WHY_RADIUS = 2       # v0.37.31 'Why did it do that?': the spot is read as the (2r+1) x (2r+1) pixels round it in the small step pictures
+WHY_SEEN = 6.0       # a step counts as having changed the spot when it moved a colour channel there by more than this (of 255)
+
+
+def trace_at(trace, x: float, y: float, r: int = WHY_RADIUS):
+    """v0.37.31 ('Click any spot on a cleaned page and see which steps changed it and by how much'): for a spot (x, y as shares of the page's
+    width and height), each cleaning step of the debug log `trace` (trace_step) that changed it: {"step", "detail", "moved" (largest channel
+    move there, 0..255), "before" and "after" (RGB there before and after the step), "darker" (lightness change, + = lighter), "approx"
+    (True when the page was cut or turned after that step, so the spot is matched by its share of the page and may be a little off)}.
+    In step order, only steps that moved the spot by more than WHY_SEEN. Read from the small step pictures (TRACE_SIDE), so it is a guide,
+    not an exact pixel value."""
+    out = []
+    try:
+        items = [e for e in (trace or []) if e.get("thumb")]
+        if len(items) < 2:
+            return out
+        final = items[-1].get("size")
+        thumbs = [cv2.imdecode(np.frombuffer(e["thumb"], np.uint8), cv2.IMREAD_COLOR)[:, :, ::-1] for e in items]
+        later_geom = [False] * len(items)                          # was the page cut / turned AFTER step k?
+        seen = False
+        for k in range(len(items) - 1, -1, -1):
+            later_geom[k] = seen
+            if items[k].get("geometry_changed"):
+                seen = True
+        for k in range(1, len(items)):
+            a, b = thumbs[k - 1], thumbs[k]
+            if a.shape != b.shape:                                  # a crop / rotation here: nothing to compare at a spot
+                continue
+
+            def at(img):
+                h, w = img.shape[:2]
+                cx, cy = int(round(min(max(x, 0.0), 1.0) * (w - 1))), int(round(min(max(y, 0.0), 1.0) * (h - 1)))
+                return img[max(0, cy - r):cy + r + 1, max(0, cx - r):cx + r + 1].reshape(-1, 3).astype(np.float32).mean(0)
+            pa, pb = at(a), at(b)
+            moved = float(np.abs(pb - pa).max())
+            if moved <= WHY_SEEN:
+                continue
+            la = float(cv2.cvtColor(pa.reshape(1, 1, 3).astype(np.uint8), cv2.COLOR_RGB2LAB)[0, 0, 0]) * 100.0 / 255.0
+            lb = float(cv2.cvtColor(pb.reshape(1, 1, 3).astype(np.uint8), cv2.COLOR_RGB2LAB)[0, 0, 0]) * 100.0 / 255.0
+            e = items[k]
+            out.append({"step": e.get("step", ""), "detail": e.get("detail", ""), "moved": round(moved, 1),
+                        "before": [int(round(v)) for v in pa], "after": [int(round(v)) for v in pb], "lighter": round(lb - la, 1),
+                        "approx": bool(later_geom[k] and e.get("size") != final)})
+    except Exception:
+        return out
+    return out
+
+
 def render_trace_sheet(trace, per_row=6):
     """One picture of the whole log: for every step, the page after it (top) and where it changed the page (below, bright = changed),
     labelled with the step name and the share of the page it changed. Returns uint8 RGB, or None when there is nothing to show."""
@@ -10748,6 +10796,53 @@ def _json_safe(o, depth=0):
     if isinstance(o, Path):
         return o.name                                       # never a folder name from the person's computer
     return str(o)
+
+
+def golden_dir() -> Path:
+    """v0.37.31: the golden test pages next to this program (golden/manifest.json + golden/inputs/<id>/), where the owner unzipped them."""
+    return Path(__file__).resolve().parent / "golden"
+
+
+def add_sample_to_golden(zip_path, gold=None, note: str = "", tags=None) -> str:
+    """v0.37.31 ('make samples becoming tests optional'): put a test sample's original scan, settings and batch profile in the golden set as a
+    NEW page (golden/inputs/<id>/, a manifest entry with "new": true and "from_sample": true). It has no accepted result yet: golden_tests.py lists it
+    and leaves it out of the pass / fail count until the owner accepts it (python golden_tests.py --accept <id>). Returns the page id; raises
+    when there is no golden set here or the sample has no original scan. The golden folder is private (git-ignored), like every test page."""
+    gold = Path(gold) if gold is not None else golden_dir()
+    man_p = gold / "manifest.json"
+    if not man_p.exists():
+        raise FileNotFoundError("no golden set next to the program (golden/manifest.json)")
+    with zipfile.ZipFile(zip_path) as z:
+        names = z.namelist()
+        orig = next((n for n in names if n.startswith("original.")), None)
+        if orig is None or "settings.json" not in names:
+            raise ValueError("the sample has no original scan (tick 'Include the original scan')")
+        with open(man_p, encoding="utf-8") as f:
+            man = json.load(f)
+        base = "sample_" + re.sub(r"[^a-z0-9]+", "_", Path(zip_path).stem.lower().replace("sample_", "")).strip("_")
+        sid, k = base, 2
+        while sid in man["samples"] or (gold / "inputs" / sid).exists():
+            sid, k = "%s_%d" % (base, k), k + 1
+        d = gold / "inputs" / sid
+        d.mkdir(parents=True)
+        (d / "original.jpg").write_bytes(z.read(orig))           # (golden_tests reads by content; the name is fixed there)
+        (d / "settings.json").write_bytes(z.read("settings.json"))
+        if "profile.json" in names:
+            (d / "profile.json").write_bytes(z.read("profile.json"))
+        info = {}
+        if "info.json" in names:
+            try:
+                info = json.loads(z.read("info.json").decode("utf-8"))
+            except Exception:
+                info = {}
+        st = json.loads(z.read("settings.json").decode("utf-8"))
+    first = (note or "").strip().splitlines()[0][:160] if (note or "").strip() else ""
+    why = "From test sample %s%s%s" % (Path(zip_path).name, (": " + first) if first else "", (" [" + ", ".join(tags) + "]") if tags else "")
+    (d / "origin.txt").write_text(why + "\n" + (note or "").strip() + "\n", encoding="utf-8")
+    man["samples"][sid] = {"why": why, "from": info.get("original_file", orig), "cover": bool(st.get("cover", False)),
+                           "from_sample": True, "new": True}
+    write_json_atomic(man_p, man)
+    return sid
 
 
 def build_test_sample(dest_root, src_path, clean, report, settings=None, changes=None, note="", include_original=True,
