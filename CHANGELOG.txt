@@ -1,3 +1,25 @@
+0.37.42 THIS PAGE'S BUTTONS STAY PUT; A MOVE (H) BUTTON OVER THE PICTURE.
+        1. WHAT WAS ASKED. 'The THIS PAGE box changes the words inside so the approve button constantly shifts. I would like this section
+           either moved or hard coded to size so that the buttons are consistent.' And 'In the fix tools I need a selector option. When I zoom
+           in on the picture, I can't move it around without enacting a cleaning. Sometimes I just want to zoom and check spots.'
+        2. THE FIX. THIS PAGE is laid out in fixed slots (_wrap_slots): after its label, every button gets a slot of one width (the widest
+           of Clean again, Convert only, Approve, Clean and Original; each button is SLOT_W = 13 characters and fills its slot), as many to a
+           line as fit, and the row always has four slots: Approve / Clean / Original / Page on a page waiting for your OK, Clean again /
+           Convert only / (empty) / Page on the others - an empty slot keeps the others in place when Clean again is not shown. So Page, and
+           Approve in the first slot (where Clean again is), never move when the words change ('Clean 12 pages' and 'Convert only (12)' are
+           shorter forms for picked pages) or the page changes. Move (H) is now a button over the picture, beside Slider / Side by side /
+           Before / Why?, there with or without a tool: on, dragging only moves the zoomed picture (click zooms in, right-click out) and no
+           tool works; picking a tool turns Move off so the tool works at once. H and the Move choice under Select with work as before.
+        3. WHAT IS NOT CHANGED. What the buttons do; the WHOLE BOOK row; right-drag still pans with any tool.
+        4. LIMITS. In a narrow window the slots go two or more to a line (always the same way for every page). The slots are as wide as the
+           widest button, so the row is a little wider than before.
+        5. TESTS. edge_tools_tests.py v135_steady_page_row_and_move (the row's code run with stand-ins): Page in the same slot for a normal
+           page, longer words, a page waiting for an OK and no Clean again; Approve where Clean again is; an empty slot keeps Convert only in
+           place; the Move button. Mutant that fails: no empty slot. v96 / v129 / v72 updated for the slots and the shorter words. Window
+           check: new step 'Move button over the picture; THIS PAGE buttons keep their place' (the button shows; on with no tool a drag moves
+           the picture and changes nothing; picking a tool ends it; Page in the same place with longer words and with Approve / Clean /
+           Original, Approve where the first button was).
+
 0.37.41 PAGE > FIND DAMAGE (F): PEN AND PENCIL MARKS FOUND FOR YOU, FIXED WHEN YOU SAY SO.
         1. WHAT WAS ASKED. From the five-features list: 'Auto-find damage, you confirm: the app looks for likely pen marks, tape smudges,
            creases and big stains and puts a box on each one; you fix it or skip it.'

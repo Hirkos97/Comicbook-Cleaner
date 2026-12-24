@@ -5312,7 +5312,7 @@ def v129_page_belt_and_tools():
 
     # the rows under the picture and the menus
     check("rows: THIS PAGE / WHOLE BOOK labels; the page row has no second Push; Process remaining images first and blue, More last",
-          "want = ([self.lbl_row_page] + ([self.btn_one]" in gui and "[self.btn_conv, self.btn_page])" in gui
+          "want = [w for w in [self.lbl_row_page, (self.btn_one if" in gui and "self.btn_conv, gap[1], self.btn_page] if w is not None]" in gui
           and "[self.lbl_row_book, self.btn_all, self.btn_conv_all]" in gui and 'style="Book.TButton")   # v0.36.92' in gui)
     check("menus: Page has the page type, Enrich colour, Match colour and Save a test sample; More has Start over, in red; the top bar does not",
           'add_cascade(label="Page type: Automatic"' in gui and 'label="Enrich colour..."' in gui and 'label="Match colour to another page..."' in gui
@@ -5696,7 +5696,7 @@ def v72_pick_pages():
     check("pick pages: Shift + click picks from the last plain / Ctrl click, Ctrl + click adds or takes off one, a click picks one; the last page stays picked", got == want, got)
     bad = rule(gui.replace("        a = anchor if anchor is not None else (cur if cur >= 0 else k)\n", "        a = cur\n"))
     check("pick pages (mutant): a Shift + click that starts from the page on screen is caught", walk(bad) != want)
-    check("pick pages: the strip has both clicks, and the page row acts on the picked pages", '"<Control-Button-1>"' in gui and '"<Shift-Button-1>"' in gui and "def _targets(self)" in gui and "Clean selected (%d)" in gui and "for j in ts:\n            j.conv = on" in gui)
+    check("pick pages: the strip has both clicks, and the page row acts on the picked pages", '"<Control-Button-1>"' in gui and '"<Shift-Button-1>"' in gui and "def _targets(self)" in gui and "Clean %d pages" in gui and "for j in ts:\n            j.conv = on" in gui)
 
 
 def v71_process_then_finalize():
@@ -7848,7 +7848,7 @@ def v96_one_list():
     import ast as _ast
     tree = _ast.parse(gui)
     app = next(n for n in tree.body if isinstance(n, _ast.ClassDef) and n.name == "App")
-    fns = [x for x in app.body if isinstance(x, _ast.FunctionDef) and x.name in ("_place_acts", "_wrap_into")]   # (v0.37.23: the rows wrap)
+    fns = [x for x in app.body if isinstance(x, _ast.FunctionDef) and x.name in ("_place_acts", "_wrap_into", "_wrap_slots")]   # (v0.37.23: the rows wrap; v0.37.42: in slots)
     cls = _ast.ClassDef(name="R", bases=[], keywords=[], body=fns, decorator_list=[], type_params=[])
     import comic_cleaner_gui as _g
     ns = {"needs_check": _g.needs_check, "wrap_rows": _g.wrap_rows}
@@ -7867,7 +7867,8 @@ def v96_one_list():
             self.on = False
 
     class F:
-        pass
+        def columnconfigure(self, *a, **k):
+            pass
     r = ns["R"]()
     r._acts, r._centre = F(), type("C", (), {"cget": lambda self, k: 600})()
     r.btn_approve, r.btn_reclean, r.btn_original = W("approve"), W("clean"), W("original")
@@ -7875,6 +7876,7 @@ def v96_one_list():
     r.lbl_row_page, r.btn_page = W("label"), W("page")                   # (v0.37.36: THIS PAGE row; Push to Completed is beside the picture)
     r.auto_accept = r._batch_save = r._paused = False
     r._fit_centre = lambda: None
+    r._slot_gap = [W("gap1"), W("gap2")]
     r._one_shown = False
     r._place_acts()
     shown = [w.name for w in (r.btn_accept, r.btn_conv, r.btn_one, r.lbl_acts_run) if w.on]
@@ -9528,6 +9530,86 @@ def v134_find_damage():
     check("real page (Terry-Toons 66): the cursive a is found, and nothing else", ok_, str([np.round(np.array(d["box"]) * [Ww, Hh, Ww, Hh]).tolist() for d in sug]))
 
 
+def v135_steady_page_row_and_move():
+    """v0.37.42 ('The THIS PAGE box changes the words inside so the approve button constantly shifts. I would like this section either moved or
+    hard coded to size' / 'I need a selector option. When I zoom in on the picture, I can't move it around without enacting a cleaning'):
+    THIS PAGE's buttons sit in fixed slots of one width (a slot left empty keeps the others in place), so Approve, Clean again and Page never
+    move when the words or the page change; Move (H) is a button over the picture, there with or without a tool, and picking a tool ends it.
+    The real window is checked by --window-check ('Move button over the picture; THIS PAGE buttons keep their place')."""
+    import ast as _ast
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+
+    def build(src):
+        app = next(n for n in _ast.parse(src).body if isinstance(n, _ast.ClassDef) and n.name == "App")
+        fns = [x for x in app.body if isinstance(x, _ast.FunctionDef) and x.name in ("_place_acts", "_wrap_into", "_wrap_slots")]
+        cls = _ast.ClassDef(name="R", bases=[], keywords=[], body=fns, decorator_list=[], type_params=[])
+        import comic_cleaner_gui as _g
+        ns = {"needs_check": lambda j: getattr(j, "check", False), "wrap_rows": _g.wrap_rows}
+        mod = _ast.Module([cls], [])
+        _ast.fix_missing_locations(mod)
+        exec(compile(mod, "acts", "exec"), ns)
+        return ns["R"]
+
+    class W:
+        def __init__(self, name, w=100):
+            self.name, self.w, self.at = name, w, None
+
+        def winfo_manager(self):
+            return "grid" if self.at else ""
+
+        def winfo_reqwidth(self):
+            return self.w
+
+        def grid(self, row=0, column=0, **k):
+            self.at = (row, column)
+
+        def grid_forget(self):
+            self.at = None
+
+    class F:
+        def columnconfigure(self, *a, **k):
+            pass
+
+    def lay(R, review, one_shown, widths):
+        r = R()
+        r._acts, r._centre = F(), type("C", (), {"cget": lambda s_, k: 1000})()
+        r.btn_approve, r.btn_reclean, r.btn_original = W("approve", widths[0]), W("clean", widths[1]), W("original")
+        r.btn_accept, r.btn_conv, r.btn_one, r.lbl_acts_run = W("enter"), W("convert", widths[2]), W("one", widths[3]), W("note")
+        r.lbl_row_page, r.btn_page = W("label", 60), W("page", 50)
+        r._slot_gap = [W("gap1"), W("gap2")]
+        r.auto_accept = r._batch_save = r._paused = False
+        r._fit_centre = lambda: None
+        r._one_shown = one_shown
+        r._finished = False
+        j = type("J", (), {"check": review, "state": "saved"})()
+        r.jobs, r.idx = [j], 0
+        r._place_acts()
+        return r
+
+    R = build(gui)
+    a = lay(R, False, True, (100, 100, 100, 100))
+    b = lay(R, False, True, (100, 100, 180, 160))             # longer words in Convert only / Clean again
+    c = lay(R, True, True, (120, 100, 100, 100))              # a page waiting for an OK
+    d = lay(R, False, False, (100, 100, 100, 100))            # no Clean again
+    check("page row: Page stays in its slot (normal %s, longer words %s, waiting for an OK %s, no Clean again %s)"
+          % (a.btn_page.at, b.btn_page.at, c.btn_page.at, d.btn_page.at),
+          a.btn_page.at is not None and a.btn_page.at == b.btn_page.at == c.btn_page.at == d.btn_page.at)
+    check("page row: Approve takes the first slot (where Clean again is)", a.btn_one.at is not None and c.btn_approve.at == a.btn_one.at)
+    check("page row: an empty slot holds Clean again's place (Convert only does not move)",
+          d.btn_conv.at == a.btn_conv.at and d._slot_gap[0].at == a.btn_one.at)
+    old = 'else gap[0]),   # slot where a button is'
+    bad = build(gui.replace(old, 'else None),   # slot where a button is')) if gui.count(old) == 1 else None
+    if bad is not None:
+        a2, d2 = lay(bad, False, True, (100,) * 4), lay(bad, False, False, (100,) * 4)
+        check("page row (mutant): no empty slot - the buttons move, noticed", a2.btn_page.at != d2.btn_page.at)
+    else:
+        check("page row (mutant): the line to break was found", False)
+    check("move: a Move (H) button over the picture follows the way of selecting, and picking a tool ends Move",
+          'self.btn_look = ttk.Checkbutton(self._view_box, text="Move  (H)"' in gui and 'self.var_look.set(self.var_mark.get() == "move")' in gui
+          and 'if new and self.var_mark.get() == "move":' in gui
+          and 'self.step("Move button over the picture; THIS PAGE buttons keep their place", look_and_slots)' in gui)
+
+
 def v128_harden():
     """v0.37.35 ('Do a harden on comic cleaner': odd or broken files, never lose work, long runs stay steady, window never freezes):
     broken files are said in plain words; a page too big for the computer's memory is refused before it is read; pages are written to a
@@ -10230,7 +10312,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.41"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.42"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
