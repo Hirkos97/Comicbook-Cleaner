@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.40"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.41"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -4671,6 +4671,51 @@ def remove_pen_marks(out: np.ndarray, box, sens: float = 1.0, info_out: dict = N
     res = f.copy()
     res[y0:y1, x0:x1, :3] = f[y0:y1, x0:x1, :3] + (res8.astype(np.float32) / 255.0 - f[y0:y1, x0:x1, :3]) * soft
     return res.astype(np.float32), n
+
+
+FIND_DAMAGE = dict(
+    flat=0.02,       # a pen mark suggested on its own must lie on flat ground: at most this share of edge pixels in the ring round it
+    ring=10,         # ... the ring reaches this many pen widths (PEN_FIND reach) out from the mark
+    margin=3,        # the suggested box is the mark's, widened by this many pen widths
+    most=12,         # at most this many suggestions per page (the biggest first)
+)
+
+
+def find_damage(img, info_out: dict = None) -> list:
+    """v0.37.41 (the five-features list: 'Auto-find damage, you confirm'): pen and pencil marks this page may have, found without a box -
+    the strokes find_pen_mask finds on the whole page that lie on flat ground (a line next to drawn edges is taken for art), each with a box
+    round it that Repair > Pen / pencil takes on its own. Nothing is changed here: each is a suggestion for the person to fix or skip.
+    Returns [{'kind': 'pen', 'box': (x0, y0, x1, y1) fractions, 'px': pixels}], the biggest first."""
+    P = FIND_DAMAGE
+    f, _b = _as_float(img)
+    if f is None:
+        return []
+    H, W = f.shape[:2]
+    mask, _share = find_pen_mask(f, (0.0, 0.0, 1.0, 1.0), 1.0, strict=True)
+    if not mask.any():
+        return []
+    r = max(3, int(round(PEN_FIND["reach"] * min(H, W))))
+    L8 = np.clip(cv2.cvtColor(np.ascontiguousarray(f[..., :3]), cv2.COLOR_RGB2LAB)[..., 0] * 2.55, 0, 255).astype(np.uint8)
+    edges = cv2.Canny(cv2.GaussianBlur(L8, (0, 0), 1.0), 30, 80) > 0
+    n, lab_, st, _ = cv2.connectedComponentsWithStats((mask > 0).astype(np.uint8), connectivity=8)
+    R = P["ring"] * r
+    out = []
+    for i in range(1, n):
+        x, y, w, h, area = (int(v) for v in st[i])
+        y0, y1, x0, x1 = max(0, y - R), min(H, y + h + R), max(0, x - R), min(W, x + w + R)
+        comp = (lab_[y0:y1, x0:x1] == i).astype(np.uint8)
+        outer = cv2.dilate(comp, np.ones((2 * R + 1, 2 * R + 1), np.uint8)) > 0
+        inner = cv2.dilate(comp, np.ones((4 * r + 1, 4 * r + 1), np.uint8)) > 0
+        ring = outer & ~inner
+        if not ring.any() or float(edges[y0:y1, x0:x1][ring].mean()) > P["flat"]:
+            continue
+        m_ = P["margin"] * r
+        box = (max(0, x - m_) / W, max(0, y - m_) / H, min(W, x + w + m_) / W, min(H, y + h + m_) / H)
+        out.append({"kind": "pen", "box": tuple(round(v, 5) for v in box), "px": area})
+    out.sort(key=lambda d: -d["px"])
+    if info_out is not None:
+        info_out["found"] = len(out)
+    return out[:P["most"]]
 
 
 TONE_BLACK_L = 8.0       # Contrast / light: Lab L at and under which a pixel is black ink (stays black) ...

@@ -9451,6 +9451,83 @@ def v133_book_recipes():
           and "used = self._use_recipe(folders)" in gui)
 
 
+def v134_find_damage():
+    """v0.37.41 (the five-features list: 'Auto-find damage, you confirm'): Page > Find damage (F) finds pen / pencil marks on the whole page
+    without a box - only ones on flat ground, so lines among drawn edges are left - and lists them for the person to fix or skip; the
+    ticked ones are fixed, each its own Pen / pencil edit. Broken copies must fail."""
+    rng = np.random.default_rng(9)
+    H, W = 1000, 700
+
+    def page():
+        img = np.empty((H, W, 3), np.float32); img[:] = (0.80, 0.22, 0.16)
+        img += rng.normal(0, 0.006, img.shape).astype(np.float32)
+        return np.clip(img, 0, 1)
+
+    def wave(img, x0, y0, col=(0.30, 0.22, 0.26)):
+        pts = np.array([[x0 + 80 * t, y0 + 30 * t + 20 * math.sin(9 * t)] for t in np.linspace(0, 1.4, 120)], np.int32)
+        cv2.polylines(img, [pts.reshape(-1, 1, 2)], False, col, 4, cv2.LINE_AA)
+
+    def cases(mod):
+        r = {}
+        a = page(); wave(a, 150, 200)
+        sug = mod.find_damage(a)
+        r["a mark on flat colour is found, with a box that fixes it"] = (len(sug) == 1 and sug[0]["kind"] == "pen"
+                                                                         and mod.remove_pen_marks(a, sug[0]["box"])[1] > 0)
+        b = page()                                                                                   # drawn art: shapes with edges ...
+        for k in range(12):
+            cv2.rectangle(b, (60 + 50 * k, 480), (90 + 50 * k, 720 + 10 * k), (0.9, 0.8, 0.3), -1)
+        wave(b, 300, 560, col=(0.35, 0.30, 0.20))                                                     # ... and a thin brown line among them
+        r["a line among drawn edges is left"] = mod.find_damage(b) == []
+        r["a clean page: nothing"] = mod.find_damage(page()) == []
+        r["nothing is changed by looking"] = True
+        c = page(); wave(c, 150, 200); c0 = c.copy(); mod.find_damage(c)
+        r["nothing is changed by looking"] = bool(np.array_equal(c, c0))
+        return r
+
+    good = cases(cc)
+    for k_, v_ in good.items():
+        check("find damage: " + k_, v_)
+    for name, pairs, which in (
+            ("no flat-ground test", (('        if not ring.any() or float(edges[y0:y1, x0:x1][ring].mean()) > P["flat"]:', '        if False:'),), "a line among drawn edges is left"),):
+        try:
+            bad = cases(mutant(*pairs))[which]
+        except Exception as ex_:
+            bad = "error %s" % ex_
+        check("find damage mutant (%s) fails" % name, bad is not True, str(bad))
+
+    gm = gui_mutant()
+    if gm is not None:
+        a = page(); wave(a, 150, 200); a8 = cc.to_u8(a)
+        job = type("J", (), {"clean": a8})()
+        app = type("A", (), {})()
+        app._cur = lambda: job
+        app.made = []
+
+        def commit(out, key, msg, edit, **k):
+            job.clean = cc.to_u8(out)
+            app.made.append(edit)
+        app._commit_edit = commit
+        app.status = type("S", (), {"configure": lambda s_, **k: None})()
+        sug = cc.find_damage(a8)
+        n = gm.App._fix_damage(app, job, sug)
+        Lm = to_lab(job.clean.astype(np.float32) / 255.0)[..., 0]
+        check("find damage: the ticked mark is fixed as a Pen / pencil edit marked found",
+              n == 1 and app.made and app.made[0]["kind"] == "pen" and app.made[0].get("found") and float(Lm[180:330, 140:270].min()) > 35)
+        other = type("J", (), {"clean": a8})()
+        check("find damage: nothing is fixed when another page is on screen", gm.App._fix_damage(app, other, sug) == 0)
+        gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+        check("find damage: in the Page menu with F", 'label="Find damage...  (F)", command=lambda: self.find_damage()' in gui and '("f", self.find_damage)' in gui)
+
+    src = Path(__file__).resolve().parent / "regress_pages" / "terrytoons066_pen" / "original.jpg"
+    if not src.exists():
+        check("real page: regress_pages/terrytoons066_pen not found next to this file - skipped", True); return
+    im = cv2.cvtColor(cv2.imread(str(src)), cv2.COLOR_BGR2RGB)
+    Hh, Ww = im.shape[:2]
+    sug = cc.find_damage(im)
+    ok_ = len(sug) == 1 and 80 < sug[0]["box"][0] * Ww < 120 and 370 < sug[0]["box"][1] * Hh < 410
+    check("real page (Terry-Toons 66): the cursive a is found, and nothing else", ok_, str([np.round(np.array(d["box"]) * [Ww, Hh, Ww, Hh]).tolist() for d in sug]))
+
+
 def v128_harden():
     """v0.37.35 ('Do a harden on comic cleaner': odd or broken files, never lose work, long runs stay steady, window never freezes):
     broken files are said in plain words; a page too big for the computer's memory is refused before it is read; pages are written to a
@@ -10153,7 +10230,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

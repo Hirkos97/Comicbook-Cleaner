@@ -1,3 +1,23 @@
+0.37.41 PAGE > FIND DAMAGE (F): PEN AND PENCIL MARKS FOUND FOR YOU, FIXED WHEN YOU SAY SO.
+        1. WHAT WAS ASKED. From the five-features list: 'Auto-find damage, you confirm: the app looks for likely pen marks, tape smudges,
+           creases and big stains and puts a box on each one; you fix it or skip it.'
+        2. THE FIX. Page > Find damage... (F) looks at the cleaned page on screen without a box (comic_cleaner.find_damage): the strokes
+           Repair > Pen / pencil finds on the whole page (the same rules: printed black, lines that run into black, textures left), kept
+           only when they lie on flat ground (at most 2% edge pixels in a ring ten pen widths round the mark; a line among drawn edges is
+           taken for art), each with a box round it, the biggest first (12 at most). A window shows each place as it is and fixed, all
+           ticked; untick any that are art, then Fix ticked: each becomes its own Pen / pencil edit (marked 'found'), undoable with Z or in
+           the Changes list. Looking changes nothing. Nothing is found: the status line says so and points to Repair > Pen / pencil.
+        3. WHAT IS NOT CHANGED. The cleaning, and the Pen / pencil tool itself (Find damage uses it as it is).
+        4. LIMITS. Only pen and pencil marks for now: tape smudges, creases and stains are not looked for on their own yet (their finders
+           need a box round the damage and on a whole page take too much art; they stay box tools). It runs when asked (F), not by itself
+           on every page, and lists the places in a window rather than drawing boxes on the picture. The flat-ground rule was set on the
+           one real marked page there is (the Terry-Toons cover) and the 40 golden pages it was tried on (6 places on 41 pages would be
+           listed that are art; on the cover only the cursive a); a mark on busy art is not found (use the tool with the Brush).
+        5. TESTS. edge_tools_tests.py v134_find_damage: a mark on flat colour found with a box that fixes it; a line among colour shapes
+           left; a clean page gives nothing; looking changes nothing; Fix ticked makes a Pen / pencil edit marked found and nothing when
+           another page is on screen; the Page menu entry and F. Real page: on the Terry-Toons cover the cursive a is found and nothing
+           else. Window check: new step 'Page > Find damage (F): a pen line found and fixed'. Mutant that fails: no flat-ground test.
+
 0.37.40 BOOK RECIPES: A SERIES' SETTINGS SAVED ONCE, USED BY ITS NEXT ISSUE.
         1. WHAT WAS ASKED. From the five-features list: 'Book recipes: after you finish a book, save its settings and tool choices as a
            recipe named for the series; the next issue of that series starts from the recipe, so every issue comes out looking the same.'

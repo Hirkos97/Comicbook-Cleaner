@@ -2927,6 +2927,79 @@ class WhyPopup(tk.Toplevel):
             pass
 
 
+class DamageDialog(tk.Toplevel):
+    """v0.37.41: what Find damage found on the page - each place before and after, ticked; Fix ticked fixes them."""
+    THUMB = 220
+
+    def __init__(self, app, job, rows, on_fix):
+        super().__init__(app)
+        self.title("Find damage")
+        self.configure(bg=BG)
+        self.app, self.job, self.rows, self.on_fix = app, job, rows, on_fix
+        self._photos = []
+        try:
+            self.transient(app)
+        except Exception:
+            pass
+        ttk.Label(self, text="Possible pen / pencil marks on this page", font=FONT_B, padding=(14, 12, 14, 2)).pack(anchor="w")
+        ttk.Label(self, foreground=MUTED, padding=(14, 0, 14, 8), wraplength=700, justify="left",
+                  text="Each place as it is (left) and fixed (right). Untick any that are part of the art, then Fix ticked. Each fix can be "
+                       "undone on its own (Z, or the Changes list).").pack(anchor="w")
+        bar = ttk.Frame(self, padding=(14, 8, 14, 14))
+        bar.pack(fill="x", side="bottom")
+        self.btn_ok = ttk.Button(bar, text="Fix ticked", command=self._ok, padding=(18, 6))
+        self.btn_ok.pack(side="right")
+        ttk.Button(bar, text="Cancel", command=self.destroy, padding=(18, 6)).pack(side="right", padx=(0, 10))
+        body = ttk.Frame(self, padding=(14, 0, 14, 0))
+        body.pack(fill="both", expand=True)
+        self.vars = []
+        H, W = job.clean.shape[:2]
+        for k, r in enumerate(rows):
+            v = tk.BooleanVar(value=True)
+            v.trace_add("write", lambda *a: self._count())
+            self.vars.append(v)
+            cell = ttk.Frame(body, padding=6)
+            cell.grid(row=k // 2, column=k % 2, sticky="nw")
+            x0, y0, x1, y1 = r["box"]
+            bx = (int(x0 * W), int(y0 * H), max(int(x1 * W), int(x0 * W) + 2), max(int(y1 * H), int(y0 * H) + 2))
+            try:
+                a = Image.fromarray(job.clean[bx[1]:bx[3], bx[0]:bx[2]])
+                b = Image.fromarray(r["after"][bx[1]:bx[3], bx[0]:bx[2]])
+                both = Image.new("RGB", (a.width * 2 + 6, a.height), (40, 40, 42))
+                both.paste(a, (0, 0))
+                both.paste(b, (a.width + 6, 0))
+                both.thumbnail((self.THUMB * 2, self.THUMB))
+                ph = ImageTk.PhotoImage(both)
+                self._photos.append(ph)
+                lbl = tk.Label(cell, image=ph, bg=BG, cursor="hand2")
+                lbl.pack()
+                lbl.bind("<Button-1>", lambda e, v=v: v.set(not v.get()))
+            except Exception:
+                pass
+            ttk.Checkbutton(cell, text="Mark %d (%s %s)" % (k + 1, "top" if (y0 + y1) < 0.68 else ("bottom" if (y0 + y1) > 1.32 else "middle"),
+                                                            "left" if (x0 + x1) < 0.68 else ("right" if (x0 + x1) > 1.32 else "centre")),
+                            variable=v).pack(anchor="w")
+        self._count()
+        self.bind("<Escape>", lambda e: self.destroy())
+        try:
+            self.grab_set()
+        except Exception:
+            pass
+
+    def _count(self):
+        n = sum(1 for v in self.vars if v.get())
+        self.btn_ok.configure(text="Fix %d ticked" % n, state="normal" if n else "disabled")
+
+    def picked(self):
+        return [r for r, v in zip(self.rows, self.vars) if v.get()]
+
+    def _ok(self):
+        rows = self.picked()
+        self.destroy()
+        if rows:
+            self.on_fix(self.job, rows)
+
+
 class RecipesDialog(tk.Toplevel):
     """v0.37.40: the book recipes saved (one per series), what each holds, and Delete."""
 
@@ -5731,7 +5804,7 @@ class App(_TkBase):
         for key, fn in (("x", self.toggle_fix_mode), ("t", self.toggle_text_mode),
                         ("c", self.toggle_colour_mode), ("e", self.toggle_recover_mode), ("n", self.toggle_keepcol_mode),
                         ("d", self.toggle_specks_mode), ("b", self.toggle_repair_mode), ("w", self.toggle_redraw_mode),
-                        ("g", self.toggle_tape_mode), ("k", self.toggle_pen_mode), ("h", self.toggle_move), ("p", self.toggle_black_mode),   # (v0.37.29: H is Move; Spots is D)
+                        ("g", self.toggle_tape_mode), ("k", self.toggle_pen_mode), ("f", self.find_damage), ("h", self.toggle_move), ("p", self.toggle_black_mode),   # (v0.37.29: H is Move; Spots is D)
                         ("m", self.open_trim_rotate), ("s", self.toggle_view), ("a", self.open_contact_sheet),
                         ("i", self.toggle_pencil_mode), ("o", self.toggle_eraser_mode), ("u", self.toggle_pencil_texture), ("q", self.toggle_tone_mode), ("j", self.toggle_bold_mode),
                         ("bracketleft", lambda: self.brush_size(-1)), ("bracketright", lambda: self.brush_size(1))):   # (v0.37.22: no F - the tools are always open)
@@ -6333,6 +6406,7 @@ class App(_TkBase):
         self._page_menu.add_separator()                                                                  # (entry 3)
         self._page_menu.add_command(label="Save a test sample...", command=lambda: self.open_test_sample())   # (entry 4)
         self._page_menu.add_command(label="Apply to similar pages...  (Shift+M)", command=lambda: self.apply_to_similar())   # (entry 5, v0.37.38)
+        self._page_menu.add_command(label="Find damage...  (F)", command=lambda: self.find_damage())                         # (entry 6, v0.37.41)
         self.btn_page.configure(menu=self._page_menu)
         hover_text(self.btn_page, lambda s: self.status.configure(text=s), "Page: this page's type, Enrich colour, Match colour to another page, "
                    "and Save a test sample.", tip=True)
@@ -7776,6 +7850,49 @@ class App(_TkBase):
         recs[name] = recipe_from(self.opts, self.fmt.get(), self.jobs)
         cc.save_config({"recipes": recs})
         self.status.configure(text="Book recipe '%s' saved. A comic of that series you open next starts from it." % name)
+
+    def find_damage(self):
+        """v0.37.41 Page > Find damage (F): look for pen / pencil marks on the cleaned page on screen (cc.find_damage) and list them, each
+        ticked, with the page before and after; the ticked ones are fixed (each its own Pen / pencil edit, undoable with Z), the rest left."""
+        if self._convert_blocks():
+            return
+        if self._when_tools_ready(self.find_damage):
+            return
+        job = self._cur()
+        if job is None or job.clean is None:
+            self.status.configure(text="Find damage: open a cleaned page first (it looks at the cleaned page).")
+            return
+        self.status.configure(text="Looking for pen and pencil marks on this page...")
+        self.update_idletasks()
+        sug = cc.find_damage(job.clean)
+        if not sug:
+            self.status.configure(text="Find damage: no pen or pencil marks found on this page. For a mark it missed, use Repair > Pen / pencil (K).")
+            return None
+        rows = []
+        for d in sug:
+            out, n = cc.remove_pen_marks(job.clean.astype(np.float32) / 255.0, d["box"])
+            if n:
+                rows.append(dict(d, after=cc.to_u8(out)))
+        if not rows:
+            self.status.configure(text="Find damage: nothing on this page could be fixed on its own.")
+            return None
+        self.status.configure(text="Find damage: %d possible pen / pencil mark(s). Untick any that are art." % len(rows))
+        return DamageDialog(self, job, rows, self._fix_damage)
+
+    def _fix_damage(self, job, rows):
+        """Fix the ticked suggestions on `job` (still the page on screen), each as its own Pen / pencil edit."""
+        if job is not self._cur() or job.clean is None:
+            self.status.configure(text="Find damage: the page changed; open it again and look again.")
+            return 0
+        done = 0
+        for d in rows:
+            out, n = cc.remove_pen_marks(job.clean.astype(np.float32) / 255.0, d["box"])
+            if n:
+                self._commit_edit(out, "pen_marks", "Pen / pencil mark removed (found by Find damage). Z undoes, V compares.",
+                                  {"kind": "pen", "box": tuple(d["box"]), "found": True})
+                done += 1
+        self.status.configure(text="Find damage: %d mark(s) fixed. Z undoes the last one, V compares." % done)
+        return done
 
     def open_recipes(self):
         """More > Book recipes: the saved recipes; one can be deleted."""
@@ -11986,6 +12103,34 @@ class WindowCheck:
             return listed and gone and rec and back, ("in Repair's row %s (%s), pen line gone %s, recorded %s, undone and off %s"
                                                       % (listed, ", ".join(subs), gone, rec, back))
         self.step("Repair > Pen / pencil (K): a box takes a pen line", pen_mark)
+
+        def damage():                                      # v0.37.41: Page > Find damage (F) finds a pen line on its own; Fix ticked takes it
+            job = app._cur()
+            if job is None or job.clean is None:
+                return False, "no cleaned page on screen"
+            H, W = job.clean.shape[:2]
+            saved, n0 = job.clean.copy(), len(job.edits)
+            x0, y0, x1, y1 = int(W * 0.25), int(H * 0.35), int(W * 0.75), int(H * 0.65)
+            job.clean[y0:y1, x0:x1] = (200, 70, 50)
+            pts = np.array([[x0 + (x1 - x0) * (0.3 + 0.4 * t), (y0 + y1) / 2 + (y1 - y0) * 0.12 * math.sin(8 * t)] for t in np.linspace(0, 1, 80)], np.int32)
+            cv2.polylines(job.clean, [pts.reshape(-1, 1, 2)], False, (80, 60, 70), max(3, int(W * 0.004)), cv2.LINE_AA)
+            app.pane_c.set_image(Image.fromarray(job.clean))
+            d = app.find_damage()
+            self.pump((lambda t: lambda: time.time() - t > 0.4)(time.time()))
+            found = d is not None and len(d.rows) >= 1
+            if d is not None:
+                d._ok()
+            reg = job.clean[y0 + 5:y1 - 5, x0 + 5:x1 - 5].astype(int)
+            gone = int(np.abs(reg - np.array([200, 70, 50])).max(axis=2).max()) < 45
+            rec = len(job.edits) > n0 and job.edits[-1].get("kind") == "pen" and job.edits[-1].get("found")
+            while len(job.edits) > n0:
+                app.undo_fix()
+            job.clean = saved
+            app.pane_c.set_image(Image.fromarray(job.clean))
+            self.pump((lambda t: lambda: time.time() - t > 0.3)(time.time()))
+            return found and gone and rec and len(job.edits) == n0, ("found %s, fixed %s, recorded %s, undone %s"
+                                                                       % (found, gone, rec, len(job.edits) == n0))
+        self.step("Page > Find damage (F): a pen line found and fixed", damage)
 
         def groups():                                      # v0.36.83: the six groups, free-form (a fence, not a stencil), Strength, Contrast / light
             job = app._cur()
