@@ -1,0 +1,34 @@
+kept from the test sample sample_01_20261224-135758.zip on 2026-12-24 by comic_cleaner 0.37.36
+--- note.txt ---
+This is an example where we need a new repair tool. Something to remove pen and pencil marks. Someone drew a cursive A to the left of the T in Toons
+
+--- changes.txt ---
+[ ] Straighten: not needed
+[ ] Page edge: no black scan edge found
+[x] Cover edges: top trimmed 21 px (scan strip); bottom held back (art/masthead guardrail); left trimmed 14 px (pale strip + scan strip); right trimmed 12 px (scan strip)
+[ ] Paper colour: not needed
+[ ] Lighting: not needed
+[ ] Noise reduction: not needed (noise 0.7)
+[x] Sharpen / deblur: sharpened (estimated blur 0.8 px), halos limited
+[x] Newsstand colour: printed colour moved toward the Golden Age comic inks (56% of the page; halftone, paper, black ink and linework unchanged)
+[ ] Black from lettering: no lettering or balloon outline dark enough to read the page's black from
+[x] Deep black ink: large black areas made a deep neutral black (5.0% of the page; thin lines and lettering keep their weight)
+[x] Colour enrichment: printed colour given more strength in its own hue (84% of the page; paper, black ink and lettering unchanged)
+[ ] Colour strength: no faded colour
+[ ] Lettering: no lettering found
+[ ] Note: no paper found
+[ ] Note: sharpening reduced to keep lettering from getting heavier (33%)
+[ ] Note: printed colour moved toward the Golden Age comic inks (56% of the page)
+[ ] Note: black ink made a deep neutral black (5.0% of the page)
+[ ] Note: colour enriched (level 0.3, 84% of the page)
+[ ] Note: colour already rich and nothing to put right: enrichment cut to 27%
+[ ] Note: stained patches in the cover's flat ground levelled (12% of the page)
+[ ] Note: light colour kept close to the scan's lightness on the cover (10% of the page)
+[ ] Note: cover edges: top trimmed 21 px (scan strip)
+[ ] Note: bottom held back (art/masthead guardrail)
+[ ] Note: left trimmed 14 px (pale strip + scan strip)
+[ ] Note: right trimmed 12 px (scan strip)
+[x] Safety check: lines and lettering match the original 100%
+original_file: 01.jpg
+original_pixels: 1061x1600
+pen mark: the cursive a at x 110-205, y 400-500 (px of the original)

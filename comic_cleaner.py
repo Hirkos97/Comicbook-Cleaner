@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.36"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.37"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -4539,6 +4539,135 @@ def repair_area(out: np.ndarray, poly, sens: float = 1.0):
     img8 = (np.clip(f[y0:y1, x0:x1, :3], 0, 1) * 255).astype(np.uint8)
     res8 = cv2.inpaint(img8, mask[y0:y1, x0:x1], 3, cv2.INPAINT_NS)
     soft = cv2.GaussianBlur((mask[y0:y1, x0:x1] > 0).astype(np.float32), (0, 0), 1.0)[..., None]
+    res = f.copy()
+    res[y0:y1, x0:x1, :3] = f[y0:y1, x0:x1, :3] + (res8.astype(np.float32) / 255.0 - f[y0:y1, x0:x1, :3]) * soft
+    return res.astype(np.float32), n
+
+
+PEN_FIND = dict(
+    reach=0.005,       # a pen line is at most about this share of the page's short side wide (the closing that covers it is 2x + 1)
+    dark=7.0,          # Lab L a line pixel is darker than the colour the closing finds round it ...
+    grey_dark=4.0,     # ... or, when it is also greyer (or a different hue: ballpoint blue) than that colour by grey (chroma), this much darker
+    grey=4.0,
+    ink_L=20.0,        # Lab L under which a pixel is printed black ink: it, and a ring round it (ink_ring px), are never taken
+    ink_ring=2,
+    ink_over=14.0,     # ... or the page's own darkest print (1st percentile of L) plus this, when that is higher, up to ink_L_max
+    ink_L_max=40.0,
+    ink_core_max=28.0, # ... only when that darkest print is itself dark (a page with no dark print keeps ink_L)
+    past_box=0.06,     # strict: at most this share of a mark may lie past the box (more: the line goes on, it is printed)
+    clutter=0.03,      # at most this share of the ring round a mark may be other line pixels: more is a texture (x3 when painted)
+    min_px=0.00012,    # a mark smaller than this share of the page's short side squared is a speck, not handwriting (Spots does those)
+    max_share=0.35,    # more than this share of the box found means the box is on drawn art, not a pen mark: nothing is done
+    grow=2,            # the found line is widened by this (px) so its soft edge goes too
+)
+
+
+def _pen_ink_level(f: np.ndarray) -> float:
+    """Lab L under which a pixel of this page counts as printed ink for the pen tool: PEN_FIND ink_L, raised on a page whose darkest
+    print is not black (old brown or grey ink: its lines must stay too), up to ink_L_max; a page with no dark print at all keeps ink_L."""
+    P = PEN_FIND
+    H, W = f.shape[:2]
+    sc = 256.0 / max(H, W)
+    small = cv2.resize(np.ascontiguousarray(np.clip(f[..., :3], 0, 1).astype(np.float32)), (max(1, int(W * sc)), max(1, int(H * sc))),
+                       interpolation=cv2.INTER_AREA) if sc < 1 else np.clip(f[..., :3], 0, 1).astype(np.float32)
+    core = float(np.percentile(cv2.cvtColor(np.ascontiguousarray(small), cv2.COLOR_RGB2LAB)[..., 0], 1.0))
+    if core > P["ink_core_max"]:                                      # nothing on the page is dark enough to be ink: no print to raise it for
+        return float(P["ink_L"])
+    return float(np.clip(core + P["ink_over"], P["ink_L"], P["ink_L_max"]))
+
+
+def find_pen_mask(f: np.ndarray, box, sens: float = 1.0, strict: bool = True):
+    """v0.37.37 ('we need a new repair tool... to remove pen and pencil marks. Someone drew a cursive A to the left of the T in Toons'): the pen
+    and pencil strokes inside `box` (fractions x0, y0, x1, y1 of the page), as a uint8 mask 0 / 255 (page size). A stroke is a THIN line that is
+    darker than the printed colour right round it, or a little darker and greyer / of another hue (graphite, ballpoint). Printed black ink, and a
+    ring round it, is never taken, so linework and lettering stay. With `strict` (a box or Fill area) a line that runs into printed black is
+    taken for printed art (a whisker, fur, the thin end of a line) and left; painted with the brush, the person has shown the mark, so it is
+    taken up to the black, and a line that goes on past the box (a panel border) is left too: the box must hold the whole mark. `sens` (1 = as
+    made; the toolbar's Sensitivity) takes fainter marks when higher. Returns (mask, share of the box)."""
+    P = PEN_FIND
+    sens = float(np.clip(sens, 0.3, 3.0))
+    H, W = f.shape[:2]
+    mask = np.zeros((H, W), np.uint8)
+    bx = _box_px(box, H, W)
+    if bx is None:
+        return mask, 0.0
+    x0, y0, x1, y1 = bx
+    if x1 - x0 < 4 or y1 - y0 < 4:
+        return mask, 0.0
+    s = min(H, W)
+    r = max(3, int(round(P["reach"] * s)))
+    X0, Y0, X1, Y1 = max(x0 - 2 * r, 0), max(y0 - 2 * r, 0), min(x1 + 2 * r, W), min(y1 + 2 * r, H)
+    c = np.ascontiguousarray(np.clip(f[Y0:Y1, X0:X1, :3], 0, 1).astype(np.float32))
+    lab = cv2.cvtColor(c, cv2.COLOR_RGB2LAB)
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+    L = lab[..., 0]
+    bgL = cv2.morphologyEx(L, cv2.MORPH_CLOSE, k)                     # the colour round a thin dark line: the line closed over
+    bga = cv2.morphologyEx(lab[..., 1], cv2.MORPH_CLOSE, k)
+    bgb = cv2.morphologyEx(lab[..., 2], cv2.MORPH_CLOSE, k)
+    dark = bgL - L
+    grey = np.hypot(bga, bgb) - np.hypot(lab[..., 1], lab[..., 2])
+    hue = np.hypot(bga - lab[..., 1], bgb - lab[..., 2])              # a blue line on red has no less chroma, but another hue
+    q = math.sqrt(sens)                                               # (gentler than 1 / sens: at 300% the grain of the paper is not a mark)
+    cand = (dark > P["dark"] / q) | ((dark > P["grey_dark"] / q) & ((grey > P["grey"] / q) | (hue > 2 * P["grey"] / q)))
+    ink = (L < _pen_ink_level(f)).astype(np.uint8)
+    ink = cv2.dilate(ink, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * P["ink_ring"] + 1,) * 2)) > 0
+    inside = np.zeros_like(cand)
+    inside[y0 - Y0:y1 - Y0, x0 - X0:x1 - X0] = True
+    cand &= ~ink if strict else (inside & ~ink)                       # strict: seen past the box too, to tell a mark the box holds whole ...
+    n, lab_, st, _ = cv2.connectedComponentsWithStats(cand.astype(np.uint8), connectivity=8)
+    min_px = max(8, int(round(P["min_px"] * s * s / q)))
+    keep = np.zeros(n, bool)
+    keep[1:] = st[1:, cv2.CC_STAT_AREA] >= min_px
+    ring_k = np.ones((4 * r + 1, 4 * r + 1), np.uint8)
+    for i in np.nonzero(keep)[0]:                                     # a mark on clean ground, not one line of a texture (fur, shading, grain)
+        xa, ya, wa, ha = st[i, 0], st[i, 1], st[i, 2], st[i, 3]
+        qa, qb = max(ya - 2 * r, 0), max(xa - 2 * r, 0)
+        sub = lab_[qa:ya + ha + 2 * r, qb:xa + wa + 2 * r]
+        comp = (sub == i).astype(np.uint8)
+        ring = (cv2.dilate(comp, ring_k) > 0) & (comp == 0)
+        if ring.any() and float(cand[qa:ya + ha + 2 * r, qb:xa + wa + 2 * r][ring].mean()) > P["clutter"] * (1.0 if strict else 3.0):
+            keep[i] = False
+    if strict and n > 1:
+        near = cv2.dilate(ink.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+        keep[np.unique(lab_[near & (lab_ > 0)])] = False
+        outside = np.bincount(lab_[~inside].ravel(), minlength=n)          # ... from a line that goes on past it (a panel border, a printed
+        keep[1:] &= outside[1:] <= P["past_box"] * st[1:, cv2.CC_STAT_AREA]   # line); a box drawn tight that clips the mark's edge is fine
+    m = keep[lab_].astype(np.uint8)
+    if P["grow"]:
+        m = cv2.dilate(m, np.ones((3, 3), np.uint8), iterations=int(P["grow"]))
+    m &= (inside & ~ink).astype(np.uint8)
+    found = int(m.sum())
+    share = found / float(max(1, (x1 - x0) * (y1 - y0)))
+    mask[Y0:Y1, X0:X1] = m * 255
+    return mask, share
+
+
+def remove_pen_marks(out: np.ndarray, box, sens: float = 1.0, info_out: dict = None, strict: bool = True):
+    """v0.37.37, Repair > Pen / pencil mark: the strokes find_pen_mask finds inside `box` are filled in from the printed colour round them
+    (cv2.inpaint); everything else stays. Nothing is done when the box is mostly 'mark' (PEN_FIND max_share: the box is on drawn art).
+    Returns (image float32, pixels filled); info_out['message'] says why when nothing was done."""
+    info = info_out if info_out is not None else {}
+    info["message"] = ""
+    f, _back = _as_float(out)
+    if f is None:
+        return out, 0
+    H, W = f.shape[:2]
+    mask, share = find_pen_mask(f, box, sens, strict)
+    n = int((mask > 0).sum())
+    if n == 0:
+        info["message"] = ("No pen or pencil mark found in that box. Raise Sensitivity for a fainter mark" +
+                           (", or paint over a mark that runs into a black line (Brush)." if strict else "."))
+        return f, 0
+    if share > PEN_FIND["max_share"]:
+        info["message"] = "Too much of that box looks like a line to be a pen mark (it is probably drawn art). Draw a closer box round the mark."
+        return f, 0
+    ys, xs = np.nonzero(mask)
+    pad = 12
+    y0, y1, x0, x1 = max(int(ys.min()) - pad, 0), min(int(ys.max()) + pad + 1, H), max(int(xs.min()) - pad, 0), min(int(xs.max()) + pad + 1, W)
+    img8 = (np.clip(f[y0:y1, x0:x1, :3], 0, 1) * 255 + 0.5).astype(np.uint8)
+    res8 = cv2.inpaint(img8, mask[y0:y1, x0:x1], 4, cv2.INPAINT_TELEA)
+    soft = cv2.GaussianBlur((mask[y0:y1, x0:x1] > 0).astype(np.float32), (0, 0), 0.8)[..., None]
+    soft = np.maximum(soft, (mask[y0:y1, x0:x1] > 0).astype(np.float32)[..., None])   # the stroke itself is replaced in full
     res = f.copy()
     res[y0:y1, x0:x1, :3] = f[y0:y1, x0:x1, :3] + (res8.astype(np.float32) / 255.0 - f[y0:y1, x0:x1, :3]) * soft
     return res.astype(np.float32), n

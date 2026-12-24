@@ -174,6 +174,11 @@ SPECKS_HINT = ("Spots: drag a box, paint, or click inside an area (Fill area). D
 REPAIR_OFF_TEXT, REPAIR_ON_TEXT = "Repair tear / crease  (B)", "Repairing - click to stop  (B)"
 REPAIR_HINT = ("Repair tear / crease: paint along the crease, scratch or tear line. Only the painted pixels are replaced, filled in "
                "from the colours and lines right around them - nothing new is drawn. Z undoes. Right-drag pans.")
+PEN_OFF_TEXT, PEN_ON_TEXT = "Pen / pencil mark  (K)", "Removing pen marks - click to stop  (K)"      # v0.37.37
+PEN_HINT = ("Pen / pencil mark: drag a box round handwriting or a scribble (with a little room round it), or click inside an area. The thin "
+            "lines that are darker or greyer than the printed colour round them are found and filled in from that colour. Printed black lines "
+            "and lettering stay, and a line that runs into black or goes on past the box is taken for printed art. For a mark that touches a "
+            "black line, paint over it with the Brush. Sensitivity: higher takes fainter marks. Z undoes, V compares. Right-drag pans.")
 PENCIL_OFF_TEXT, PENCIL_ON_TEXT = "Pencil  (I)", "Pencil on - click to stop  (I)"
 PENCIL_HINT = ("Pencil: Alt + click a spot on the cleaned page to take its colour (or use Pick colour), then paint. Flat colour paints that colour; "
                "Texture (U) copies the page from the picked spot as you paint, printing dots and all, so bigger fills blend in. "
@@ -182,7 +187,7 @@ ERASER_OFF_TEXT, ERASER_ON_TEXT = "Eraser  (O)", "Eraser on - click to stop  (O)
 ERASER_HINT = ("Eraser: rub out smudges and marks on the paper. The rubbed pixels take the cleaned paper colour from right around them. "
                "With 'Leave black lines alone' on, black linework and printed colour are kept, so only the smudge goes. "
                "[ and ] change the brush size. Z undoes. Right-drag pans.")
-PAINTABLE = {"fix": "fix", "specks": "spots", "tape": "tape", "colour": "colour", "recover": "recover", "keepcol": "keepcol", "dots": "whitedots", "bold": "bold"}
+PAINTABLE = {"fix": "fix", "specks": "spots", "tape": "tape", "pen": "pen", "colour": "colour", "recover": "recover", "keepcol": "keepcol", "dots": "whitedots", "bold": "bold"}
 """v0.36.79: the box tools that can also be painted on with the brush (Mark with: Box / Brush), and the edit kind each records."""
 PAINT_KINDS = set(PAINTABLE.values())
 PAINT_UNGUARDED = {"keepcol"}       # Keep colour brings back dark colour that turned black: 'Leave black lines alone' would keep exactly that out
@@ -194,7 +199,7 @@ TOOL_BANNER = {"pencil": "Alt + click to pick a colour, then paint", "eraser": "
                "text": "drag a box round the caption", "keep": "drag a box to undo a hand fix / show the original",
                "colour": "drag a box round pale colour", "recover": "drag a box round the washed-out area", "keepcol": "drag a box round the dark colour that turned black", "specks": "drag a box round the dust and white dots",
                "repair": "paint along the tear or crease", "redraw": "drag a box round the caption, then type its words",
-               "tape": "drag a box just round the smudge", "dots": "drag a box round the area with white dots",
+               "tape": "drag a box just round the smudge", "pen": "drag a box round the pen or pencil mark", "dots": "drag a box round the area with white dots",
                "black": "click a spot that should be true black", "bold": "drag a box round the lettering to make bolder"}
 TONE_OFF_TEXT, TONE_ON_TEXT = "Contrast / light  (Q)", "Contrast / light on - click to stop  (Q)"
 TONE_HINT = ("Contrast / light: set Contrast and Light in the row under the tools, then drag a box or click inside an area (or press Apply to whole "
@@ -207,12 +212,12 @@ TOOL_BANNER["tone"] = "set Contrast / Light, then drag a box or click inside an 
 TOOL_GROUPS = (("clean", "Clean", "fix_stain"), ("repair", "Repair", "repair"), ("colour", "Colour", "colour"),
                ("letter", "Letters", "clean_text"), ("shape", "Shape", "trim"))   # (v0.37.22: 'Letters' - 'Lettering' was cut off; v0.37.25: Revert gone)
 GROUP_TIPS = {"clean": "Clean: dirt on the page - Stain (X), Spots (D or H), Eraser (O)",
-              "repair": "Repair: damage to the paper - Tear / crease (B), Tape smudge (G)",
+              "repair": "Repair: damage to the paper - Tear / crease (B), Tape smudge (G), Pen / pencil mark (K)",
               "colour": "Colour: Strengthen (C), Recover faded (E), Keep colour (N), True black (P), Add colour (I), Contrast / light (Q)",
               "letter": "Lettering: Clean text (T), Bold text (J), Redraw (W)", "shape": "Shape: Trim / rotate (M) - opens its window",
               "revert": "Revert (R): undo hand fixes in an area, or show the original scan there"}
 GROUP_TOOLS = {"clean": (("fix", "Stain", "X"), ("specks", "Spots", "D"), ("eraser", "Eraser", "O")),   # v0.36.98: Specks + White dots = Spots (H opens it too)
-               "repair": (("repair", "Tear / crease", "B"), ("tape", "Tape smudge", "G")),
+               "repair": (("repair", "Tear / crease", "B"), ("tape", "Tape smudge", "G"), ("pen", "Pen / pencil", "K")),
                "colour": (("colour", "Strengthen", "C"), ("recover", "Recover faded", "E"), ("keepcol", "Keep colour", "N"),
                           ("black", "True black", "P"), ("pencil", "Add colour", "I"), ("tone", "Contrast / light", "Q")),
                "letter": (("text", "Clean text", "T"), ("bold", "Bold text", "J"), ("redraw", "Redraw", "W")),   # (v0.37.25: Bold text)
@@ -222,13 +227,14 @@ TOOL_GROUP = {t: g for g, ts in GROUP_TOOLS.items() for t, _l, _k in ts}
 TOOL_LABEL = {t: l for ts in GROUP_TOOLS.values() for t, l, _k in ts}
 _ALL_MODES = ("brush", "box", "fill")              # v0.37.27: Fill area (click inside an area) replaces Free-form ("lasso")
 TOOL_MODES = {"fix": _ALL_MODES, "specks": _ALL_MODES, "dots": _ALL_MODES, "eraser": ("brush", "fill"), "repair": ("brush", "fill"), "tape": _ALL_MODES,
+              "pen": _ALL_MODES,
               "colour": _ALL_MODES, "recover": _ALL_MODES, "keepcol": _ALL_MODES, "black": (), "pencil": _ALL_MODES, "tone": ("box", "fill"),
               "text": ("box", "fill"), "redraw": ("box",), "keep": ("box", "fill"), "bold": _ALL_MODES}
 """v0.36.83: how each tool can be told where to work (Select with). True black is a click; it has none."""
 STRENGTH_UI = {"fix": (10, 100, "strength"), "keepcol": (10, 100, "strength"), "black": (10, 100, "strength"), "text": (10, 100, "strength"),
                "pencil": (10, 100, "coverage"), "colour": (30, 170, "strength"), "recover": (30, 170, "strength"),
                "specks": (30, 300, "sensitivity"), "dots": (30, 300, "sensitivity"), "tape": (30, 300, "sensitivity"),
-               "repair": (30, 300, "sensitivity"), "bold": (30, 170, "strength")}
+               "repair": (30, 300, "sensitivity"), "pen": (30, 300, "sensitivity"), "bold": (30, 170, "strength")}
 """v0.36.83: the toolbar's Strength per tool (%, 100 = as the tool worked before): how much of its result is kept, the colour lift, or how faint /
 big a mark still counts. Tools not listed have none."""
 def card_rows_for(cur, mode):
@@ -256,6 +262,7 @@ SUB_HINT = {"fix": "the stain is replaced with the clean colour of the same ink 
             "eraser": "marks on the bare paper go back to paper colour; lines and printed colour stay.",
             "repair": "Brush: only what you paint is filled in from its surroundings. Fill area: the crease or tear lines inside the area clicked are found and filled.",
             "tape": "the brown / yellow stain is found and rebuilt from the clean art around it, printing dots included; lines that cross it stay.",
+            "pen": "handwriting and scribbles are found and filled in from the printed colour round them; printed lines and lettering stay.",
             "colour": "pale colour is made clearly stronger; paper, black ink and lines stay.",
             "recover": "washed-out colour is raised toward the same colour elsewhere on the page.",
             "keepcol": "a dark area that turned black gets its colour back (a navy jacket).",
@@ -541,6 +548,10 @@ def draw_icon(kind, px=ICON_PX, color=(255, 255, 255, 255)):
             ld.ellipse([P(cx_ - 0.7, cy_ - 0.7), P(cx_ + 0.7, cy_ + 0.7)], fill=color)
         lay = lay.rotate(45, resample=Image.BICUBIC)
         im.alpha_composite(lay)
+    elif kind == "pen":                                       # v0.37.37: a scribbled loop, struck out
+        pts = [P(3 + 18 * t, 12 + 5.5 * math.sin(t * 9.5) - 3 * t) for t in [i / 40.0 for i in range(41)]]
+        d.line(pts, fill=color, width=max(1, int(w * 1.1)), joint="curve")
+        d.line([P(4, 20), P(20, 4)], fill=color, width=int(w * 1.4))
     elif kind in ("first", "last"):                           # end bar + double chevron
         sgn = -1 if kind == "first" else 1
         x = lambda v: (12 + sgn * v) * u
@@ -1212,6 +1223,9 @@ def _apply_edit_box(clean, ref, base, e, aux=None):
     if k == "tape":
         out, share = cc.remove_tape_smudge(f, e["box"], tape_params(e.get("sens")))
         return (cc.to_u8(out), {"tape_smudges": 1}) if share > 0 else None
+    if k == "pen":                                            # v0.37.37: Pen / pencil mark (painted: the stroke shows the mark, so not strict)
+        out, n = cc.remove_pen_marks(f, e["box"], float(e.get("sens", 1.0)), strict=not e.get("pts"))
+        return (cc.to_u8(out), {"pen_marks": 1}) if n else None
     if k == "whitedots":
         out, n = cc.fill_white_dots(f, e["box"], dots_params(e.get("sens")))
         return (cc.to_u8(out), {"dots_filled": n}) if n else None
@@ -2309,7 +2323,7 @@ def _edit_label(e):
     what = {"fix": "Stain fixed", "text": "Text box cleaned", "bold": "Lettering made bolder", "colour": "Colour strengthened", "recover": "Faded colour recovered", "keepcol": "Colour kept", "specks": "Specks removed", "spots": "Spots removed",
             "repair": "Tear / crease repaired", "redraw": "Lettering redrawn", "keep": "Reverted", "eraser": "Erased to paper",
             "pencil": "Pencil, texture" if e.get("src") else "Pencil, %s" % ("#%02X%02X%02X" % tuple(e["rgb"][:3]) if e.get("rgb") else "colour"),
-            "tape": "Tape smudge removed", "whitedots": "White dots filled", "setblack": "True black set",
+            "tape": "Tape smudge removed", "pen": "Pen / pencil mark removed", "whitedots": "White dots filled", "setblack": "True black set",
             "tone": "Contrast %+d / light %+d" % (int(e.get("contrast", 0)), int(e.get("light", 0)))}.get(k, k)
     if k == "tone" and e.get("whole"):
         return what + " - whole page"
@@ -5494,7 +5508,7 @@ class App(_TkBase):
         self.keep_mode = False             # 'Keep as is' tool on?
         self.text_mode = False             # 'Clean text box' tool on?
         self.colour_mode = self.specks_mode = self.repair_mode = self.redraw_mode = self.recover_mode = self.keepcol_mode = False   # Strengthen colour / Remove specks / Repair
-        self.tape_mode = self.dots_mode = False                                                                                 # Remove tape smudge / Fill white dots
+        self.tape_mode = self.dots_mode = self.pen_mode = False                                                                                 # Remove tape smudge / Fill white dots
         self.black_mode = False                                                                                                 # Set true black (click)
         self.pencil_mode = self.eraser_mode = False                                                                             # v0.36.74 Pencil / Eraser
         self.tone_mode = False                                                                                                  # v0.36.83 Contrast / light
@@ -5551,7 +5565,7 @@ class App(_TkBase):
         for key, fn in (("x", self.toggle_fix_mode), ("t", self.toggle_text_mode),
                         ("c", self.toggle_colour_mode), ("e", self.toggle_recover_mode), ("n", self.toggle_keepcol_mode),
                         ("d", self.toggle_specks_mode), ("b", self.toggle_repair_mode), ("w", self.toggle_redraw_mode),
-                        ("g", self.toggle_tape_mode), ("h", self.toggle_move), ("p", self.toggle_black_mode),   # (v0.37.29: H is Move; Spots is D)
+                        ("g", self.toggle_tape_mode), ("k", self.toggle_pen_mode), ("h", self.toggle_move), ("p", self.toggle_black_mode),   # (v0.37.29: H is Move; Spots is D)
                         ("m", self.open_trim_rotate), ("s", self.toggle_view), ("a", self.open_contact_sheet),
                         ("i", self.toggle_pencil_mode), ("o", self.toggle_eraser_mode), ("u", self.toggle_pencil_texture), ("q", self.toggle_tone_mode), ("j", self.toggle_bold_mode),
                         ("bracketleft", lambda: self.brush_size(-1)), ("bracketright", lambda: self.brush_size(1))):   # (v0.37.22: no F - the tools are always open)
@@ -5876,6 +5890,7 @@ class App(_TkBase):
         self.var_colour, self.var_specks, self.var_repair = tk.BooleanVar(value=False), tk.BooleanVar(value=False), tk.BooleanVar(value=False)
         self.var_redraw, self.var_recover = tk.BooleanVar(value=False), tk.BooleanVar(value=False)
         self.var_tape, self.var_dots = tk.BooleanVar(value=False), tk.BooleanVar(value=False)
+        self.var_pen = tk.BooleanVar(value=False)
         self.var_keepcol = tk.BooleanVar(value=False)
         self.var_black = tk.BooleanVar(value=False)
         self.var_bold = tk.BooleanVar(value=False)
@@ -5961,6 +5976,7 @@ class App(_TkBase):
         self.btn_specks = tool_button(g_page, "specks", SPECKS_OFF_TEXT, self.toggle_specks_mode, self.var_specks, self._icons)
         self.btn_repair = tool_button(g_page, "repair", REPAIR_OFF_TEXT, self.toggle_repair_mode, self.var_repair, self._icons)
         self.btn_tape = tool_button(g_page, "tape", TAPE_OFF_TEXT, self.toggle_tape_mode, self.var_tape, self._icons)
+        self.btn_pen = tool_button(g_page, "pen", PEN_OFF_TEXT, self.toggle_pen_mode, self.var_pen, self._icons)   # v0.37.37 (the card's row has it)
         self.var_pencil, self.var_eraser = tk.BooleanVar(value=False), tk.BooleanVar(value=False)
         self.btn_pencil = tool_button(g_page, "pencil", PENCIL_OFF_TEXT, self.toggle_pencil_mode, self.var_pencil, self._icons)
         self.btn_eraser = tool_button(g_page, "eraser", ERASER_OFF_TEXT, self.toggle_eraser_mode, self.var_eraser, self._icons)
@@ -7416,6 +7432,7 @@ class App(_TkBase):
         self.btn_redraw.configure(state="normal" if tools or self.redraw_mode else "disabled")
         self.btn_bold.configure(state="normal" if tools or self.bold_mode else "disabled")
         self.btn_tape.configure(state="normal" if tools or self.tape_mode else "disabled")
+        self.btn_pen.configure(state="normal" if tools or self.pen_mode else "disabled")
         self.btn_dots.configure(state="normal" if tools or self.dots_mode else "disabled")
         self.btn_black.configure(state="normal" if tools or self.black_mode else "disabled")
         self.btn_pencil.configure(state="normal" if tools or self.pencil_mode else "disabled")
@@ -8632,7 +8649,7 @@ class App(_TkBase):
     TOOL_HINTS = {"black": (BLACK_HINT, "Set true black"), "fix": (FIX_HINT, "Fix stain on art"), "text": (TEXT_HINT, "Clean text box"), "keep": (KEEP_HINT, "Revert"),
                   "colour": (COLOUR_HINT, "Strengthen colour"), "recover": (RECOVER_HINT, "Recover faded colour"), "keepcol": (KEEPCOL_HINT, "Keep colour"), "specks": (SPECKS_HINT, "Spots"),
                   "repair": (REPAIR_HINT, "Repair tear / crease"), "redraw": (REDRAW_HINT, "Redraw lettering"),
-                  "tape": (TAPE_HINT, "Remove tape smudge"), "dots": (DOTS_HINT, "Fill white dots"),
+                  "tape": (TAPE_HINT, "Remove tape smudge"), "dots": (DOTS_HINT, "Fill white dots"), "pen": (PEN_HINT, "Pen / pencil mark"),
                   "pencil": (PENCIL_HINT, "Add colour"), "eraser": (ERASER_HINT, "Eraser"), "tone": (TONE_HINT, "Contrast / light"),
                   "bold": (BOLD_HINT, "Bold text")}
 
@@ -8696,6 +8713,9 @@ class App(_TkBase):
 
     def toggle_dots_mode(self):
         self._toggle_tool("dots")
+
+    def toggle_pen_mode(self):
+        self._toggle_tool("pen")
 
     def toggle_black_mode(self):
         self._toggle_tool("black")
@@ -8916,7 +8936,7 @@ class App(_TkBase):
             return self.pencil_area_marked(poly)
         if cur == "tone":
             return self.tone_marked(poly=poly)
-        fn = {"specks": "specks_marked", "tape": "tape_marked", "colour": "colour_marked", "recover": "recover_marked", "keepcol": "keepcol_marked",
+        fn = {"specks": "specks_marked", "tape": "tape_marked", "pen": "pen_marked", "colour": "colour_marked", "recover": "recover_marked", "keepcol": "keepcol_marked",
               "dots": "dots_marked", "text": "text_marked", "keep": "keep_marked", "bold": "bold_marked"}.get(cur)
         if cur != "fix" and fn is None:
             return
@@ -9244,6 +9264,25 @@ class App(_TkBase):
         self._commit_edit(out, "tape_smudges", "Tape smudge removed and the area rebuilt from the artwork around it.%s Z undoes, V compares." % extra,
                           dict({"kind": "tape", "box": tuple(box)}, **({"sens": round(sens, 2)} if sens != 1.0 else {})))
 
+    @safe_tool("Pen / pencil mark")
+    def pen_marked(self, box):
+        """v0.37.37: Repair > Pen / pencil mark in a box (or the box round a Fill area / a brush stroke: _commit_edit keeps the result inside
+        the area or under the stroke). Painted, the stroke shows the mark, so a mark that runs into a black line is taken too (not strict)."""
+        job = self._cur()
+        if job is None or job.clean is None:
+            self.status.configure(text=self._tool_unavailable(job, "Pen / pencil mark"))
+            return
+        sens = self._pct_of("pen") / 100.0
+        painted = getattr(self, "_paint", None) is not None
+        info = {}
+        out, n = cc.remove_pen_marks(job.clean.astype(np.float32) / 255.0, box, sens, info, strict=not painted)
+        if not n:
+            self.status.configure(text=info.get("message") or "No pen or pencil mark found in that box.")
+            return
+        self._commit_edit(out, "pen_marks", "Pen / pencil mark removed and filled in from the printed colour round it (printed lines kept). "
+                                            "Z undoes, V compares.",
+                          dict({"kind": "pen", "box": tuple(box)}, **({"sens": round(sens, 2)} if sens != 1.0 else {})))
+
     @safe_tool("Fill white dots")
     def dots_marked(self, box):
         job = self._cur()
@@ -9402,7 +9441,7 @@ class App(_TkBase):
                 job.spot_box, job.spot_ref, job.last_fix = box, None, None
                 self.fix_marked()
             else:
-                getattr(self, {"specks": "specks_marked", "tape": "tape_marked", "colour": "colour_marked", "recover": "recover_marked",
+                getattr(self, {"specks": "specks_marked", "tape": "tape_marked", "pen": "pen_marked", "colour": "colour_marked", "recover": "recover_marked",
                                "keepcol": "keepcol_marked", "dots": "dots_marked", "bold": "bold_marked"}[name])(box)
         finally:
             self._paint = None
@@ -9609,6 +9648,7 @@ class App(_TkBase):
         self.var_repair.set(self.repair_mode)
         self.var_redraw.set(self.redraw_mode)
         self.var_tape.set(self.tape_mode)
+        self.var_pen.set(self.pen_mode)
         self.var_dots.set(self.dots_mode)
         self.var_black.set(self.black_mode)
         self.var_pencil.set(self.pencil_mode)
@@ -9684,6 +9724,7 @@ class App(_TkBase):
                                    (self.btn_repair, self.repair_mode, REPAIR_ON_TEXT, REPAIR_OFF_TEXT),
                                    (self.btn_redraw, self.redraw_mode, REDRAW_ON_TEXT, REDRAW_OFF_TEXT),
                                    (self.btn_tape, self.tape_mode, TAPE_ON_TEXT, TAPE_OFF_TEXT),
+                                   (self.btn_pen, self.pen_mode, PEN_ON_TEXT, PEN_OFF_TEXT),
                                    (self.btn_dots, self.dots_mode, DOTS_ON_TEXT, DOTS_OFF_TEXT),
                                    (self.btn_black, self.black_mode, BLACK_ON_TEXT, BLACK_OFF_TEXT),
                                    (self.btn_pencil, self.pencil_mode, PENCIL_ON_TEXT, PENCIL_OFF_TEXT),
@@ -9769,6 +9810,9 @@ class App(_TkBase):
             return
         if self.tape_mode:
             self.tape_marked((x0, y0, x1, y1))
+            return
+        if self.pen_mode:
+            self.pen_marked((x0, y0, x1, y1))
             return
         if self.dots_mode:
             self.dots_marked((x0, y0, x1, y1))
@@ -11640,6 +11684,39 @@ class WindowCheck:
             return shown and a_ok and b_ok and rec and back, ("Mark with / brush shown %s, speck under the stroke filled %s, speck beside it kept %s, "
                                                               "stroke recorded %s, undone and off %s" % (shown, a_ok, b_ok, rec, back))
         self.step("box tool painted with the brush", painted)
+
+        def pen_mark():                                    # v0.37.37: Repair > Pen / pencil (K): a box round a drawn line takes it, the art round it stays
+            job = app._cur()
+            if job is None or job.clean is None:
+                return False, "no cleaned page on screen"
+            H, W = job.clean.shape[:2]
+            saved, n0 = job.clean.copy(), len(job.edits)
+            x0, y0, x1, y1 = int(W * 0.30), int(H * 0.40), int(W * 0.55), int(H * 0.52)
+            patch = np.empty((y1 - y0 + 40, x1 - x0 + 40, 3), np.uint8)
+            patch[:] = (200, 70, 50)                                                        # a flat printed colour ...
+            job.clean[y0 - 20:y1 + 20, x0 - 20:x1 + 20] = patch
+            pts = np.array([[x0 + 20 + (x1 - x0 - 40) * t, (y0 + y1) / 2 + (y1 - y0) * 0.3 * math.sin(8 * t)] for t in np.linspace(0, 1, 80)], np.int32)
+            cv2.polylines(job.clean, [pts.reshape(-1, 1, 2)], False, (80, 60, 70), max(3, int(W * 0.004)), cv2.LINE_AA)   # ... with a pen line on it
+            app.pane_c.set_image(Image.fromarray(job.clean))
+            app.toggle_pen_mode()
+            app.var_mark.set("box")
+            self.pump((lambda t: lambda: time.time() - t > 0.3)(time.time()))
+            subs = [str(b.cget("text")) for b in app.sub_btns]
+            listed = any(t.startswith("Pen / pencil") and "(K)" in t for t in subs) and len(subs) == 3
+            app._set_box(x0 / W, y0 / H, x1 / W, y1 / H)
+            reg = job.clean[y0:y1, x0:x1].astype(int)
+            gone = int(np.abs(reg - np.array([200, 70, 50])).max(axis=2).max()) < 45
+            rec = len(job.edits) == n0 + 1 and job.edits[-1].get("kind") == "pen"
+            if len(job.edits) > n0:
+                app.undo_fix()
+            app._escape()
+            job.clean = saved
+            app.pane_c.set_image(Image.fromarray(job.clean))
+            self.pump((lambda t: lambda: time.time() - t > 0.3)(time.time()))
+            back = len(job.edits) == n0 and not app.pen_mode
+            return listed and gone and rec and back, ("in Repair's row %s (%s), pen line gone %s, recorded %s, undone and off %s"
+                                                      % (listed, ", ".join(subs), gone, rec, back))
+        self.step("Repair > Pen / pencil (K): a box takes a pen line", pen_mark)
 
         def groups():                                      # v0.36.83: the six groups, free-form (a fence, not a stencil), Strength, Contrast / light
             job = app._cur()

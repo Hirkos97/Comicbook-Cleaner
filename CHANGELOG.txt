@@ -1,3 +1,39 @@
+0.37.37 REPAIR > PEN / PENCIL MARK: HANDWRITING AND SCRIBBLES REMOVED FROM PRINTED COLOUR.
+        1. WHAT WAS ASKED. A test sample (Terry-Toons 66 cover) with the note 'This is an example where we need a new repair tool. Something
+           to remove pen and pencil marks. Someone drew a cursive A to the left of the T in Toons'. The tools there could not do it: the
+           Eraser works on bare paper only, Repair > Tear / crease found nothing at any Strength (it takes lines lighter than the ground or
+           only a little darker), and Fix stain keeps lines as art.
+        2. THE FIX. A new tool in the Repair group, Pen / pencil (K), with Brush, Box and Fill area, and a Sensitivity of 30-300%.
+           comic_cleaner.find_pen_mask finds, inside the box, the thin lines that are darker than the printed colour round them (a closing
+           of the lightness covers a line up to about 1% of the page's short side wide), or a little darker and greyer / of another hue
+           (graphite, ballpoint blue). remove_pen_marks fills them in from that colour (cv2.inpaint, Telea) with a soft edge. Kept as
+           printed art: printed black ink and a ring round it (Lab L under 20, raised on a page whose darkest print is brown or grey, up to
+           40); with a box or Fill area, a line that runs into black (a whisker, a fur line, the thin end of a printed line), a line of
+           which more than 6% goes on past the box (a panel border or rule in grey ink: the box must hold the mark), and a line in a
+           texture (more than 3% of the ring round it is other line pixels: fur, grain, shading); pieces smaller than a speck (Spots does
+           those). Painted with the Brush, the stroke shows the mark, so a mark that touches a black line is taken up to the black (the
+           black itself still stays, and 'Leave black lines alone' keeps the linework under the paint). More than 35% of a box found
+           means the box is on drawn art: nothing is done, and the status line says why. A saved edit replays the same way (kind 'pen';
+           painted edits not strict).
+        3. WHAT IS NOT CHANGED. The automatic cleaning, the other tools, the golden set (no cleaning code changed: only new functions).
+        4. LIMITS. A mark drawn right across printed black lines or lettering: the black stays, and in a box the mark is left (paint it with
+           the Brush). A pen line much wider than about 1% of the page's short side (a heavy marker) is not a thin line: it is not found.
+           A mark in a busy texture (fur, crosshatching) is taken for texture in a box; paint it with the Brush (three times the texture
+           allowance). Where a line doubles back on itself thicker than a pen line, a dark knot can stay; a second box or the Brush takes
+           it. On pages printed in grey or brown ink, a pen mark as dark as the ink is kept as ink. Ink that soaked into the paper and left
+           a coloured shadow wider than the line: the line goes, the shadow can stay (Fix stain).
+        5. TESTS. edge_tools_tests.py v130_pen_marks: a wavy pen line on red is removed; a black line in the box stays; a grey rule running
+           past the box stays; a mark touching black is left by a box and taken by the Brush; a dot screen with hatching and a line in
+           wood grain are not marks; Sensitivity takes more at 300% than at 50%; the tool is in Repair with K, Brush / Box / Fill area,
+           30-300%, paintable; a saved edit replays (box strict, painted not). Real page regress_pages/terrytoons066_pen (git-ignored scan,
+           added to the private pages): the cursive a is removed (919 dark pixels -> 0) and boxes on the TOONS letters, balloon lettering,
+           the cat's face, whiskers, signature and grey fur change nothing. Mutants that fail: printed black not guarded, no past-the-box
+           rule, no clutter rule, strict ignored, replay always strict. Also checked by hand: 240 random boxes on 40 golden pages find
+           nothing at 100% (4 at 300%). session_tests: the tool table knows 17 hand tools (Pen / pencil has no session row, like
+           Tear / crease). Window check: new step 'Repair > Pen / pencil (K): a box takes a pen line' (in Repair's row with K, the line
+           gone, the edit recorded, undone and off). Results: edge ALL PASS, session ALL PASS, tools ALL PASS, cover 18 passed, fuzz 1722
+           runs 0 failures, window check 26 of 26. Golden set not run here (no cleaning code changed; the owner runs it on the PC).
+
 0.37.36 THE PAGE BELT, A CLEARER FIX TOOLS CARD, LABELLED BUTTON ROWS AND MENUS.
         1. WHAT WAS ASKED. 'Let's explore what can be done to improve the gui' - the fix tools, and the menus and buttons. A design review of
            the window (screenshots of every step of the window check) with mock-ups the owner went through: the tools' group was picked at

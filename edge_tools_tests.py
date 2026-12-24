@@ -9060,6 +9060,118 @@ def v127_spread_halves():
     check("spread (mutant): gains the wrong way round - the step grows (%s) - noticed" % _sp_step(o_m2).round(3), float(np.abs(_sp_step(o_m2) - se).max()) > 0.06)
 
 
+def v130_pen_marks():
+    """v0.37.37 ('This is an example where we need a new repair tool. Something to remove pen and pencil marks. Someone drew a cursive A to the
+    left of the T in Toons'): Repair > Pen / pencil mark finds thin lines darker or greyer than the printed colour round them inside a box and
+    fills them in from that colour; printed black lines, a line that runs into black and a line that goes on past the box (a panel border in
+    grey ink) stay, and a texture (fur, grain) is not a mark. Painted with the brush, a mark that touches black is taken too. Broken copies must
+    fail."""
+    rng = np.random.default_rng(5)
+    H, W = 1000, 700
+
+    def page(ground=(0.80, 0.22, 0.16)):
+        img = np.empty((H, W, 3), np.float32); img[:] = ground
+        img += rng.normal(0, 0.006, img.shape).astype(np.float32)
+        return np.clip(img, 0, 1)
+
+    def scrawl(img, x0, y0, col=(0.30, 0.22, 0.26), w=4):
+        pts = np.array([[x0 + 70 * t, y0 + 40 * t + 22 * math.sin(9 * t)] for t in np.linspace(0, 1.4, 120)], np.int32)   # a wavy line
+        cv2.polylines(img, [pts.reshape(-1, 1, 2)], False, col, w, cv2.LINE_AA)
+        return pts
+
+    fb = lambda x0, y0, x1, y1: (x0 / W, y0 / H, x1 / W, y1 / H)
+    Lof = lambda img: to_lab(img)[..., 0]
+
+    def run(mod, img, box, sens=1.0, strict=True):
+        out, n = mod.remove_pen_marks(img.copy(), box, sens, {}, strict=strict)
+        return np.asarray(out, np.float32), n
+
+    def cases(mod):
+        r = {}
+        a = page(); scrawl(a, 200, 300)
+        out, n = run(mod, a, fb(150, 220, 330, 440))
+        g = Lof(page())[300:400, 200:300].mean()
+        r["pen gone"] = n > 0 and float(np.abs(Lof(out)[250:420, 180:300] - g).max()) < 12.0
+        b = page(); cv2.line(b, (150, 600), (330, 640), (0.03, 0.03, 0.03), 3, cv2.LINE_AA); scrawl(b, 200, 300)
+        out, n = run(mod, b, fb(140, 220, 340, 660))
+        r["black line kept"] = n > 0 and float(np.abs(out[590:650, 160:320] - b[590:650, 160:320]).max()) < 0.02
+        c = page(); cv2.line(c, (100, 500), (600, 500), (0.32, 0.24, 0.26), 4, cv2.LINE_AA)       # a grey printed rule that runs on past the box
+        out, n = run(mod, c, fb(250, 450, 400, 550))
+        r["line past the box kept"] = n == 0
+        d = page(); cv2.line(d, (300, 100), (300, 900), (0.03, 0.03, 0.03), 5); pts = scrawl(d, 240, 300)
+        cv2.line(d, (int(pts[-1][0]), int(pts[-1][1])), (300, int(pts[-1][1])), (0.30, 0.22, 0.26), 4, cv2.LINE_AA)   # the mark runs into it
+        _o, n_box = run(mod, d, fb(190, 220, 296, 440))
+        _o, n_paint = run(mod, d, fb(190, 220, 296, 440), strict=False)
+        r["touching black: box leaves it, brush takes it"] = n_box == 0 and n_paint > 0
+        e = page((0.85, 0.80, 0.62))                                                               # printed texture: a dot screen ...
+        for y in range(200, 560, 7):
+            for x in range(100, 500, 7):
+                cv2.circle(e, (x + (y // 7) % 2 * 3, y), 2, (0.45, 0.40, 0.36), -1)
+        for x in range(120, 480, 12):                                                              # ... and hatching that runs on
+            cv2.line(e, (x, 150), (x + 40, 620), (0.38, 0.34, 0.32), 2, cv2.LINE_AA)
+        _o, n = run(mod, e, fb(150, 250, 450, 500))
+        g_ = page((0.55, 0.50, 0.42)); scrawl(g_, 220, 320, col=(0.36, 0.32, 0.27), w=3)                # one longer line in wood grain / fur:
+        for _i in range(900):                                                                      # many short flecks round it, the
+            x, y = int(rng.integers(110, 390)), int(rng.integers(190, 500))                          # grain going on past the box
+            cv2.line(g_, (x, y), (x + int(rng.integers(-4, 5)), y + int(rng.integers(3, 7))), (0.38, 0.34, 0.29), 2)
+        _o, n2 = run(mod, g_, fb(150, 230, 350, 460))
+        r["texture is not a mark"] = n == 0 and n2 == 0
+        f_ = page(); scrawl(f_, 200, 300)
+        _o, n_lo = run(mod, f_, fb(150, 220, 330, 440), 0.5); _o, n_hi = run(mod, f_, fb(150, 220, 330, 440), 3.0)
+        r["sensitivity: more at 300% than at 50%"] = 0 < n_lo <= n_hi
+        return r
+
+    good = cases(cc)
+    for k_, v_ in good.items():
+        check("pen / pencil mark: " + k_, v_)
+    for name, pairs, which in (
+            ("printed black not guarded", (('    ink = (L < _pen_ink_level(f)).astype(np.uint8)', '    ink = (L < -1.0).astype(np.uint8)'),), "black line kept"),
+            ("no past-the-box rule", (('        keep[1:] &= outside[1:] <= P["past_box"] * st[1:, cv2.CC_STAT_AREA]', '        pass'),), "line past the box kept"),
+            ("no clutter rule", (('            keep[i] = False\n    if strict', '            pass\n    if strict'),), "texture is not a mark"),
+            ("strict ignored", (('    if strict and n > 1:', '    if False:'),), "touching black: box leaves it, brush takes it")):
+        try:
+            bad = cases(mutant(*[(o.replace("\\n", "\n"), n_.replace("\\n", "\n")) for o, n_ in pairs]))[which]
+        except Exception as ex:
+            bad = "error %s" % ex
+        check("pen / pencil mark mutant (%s) fails" % name, bad is not True, str(bad))
+
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("pen tool: in Repair with key K", '("pen", "Pen / pencil", "K")' in gui and '("k", self.toggle_pen_mode)' in gui)
+    gm = gui_mutant()
+    if gm is not None:
+        check("pen tool: Brush, Box and Fill area; Sensitivity 30-300%; paintable",
+              gm.TOOL_MODES.get("pen") == gm._ALL_MODES and gm.STRENGTH_UI.get("pen") == (30, 300, "sensitivity") and gm.PAINTABLE.get("pen") == "pen")
+        a = page(); scrawl(a, 200, 300); a8 = cc.to_u8(a)
+        rb = gm._apply_edit_box(a8, None, None, {"kind": "pen", "box": fb(150, 220, 330, 440)})
+        d = page(); cv2.line(d, (300, 100), (300, 900), (0.03, 0.03, 0.03), 5); pts = scrawl(d, 240, 300)
+        cv2.line(d, (int(pts[-1][0]), int(pts[-1][1])), (300, int(pts[-1][1])), (0.30, 0.22, 0.26), 4, cv2.LINE_AA)
+        d8 = cc.to_u8(d)
+        rbox = gm._apply_edit_box(d8, None, None, {"kind": "pen", "box": fb(190, 220, 296, 440)})
+        rpaint = gm._apply_edit_box(d8, None, None, {"kind": "pen", "box": fb(190, 220, 296, 440), "pts": [(0.4, 0.4)], "width": 0.02})
+        check("pen tool: a saved edit replays (box strict, painted not)", rb is not None and rbox is None and rpaint is not None)
+        gm2 = gui_mutant(('strict=not e.get("pts"))', 'strict=True)'))
+        bad = gm2._apply_edit_box(d8, None, None, {"kind": "pen", "box": fb(190, 220, 296, 440), "pts": [(0.4, 0.4)], "width": 0.02})
+        check("pen tool mutant (replay always strict) fails", bad is None)
+
+    base = Path(__file__).resolve().parent / "regress_pages" / "terrytoons066_pen"
+    src = base / "original.jpg"
+    if not src.exists():
+        check("real page: regress_pages/terrytoons066_pen not found next to this file - skipped", True, str(base)); return
+    im = cv2.cvtColor(cv2.imread(str(src)), cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+    Hh, Ww = im.shape[:2]
+    pb = lambda x0, y0, x1, y1: (x0 / Ww, y0 / Hh, x1 / Ww, y1 / Hh)
+    out, n = cc.remove_pen_marks(im, pb(95, 395, 205, 505))
+    dark0 = float((Lof(im)[400:500, 110:205] < 38).sum()); dark1 = float((Lof(out)[400:500, 110:205] < 38).sum())
+    check("real page (Terry-Toons 66): the cursive a is removed", n > 1500 and dark1 < 0.05 * max(dark0, 1), "%d px; dark %d -> %d" % (n, dark0, dark1))
+    left = []
+    for nm, b in (("TOONS letters", (200, 280, 420, 470)), ("balloon lettering", (120, 560, 490, 700)), ("cat face", (560, 760, 760, 900)),
+                  ("whiskers", (540, 690, 640, 800)), ("signature", (790, 1270, 960, 1340)), ("grey fur", (700, 950, 880, 1100))):
+        _o, n_ = cc.remove_pen_marks(im, pb(*b))
+        if n_:
+            left.append(nm)
+    check("real page: printed art in a box is left alone (letters, lettering, face, whiskers, signature, fur)", not left, ", ".join(left))
+
+
 def v128_harden():
     """v0.37.35 ('Do a harden on comic cleaner': odd or broken files, never lose work, long runs stay steady, window never freezes):
     broken files are said in plain words; a page too big for the computer's memory is refused before it is read; pages are written to a
@@ -9762,7 +9874,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
