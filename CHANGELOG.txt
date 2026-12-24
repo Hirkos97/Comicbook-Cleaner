@@ -18,7 +18,9 @@
            place; the Move button. Mutant that fails: no empty slot. v96 / v129 / v72 updated for the slots and the shorter words. Window
            check: new step 'Move button over the picture; THIS PAGE buttons keep their place' (the button shows; on with no tool a drag moves
            the picture and changes nothing; picking a tool ends it; Page in the same place with longer words and with Approve / Clean /
-           Original, Approve where the first button was).
+           Original, Approve where the first button was). Results for 0.37.38 to 0.37.42 together (run on 0.37.42): edge ALL PASS, session
+           ALL PASS, tools ALL PASS, cover 18 passed, fuzz 1722 runs 0 failures, window check 28 of 28. Golden set not run here (no
+           automatic cleaning code changed in these versions; the owner runs it on the PC).
 
 0.37.41 PAGE > FIND DAMAGE (F): PEN AND PENCIL MARKS FOUND FOR YOU, FIXED WHEN YOU SAY SO.
         1. WHAT WAS ASKED. From the five-features list: 'Auto-find damage, you confirm: the app looks for likely pen marks, tape smudges,
