@@ -9331,7 +9331,6 @@ def v132_cbz_in_and_out():
         check("cbz mutant (%s) fails" % name, bad is not True, str(bad))
     shutil.rmtree(work, ignore_errors=True)
 
-    pairs, root, _d = cc.plan_inputs([cbz], False, None) if False else (None, None, None)
     old = cc.cbz_work_root
     cc.cbz_work_root = lambda: work
     try:
@@ -9378,6 +9377,78 @@ def v132_cbz_in_and_out():
             ok_ = len([n for n in z.namelist() if n.endswith(".webp")]) == 3 and z.read(cc.COMICINFO) == info
     check("cbz: the command line cleans a .cbz and packs it back (3 pages, ComicInfo.xml)", ok_, (res.stdout + res.stderr)[-300:])
     shutil.rmtree(tmp, ignore_errors=True)
+
+
+def v133_book_recipes():
+    """v0.37.40 (the five-features list: 'Book recipes'): a book's settings, file type and page types saved under its series name; a comic of
+    that series opened later starts from them; a page with its own page type keeps it; comics of several series use none. Broken copies
+    must fail."""
+    from dataclasses import replace
+    gm = gui_mutant()
+    if gm is None:
+        print("  skipped: tkinter is not installed"); return
+    names = {"Terry-Toons 066": "Terry-Toons", "Terry-Toons #66 (1948)": "Terry-Toons", "Shadow v2 012": "Shadow", "Doc Savage 011 (1940) [scan]": "Doc Savage",
+             "X-Men vol. 3 #12": "X-Men", "2000AD": "2000AD", "001": "001", "Batman (2016) 045": "Batman (2016)"}
+    got = {n: gm.series_name(n) for n in names}
+    check("recipes: the series is the name without its issue number (%s)" % got, got == names)
+
+    class J:
+        def __init__(self, cover=False, kind=None):
+            self.cover, self.overrides = cover, ({"page_kind": kind} if kind else {})
+            self.opts = self.want_sig = None
+    base = cc.Options()
+    opts = replace(base, vibrance=1.3)
+    jobs = [J(True, "cover"), J(kind="printed_ground"), J(kind="printed_ground"), J()]
+    rec = gm.recipe_from(opts, "png", jobs)
+    check("recipes: settings, file type, the cover's and most inside pages' type", rec["options"]["vibrance"] == 1.3 and rec["format"] == "png"
+          and rec.get("cover_kind") == "cover" and rec.get("inside_kind") == "printed_ground", str({k: v for k, v in rec.items() if k != "options"}))
+    check("recipes: no inside type when most pages have none", "inside_kind" not in gm.recipe_from(opts, "png", [J(True), J(kind="paper"), J(), J()]))
+    import json as _json
+    rec2 = _json.loads(_json.dumps(rec))
+    rec2["options"]["not_a_field"] = 5
+    rec2["options"]["deskew"] = "yes"
+    o2 = gm.recipe_options(rec2, base)
+    check("recipes: options come back (unknown fields left out, a wrong type keeps the base's)", o2.vibrance == 1.3 and o2.deskew == base.deskew)
+    fresh = [J(True), J(), J(kind="paper")]
+    n = gm.recipe_page_kinds(rec, fresh)
+    check("recipes: page types given, a page's own kept", n == 2 and fresh[0].overrides["page_kind"] == "cover" and fresh[1].overrides["page_kind"] == "printed_ground"
+          and fresh[2].overrides["page_kind"] == "paper")
+    m = gui_mutant(('        if k and not (j.overrides or {}).get("page_kind"):', '        if k:'))
+    fresh = [J(True), J(), J(kind="paper")]
+    m.recipe_page_kinds(rec, fresh)
+    check("recipes (mutant): own page type overwritten - noticed", fresh[2].overrides["page_kind"] != "paper")
+    m = gui_mutant(('        cut = _ISSUE_TAIL.sub("", name).strip(" _-.#")', '        cut = name'))
+    check("recipes (mutant): the issue number kept in the series - noticed", m.series_name("Terry-Toons 066") != "Terry-Toons")
+
+    def stand(mod, recs):
+        a = type("A", (), {})()
+        a.opts = base
+        a.jobs = [J(True), J()]
+        a._recipes = lambda: recs
+        a._default_opts = lambda: a.opts
+        a.cleaner = type("C", (), {"set_options": lambda s_, o: setattr(a, "set_to", o)})()
+        a.fmt = type("F", (), {"set": lambda s_, v: setattr(a, "fmt_to", v)})()
+        a._job_opts = lambda j: ("opts", dict(j.overrides))
+        a.set_to = a.fmt_to = None
+        return a
+    old = gm.job_sig
+    gm.job_sig = lambda j: "sig"
+    try:
+        a = stand(gm, {"Terry-Toons": rec})
+        used = gm.App._use_recipe(a, ["Terry-Toons 067"])
+        b = stand(gm, {"Terry-Toons": rec})
+        none_ = gm.App._use_recipe(b, ["Terry-Toons 067", "Shadow 1"])
+        c = stand(gm, {"Shadow": rec})
+        other = gm.App._use_recipe(c, ["Terry-Toons 067"])
+    finally:
+        gm.job_sig = old
+    check("recipes: the next issue starts from its series' recipe (settings, file type, page types)",
+          used == "Terry-Toons" and a.opts.vibrance == 1.3 and a.set_to is a.opts and a.fmt_to == "png" and a.jobs[0].overrides.get("page_kind") == "cover"
+          and a.jobs[1].want_sig == "sig")
+    check("recipes: comics of two series, or another series, use none", none_ is None and b.opts is base and other is None and c.fmt_to is None)
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("recipes: in More (save, list), and used when a comic is opened", 'label="Save as book recipe..."' in gui and 'label="Book recipes..."' in gui
+          and "used = self._use_recipe(folders)" in gui)
 
 
 def v128_harden():
@@ -10082,7 +10153,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

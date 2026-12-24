@@ -1,3 +1,24 @@
+0.37.40 BOOK RECIPES: A SERIES' SETTINGS SAVED ONCE, USED BY ITS NEXT ISSUE.
+        1. WHAT WAS ASKED. From the five-features list: 'Book recipes: after you finish a book, save its settings and tool choices as a
+           recipe named for the series; the next issue of that series starts from the recipe, so every issue comes out looking the same.'
+        2. THE FIX. More > Save as book recipe... saves the book on screen's Settings (every option, colour enrichment included), its file
+           type and its page types (the cover's own, and the type most inside pages were given, when more than half have one) under a
+           series name: the comic's name without its issue number (series_name: 'Terry-Toons 066', 'Terry-Toons #66 (1948)' ->
+           'Terry-Toons'; 'Shadow v2 012' -> 'Shadow'; asked, so it can be changed). Opening a comic (folder or .cbz) of a series that has
+           a recipe starts from it: the settings, the file type and the page types (a page with its own type keeps it), and the status line
+           says so. When the comics opened are of several series, none is used (Settings are for the whole batch). More > Book recipes...
+           lists them, says what each holds, and deletes one. Kept in the settings file ('recipes').
+        3. WHAT IS NOT CHANGED. Without a recipe, opening works as before. Hand fixes (stains, pen marks, trims) are page-specific and are not
+           part of a recipe; Apply to similar pages (0.37.38) copies those choices within a book.
+        4. LIMITS. A recipe is matched by name only: a series whose issues are named differently (a typo, another word order) is not found
+           (save the recipe under the name the issues use). Settings a later version adds keep their default; a value of the wrong type in
+           the file keeps the current setting. Page types beyond the cover and the most common inside type are not kept.
+        5. TESTS. edge_tools_tests.py v133_book_recipes: series names for eight kinds of names; a recipe holds the settings, file type, the
+           cover's and the most common inside type (none when most pages have none); options come back (unknown fields left out, a wrong
+           type kept); page types given and a page's own kept; the next issue starts from its recipe (settings, cleaner, file type, page
+           types); two series or another series use none; More's entries and the hook on opening. Mutants that fail: own page type
+           overwritten, issue number kept in the series.
+
 0.37.39 OPEN A .CBZ AND SAVE IT BACK AS A .CBZ, COMICINFO.XML KEPT.
         1. WHAT WAS ASKED. From the five-features list: 'Open and save CBZ in the window, keeping ComicInfo.xml' - the window opened folders
            and image files only, and the command line's --cbz packed pages without the comic's ComicInfo.xml.

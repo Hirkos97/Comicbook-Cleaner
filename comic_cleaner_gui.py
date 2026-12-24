@@ -26,7 +26,7 @@ import re
 import threading
 import traceback
 import zipfile
-from dataclasses import asdict, replace
+from dataclasses import asdict, fields as dc_fields, replace
 from pathlib import Path
 
 import tkinter as tk
@@ -1366,6 +1366,61 @@ def mirror_edit(e: dict) -> dict:
         m["frac"] = [f[2], f[1], f[0], f[3]]
     m.pop("id", None)
     return m
+
+
+# --------------------------------------------------------------------------- #
+# v0.37.40 (the five-features list: 'Book recipes: save a book's settings named for the series; the next issue starts from it')
+# --------------------------------------------------------------------------- #
+_ISSUE_TAIL = re.compile(r"[\s_.#-]*(?:(?:v|vol|volume|no|issue|#)\.?\s*)?\d+(?:\.\d+)?\s*(?:\([^)]*\)\s*)*$", re.I)
+
+
+def series_name(label: str) -> str:
+    """The series a comic's folder (or .cbz) name belongs to: its name without the issue number at the end and anything in brackets after
+    it ('Terry-Toons 066' / 'Terry-Toons #66 (1948)' -> 'Terry-Toons'; 'Shadow v2 012' -> 'Shadow'). A name that is only a number stays."""
+    name = re.sub(r"\s*\[[^\]]*\]\s*$", "", str(label or "")).strip()
+    prev = None
+    while prev != name:
+        prev = name
+        cut = _ISSUE_TAIL.sub("", name).strip(" _-.#")
+        name = cut if cut else name
+    return name or str(label or "")
+
+
+def recipe_from(opts, fmt, jobs) -> dict:
+    """v0.37.40: a book's recipe - its settings (every Options field), the file type, and the page types it was given by hand: the cover's
+    own and, when most of the other pages were set to one type, that one ('inside')."""
+    rec = {"options": asdict(opts), "format": fmt}
+    cover = [j for j in jobs if getattr(j, "cover", False)]
+    inside = [j for j in jobs if not getattr(j, "cover", False)]
+    if cover and (cover[0].overrides or {}).get("page_kind"):
+        rec["cover_kind"] = cover[0].overrides["page_kind"]
+    kinds = [(j.overrides or {}).get("page_kind") for j in inside]
+    if kinds:
+        top = max(set(kinds), key=kinds.count)
+        if top and kinds.count(top) * 2 > len(kinds):
+            rec["inside_kind"] = top
+    return rec
+
+
+def recipe_options(rec: dict, base):
+    """The Options a recipe holds, on top of `base` (fields this version does not know are left out; a broken value keeps the base's)."""
+    known = {f.name for f in dc_fields(base)}
+    vals = {k: v for k, v in (rec.get("options") or {}).items() if k in known and type(v) is type(getattr(base, k))}
+    try:
+        return replace(base, **vals)
+    except Exception:
+        return base
+
+
+def recipe_page_kinds(rec: dict, jobs) -> int:
+    """Give the pages the recipe's page types (a page with its own choice keeps it). Returns how many pages got one."""
+    n = 0
+    for j in jobs:
+        k = rec.get("cover_kind") if getattr(j, "cover", False) else rec.get("inside_kind")
+        if k and not (j.overrides or {}).get("page_kind"):
+            j.overrides["page_kind"] = k
+            n += 1
+    return n
 
 
 CHOICE_KEYS = ("page_kind", "vibrance", "colour_reach")   # v0.37.38: the page-only choices Apply to similar pages can copy
@@ -2870,6 +2925,70 @@ class WhyPopup(tk.Toplevel):
             self.geometry("+%d+%d" % (max(0, px_ + 20), max(0, py_ - 40)))
         except Exception:
             pass
+
+
+class RecipesDialog(tk.Toplevel):
+    """v0.37.40: the book recipes saved (one per series), what each holds, and Delete."""
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.title("Book recipes")
+        self.configure(bg=BG)
+        self.app = app
+        try:
+            self.transient(app)
+        except Exception:
+            pass
+        ttk.Label(self, text="Book recipes", font=FONT_B, padding=(14, 12, 14, 2)).pack(anchor="w")
+        ttk.Label(self, foreground=MUTED, padding=(14, 0, 14, 8), wraplength=520, justify="left",
+                  text="A comic you open whose name is of one of these series (its name without the issue number) starts from its recipe: "
+                       "the settings, file type and page types. Make one with More > Save as book recipe.").pack(anchor="w")
+        self.lst = tk.Listbox(self, height=10, width=60, bg="#1c1c1e", fg="#f2f2f7", selectbackground="#0a84ff", highlightthickness=0)
+        self.lst.pack(fill="both", expand=True, padx=14)
+        self.lbl = ttk.Label(self, text="", foreground=MUTED, padding=(14, 6, 14, 0), wraplength=520, justify="left")
+        self.lbl.pack(anchor="w")
+        bar = ttk.Frame(self, padding=(14, 8, 14, 14))
+        bar.pack(fill="x")
+        ttk.Button(bar, text="Close", command=self.destroy).pack(side="right")
+        self.btn_del = ttk.Button(bar, text="Delete", command=self._delete)
+        self.btn_del.pack(side="left")
+        self.lst.bind("<<ListboxSelect>>", lambda e: self._show())
+        self.bind("<Escape>", lambda e: self.destroy())
+        self._fill()
+
+    def _fill(self):
+        self.recs = self.app._recipes()
+        self.names = sorted(self.recs, key=str.lower)
+        self.lst.delete(0, "end")
+        for n in self.names:
+            self.lst.insert("end", n)
+        if not self.names:
+            self.lbl.configure(text="No recipes saved yet.")
+        self.btn_del.configure(state="normal" if self.names else "disabled")
+
+    def _show(self):
+        sel = self.lst.curselection()
+        if not sel:
+            return
+        r = self.recs.get(self.names[sel[0]]) or {}
+        o = r.get("options") or {}
+        bits = ["file type %s" % FMT_LABELS.get(r.get("format"), r.get("format") or "?")]
+        if "vibrance" in o:
+            bits.append("colour enrichment %.1f" % float(o["vibrance"]))
+        if r.get("cover_kind"):
+            bits.append("cover: %s" % KIND_SHORT.get(r["cover_kind"], r["cover_kind"]))
+        if r.get("inside_kind"):
+            bits.append("inside pages: %s" % KIND_SHORT.get(r["inside_kind"], r["inside_kind"]))
+        self.lbl.configure(text="; ".join(bits) + "; and the rest of Settings.")
+
+    def _delete(self):
+        sel = self.lst.curselection()
+        if not sel:
+            return
+        recs = dict(self.recs)
+        recs.pop(self.names[sel[0]], None)
+        cc.save_config({"recipes": recs})
+        self._fill()
 
 
 class SimilarPagesDialog(tk.Toplevel):
@@ -6230,6 +6349,9 @@ class App(_TkBase):
         self._more.add_checkbutton(label=CONV_EVERY_TEXT, variable=self.var_conv_every, command=self.toggle_conv_every)
         self._more.add_command(label="Save unsaved pages", command=lambda: self.finalize())
         self._more.add_separator()
+        self._more.add_command(label="Save as book recipe...", command=lambda: self.save_recipe())      # v0.37.40
+        self._more.add_command(label="Book recipes...", command=lambda: self.open_recipes())
+        self._more.add_separator()
         self._more.add_command(label="Start over...", command=lambda: self.start_over(), foreground="#ff8a80", activeforeground="#ffb3ab")   # (v0.37.36: from the top bar)
         self.btn_more.configure(menu=self._more)
         self.lbl_run = ttk.Label(self.lbl_acts_run, text="", justify="right", foreground=MUTED)   # (v0.37.5: under the picture, beside Pause / Stop)
@@ -7603,9 +7725,61 @@ class App(_TkBase):
         self._sample0 = self.sampler.count()               # this run's automatic test samples are counted from here
         self._folder_parts = (desc, out)
         self._set_folder("%s   ->   %s" % (desc, out))
+        used = self._use_recipe(folders)                   # v0.37.40: the series' book recipe, if one was saved
         self.show(0)                           # v0.36.71: the original only; nothing is cleaned until Process is clicked
-        self.status.configure(text="%d page(s) loaded, nothing is running. Tick %s on pages that should only change file type, then press Enter on each page, "
-                                   "or click %s to do them all." % (len(self.jobs), CONV_TEXT, CLEAN_ALL_TEXT))
+        self.status.configure(text="%d page(s) loaded, nothing is running. %sTick %s on pages that should only change file type, then press Enter on each page, "
+                                   "or click %s to do them all." % (len(self.jobs), ("Book recipe '%s' used (More > Book recipes). " % used) if used else "",
+                                                                    CONV_TEXT, CLEAN_ALL_TEXT))
+
+    # -- v0.37.40: book recipes
+    def _recipes(self) -> dict:
+        r = cc.load_config().get("recipes")
+        return r if isinstance(r, dict) else {}
+
+    def _use_recipe(self, folders):
+        """When every comic opened is of one series that has a recipe, start from it: its settings, file type and page types. Returns the
+        series name, or None."""
+        names = {series_name(f) for f in folders}
+        if len(names) != 1:
+            return None
+        name = names.pop()
+        rec = self._recipes().get(name)
+        if not isinstance(rec, dict):
+            return None
+        new = recipe_options(rec, self.opts)
+        if new != self.opts:
+            self.opts = new
+            self.cleaner.set_options(self._default_opts())
+        if rec.get("format") in FMT_LABELS:
+            self.fmt.set(rec["format"])
+        if recipe_page_kinds(rec, self.jobs):
+            for j in self.jobs:
+                if j.overrides:
+                    j.opts = self._job_opts(j)
+                    j.want_sig = job_sig(j)
+        self._recipe_used = name
+        return name
+
+    def save_recipe(self):
+        """More > Save as book recipe: this book's settings, file type and page types, named for its series (asked, the series filled in)."""
+        if not self.jobs:
+            self.status.configure(text="Open a comic first: a recipe is made from the book on screen.")
+            return
+        folders = sorted({j.rel.parts[0] for j in self.jobs if len(j.rel.parts) > 1}) or [self.jobs[0].path.parent.name]
+        from tkinter import simpledialog
+        name = simpledialog.askstring(APP_TITLE, "Save this book's settings, file type and page types as the recipe for the series:\n"
+                                                 "(the next issue of it you open starts from them)", initialvalue=series_name(folders[0]), parent=self)
+        name = (name or "").strip()
+        if not name:
+            return
+        recs = self._recipes()
+        recs[name] = recipe_from(self.opts, self.fmt.get(), self.jobs)
+        cc.save_config({"recipes": recs})
+        self.status.configure(text="Book recipe '%s' saved. A comic of that series you open next starts from it." % name)
+
+    def open_recipes(self):
+        """More > Book recipes: the saved recipes; one can be deleted."""
+        RecipesDialog(self)
 
     def _ok_to_drop(self, title, go):
         """Asked before the loaded pages are let go of (other pages, Start over): True when no cleaned page would be lost, or the person agrees."""
