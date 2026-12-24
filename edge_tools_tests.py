@@ -9248,6 +9248,138 @@ def v131_apply_choices_to_similar():
     check("similar choices: from Trim / rotate only the trim / rotate goes", "ov, tone = ({}, []) if own_only else copyable_choices(job)" in gui)
 
 
+def v132_cbz_in_and_out():
+    """v0.37.39 (the five-features list: 'Open and save CBZ in the window, keeping ComicInfo.xml'): a .cbz is unpacked to a folder named after it
+    and cleaned like a folder; Finalize (window) or the command line packs the cleaned pages back into <output>/<comic>.cbz with ComicInfo.xml
+    unchanged, never over the .cbz it came from; nothing in the zip can write outside its folder. Broken copies must fail."""
+    import tempfile
+    import zipfile
+    tmp = Path(tempfile.mkdtemp())
+
+    def jpg(n):
+        a = np.full((240, 180, 3), 225, np.uint8)
+        cv2.putText(a, str(n), (40, 140), 0, 2.5, (0, 0, 0), 4)
+        return cv2.imencode(".jpg", a)[1].tobytes()
+    info = b"<ComicInfo><Series>Test</Series><Number>7</Number></ComicInfo>"
+    src_dir = tmp / "lib"
+    src_dir.mkdir()
+    cbz = src_dir / "Test 07.cbz"
+    with zipfile.ZipFile(cbz, "w") as z:
+        for name in ("pages/10.jpg", "pages/2.jpg", "pages/1.jpg"):
+            z.writestr(name, jpg(name))
+        z.writestr("pages/ComicInfo.xml", info)
+        z.writestr("__MACOSX/pages/._1.jpg", b"junk")
+        z.writestr("pages/.hidden.jpg", b"junk")
+    evil = src_dir / "evil.cbz"
+    with zipfile.ZipFile(evil, "w") as z:
+        z.writestr("../../escaped.jpg", jpg(1))
+        z.writestr("ok/1.jpg", jpg(1))
+    (src_dir / "notzip.cbz").write_bytes(b"not a zip")
+    work = tmp / "work"
+
+    def cases(mod):
+        r = {}
+        d = mod.open_cbz(cbz, work)
+        names = sorted(p.name for p in d.iterdir())
+        r["unpacked: pages by name, ComicInfo.xml, no junk"] = (d.name == "Test 07" and names == sorted(["1.jpg", "2.jpg", "10.jpg", mod.COMICINFO, mod.CBZ_MARK])
+                                                                 and (d / mod.COMICINFO).read_bytes() == info)
+        r["unpacked once (the same folder again)"] = mod.open_cbz(cbz, work) == d
+        r["knows where it came from"] = mod.cbz_source_of(d) == cbz.resolve()
+        de = mod.open_cbz(evil, work)
+        r["nothing written outside its folder"] = not any(p.name == "escaped.jpg" for p in tmp.rglob("*") if de not in p.parents)
+        try:
+            mod.open_cbz(src_dir / "notzip.cbz", work)
+            r["a broken .cbz is a zip error"] = False
+        except zipfile.BadZipFile:
+            r["a broken .cbz is a zip error"] = True
+        ex = mod.expand_cbz_inputs([cbz], work)
+        r["a .cbz input is its folder"] = ex == [d]
+        out = tmp / "pk"
+        (out / "Test 07").mkdir(parents=True, exist_ok=True)
+        for n in ("10", "2", "1"):
+            (out / "Test 07" / (n + ".webp")).write_bytes(b"w" + n.encode())
+        (out / "Test 07" / "1.cleaning.json").write_text("{}")
+        tgt = mod.cbz_target(out, "Test 07", cbz)
+        n = mod.pack_cbz(out / "Test 07", tgt, d / mod.COMICINFO)
+        with zipfile.ZipFile(tgt) as z:
+            r["packed: pages in page order, ComicInfo.xml unchanged, no records"] = (n == 3 and z.namelist() == ["1.webp", "2.webp", "10.webp", mod.COMICINFO]
+                                                                                  and z.read(mod.COMICINFO) == info)
+        r["never over the .cbz it came from"] = (mod.cbz_target(src_dir, "Test 07", cbz).name == "Test 07 (cleaned).cbz"
+                                                 and mod.cbz_target(out, "Test 07", cbz).name == "Test 07.cbz")
+        return r
+
+    good = cases(cc)
+    for k_, v_ in good.items():
+        check("cbz: " + k_, v_)
+    import shutil
+    for name, pairs, which in (
+            ("names taken with their folders", (('                flat = "_".join(parts)\n', '                flat = info.filename\n'),
+                                                ('                flat = "".join(c if (c.isalnum() or c in " ._-()") else "_" for c in flat)\n', '')),
+             "nothing written outside its folder"),
+            ("junk kept", (('    junk = lambda ps: not ps or ps[0] == "__MACOSX" or any(q.startswith(".") for q in ps)', '    junk = lambda ps: not ps'),),
+             "unpacked: pages by name, ComicInfo.xml, no junk"),
+            ("ComicInfo.xml left out", (('            z.write(comicinfo, COMICINFO, compress_type=zipfile.ZIP_DEFLATED)', '            pass'),),
+             "packed: pages in page order, ComicInfo.xml unchanged, no records"),
+            ("source written over", (('            t = Path(out_root) / (label + " (cleaned).cbz")', '            pass'),), "never over the .cbz it came from")):
+        shutil.rmtree(work, ignore_errors=True)
+        for p_ in tmp.rglob("escaped.jpg"):
+            p_.unlink()
+        try:
+            bad = cases(mutant(*[(o.replace("\\n", "\n"), n_.replace("\\n", "\n")) for o, n_ in pairs]))[which]
+        except Exception as ex_:
+            bad = "error %s" % ex_
+        check("cbz mutant (%s) fails" % name, bad is not True, str(bad))
+    shutil.rmtree(work, ignore_errors=True)
+
+    pairs, root, _d = cc.plan_inputs([cbz], False, None) if False else (None, None, None)
+    old = cc.cbz_work_root
+    cc.cbz_work_root = lambda: work
+    try:
+        pairs, root, _d = cc.plan_inputs([cbz], False, None)
+    finally:
+        cc.cbz_work_root = old
+    check("cbz: planned as one comic named after the .cbz, saved next to it", bool(pairs) and {rel.parts[0] for _p, rel in pairs} == {"Test 07"}
+          and sorted(rel.name for _p, rel in pairs) == ["1.jpg", "10.jpg", "2.jpg"] and root.parent == src_dir.resolve(), str(root))
+
+    gm = gui_mutant()
+    if gm is not None:
+        d = cc.open_cbz(cbz, work)
+        out = tmp / "gui_out"
+        (out / "Test 07").mkdir(parents=True)
+        for n in ("1", "2"):
+            (out / "Test 07" / (n + ".webp")).write_bytes(b"x")
+        a = type("A", (), {})()
+        a.out_dir = out
+        a.jobs = [type("J", (), {"rel": Path("Test 07") / "1.jpg", "path": d / "1.jpg"})(), type("J", (), {"rel": Path("Test 07") / "2.jpg", "path": d / "2.jpg"})()]
+        made = gm.App._pack_cbz_comics(a)
+        ok_ = len(made) == 1 and made[0][1] == 2 and made[0][0].name == "Test 07.cbz" and cc.cbz_has_info(made[0][0])
+        check("cbz: Finalize packs the comic opened as a .cbz, with ComicInfo.xml", ok_, str(made))
+        b = type("A", (), {})()
+        b.out_dir = out
+        plain = tmp / "plain" / "Folder"
+        plain.mkdir(parents=True)
+        (out / "Folder").mkdir()
+        (out / "Folder" / "1.webp").write_bytes(b"x")
+        b.jobs = [type("J", (), {"rel": Path("Folder") / "1.jpg", "path": plain / "1.jpg"})()]
+        check("cbz: a comic opened as a folder is not packed", gm.App._pack_cbz_comics(b) == [])
+        gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+        check("cbz: the Open files window offers .cbz", '("Comics (.cbz)", "*.cbz")' in gui and "self._cbz_made = self._pack_cbz_comics()" in gui)
+
+    import os
+    import subprocess
+    cli = Path(cc.__file__).resolve()
+    env = dict(os.environ, COMICCLEANER_NO_UPDATE_CHECK="1", TMPDIR=str(tmp / "clitmp"), TEMP=str(tmp / "clitmp"), TMP=str(tmp / "clitmp"))
+    (tmp / "clitmp").mkdir()
+    res = subprocess.run([sys.executable, str(cli), str(cbz), "-o", str(tmp / "cli_out")], capture_output=True, text=True, env=env, timeout=600)
+    made = tmp / "cli_out" / "Test 07.cbz"
+    ok_ = res.returncode == 0 and made.exists()
+    if ok_:
+        with zipfile.ZipFile(made) as z:
+            ok_ = len([n for n in z.namelist() if n.endswith(".webp")]) == 3 and z.read(cc.COMICINFO) == info
+    check("cbz: the command line cleans a .cbz and packs it back (3 pages, ComicInfo.xml)", ok_, (res.stdout + res.stderr)[-300:])
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
 def v128_harden():
     """v0.37.35 ('Do a harden on comic cleaner': odd or broken files, never lose work, long runs stay steady, window never freezes):
     broken files are said in plain words; a page too big for the computer's memory is refused before it is read; pages are written to a
@@ -9950,7 +10082,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

@@ -25,6 +25,7 @@ import time
 import re
 import threading
 import traceback
+import zipfile
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -7206,6 +7207,7 @@ class App(_TkBase):
             return
         self._finalizing = False
         self._final_box_close()
+        self._cbz_made = self._pack_cbz_comics()                # v0.37.39: a comic opened as a .cbz is saved as a .cbz too
         self._finish_when_saved()
 
     def _final_box_open(self):
@@ -7524,8 +7526,9 @@ class App(_TkBase):
     def choose_files(self):
         fs = filedialog.askopenfilenames(
             initialdir=cc.load_config().get("last_folder") or None,
-            title="Select comic page images (hold Ctrl or Shift to choose several)",
-            filetypes=[("Images", "*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff"), ("All files", "*.*")])
+            title="Select comics (.cbz) or page images (hold Ctrl or Shift to choose several)",
+            filetypes=[("Comics and images", "*.cbz *.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff"), ("Comics (.cbz)", "*.cbz"),
+                       ("Images", "*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff"), ("All files", "*.*")])   # (v0.37.39: .cbz too)
         if fs:
             self._begin([Path(f) for f in fs])
 
@@ -7536,7 +7539,7 @@ class App(_TkBase):
         while True:
             try:
                 pairs, out, desc = cc.plan_inputs(inputs, False, self.output_root or None)
-            except OSError as e:                                # a file or folder that is missing / cannot be read
+            except (OSError, zipfile.BadZipFile) as e:          # a file or folder that is missing / cannot be read (v0.37.39: or a broken .cbz)
                 messagebox.showerror(APP_TITLE, "Could not read the pages: %s" % e)
                 return
             except ValueError as e:                             # the output location is not usable
@@ -11161,6 +11164,33 @@ class App(_TkBase):
             self._summary_dialog(text, sections, None, warn=bool(failed))
             self.status.configure(text=text)
 
+    def _pack_cbz_comics(self):
+        """v0.37.39 ('Open and save CBZ in the window, keeping ComicInfo.xml'): after Finalize, each comic that was opened as a .cbz is packed
+        from its saved pages into <output>/<comic>.cbz (never over the .cbz it came from), with its ComicInfo.xml put back unchanged.
+        Returns [(cbz path, pages)] made; a .cbz that could not be written is logged and left out."""
+        made = []
+        seen = {}
+        for j in self.jobs:
+            lab = j.rel.parts[0] if len(j.rel.parts) > 1 else None
+            if lab is None or lab in seen:
+                continue
+            seen[lab] = j.path.parent
+        for lab, src_dir in seen.items():
+            src = cc.cbz_source_of(src_dir)
+            if src is None or self.out_dir is None:
+                continue
+            page_dir = Path(self.out_dir) / lab
+            if not page_dir.is_dir():
+                continue
+            try:
+                target = cc.cbz_target(self.out_dir, lab, src)
+                n = cc.pack_cbz(page_dir, target, src_dir / cc.COMICINFO)
+                if n:
+                    made.append((target, n))
+            except Exception:
+                log_error("Pack .cbz %s: %s" % (lab, traceback.format_exc()))
+        return made
+
     def _finish_when_saved(self):
         """Finalize is over: the summary, then the before / after sheet."""
         self._summary_shown = True
@@ -11188,6 +11218,8 @@ class App(_TkBase):
         _gone_old, _left_old = len(self.saver.old_gone) - _g0, self.saver.old_left[_l0:]
         if _gone_old:
             head += "\n\n%d older copies of another file type were replaced." % _gone_old
+        for _cbz, _n in getattr(self, "_cbz_made", None) or []:     # v0.37.39
+            head += "\n\nSaved as a comic: %s (%d pages%s)." % (_cbz, _n, ", ComicInfo.xml kept" if cc.cbz_has_info(_cbz) else "")
         if _left_old:
             sections.append(("%d older copies could NOT be removed (open in another program?). The new pages are saved beside them:" % len(_left_old), list(_left_old)))
         if errs:

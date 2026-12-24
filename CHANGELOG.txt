@@ -1,3 +1,30 @@
+0.37.39 OPEN A .CBZ AND SAVE IT BACK AS A .CBZ, COMICINFO.XML KEPT.
+        1. WHAT WAS ASKED. From the five-features list: 'Open and save CBZ in the window, keeping ComicInfo.xml' - the window opened folders
+           and image files only, and the command line's --cbz packed pages without the comic's ComicInfo.xml.
+        2. THE FIX. comic_cleaner.open_cbz unpacks a .cbz (pages and ComicInfo.xml only) into a folder named after it, in the temporary
+           folder (ComicPageCleaner_cbz/<key>/<name>; the same .cbz - same path, size and time - is unpacked once), so it is cleaned exactly
+           like a folder of pages and comes out under its own name. plan_inputs takes .cbz files, and a folder brings the .cbz files right
+           inside it, each as its own comic; the output folder of a .cbz defaults to 'Cleaned' next to it. After Finalize the window packs
+           each comic that came as a .cbz from its saved pages into <output>/<comic>.cbz with its ComicInfo.xml put back unchanged (pack_cbz:
+           pages in page order, no .cleaning.json records, written to a .part name and moved into place), and the summary names it. The
+           command line does the same for a .cbz input (and --cbz now adds ComicInfo.xml when the folder has one). The .cbz it came from
+           is never written over: when the output folder is the comic's own folder the new one is '<comic> (cleaned).cbz'. Open files
+           offers .cbz. Safety: an entry is taken by its file name alone (folders inside the zip become part of the name, other characters
+           are replaced), so nothing can be written outside the folder; __MACOSX and hidden entries are skipped; an entry over 400 MB or past
+           4 GB in all is skipped; a broken .cbz says so (a zip error, not 'choose another output folder').
+        3. WHAT IS NOT CHANGED. Cleaning, folders and image files as before; the page files are still saved in <output>/<comic>/ beside the
+           .cbz.
+        4. LIMITS. ComicInfo.xml is kept as it was: its PageCount and page list are not rewritten (a page that failed to clean is missing
+           from the .cbz but still in ComicInfo's page list). .cbr / .cb7 are not read. Pages are unpacked to the temporary folder, so a big
+           book needs room there; if Windows clears it, the .cbz is unpacked again (hand edits are kept by page). The window's own
+           open-and-Finalize path is tested with a stand-in window, not a real one.
+        5. TESTS. edge_tools_tests.py v132_cbz_in_and_out: unpacked pages by name with ComicInfo.xml and no junk; unpacked once; knows its
+           .cbz; nothing written outside its folder (an entry '../../escaped.jpg'); a broken .cbz is a zip error; a .cbz input is its
+           folder; packed in page order with ComicInfo.xml unchanged and no records; never over its own .cbz; planned as one comic named
+           after the .cbz with 'Cleaned' next to it; Finalize's packing (a .cbz comic packed with ComicInfo.xml, a folder comic not); Open
+           files offers .cbz; the command line cleans a .cbz end to end and packs 3 pages with ComicInfo.xml. Mutants that fail: names
+           taken with their folders, junk kept, ComicInfo.xml left out, source written over.
+
 0.37.38 APPLY TO SIMILAR PAGES: PAGE TYPE, COLOUR CHOICES AND WHOLE-PAGE CONTRAST / LIGHT TOO.
         1. WHAT WAS ASKED. From the five-features list ('Let's do all of these!'): 'Apply to similar pages, for more tools' - it copied only a
            Trim / rotate (0.37.31).
