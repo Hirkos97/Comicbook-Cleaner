@@ -9172,6 +9172,82 @@ def v130_pen_marks():
     check("real page: printed art in a box is left alone (letters, lettering, face, whiskers, signature, fur)", not left, ", ".join(left))
 
 
+def v131_apply_choices_to_similar():
+    """v0.37.38 (the five-features list: 'Apply to similar pages, for more tools'): besides a trim / rotate, a page's own page type, colour
+    enrichment, colour match and whole-page Contrast / light can go to the other pages of the book; the same kind of page is picked, a page
+    with its own choice keeps it, a page not cleaned yet is not picked. Broken copies must fail."""
+    gm = gui_mutant()
+    if gm is None:
+        print("  skipped: tkinter is not installed"); return
+
+    class J:
+        def __init__(self, kind=None, ov=None, edits=None, state="saved"):
+            self.report = {"page_kind": kind} if kind else {}
+            self.overrides, self.edits, self.state = dict(ov or {}), list(edits or []), state
+            self.generation, self.resave, self.resave_asked = 3, False, False
+            self.opts = self.want_sig = None
+
+    tone = {"kind": "tone", "contrast": 12, "light": -5, "whole": True, "id": "t1"}
+    src = J("cover", {"page_kind": "full_bleed", "vibrance": 0.6, "other": 1}, [tone, {"kind": "tone", "contrast": 3, "light": 0, "poly": [[0, 0]]},
+                                                                            {"kind": "fix", "box": (0, 0, 1, 1)}])
+    ov, tn = gm.copyable_choices(src)
+    check("similar choices: page type and enrichment copied, other options not", ov == {"page_kind": "full_bleed", "vibrance": 0.6}, str(ov))
+    check("similar choices: only the whole-page contrast / light (no id), not an area one or other tools",
+          len(tn) == 1 and tn[0]["contrast"] == 12 and "id" not in tn[0], str(tn))
+    txt = gm.choices_text(ov, tn)
+    check("similar choices: said in words", "full-bleed" in txt and "0.6" in txt and "+12" in txt, txt)
+    v_same, v_other, v_own, v_new, v_tone = (gm.choice_verdict(src, J("cover"), ov, tn), gm.choice_verdict(src, J("paper"), ov, tn),
+                                             gm.choice_verdict(src, J("cover", {"vibrance": 0.2}), ov, tn), gm.choice_verdict(src, J(None, state="pending"), ov, tn),
+                                             gm.choice_verdict(src, J("cover", edits=[dict(tone)]), ov, tn))
+    check("similar choices: the same kind of page picked (%s)" % (v_same,), v_same[0])
+    check("similar choices: another kind not picked (%s)" % (v_other,), not v_other[0])
+    check("similar choices: a page with its own choice keeps it (%s / %s)" % (v_own, v_tone), not v_own[0] and not v_tone[0] and "enrichment" in v_own[1])
+    check("similar choices: a page not cleaned yet not picked (%s)" % (v_new,), not v_new[0] and "not cleaned" in v_new[1])
+    m = gui_mutant(('    own = [k for k in ov if (getattr(cand_job, "overrides", None) or {}).get(k) is not None]', '    own = []'))
+    check("similar choices (mutant): own choices overwritten - noticed", m.choice_verdict(src, J("cover", {"vibrance": 0.2}), ov, tn)[0])
+    m = gui_mutant(('    if a and a == b:', '    if True:'))
+    check("similar choices (mutant): any kind of page picked - noticed", m.choice_verdict(src, J("paper"), ov, tn)[0])
+
+    def stand(mod):
+        a = type("A", (), {})()
+        a._stash = lambda *x: None
+        a._page = lambda: None
+        a._ensure_ids = lambda j: [e.setdefault("id", "x%d" % i) for i, e in enumerate(j.edits)]
+        a._persist_edits = lambda j: None
+        a._start_resave = lambda: setattr(a, "started", True)
+        a._sync_counts = lambda: None
+        a._set_override = lambda j, k, v=None: (j.overrides.pop(k, None) if v is None else j.overrides.__setitem__(k, v))
+        a._job_opts = lambda j: ("opts", dict(j.overrides))
+        a.status = type("S", (), {"configure": lambda s_, **k: setattr(a, "said", k.get("text"))})()
+        a.started, a.said = False, ""
+        return a
+
+    def run(mod):
+        a = stand(mod)
+        done, waiting = J("cover"), J("cover", state="pending")
+        old = mod.job_sig
+        mod.job_sig = lambda j: "sig"
+        try:
+            n = mod.App._apply_similar(a, [{"job": done}, {"job": waiting}], [], ov, tn)
+        finally:
+            mod.job_sig = old
+        return n, done, waiting, a
+    n, done, waiting, a = run(gm)
+    check("similar choices: both pages get the page type and enrichment, and their options are rebuilt",
+          n == 2 and done.overrides == ov and waiting.overrides == ov and done.opts == ("opts", ov) and done.want_sig == "sig")
+    check("similar choices: both get the whole-page contrast / light, each its own copy, marked copied",
+          [e["kind"] for e in done.edits] == ["tone"] and done.edits[0] is not waiting.edits[0] and done.edits[0].get("copied"))
+    check("similar choices: the processed page is processed again, the waiting one is not",
+          done.resave and done.generation == -1 and not waiting.resave and a.started)
+    check("similar choices: the status line says what was given", "full-bleed" in a.said and "2 page" in a.said, a.said)
+    m = gui_mutant(('            for k_, v_ in ov.items():\n                self._set_override(j, k_, v_)', '            pass'))
+    _n, d2, _w, _a = run(m)
+    check("similar choices (mutant): options not given - noticed", d2.overrides != ov)
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("similar choices: in the Page menu (Shift+M)", 'label="Apply to similar pages...  (Shift+M)", command=lambda: self.apply_to_similar()' in gui)
+    check("similar choices: from Trim / rotate only the trim / rotate goes", "ov, tone = ({}, []) if own_only else copyable_choices(job)" in gui)
+
+
 def v128_harden():
     """v0.37.35 ('Do a harden on comic cleaner': odd or broken files, never lose work, long runs stay steady, window never freezes):
     broken files are said in plain words; a page too big for the computer's memory is refused before it is read; pages are written to a
@@ -9874,7 +9950,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

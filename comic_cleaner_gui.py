@@ -1367,6 +1367,51 @@ def mirror_edit(e: dict) -> dict:
     return m
 
 
+CHOICE_KEYS = ("page_kind", "vibrance", "colour_reach")   # v0.37.38: the page-only choices Apply to similar pages can copy
+
+
+def copyable_choices(job) -> tuple:
+    """v0.37.38 ('Apply to similar pages, for more tools'): what of this page's own choices can go to other pages - its page-only options
+    (page type, colour enrichment, colour match; CHOICE_KEYS) and its whole-page Contrast / light edits. Returns (options dict, edits list)."""
+    ov = {k: v for k, v in (getattr(job, "overrides", None) or {}).items() if k in CHOICE_KEYS and v is not None}
+    tone = [{k: v for k, v in e.items() if k not in ("id", "skipped", "enabled")} for e in (getattr(job, "edits", None) or [])
+            if e.get("kind") == "tone" and e.get("whole") and e.get("enabled", True) is not False]
+    return ov, tone
+
+
+def choices_text(ov: dict, tone: list) -> str:
+    """The choices in words, for the dialog and the status line."""
+    bits = []
+    if ov.get("page_kind"):
+        bits.append("page type %s" % KIND_SHORT.get(ov["page_kind"], ov["page_kind"]))
+    if "vibrance" in ov:
+        bits.append("colour enrichment %s" % ("%.1f" % ov["vibrance"] if ov["vibrance"] > 0 else "off"))
+    if ov.get("colour_reach"):
+        bits.append("colour matched")
+    for e in tone:
+        bits.append("contrast %+d / light %+d on the whole page" % (int(e.get("contrast", 0)), int(e.get("light", 0))))
+    return ", ".join(bits)
+
+
+def choice_verdict(src_job, cand_job, ov: dict, tone: list) -> tuple:
+    """v0.37.38: should page `cand_job` get this page's choices? A page that has its own choice for one of them keeps it (not picked); a page
+    the cleaner took for the same kind of page (cover, paper, full-bleed...) is picked; another kind, or a page not cleaned yet, is not
+    (it can still be ticked). Returns (pick, why)."""
+    own = [k for k in ov if (getattr(cand_job, "overrides", None) or {}).get(k) is not None]
+    if tone and any(e.get("kind") == "tone" and e.get("whole") for e in (getattr(cand_job, "edits", None) or [])):
+        own.append("contrast / light")
+    if own:
+        names = {"page_kind": "page type", "vibrance": "enrichment", "colour_reach": "colour match"}
+        return False, "has its own %s already" % ", ".join(names.get(k, k) for k in own)
+    seen = lambda j: ((getattr(j, "report", None) or {}).get("page_kind"))
+    a, b = seen(src_job), seen(cand_job)
+    if not b:
+        return False, "not cleaned yet (tick to give it the same)"
+    if a and a == b:
+        return True, "the same kind of page (%s)" % KIND_SHORT.get(b, b)
+    return False, "a different kind of page (%s)" % KIND_SHORT.get(b, b)
+
+
 def similar_verdict(src, cand, edits) -> tuple:
     """Does page `cand` (RGB, any size) need the trim / rotate made on page `src` (RGB, the page before that edit)? Returns
     (pick: bool, mirrored: bool, why: str). A trim's cut sides must look the same on both pages (or, mirrored left <-> right, on a facing page);
@@ -2831,7 +2876,7 @@ class SimilarPagesDialog(tk.Toplevel):
     (the ones that match are ticked), a small picture with the cut (red) or added paper (green) drawn on it, and why it was or wasn't picked."""
     THUMB = 150
 
-    def __init__(self, app, rows, edits, on_apply):
+    def __init__(self, app, rows, edits, on_apply, what=None):
         super().__init__(app)
         self.title("Apply to similar pages")
         self.configure(bg=BG)
@@ -2841,10 +2886,11 @@ class SimilarPagesDialog(tk.Toplevel):
             self.transient(app)
         except Exception:
             pass
-        what = "; ".join(geometry_text(e) for e in edits)
-        ttk.Label(self, text="Apply the same trim / rotate to other pages of this book", font=FONT_B, padding=(14, 12, 14, 2)).pack(anchor="w")
+        what = what or "; ".join(geometry_text(e) for e in edits)
+        ttk.Label(self, text="Apply the same to other pages of this book", font=FONT_B, padding=(14, 12, 14, 2)).pack(anchor="w")
         ttk.Label(self, foreground=MUTED, padding=(14, 0, 14, 8), wraplength=760, justify="left",
-                  text="This page: %s. Ticked pages look like they need the same (the same strip along that edge, or the same scan size). "
+                  text="This page: %s. Ticked pages look like they need the same (for a trim: the same strip along that edge, or the same scan size; "
+                       "for a page's choices: the same kind of page). "
                        "Untick any that don't. A processed page is processed again with it; the others get it when they are processed. "
                        "Each page can undo it on its own (Changes list or Z)." % what).pack(anchor="w")
         bar = ttk.Frame(self, padding=(14, 8, 14, 14))
@@ -6004,7 +6050,7 @@ class App(_TkBase):
                       (self.btn_keepcol, "Keep colour (N): drag a box round a dark area that turned black but should keep its colour (a navy jacket)"),
                       (self.btn_black, "Set true black (P): click a spot that should be pure black (a grey black is deepened; a dark blue / purple / brown ink is turned black)"),
                       (self.btn_trim, "Trim / rotate (M): cut a strip off the left, top, right or bottom (or add paper), turn the page 90 degrees, or straighten it. "
-                                     "Shift+M: put this page's trim / rotate on the similar pages of the book"),
+                                     "Shift+M: put this page's trim / rotate, page type, colour choices and whole-page contrast / light on the similar pages of the book"),
                       (self.btn_specks, "Spots (D or H): dust specks are removed and white dots / gaps in colour take that colour"),
                       (self.btn_repair, "Repair tear / crease (B): paint along the damage to fill it in from its surroundings"),
                       (self.btn_pencil, "Pencil (I): Alt + click to take a colour from the page, then paint spots in; Texture (U) copies the printing dots too"),
@@ -6166,6 +6212,7 @@ class App(_TkBase):
         self._page_menu.add_command(label="Match colour to another page...", command=lambda: self.open_colour_match())   # (entry 2)
         self._page_menu.add_separator()                                                                  # (entry 3)
         self._page_menu.add_command(label="Save a test sample...", command=lambda: self.open_test_sample())   # (entry 4)
+        self._page_menu.add_command(label="Apply to similar pages...  (Shift+M)", command=lambda: self.apply_to_similar())   # (entry 5, v0.37.38)
         self.btn_page.configure(menu=self._page_menu)
         hover_text(self.btn_page, lambda s: self.status.configure(text=s), "Page: this page's type, Enrich colour, Match colour to another page, "
                    "and Save a test sample.", tip=True)
@@ -10020,11 +10067,14 @@ class App(_TkBase):
         if job is None or self.auto_accept:
             self.status.configure(text="Apply to similar pages: pause the run first." if self.auto_accept else "")
             return None
+        own_only = edits is not None                             # (from Trim / rotate: only the trim / rotate just made)
         if edits is None:
             edits = [e for e in job.edits if e.get("kind") in GEOM_KINDS and e.get("enabled", True) is not False]
         edits = [{k: v for k, v in e.items() if k not in ("id", "skipped", "enabled")} for e in edits if e.get("kind") in GEOM_KINDS]
-        if not edits:
-            self.status.configure(text="Apply to similar pages: this page has no trim / rotate to copy (Trim / rotate, M).")
+        ov, tone = ({}, []) if own_only else copyable_choices(job)  # v0.37.38: and the page's own choices
+        if not edits and not ov and not tone:
+            self.status.configure(text="Apply to similar pages: this page has nothing of its own to copy - no trim / rotate (M), page type, colour "
+                                       "enrichment, colour match or whole-page contrast / light.")
             return None
         src = load_small(job.path)
         if src is None:
@@ -10042,25 +10092,37 @@ class App(_TkBase):
         for j in cands:
             img = load_small(j.path)
             own = [e for e in j.edits if e.get("kind") in GEOM_KINDS]
+            pick, mir, why = True, False, ""
             if img is None:
                 pick, mir, why = False, False, "could not be read"
-            else:
+            elif edits:
                 pick, mir, why = similar_verdict(src, img, edits)
                 if own:
                     pick, why = False, "has its own trim / rotate already"
+            if (ov or tone) and img is not None:
+                p2, w2 = choice_verdict(job, j, ov, tone)
+                pick, why = (pick and p2), ("%s; %s" % (why, w2) if why else w2)
             rows.append({"job": j, "name": j.rel.name, "pick": pick, "mirrored": mir, "why": why,
                          "thumb": Image.fromarray(img) if img is not None else None})
         n = sum(1 for r in rows if r["pick"])
         self.status.configure(text="%d of %d page(s) look like they need the same." % (n, len(rows)))
-        return SimilarPagesDialog(self, rows, edits, self._apply_similar)
+        what = "; ".join([geometry_text(e) for e in edits] + ([choices_text(ov, tone)] if (ov or tone) else []))
+        return SimilarPagesDialog(self, rows, edits, lambda rs, es: self._apply_similar(rs, es, ov, tone), what=what)
 
-    def _apply_similar(self, rows, edits):
-        """Add the edits to each picked page: a processed page is processed again with them, the others get them when they are processed."""
+    def _apply_similar(self, rows, edits, ov=None, tone=None):
+        """Add the edits to each picked page: a processed page is processed again with them, the others get them when they are processed.
+        v0.37.38: also this page's own choices (`ov`: page type, enrichment, colour match) and its whole-page Contrast / light edits (`tone`)."""
         self._stash(self._page())
+        ov, tone = dict(ov or {}), list(tone or [])
         again = 0
         for r in rows:
             j = r["job"]
-            new = [mirror_edit(e) if r.get("mirrored") else json.loads(json.dumps(e)) for e in edits]
+            for k_, v_ in ov.items():
+                self._set_override(j, k_, v_)
+            if ov:
+                j.opts = self._job_opts(j)
+                j.want_sig = job_sig(j)
+            new = [mirror_edit(e) if r.get("mirrored") else json.loads(json.dumps(e)) for e in edits] + [json.loads(json.dumps(e)) for e in tone]
             for e in new:
                 e.pop("id", None)
                 e["copied"] = True                              # (from another page: 'Apply to similar pages')
@@ -10074,8 +10136,9 @@ class App(_TkBase):
         if again:
             self._start_resave()
         self._sync_counts()
-        self.status.configure(text="Trim / rotate added to %d page(s)%s. Each can undo it on its own in its Changes list." % (
-            len(rows), ("; %d processed page(s) are being processed again" % again) if again else ""))
+        what = "; ".join([geometry_text(e) for e in edits] + ([choices_text(ov, tone)] if (ov or tone) else [])) or "nothing"
+        self.status.configure(text="%s: given to %d page(s)%s. Each can undo it on its own in its Changes list." % (
+            what[:1].upper() + what[1:], len(rows), ("; %d processed page(s) are being processed again" % again) if again else ""))
         return len(rows)
 
     def open_trim_rotate(self):
