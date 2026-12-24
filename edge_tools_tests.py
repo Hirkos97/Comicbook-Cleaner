@@ -8367,8 +8367,8 @@ def v118_banner_edge_and_tall_tools():
             app.group_btns = {k: tk.Button(rows[0][2], text="Group %d" % k) for k in range(5)}
             for b_ in app.group_btns.values():
                 b_.pack(side="left")
-            app.btn_undo, app.btn_full, app.btn_peek = (tk.Button(rows[4][2], text=t_) for t_ in ("Undo fix (Z)", "Reset page", "Show before (V)"))
-            for b_ in (app.btn_undo, app.btn_full, app.btn_peek):
+            app.btn_undo, app.btn_full, app.btn_peek, app.btn_why = (tk.Button(rows[4][2], text=t_) for t_ in ("Undo fix (Z)", "Reset page", "Show before (V)", "Why? (Y)"))
+            for b_ in (app.btn_undo, app.btn_full, app.btn_peek, app.btn_why):     # (v0.37.31: + Why? in the Undo row)
                 b_.pack(side="left")
             from tkinter import ttk as _ttk
             app.rb_brush, app.rb_box, app.rb_lasso = (_ttk.Radiobutton(rows[1][2], text=t_) for t_ in ("Brush", "Box", "Fill area"))
