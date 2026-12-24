@@ -136,7 +136,15 @@ FINAL_TEXT, FINAL_AUTO_TEXT = "Save unsaved pages", "Finalize when done"
 CLEAN_ON_OPEN = False      # v0.37.5 ('Images are cleaned before I can tell it to clean or convert ... only clean when a clean remaining is selected' - the owner chose
                            # 'Only Finish remaining'): opening a page shows its original; nothing is cleaned on opening it or ahead of it; Enter on such a page moves on.
                            # A cleaned page is still cleaned again when one of its steps is changed (else the change could not be seen). True = the 0.36.84-0.37.4 way.
-START_TEXT, CLEAN_ALL_TEXT, SAVE_NEXT_TEXT = "Next unsaved", "Process remaining images", "Save & next  (Enter)"   # (v0.36.92: was "Clean all remaining")
+START_TEXT, CLEAN_ALL_TEXT, SAVE_NEXT_TEXT = "Next unsaved", "Process remaining images", "Push to Completed  (Enter)"   # (v0.36.92: was "Clean all remaining";
+#  v0.37.36: Save & next is Push to Completed - the page belt: Return to Queue (left), Push to Completed (right); only Push saves)
+PULL_QUEUE_TEXT, PUSH_DONE_TEXT = "Return to\nQueue", "Push to\nCompleted"   # v0.37.36: the buttons beside the picture (were Next / Back); the owner:
+# 'when I click an image from the completed, it moves back into the large picture ... the button on the right should be move to completed so that
+# once the edits are made, it can be moved back' - so a COMPLETED page comes back by a click (or the Left arrow key), and Push sends it back;
+# then 'Should it be that you click an image in the scroll... it moves to the picture... then the button is return to queue?' - both buttons say
+# where the page on screen GOES (left: back to the queue, unsaved; right: into COMPLETED, saved) and the next page waiting comes in; a click
+# on any page in QUEUE or COMPLETED brings that page in
+PAGE_MENU_TEXT, MORE_MENU_TEXT = "Page", "More"         # v0.37.36: the page's rare choices / the book's (Start over is in More)
 WAITING_TEXT = "Not processed yet. Nothing runs until you click Process."
 WORK_PREFIX, WORK_LOCK = "ComicPageCleaner_work_", "in_use.lock"
 BRUSH_W = 0.0035        # repair brush width, as a fraction of the page width
@@ -223,6 +231,23 @@ STRENGTH_UI = {"fix": (10, 100, "strength"), "keepcol": (10, 100, "strength"), "
                "repair": (30, 300, "sensitivity"), "bold": (30, 170, "strength")}
 """v0.36.83: the toolbar's Strength per tool (%, 100 = as the tool worked before): how much of its result is kept, the colour lift, or how faint /
 big a mark still counts. Tools not listed have none."""
+def card_rows_for(cur, mode):
+    """v0.37.36 (design review: 'rows that don't apply are hidden'): which lines of the FIX TOOLS card show for the tool that is on - 0 the groups
+    (always), 'sub' the group's tools, 1 Select with, 2 Strength (only a tool that has one), 3 Brush size / Colour match (only while Brush or
+    Fill area is chosen). No tool on: the groups only."""
+    on = bool(cur)
+    return {0: True, "sub": on, 1: on, 2: on and cur in STRENGTH_UI, 3: on and mode in ("brush", "fill")}
+
+
+def mark_choices_for(cur):
+    """v0.37.36: what Select with shows for a tool - only the ways it takes, in the order Brush, Box, Fill area, then Move (which works with every
+    tool) last; a tool with no way to select (True black: a click; Trim / rotate: its own window) shows 'none' in their place."""
+    if not cur:
+        return []
+    ways = [m for m in ("brush", "box", "fill") if m in TOOL_MODES.get(cur, ())]
+    return (ways or ["none"]) + ["move"]
+
+
 BLEND_KINDS = {"fix": "fix", "keepcol": "keepcol", "setblack": "black", "text": "text"}   # edit kind -> the tool whose Strength keeps that share of its result
 SUB_HINT = {"fix": "the stain is replaced with the clean colour of the same ink found next to it; lines stay. Click a clean spot to choose the colour.",
             "specks": "dust specks (dark or light) are filled in from around them, and white dots or gaps inside coloured print take that colour - a white gap "
@@ -318,6 +343,8 @@ def apply_dark_theme(root):
     # selected or on (Sel: the view in use; Toolbutton when selected), red = Stop and flagged pages
     st.configure("Main.TButton", background="#2f7d52", foreground=FG, bordercolor="#2f7d52", padding=(10, 4))     # the main go button (v0.36.71; green 0.37.2)
     st.map("Main.TButton", background=[("disabled", PANEL), ("pressed", "#25643f"), ("active", "#3a9563")])
+    st.configure("Book.TButton", background="#10203c", foreground="#dfe9ff", bordercolor="#2f6fe8", padding=(10, 4))   # v0.37.36: Process remaining images
+    st.map("Book.TButton", background=[("disabled", PANEL), ("pressed", "#0c1830"), ("active", "#1a2f55")])          # (blue: only Push to Completed is green)
     st.configure("Sel.TButton", background=SELECT, foreground=FG, bordercolor=SELECT, padding=(10, 4))             # v0.37.2: a choice that is on (View)
     st.map("Sel.TButton", background=[("disabled", PANEL), ("pressed", BTN_HOT), ("active", ACCENT)])
     st.configure("Save.TButton", background="#2f7d52", foreground=FG, bordercolor="#2f7d52", padding=(10, 4))      # v0.36.94: Save & next (green)
@@ -5516,8 +5543,8 @@ class App(_TkBase):
         hk = self._hotkey
         self.bind("<Return>", hk(self.accept))
         self.bind("<space>", hk(self.accept, press=True))
-        self.bind("<Right>", hk(lambda: self.go(1), slide=True))
-        self.bind("<Left>", hk(lambda: self.go(-1), slide=True))
+        self.bind("<Right>", hk(self.pull_queue, slide=True))          # v0.37.36: the page belt (were Next / Back through the book's order)
+        self.bind("<Left>", hk(self.pull_completed, slide=True))
         self.bind("<Home>", hk(self.go_first, slide=True))
         self.bind("<End>", hk(self.go_last, slide=True))
         self.bind("<Escape>", hk(self._escape))
@@ -5537,7 +5564,7 @@ class App(_TkBase):
         for key, fn in (("z", self.undo_fix), ("v", self.peek_before), ("l", self.assistant.toggle_window)):
             for win in (self, pop):             # the same three keys in both windows
                 win.bind(key, hk(fn))           # (v0.37.22: not while typing in a text box)
-        for key, fn in (("<Return>", self.accept), ("<Right>", lambda: self.go(1)), ("<Left>", lambda: self.go(-1))):
+        for key, fn in (("<Return>", self.accept), ("<Right>", self.pull_queue), ("<Left>", self.pull_completed)):
             pop.bind(key, lambda e, fn=fn: fn())
         for _n in range(1, 10):                 # number keys switch the rows of the changes list (main window and Changes window)
             row_key = hk(lambda n=_n: self.assistant.toggle_row_number(n))   # (v0.37.22: not while typing - the hex colour box takes digits)
@@ -5624,9 +5651,9 @@ class App(_TkBase):
         cb_fmt.pack(side="right", padx=(0, 14))
         ttk.Label(top, text="Save as:").pack(side="right", padx=(0, 4))
         b_folder.pack(side="right", padx=(6, 18))
-        b_add.pack(side="right")
-        self.btn_startover = ttk.Button(top, text="Start over", command=self.start_over, padding=(8, 4))
-        self.btn_startover.pack(side="right", padx=(0, 18))
+        b_add.pack(side="right", padx=(18, 0))
+        self.btn_startover = ttk.Button(top, text="Start over", command=self.start_over, padding=(8, 4))   # (v0.37.36: not shown - More \u25be has it,
+        #  in red: one slip from Add images it lost every page's work)
         self.lbl_folder.pack(side="left", fill="x", expand=True)         # packed last: it takes what is left and never pushes the buttons away
         self.lbl_folder.bind("<Configure>", lambda e: self._fit_folder())
         self.lbl_folder.bind("<Enter>", lambda e: self.status.configure(text=self._folder_full), add="+")
@@ -5762,7 +5789,7 @@ class App(_TkBase):
 
         info = self._pic_head                                                # v0.36.95: the page's name over the picture
         self.lbl_page = ttk.Label(info, text="", font=("Segoe UI", 10, "bold"))
-        self.lbl_page.pack(side="left")
+        self.lbl_page.pack(side="top", anchor="w")                          # (v0.37.36: the view buttons go on the line under it)
         # v0.37.23 #11 ('Move Side by side next to the Slider toggle ... right next to the active image, and only appear when an image is loaded')
         self._view_box = ttk.Frame(info)                                     # (packed by _sync_view_box)
         self.btn_view_slider = ttk.Button(self._view_box, text="\u25d0 Slider", command=lambda: self.set_view("slider"), padding=(6, 1))
@@ -5811,6 +5838,7 @@ class App(_TkBase):
         self.btn_sample = ttk.Button(self._pc_btns, text="Test sample...", command=self.open_test_sample, padding=(6, 2))
         for k_, b_ in enumerate((self.btn_sample, self.btn_enrich, self.btn_match)):   # (v0.37.6: one line with Page type; shorter names, the hover text says the rest)
             b_.grid(row=0, column=k_ + 1, sticky="ew", padx=(0, 4))
+        self._pc_btns.pack_forget()                                          # (v0.37.36: not shown - the Page \u25be menu under the picture has them)
         self.lbl_info = ttk.Label(about, text="", foreground=MUTED, justify="left")
         self.lbl_info.pack(side="left")
         about.bind("<Configure>", lambda e: self._fit_info(about))
@@ -5921,7 +5949,14 @@ class App(_TkBase):
         self.btn_size_plus.pack(side="left")
         self.lbl_size = ttk.Label(self.brush_box, text="", width=6)
         self.lbl_size.pack(side="left", padx=(8, 0))
-        g_undo = group("Undo", l4_)
+        # v0.37.36 (design review): Undo fix / Reset page on a line of their own at the foot of the card; Show before and Why? are about seeing the
+        # page, so they sit beside Slider / Side by side over the picture
+        self._undo_box = ttk.Frame(bar2, padding=(12, 0, 12, 10))
+        self._undo_box.pack(side="bottom", fill="x")
+        ttk.Separator(self._undo_box, orient="horizontal").grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        self._undo_box.columnconfigure(0, weight=1, uniform="undo")
+        self._undo_box.columnconfigure(1, weight=1, uniform="undo")
+        g_undo = self._undo_box
         self.btn_fix = tool_button(g_page, "fix_stain", FIX_OFF_TEXT, self.toggle_fix_mode, self.var_fix, self._icons)
         self.btn_specks = tool_button(g_page, "specks", SPECKS_OFF_TEXT, self.toggle_specks_mode, self.var_specks, self._icons)
         self.btn_repair = tool_button(g_page, "repair", REPAIR_OFF_TEXT, self.toggle_repair_mode, self.var_repair, self._icons)
@@ -5967,20 +6002,23 @@ class App(_TkBase):
         hover_text(self.btn_full, lambda s, t=None: self.status.configure(text=s),
                    "Reset page: take every hand fix and every step / strength change off this page and show it as first cleaned. "
                    "Undo (Z) brings it all back.", tip=True)
-        self.btn_peek = ttk.Button(g_undo, text="Show before (V)", command=self.peek_before)
+        self.btn_peek = ttk.Button(self._view_box, text="Before", command=self.peek_before, padding=(6, 1))
+        hover_text(self.btn_peek, lambda s, t=None: self.status.configure(text=s), "Before (V): switch between this page before your last fix and as it is now.", tip=True)
         self.why_mode, self.var_why = False, tk.BooleanVar(value=False)       # v0.37.31: 'Why did it do that?'
-        self.btn_why = ttk.Checkbutton(g_undo, text="Why? (Y)", style="Toolbutton", variable=self.var_why, command=self.toggle_why)
+        self.btn_why = ttk.Checkbutton(self._view_box, text="Why?", style="Toolbutton", variable=self.var_why, command=self.toggle_why, padding=(6, 1))
         hover_text(self.btn_why, lambda s, t=None: self.status.configure(text=s), WHY_HINT, tip=True)
-        for i_, b_ in enumerate((self.btn_undo, self.btn_full, self.btn_peek, self.btn_why)):
-            b_.configure(width=14)                                        # (v0.37.1: three buttons of one width)
-            b_.pack(side="left", padx=(0 if i_ == 0 else 3, 0))
+        for i_, b_ in enumerate((self.btn_undo, self.btn_full)):
+            b_.grid(row=1, column=i_, sticky="ew", padx=(0 if i_ == 0 else 3, 0))
+        self.btn_peek.pack(side="left", padx=(10, 0))
+        self.btn_why.pack(side="left", padx=(4, 0))
+        self.lbl_nomode = ttk.Label(self.mark_box, text="Just click the spot on the page", foreground=MUTED)   # v0.37.36: True black / Trim
         self._card_layout(not CARD_TALL)
         self.brush_row = ttk.Frame(bar2, padding=(12, 0, 12, 10))        # v0.36.74: a line of its own under the tools while a brush is on (v0.37.1: in the card)
         ttk.Separator(self.brush_row, orient="horizontal").pack(side="top", fill="x", pady=(0, 8))
         self.brush_row.bind("<Configure>", lambda e: self.lbl_tool_hint.configure(
             wraplength=max(240, e.width - 30) if self._card_wide is not False else HINT_WRAP_TALL), add="+")   # (v0.37.27: the tall card - a fixed width, or it held the column wide)
-        self.sub_box = ttk.Frame(self.brush_row)                       # v0.36.83: the tools of the group that is on
-        self.sub_box.pack(side="top", anchor="w")
+        self.sub_box = ttk.Frame(card)                                 # v0.36.83: the tools of the group that is on (v0.37.36: right under the
+        #                                                                   groups - pick a group, then a tool, then how to select, then how much)
         self.lbl_group = ttk.Label(self.sub_box, text="", foreground=MUTED, width=8, anchor="e")
         # (v0.37.1: the group's tools three to a line, one width - placed by _sub_layout)
         for c_ in (1, 2, 3):
@@ -6067,19 +6105,21 @@ class App(_TkBase):
             return row, lab
 
         g_move, _l = group("MOVE AROUND")
-        self.btn_back = icon_button(self._line, "back", "\u25c0 Back  (\u2190)", lambda: self.go(-1), self._icons, px=30, show_text="Back")
+        self.btn_back = icon_button(self._line, "next", "Push to Completed  (Enter)", self.accept, self._icons, px=30, show_text=PUSH_DONE_TEXT)
         self.lbl_pos = ttk.Label(g_move, text="", padding=(10, 0), width=16, anchor="center")
-        self.btn_next = icon_button(self._line, "next", "Next \u25b6  (\u2192)", lambda: self.go(1), self._icons, px=30, show_text="Next")
-        self.btn_back.configure(compound="top", width=5, padding=(4, 8))
-        self.btn_next.configure(compound="top", width=5, padding=(4, 8))
+        self.btn_next = icon_button(self._line, "back", "Return to Queue", self.pull_queue, self._icons, px=30, show_text=PULL_QUEUE_TEXT)
+        self.btn_back.configure(compound="top", width=9, padding=(1, 8))   # (v0.37.36: the page belt - both pull a page onto the
+        self.btn_next.configure(compound="top", width=9, padding=(1, 8))   #  picture and neither saves; Push to Completed saves)
         self.btn_next.grid(row=1, column=2, rowspan=3, padx=(8, 4))         # (v0.37.0: Next beside TO DO, its arrow into the picture; v0.37.2: at the
         self.btn_back.grid(row=1, column=4, rowspan=3, padx=(4, 8))         #  picture's middle, so it does not move when the tools open)
         self.btn_first = icon_button(self._spare, "first", "|\u25c0\u25c0", self.go_first, self._icons, px=26)      # (Home / End keys; not shown)
         self.btn_last = icon_button(self._spare, "last", "\u25b6\u25b6|", self.go_last, self._icons, px=26)
         hover_text(self.btn_first, lambda s: self.status.configure(text=s), "First page  (Home)", tip=True)
         hover_text(self.btn_last, lambda s: self.status.configure(text=s), "Last page  (End)", tip=True)
-        hover_text(self.btn_back, lambda s: self.status.configure(text=s), "Back  (Left arrow key)", tip=True)
-        hover_text(self.btn_next, lambda s: self.status.configure(text=s), "Next  (Right arrow key)", tip=True)
+        hover_text(self.btn_back, lambda s: self.status.configure(text=s), "Push to Completed  (Enter): save this page as you see it and bring in the next "
+                   "page waiting. To edit a saved page again, click it in COMPLETED (the Left arrow key brings back the last one saved).", tip=True)
+        hover_text(self.btn_next, lambda s: self.status.configure(text=s), "Return to Queue  (Right arrow key): this page goes back to the queue, not saved, "
+                   "and the next page waiting comes in. Push to Completed (Enter) saves it instead. A click on a page in QUEUE brings that page in.", tip=True)
         self.btn_start = ttk.Button(g_move, text=START_TEXT, command=self.start_walk)
         self.review_var = tk.BooleanVar(value=False)
         sw = ttk.Frame(g_move)
@@ -6099,12 +6139,26 @@ class App(_TkBase):
         self.var_conv = tk.BooleanVar(value=False)                               # v0.36.71: for the page on screen (kept in job.conv); v0.36.94: in THIS PAGE
         self.btn_conv = ttk.Checkbutton(g_page, text=CONV_TEXT, variable=self.var_conv, command=self.toggle_conv)
         self.btn_one = ttk.Button(g_page, text="Clean again", command=self.process_one)
+        # v0.37.36 (design review, the owner's choice): the two rows under the picture say what they act on, and the page's rare choices are one menu
+        self.lbl_row_page = ttk.Label(g_page, text="THIS PAGE", foreground=MUTED, font=("Segoe UI", 8), width=11)
+        self.lbl_row_book = ttk.Label(self._todo_row, text="WHOLE BOOK", foreground=MUTED, font=("Segoe UI", 8), width=11)
+        self.btn_page = ttk.Menubutton(g_page, text=PAGE_MENU_TEXT, width=5)   # (its own arrow says it opens)
+        self._page_menu = tk.Menu(self.btn_page, tearoff=0)
+        self._page_kind_menu = tk.Menu(self._page_menu, tearoff=0)
+        self._page_menu.add_cascade(label="Page type: Automatic", menu=self._page_kind_menu)          # (entry 0)
+        self._page_menu.add_command(label="Enrich colour...", command=lambda: self.open_colour_enrich())  # (entry 1)
+        self._page_menu.add_command(label="Match colour to another page...", command=lambda: self.open_colour_match())   # (entry 2)
+        self._page_menu.add_separator()                                                                  # (entry 3)
+        self._page_menu.add_command(label="Save a test sample...", command=lambda: self.open_test_sample())   # (entry 4)
+        self.btn_page.configure(menu=self._page_menu)
+        hover_text(self.btn_page, lambda s: self.status.configure(text=s), "Page: this page's type, Enrich colour, Match colour to another page, "
+                   "and Save a test sample.", tip=True)
         # v0.37.23 #17: a page waiting for your OK gets Approve / Clean / Original in place of the usual buttons
         self.btn_approve = ttk.Button(g_page, text="Approve", command=self.approve_page, style="Save.TButton")
         self.btn_reclean = ttk.Button(g_page, text="Clean", command=self.process_one)
         self.btn_original = ttk.Button(g_page, text="Original", command=self.original_page)
         g_book = self._todo_row                                             # v0.37.23: under the picture (was on the TO DO belt)
-        self.btn_more = ttk.Menubutton(g_book, text="\u22ef", width=3)
+        self.btn_more = ttk.Menubutton(g_book, text=MORE_MENU_TEXT, width=5)             # v0.37.36: 'More' says what it is (was \u22ef)
         self._more = tk.Menu(self.btn_more, tearoff=0)
         self.var_conv_all = tk.BooleanVar(value=False)                    # (v0.37.5: the belt button - every page of the issue on screen)
         self.var_conv_every = tk.BooleanVar(value=False)                  # (v0.37.5: the ... menu - every page of every issue)
@@ -6112,7 +6166,7 @@ class App(_TkBase):
         self._more.add_checkbutton(label=CONV_EVERY_TEXT, variable=self.var_conv_every, command=self.toggle_conv_every)
         self._more.add_command(label="Save unsaved pages", command=lambda: self.finalize())
         self._more.add_separator()
-        self._more.add_command(label="Start over", command=lambda: self.start_over())
+        self._more.add_command(label="Start over...", command=lambda: self.start_over(), foreground="#ff8a80", activeforeground="#ffb3ab")   # (v0.37.36: from the top bar)
         self.btn_more.configure(menu=self._more)
         self.lbl_run = ttk.Label(self.lbl_acts_run, text="", justify="right", foreground=MUTED)   # (v0.37.5: under the picture, beside Pause / Stop)
         self.lbl_run.pack(side="left", padx=(0, 14))
@@ -6131,11 +6185,13 @@ class App(_TkBase):
         self._kind_menu = tk.Menu(self.btn_kind, tearoff=0)
         for _k, _lab in cc.PAGE_KINDS.items():
             self._kind_menu.add_radiobutton(label=_lab, value=_k, variable=self._kind_var, command=lambda k=_k: self.set_page_kind(k))
+            self._page_kind_menu.add_radiobutton(label=_lab, value=_k, variable=self._kind_var, command=lambda k=_k: self.set_page_kind(k))
         self.btn_kind.configure(menu=self._kind_menu)
         self.btn_kind.grid(row=0, column=0, sticky="w", padx=(0, 4))
         hover_text(self.btn_kind, lambda s: self.status.configure(text=s), "What kind of page this is. Automatic lets the program decide; choose another to tell it (this page only).", tip=True)
         zoom.pack(side="right", padx=(0, 12))                                  # not over the picture
-        self.btn_all = ttk.Button(g_book, text=CLEAN_ALL_TEXT, command=self.clean_all_remaining, style="Main.TButton")   # v0.36.92: the main button
+        self.btn_all = ttk.Button(g_book, text=CLEAN_ALL_TEXT, command=self.clean_all_remaining, style="Book.TButton")   # v0.36.92: the main button
+        #                                                                         (v0.37.36: blue - only Push to Completed is green)
         self.btn_final = ttk.Button(self._spare, text=FINAL_TEXT, command=self.finalize)      # (v0.36.94: in the ... menu)
         self.var_auto = tk.BooleanVar(value=False)                               # off at every start
         self.btn_auto = ttk.Checkbutton(self._spare, text=FINAL_AUTO_TEXT, variable=self.var_auto)
@@ -6310,10 +6366,11 @@ class App(_TkBase):
     def _pack_book(self):
         """v0.36.94: WHOLE BOOK shows ... and Process remaining images, or - while a run goes on or is paused - how far it is, Pause / Resume and Stop."""
         running = bool(self.auto_accept and self._batch_save) or self._paused
-        want = [] if running else ([self.btn_more, self.btn_conv_all] + ([self.btn_conv_every] if self._many_issues() else []) + [self.btn_all])
+        want = [] if running else ([self.lbl_row_book, self.btn_all, self.btn_conv_all] + ([self.btn_conv_every] if self._many_issues() else []) +
+                                   [self.btn_more])                       # (v0.37.36: labelled; the main button first, More last)
         self._place_acts(running)
         self._book_want = want
-        self._wrap_into(self._todo_row, (self.btn_more, self.btn_conv_all, self.btn_conv_every, self.btn_all), want)   # (v0.37.23: under the picture)
+        self._wrap_into(self._todo_row, (self.lbl_row_book, self.btn_more, self.btn_conv_all, self.btn_conv_every, self.btn_all), want)   # (v0.37.23: under the picture)
         # (v0.37.5: the run's progress, Pause and Stop are under the picture - lbl_acts_run, placed by _place_acts)
         if running:
             self.btn_pause.configure(text="Resume" if self._paused else "Pause")
@@ -6331,12 +6388,14 @@ class App(_TkBase):
         elif getattr(self, "_finished", False) or (job is None and jobs_):
             want = []                                                    # v0.37.23 #16: the last page is done - no page, no page buttons
         elif job is not None and needs_check(job) and job.state == "saved":
-            want = [self.btn_approve, self.btn_reclean, self.btn_original]   # v0.37.23 #17
+            want = [self.lbl_row_page, self.btn_approve, self.btn_reclean, self.btn_original, self.btn_page]   # v0.37.23 #17
         else:
-            want = [self.btn_accept, self.btn_conv] + ([self.btn_one] if getattr(self, "_one_shown", True) else [])
+            want = ([self.lbl_row_page] + ([self.btn_one] if getattr(self, "_one_shown", True) else []) +
+                    [self.btn_conv, self.btn_page])                       # (v0.37.36: labelled; Clean again, Convert only, Page - Push to Completed is
+            #                                                               the green button beside the picture)
         self._acts_want = want
-        if self._wrap_into(self._acts, (self.btn_accept, self.btn_conv, self.btn_one, self.btn_approve, self.btn_reclean, self.btn_original,
-                                        self.lbl_acts_run), want):
+        if self._wrap_into(self._acts, (self.lbl_row_page, self.btn_accept, self.btn_conv, self.btn_one, self.btn_approve, self.btn_reclean,
+                                        self.btn_original, self.btn_page, self.lbl_acts_run), want):
             try:
                 self._fit_centre()
             except Exception:
@@ -6750,7 +6809,8 @@ class App(_TkBase):
         """v0.37.23 #11: Slider / Side by side beside the page's name, only while a page is in the big picture."""
         on = bool(self.jobs) and not self._finished and 0 <= self.idx < len(self.jobs) and not self.auto_accept   # (v0.37.26: not while processing)
         if on and not self._view_box.winfo_manager():
-            self._view_box.pack(side="right", padx=(16, 0))
+            self._view_box.pack(side="bottom", anchor="w", pady=(4, 0))   # (v0.37.36: a line of its own under the name - with Before / Why?
+            #                                                                 beside the name it was wider than the picture and squeezed the step list)
         elif not on and self._view_box.winfo_manager():
             self._view_box.pack_forget()
 
@@ -6855,6 +6915,8 @@ class App(_TkBase):
 
     def _queue_save(self, job, arr=None):
         """Save this page to the output folder as soon as it is ready (still being cleaned, or its working copy still being written). `arr`: its cleaned picture."""
+        self._push_n = int(getattr(self, "_push_n", 0)) + 1            # v0.37.36: Pull from Completed brings back the last page saved first
+        job.push_seq = self._push_n
         for k, (j, a) in enumerate(self._want_save):
             if j is job:
                 if arr is not None:
@@ -7223,6 +7285,12 @@ class App(_TkBase):
             text = SAVE_NEXT_TEXT
         self.btn_accept.configure(text=text,
                                   state="normal" if job is not None and not self.auto_accept else "disabled")
+        saves = text == SAVE_NEXT_TEXT or (job is not None and job.conv and not self.review_only)   # v0.37.36: the button beside COMPLETED says the same
+        side = {SAVE_NEXT_TEXT: PUSH_DONE_TEXT, "Save original & next  (Enter)": "Push original\nto Completed",
+                "Looks good, next  (Enter)": "Looks good,\nnext", "Next  (Enter)": "Next page\n(waiting)"}.get(text, PUSH_DONE_TEXT)
+        locked = self._conv_locked() if hasattr(self, "_conv_locked") else False
+        self.btn_back.configure(text=side, style="Save.TButton" if saves else "TButton",
+                                state="normal" if job is not None and not self.auto_accept and not locked else "disabled")
 
     def _card_layout(self, wide):
         """v0.37.1: the FIX TOOLS card. Wide: the names in a column on the left, the controls lined up beside them, buttons of one width, a group's
@@ -7239,26 +7307,23 @@ class App(_TkBase):
             top = 0 if i_ == 0 else (8 if wide else 6)
             for n_ in names_:
                 n_.pack_forget()
-            if wide:
-                fr.grid(row=i_, column=0, columnspan=1, sticky="ne", padx=(0, 10), pady=(top, 0))
+            if wide:                                                     # (v0.37.36: line 1 is the group's tools - see _sub_layout)
+                r_ = i_ if i_ == 0 else i_ + 1
+                fr.grid(row=r_, column=0, columnspan=1, sticky="ne", padx=(0, 10), pady=(top, 0))
                 for j_, n_ in enumerate(names_):
                     n_.pack(anchor="e", pady=(4, 0) if j_ == 0 else 0)
-                where.grid(row=i_, column=1, columnspan=1, sticky="w", pady=(top, 0))
-            else:                                                        # (tall: the name on its line, then the controls under it)
-                fr.grid(row=2 * i_, column=0, columnspan=2, sticky="w", pady=(top, 2))
+                where.grid(row=r_, column=1, columnspan=1, sticky="w", pady=(top, 0))
+            else:                                                        # (tall: the name on its line, then the controls under it; rows 2-3 are
+                r_ = 0 if i_ == 0 else 2 * i_ + 2                        #  the group's tools - v0.37.36)
+                fr.grid(row=r_, column=0, columnspan=2, sticky="w", pady=(top, 2))
                 for n_ in names_:
                     n_.pack(side="left", padx=(0, 6))
-                where.grid(row=2 * i_ + 1, column=0, columnspan=2, sticky="w")
+                where.grid(row=r_ + 1, column=0, columnspan=2, sticky="w")
         for b_ in self.group_btns.values():
             b_.pack_forget()                                           # (all first: grid and pack cannot share a frame)
-        for k_, b_ in enumerate(self.group_btns.values()):
-            b_.configure(width=7)
-            b_.grid(row=0 if wide else k_ // 3, column=k_ if wide else k_ % 3, padx=(0, 3), pady=(0, 0 if wide else 3))
-        for b_ in (self.btn_undo, self.btn_full, self.btn_peek, self.btn_why):
-            b_.pack_forget()                                           # (all first: grid and pack cannot share a frame)
-        for k_, b_ in enumerate((self.btn_undo, self.btn_full, self.btn_peek, self.btn_why)):
-            b_.configure(width=14 if wide else 13)
-            b_.grid(row=0 if wide else k_ // 2, column=k_ if wide else k_ % 2, padx=(0, 3), pady=(0, 0 if wide else 3))
+        for k_, b_ in enumerate(self.group_btns.values()):           # v0.37.36: the five groups on one line, like tabs
+            b_.configure(width=6 if not wide else 7, padding=(1, 3) if not wide else (6, 3))   # (narrow: five fit the card's width)
+            b_.grid(row=0, column=k_, padx=(0, 3), pady=(0, 0 if wide else 3))
         for rb_ in (self.rb_brush, self.rb_box, self.rb_lasso):
             rb_.configure(width=9 if wide else 8, padding=(8, 5) if wide else (2, 5))
         for sc_ in (self.scl_str, self.scl_brush):
@@ -7269,12 +7334,35 @@ class App(_TkBase):
             self.lbl_str.pack_forget()
         self._sub_layout()
 
+    def _apply_card_rows(self):
+        """v0.37.36 ('rows that don't apply are hidden'): with no tool on only the groups show; Select with shows only the ways the tool takes;
+        Strength only for a tool that has one; Brush size / Colour match only while Brush or Fill area is chosen."""
+        vis = getattr(self, "_row_vis", None) or {}
+        for i_, (fr, _names, where) in enumerate(getattr(self, "_card_rows", [])):
+            on = vis.get(i_, i_ == 0)
+            for w_ in (fr, where):
+                if on and not w_.winfo_manager():
+                    w_.grid()
+                elif not on and w_.winfo_manager():
+                    w_.grid_remove()
+        if hasattr(self, "sub_box"):
+            on = vis.get("sub", False)
+            if on and not self.sub_box.winfo_manager():
+                self.sub_box.grid()
+            elif not on and self.sub_box.winfo_manager():
+                self.sub_box.grid_remove()
+
     def _sub_layout(self):
         """v0.37.1: the tools of the group that is on: three to a line beside the group's name (wide card), or (v0.37.26, the tall card) the name on
         its own line and the tools two to a line under it."""
         if not hasattr(self, "lbl_group"):
             return
         wide = self._card_wide is not False
+        if wide:                                                        # v0.37.36: the group's tools are the card's second line
+            self.sub_box.grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        else:
+            self.sub_box.grid(row=2, column=0, columnspan=2, rowspan=2, sticky="w", pady=(8, 0))
+        self._apply_card_rows()
         per = 3 if wide else 2
         if wide:
             self.lbl_group.grid(row=0, column=0, columnspan=1, sticky="ne", padx=(0, 10), pady=(4, 0))
@@ -7318,6 +7406,11 @@ class App(_TkBase):
         self._refresh_kind_button(job, tools or bool(job and not job.conv and job.state != "saved" and not job.resave and not self.auto_accept))      # (also before it is processed)
         self._sync_page(job)
         self.btn_sample.configure(state="normal" if tools else "disabled")
+        try:                                                              # v0.37.36: the Page \u25be menu's entries follow the old buttons
+            for i_, b_ in ((1, self.btn_enrich), (2, self.btn_match), (4, self.btn_sample)):
+                self._page_menu.entryconfigure(i_, state="normal" if b_.instate(["!disabled"]) else "disabled")
+        except Exception:
+            pass
         self.btn_specks.configure(state="normal" if tools or self.specks_mode else "disabled")
         self.btn_repair.configure(state="normal" if tools or self.repair_mode else "disabled")
         self.btn_redraw.configure(state="normal" if tools or self.redraw_mode else "disabled")
@@ -7339,8 +7432,11 @@ class App(_TkBase):
         has_prev = bool(n) and any(k < self.idx for k in pool)
         has_next = bool(n) and any(k > self.idx for k in pool)
         locked = self._conv_locked()                           # v0.37.14 ('Next and Back to the sides of the big picture are still accessible'): greyed
-        for b, on in ((self.btn_back, has_prev), (self.btn_first, has_prev), (self.btn_next, has_next), (self.btn_last, has_next)):   # while converting
+        k_ = self._next_unsaved(self.idx) if n and 0 <= self.idx < n and not self.review_only else None
+        pull_ = has_next if self.review_only else (k_ is not None and k_ != self.idx)   # v0.37.36: Return to Queue has a page to bring in
+        for b, on in ((self.btn_first, has_prev), (self.btn_next, pull_), (self.btn_last, has_next)):   # while converting
             b.configure(state="normal" if on and not locked else "disabled")
+        self._set_decision_buttons()                           # (v0.37.36: Push to Completed, beside the picture)
         self._sync_page_card()
         nflag = len(self.flagged_pending())
         self.btn_review.configure(text="Flagged (%d)" % nflag, state="normal" if nflag or self.review_only else "disabled")
@@ -7711,6 +7807,48 @@ class App(_TkBase):
         self.sel, self._anchor = set(), k                 # (Ctrl / Shift + click put the picked pages back after this)
         self.idx = k
         self.show(k)
+
+    def pull_queue(self):
+        """v0.37.36 (the page belt): Return to Queue - the page on screen goes back to the queue (not saved; it keeps its changes and waits) and
+        the next page that waits (not saved, or waiting for your OK) comes onto the picture. While only the flagged pages are shown, it goes to
+        the next flagged page as before."""
+        if self.review_only:
+            self.go(1)
+            return
+        if self._nav_blocked() or not self.jobs or not (0 <= self.idx < len(self.jobs)):
+            return
+        k = self._next_unsaved(self.idx)
+        if k is None or k == self.idx:
+            self.status.configure(text="Nothing else waits in the queue." if k is None else
+                                  "This is the only page that waits. Push to Completed (Enter) saves it.")
+            return
+        self._goto(k)
+
+    def _completed_order(self):
+        """v0.37.36: the pages in COMPLETED, the last one saved first (pages saved before this session, which have no push number, come after,
+        the latest page first)."""
+        ks = [k for k, j in enumerate(self.jobs) if self._saved_now(j) or self._saving(j)]
+        return sorted(ks, key=lambda k: (-int(getattr(self.jobs[k], "push_seq", 0) or 0), -k))
+
+    def pull_completed(self):
+        """v0.37.36: bring the last page saved back onto the picture to edit it again; pressed again, the one saved before it. Nothing is saved
+        by moving (the page on screen keeps its changes and waits)."""
+        if self.review_only:
+            self.go(-1)
+            return
+        if self._nav_blocked() or not self.jobs or not (0 <= self.idx < len(self.jobs)):
+            return
+        order = self._completed_order()
+        if self.idx in order:                                # on a completed page: the one saved before it
+            pos = order.index(self.idx)
+            k = order[pos + 1] if pos + 1 < len(order) else None
+        else:
+            k = order[0] if order else None
+        if k is None:
+            self.status.configure(text="Nothing is in COMPLETED yet: Push to Completed (Enter) saves the page on screen." if not order else
+                                  "This is the first page you saved: nothing older in COMPLETED.")
+            return
+        self._goto(k)
 
     def go(self, delta):
         """Back / forward through the pages to preview them. Nothing is saved or skipped by moving."""
@@ -8708,6 +8846,16 @@ class App(_TkBase):
         for m, rb in (("brush", self.rb_brush), ("box", self.rb_box), ("fill", self.rb_lasso)):
             rb.state(["!disabled"] if m in modes else ["disabled"])
         self.rb_move.state(["!disabled"] if cur else ["disabled"])            # v0.37.29: Move works with every tool
+        w_of = {"brush": self.rb_brush, "box": self.rb_box, "fill": self.rb_lasso, "none": self.lbl_nomode, "move": self.rb_move}
+        want_ = [w_of[m_] for m_ in mark_choices_for(cur)] or [self.rb_brush, self.rb_box, self.rb_lasso, self.rb_move]   # v0.37.36: the tool's own ways
+        if getattr(self, "_mark_shown", None) != want_:
+            self._mark_shown = want_
+            for w_ in (self.rb_move, self.rb_brush, self.rb_box, self.rb_lasso, self.lbl_nomode):
+                w_.pack_forget()
+            for i_, w_ in enumerate(want_):
+                w_.pack(side="left", padx=(0 if i_ == 0 else 3, 0) if w_ is not self.lbl_nomode else (0, 10))
+        self._row_vis = card_rows_for(cur, mode)                   # v0.37.36: the lines that do not apply are hidden
+        self._apply_card_rows()
         if mode and self.var_mark.get() != mode:
             self.var_mark.set(mode)                                  # (its trace saves it and calls _sync_tools once more: then nothing changes)
         ui = STRENGTH_UI.get(cur) if cur else None
@@ -8718,13 +8866,13 @@ class App(_TkBase):
             v = self._pct_of(cur)
             self.var_pct.set(v)
             self.lbl_str.configure(text=str(ui[2]))
-            self.lbl_str_name.configure(text="Strength  (%s)" % ui[2] if self._card_wide is False else "Strength")
+            self.lbl_str_name.configure(text=str(ui[2]).capitalize())      # v0.37.36: Strength / Sensitivity / Coverage (the line hides for none)
             self.lbl_str_val.configure(text="%d%%" % v)
             if cur in ("colour", "recover"):
                 self.var_recover_strength.set(round(RECOVER_DEFAULT * v / 100.0, 2))
         else:
             self.lbl_str.configure(text="none" if cur else "")
-            self.lbl_str_name.configure(text="Strength  (none)" if cur and self._card_wide is False else "Strength")
+            self.lbl_str_name.configure(text="Strength")
             self.lbl_str_val.configure(text="")
         fill = mode == "fill"                                        # v0.37.27: the Brush size line is Colour match while Fill area is on
         if fill != getattr(self, "_size_is_match", False):
@@ -9498,14 +9646,15 @@ class App(_TkBase):
                 self.brush_row.pack(fill="x")                             # (v0.37.1: at the foot of the FIX TOOLS card)
             for w_ in (self.pencil_box, self.tone_box, self.chk_guard, self.lbl_tool_hint):
                 w_.pack_forget()
-            ind_ = (self.lbl_group.winfo_reqwidth() + 10, 0)                                   # (v0.37.1: lines of their own in the card, lined up
-            self.lbl_tool_hint.pack(side="bottom", anchor="w", before=self.sub_box, pady=(8, 0))  #  with the tools: the tools, the pencil's / Contrast's
-            if self.pencil_mode or self.eraser_mode or (painting and PAINTABLE[ptool] not in PAINT_UNGUARDED):   # controls, Leave black lines alone,
-                self.chk_guard.pack(side="bottom", anchor="w", before=self.sub_box, padx=ind_, pady=(6, 0))     # then what the tool does)
-            if self.pencil_mode:
-                self.pencil_box.pack(side="bottom", anchor="w", before=self.sub_box, padx=ind_, pady=(6, 0))
+            # (v0.37.36: under the card's lines, top to bottom: the pencil's / Contrast's controls, Leave black lines alone, what the tool does;
+            #  the group's tools are in the card, right under the groups)
             if self.tone_mode:
-                self.tone_box.pack(side="bottom", anchor="w", before=self.sub_box, padx=ind_, pady=(6, 0))
+                self.tone_box.pack(side="top", anchor="w", pady=(0, 6))
+            if self.pencil_mode:
+                self.pencil_box.pack(side="top", anchor="w", pady=(0, 6))
+            if self.pencil_mode or self.eraser_mode or (painting and PAINTABLE[ptool] not in PAINT_UNGUARDED):
+                self.chk_guard.pack(side="top", anchor="w", pady=(0, 6))
+            self.lbl_tool_hint.pack(side="top", anchor="w", pady=(2, 0))
         else:
             self.brush_row.pack_forget()
         self._sync_toolbar(cur, mode)
@@ -10302,6 +10451,7 @@ class App(_TkBase):
             else:
                 txt = "Page type: Automatic"
             self.btn_kind.configure(text=txt, state="normal" if enabled and job is not None else "disabled")
+            self._page_menu.entryconfigure(0, label=txt, state="normal" if enabled and job is not None else "disabled")   # v0.37.36: Page \u25be
         except Exception:
             pass
 
@@ -10542,7 +10692,8 @@ class App(_TkBase):
         # v0.37.6: the left side is as wide as its tools need; the step list (at least dmin) takes what the picture leaves
         if abs(int(self._line.grid_columnconfigure(1)["minsize"] or 0) - side) > 2:
             self._line.columnconfigure(1, minsize=side)
-        room = W - side - dmin - comp_w - queue_w - 2 * 80 - 30
+        nb_ = self.btn_next.winfo_reqwidth() + self.btn_back.winfo_reqwidth() + 24   # (v0.37.36: Return to Queue / Push to Completed are wider than Next / Back)
+        room = W - side - dmin - comp_w - queue_w - nb_ - 30
         w = max(320, min(want, room))
         self._pc_rows(w)                                               # (THIS PAGE's buttons on a second line when they do not fit under the picture)
         if abs(int(self._centre.cget("width")) - w) > 2:
@@ -11618,11 +11769,19 @@ class WindowCheck:
             self.pump((lambda t: lambda: time.time() - t > 0.4)(time.time()))
             bad = []
             right = app.winfo_rootx() + app.winfo_width()
-            for nm in ("btn_back", "btn_next", "btn_accept", "btn_all", "btn_more", "btn_conv", "btn_one", "comp_box", "belt_todo", "belt_done", "btn_view_slider", "btn_view_side", "btn_kind", "btn_review", "btn_match", "btn_enrich", "btn_sample",
-                       "rb_brush", "rb_box", "rb_lasso", "btn_str_minus", "btn_str_plus", "btn_size_minus", "btn_size_plus", "btn_undo", "btn_full", "btn_peek",
-                       "grp_clean", "grp_repair", "grp_colour", "grp_letter", "grp_shape", "grp_revert"):     # (v0.36.83: the new toolbar)
-                w = getattr(app, nm, None) if not nm.startswith("grp_") else app.group_btns.get(nm[4:])
+            for nm in ("btn_back", "btn_next", "btn_accept", "btn_all", "btn_more", "btn_conv", "btn_one", "comp_box", "belt_todo", "belt_done", "btn_view_slider", "btn_view_side", "btn_page", "btn_review",
+                       "rb_brush", "rb_box", "rb_lasso", "btn_str_minus", "btn_str_plus", "btn_size_minus", "btn_size_plus", "btn_undo", "btn_full", "btn_peek", "btn_why",
+                       "grp_clean", "grp_repair", "grp_colour", "grp_letter", "grp_shape", "grp_revert"):     # (v0.36.83: the new toolbar; v0.37.36: Page type,
+                w = getattr(app, nm, None) if not nm.startswith("grp_") else app.group_btns.get(nm[4:])   # Match, Enrich and Test sample are in Page)
                 if w is None:
+                    continue
+                p_, hidden_ = w.master, False                  # v0.37.36: a line of the tools card that does not apply is hidden on purpose
+                while p_ is not None and p_ is not app:
+                    if not p_.winfo_manager():
+                        hidden_ = True
+                        break
+                    p_ = p_.master
+                if hidden_:
                     continue
                 try:
                     if w.winfo_manager() and (not w.winfo_ismapped() or w.winfo_rootx() + w.winfo_width() > right + 2 or w.winfo_width() < w.winfo_reqwidth() - 2):
@@ -11929,7 +12088,8 @@ class WindowCheck:
                 app._sync_counts()
                 left = len(app._left_to_clean()) + 1
                 label = str(app.btn_all.cget("text"))
-                main = str(app.btn_all.cget("style")) == "Main.TButton" and app.btn_all.winfo_rootx() > app.btn_start.winfo_rootx()
+                main = str(app.btn_all.cget("style")) == "Book.TButton" and app.btn_all.winfo_rootx() < app.btn_conv_all.winfo_rootx()   # (v0.37.36: first in
+                #                                                                           WHOLE BOOK, blue - only Push to Completed is green)
                 waiting = not app._saved_now(app.jobs[1])  # page 2 (left waiting by the step before) is not saved ...
                 app.btn_all.invoke()                       # ... v0.36.91: one click runs everything at once, nothing to look at first
                 ran = app.auto_accept and app._batch_save
@@ -11943,7 +12103,7 @@ class WindowCheck:
             got = files(self.out)
             return (waiting and ran and label == CLEAN_ALL_TEXT and left > 0 and main and conv_first and len(got) == 8 and all(p.suffix == ".webp" for p in got)
                     and not kept and set(words()) == {"Saved"},
-                    "button %r (expected %d), main button at the right %s, page 2 not saved before %s, ran at once %s, converted page first %s, %d files (%s), working copies left: %s" % (
+                    "button %r (expected %d), main button first in WHOLE BOOK %s, page 2 not saved before %s, ran at once %s, converted page first %s, %d files (%s), working copies left: %s" % (
                         label, left, main, waiting, ran, conv_first, len(got), sorted({p.suffix for p in got}), kept[:4]))
         self.step("Process remaining images: one click saves the converted pages and cleans and saves every other page", cleanall)
 
@@ -11991,6 +12151,37 @@ class WindowCheck:
                         "Pause went back to the page being cleaned %s; paused %s, resumed with the same count %s, stopped %s, some pages saved and some waiting %s") % (
                 shown, fits, run_txt, view, opened, paused, resumed, stopped, some)
         self.step("Process remaining images: how far, time left, Pause / Resume and Stop", pausestop)
+
+        def belt():                                        # v0.37.36: the page belt - Return to Queue (left), Push to Completed (right, green)
+            pause = lambda s_: self.pump((lambda t: lambda: time.time() - t > s_)(time.time()))
+            order0 = app._completed_order()
+            waiting = [k for k, j in enumerate(app.jobs) if not app._saved_now(j) and not app._saving(j) and not j.conv]
+            if len(order0) < 2 or not waiting:
+                return False, "needs two saved pages and one waiting (saved %d, waiting %d)" % (len(order0), len(waiting))
+            app._goto(waiting[0]); pause(0.4)
+            app.pull_completed(); pause(0.4)
+            first = app.idx == order0[0]                   # the last page saved comes back first ...
+            app.pull_completed(); pause(0.4)
+            second = app.idx == order0[1]                  # ... pressed again, the one saved before it
+            side = (str(app.btn_back.cget("text")) == PUSH_DONE_TEXT and str(app.btn_back.cget("style")) == "Save.TButton"
+                    and app.btn_next.winfo_rootx() < app._centre.winfo_rootx() < app.btn_back.winfo_rootx())
+            here = app.idx
+            app.btn_next.invoke(); pause(0.4)              # Return to Queue: the next page waiting, nothing saved
+            pulled = app.idx == app._next_unsaved(here) and app._saved_now(app.jobs[here])
+            not_clean = str(app.btn_back.cget("text")) == "Next page\n(waiting)" and str(app.btn_back.cget("style")) == "TButton"
+            app._goto(order0[1]); pause(0.4)
+            seq0 = int(getattr(app.jobs[order0[1]], "push_seq", 0))
+            app.btn_back.invoke()                          # Push to Completed: saved again, and now the last one saved
+            self.pump(lambda: not app._want_save and not app._direct and not app.saver.pending(), 120)
+            pushed = int(getattr(app.jobs[order0[1]], "push_seq", 0)) > seq0 and app._completed_order()[0] == order0[1] and app.idx != order0[1]
+            in_row = app.btn_accept not in getattr(app, "_acts_want", []) and app.btn_page in getattr(app, "_acts_want", [app.btn_page])
+            self.shot("page belt: Return to Queue, Push to Completed")
+            ok = first and second and side and pulled and not_clean and pushed and in_row
+            return ok, ("Pull from Completed brought back the last page saved %s, then the one before %s; Push to Completed green on the right, Pull from "
+                        "Queue on the left %s; Return to Queue took the next waiting page and saved nothing %s; on a page not cleaned the right button "
+                        "says so %s; Push saved the page again and it is the last one saved %s; no second Push under the picture %s") % (
+                first, second, side, pulled, not_clean, pushed, in_row)
+        self.step("page belt: Return to Queue / Push to Completed / a COMPLETED page comes back", belt)
         return self.finish()
 
     def finish(self):
