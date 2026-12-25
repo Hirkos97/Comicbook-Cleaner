@@ -1,8 +1,197 @@
+0.37.30 THE WEBSITE FOOTER BANNER IS CUT WHOLE WHEN THE BOTTOM OF ITS WRITING IS GREYED BY JPEG.
+        1. WHAT WAS WRONG. Sample 19 ('Did not remove bottom as it should have', tag 'Edge or crop wrong'): the 80 px 'Read more FREE comics on
+           ReadComicOnline' banner was not found. find_footer_banner walks up from the bottom row while each row is banner-like; the soft bottom
+           edge of the white writing, greyed by JPEG, made one row only 63% black or white (it needs BANNER_BW 75%), so the walk stopped 26 rows up
+           and the 54 rows found were too few for the banner's own checks. Page edge then took the lowest 27 px as a black scan edge and painted
+           them as paper; the writing stayed. The owner trimmed 5.3% by hand.
+        2. FIX. comic_cleaner.py find_footer_banner: a row that has the black ends (BANNER_EDGE_TIGHT) and is at least 35% black but fails the
+           black-and-white share is skipped, up to BANNER_SKIP (2) such rows in a row; a third ends the banner as before. Every other check on the
+           band (at least 3 all-black rows, computer black, no colour, white writing in the middle, BANNER_MIN - BANNER_MAX of the page) is unchanged.
+        3. NOT CHANGED. Pages without such a banner: banner detection gives the same answer as 0.37.29 on all 80 golden pages and 10 regress pages
+           (none of them has a banner). The rest of the cleaning.
+        4. LIMITS. A banner whose writing leaves three or more greyed rows in a row is still cut short (none seen); then Trim / rotate by hand.
+           Sample 19's page is not in the test pages (it would go in the private zip); the test uses a made-up banner with the same greyed rows.
+        5. TESTS. v123_banner_grey_text_rows: one or two greyed rows - the whole 80 px banner; five in a row - not taken whole (mutant: no row
+           skipped - noticed; mutant: skips never counted - noticed). v118's banner checks (writing near the ends, colour, grey stripes) pass as before.
+        6. RESULTS. Sample 19: find_footer_banner 0 -> 80; cleaned, the page is 1504 px high with no banner (it was 1515 with the writing left after a
+           5.3% hand trim). Checks: edge, session, tools ALL PASS; cover 18; fuzz 1722 / 0; window 23 of 23. Golden: banner detection compared on
+           all 80 golden and 10 regress pages (no change); the full golden set is for the owner's PC.
+
+0.37.29 MOVE (H): PAN THE ZOOMED PICTURE WITH A TOOL CHOSEN; KEEP COLOUR'S FILL AREA WORKS ON THE BLACKENED AREA; TRIM CAN ADD A PAPER BORDER.
+        1. WHAT WAS WRONG / ASKED. (a) 'The Cleaner should have a selector so that when you zoom into the image you can move it around. If you
+           select a cleaning tool, currently that tool stays active and it becomes challenging to move the zoomed picture around without enacting
+           a cleaning tool.' A left drag always worked the tool that was on; only a right drag panned, and nothing said so in the card. (b) 'Keep
+           Color doesn't have any sub tools like brush or box. It only generates a box. It should also have a pick tool that behaves like add color
+           but instead restores colors within the black outlined border. Same rules.' Keep colour did offer Brush / Box / Fill area, but every
+           message said 'box' (also after a Brush stroke), and Fill area could not work: the dark jacket it is for has been turned black by Deep
+           black ink, so Fill area took it for a black line ('That is a black line. Click inside the area next to it').
+        2. FIX. (a) comic_cleaner_gui.py: Select with starts with Move. With Move the tool stays chosen (its Strength and everything else kept)
+           but the picture is told no tool works there: a drag moves the zoomed picture, a click zooms in, right-click zooms out, and nothing on
+           the page changes. H switches Move on and back to the way of selecting used before it (Brush, Box or Fill area); picking one of those
+           works too; Tab from Move goes to the tool's first way. Banner 'Move: drag to move the picture (H to work again)'. H opened Spots too
+           (as D does); it is Move now. The four buttons are narrower so the card is no wider than before. (b) comic_cleaner.py
+           keepcol_fill_area: Fill area for Keep colour finds the area on the page as it was before Deep black ink (where the jacket still has
+           its colour), and anything that step darkened by more than KEEPCOL_FILL_CHANGED (12) is never a wall (fill_area's new not_ink), so only
+           lines that were black already - the outline - stop it; same Colour match, gap closing and speck rules as Fill area. The window uses it
+           for Keep colour; the colour comes back inside the area only (the edit records the area, replayed after a re-clean). Keep colour's
+           hint and messages name Box, Brush and Fill area and no longer say 'box' after a stroke or a click.
+           (c) Asked while this was being built: 'Allow trim to use negative values to add paper border to pages when needed.' Trim / rotate
+           took 0 - 30 % per side and could only cut (or paint the cut strip as paper, keeping the size).
+           FIX (c): comic_cleaner.py geometry_edit: a trim side below 0 adds a border of plain paper that wide (a share of that side's length,
+           at most TRIM_ADD_MAX 30 %), made with extend_page (the page's own edge colour, smoothed along the side, no art copied); positive sides
+           cut as before; both can be mixed (cut first, then the border). restoration_session.trim_effective: the page margin setting moves
+           only the cut sides; an addition is kept even when nothing is left to cut. Window: the side boxes go from -30 to 30 with 'A negative
+           number adds a border of plain paper instead', '~N px added', and the preview shows the added paper round the page (green dashed
+           edge); the report says 'paper border added: left 10.0%'.
+        3. NOT CHANGED. Every tool's Brush / Box / Fill area; Fill area for the other tools; right-drag panning; the mouse wheel zoom; Keep
+           colour's Box and Brush results; the cleaning.
+        4. LIMITS. The added border is one plain colour per side (taken from that side's edge); a page whose art runs to the edge gets that
+           art's colour smoothed into the border, so pick a cut first there. Keep colour's Fill area needs the page as it was before Deep black ink, like the tool itself (not there when that step did not
+           change the page). A jacket whose outline Deep black ink also darkened a lot (a grey outline turned black) has no wall there, so the area
+           can run on past it: Box or Brush then. Move is not remembered after closing the program (it starts on Box, as before).
+        5. TESTS. v121_move_and_keepcol_fill: a very dark navy jacket split by a line - the ordinary Fill area takes it for ink; Keep colour's
+           finds the clicked half and nothing else (mutants: what Deep black ink darkened still a wall - noticed; found on the cleaned page -
+           noticed); Move: the tool chosen does not work (mutant: Move ignored - noticed), no tool nothing to keep, H on and back to the way
+           used before (mutant: always Box - noticed), Tab from Move. Window check: H turns Move on with Keep colour chosen, a drag moves the
+           zoomed picture and changes nothing, H goes back to Box, and Keep colour's Fill area gives a blackened jacket its colour back.
+           v122_trim_adds_paper: left 10 % and bottom 20 % added with the right 5 % cut gives the right size, the border is plain paper, the
+           page is kept, additions alone work, too much is refused (mutant: paper never added - noticed); the margin setting moves cuts only;
+           the dialog keeps -10 as an addition and says '~30 px added' (mutant: negatives turned into 0 - noticed). Old checks brought up to
+           date: v98 (H is Move, D opens Spots), v119 (Fill area button width).
+        6. RESULTS. A dark navy area that Deep black ink turned black, split by a line: Fill area (Keep colour) gives the clicked half its colour
+           back (40, 51, 113) and leaves the other half and the page as they were; Brush changes only the stroke. Move: with Keep colour chosen a
+           drag moved the zoomed picture and changed nothing. Trim: -10 % left, -20 % bottom, 5 % right gives a 480 x 315 page from 400 x 300
+           with a plain paper border. The Select with row is four narrower buttons; the card is as wide as before. Checks: edge ALL PASS after
+           three old checks were brought up to date (v98 H key, v119 button width, geometry: -10 % is no longer refused, -50 % is); session,
+           tools ALL PASS; cover 18; fuzz 1722 / 0; window 23 of 23 (new step: Move and Keep colour Fill area). Golden not run (no cleaning
+           change).
+
+0.37.28 NEEDS REVIEW UNDER QUEUE; THE TOOLS HAVE THE LEFT COLUMN'S WHOLE HEIGHT (AND SCROLL IF STILL SHORT).
+        1. WHAT WAS WRONG. 0.37.27 LIMITS: on a window 900 px high, Add colour's controls pushed NEEDS REVIEW below the bottom of the left
+           column. Asked how to handle it; the owner picked 'NEEDS REVIEW at the bottom of the QUEUE column' ('That one works'), with a scroll bar
+           on the tools as the last resort.
+        2. FIX. comic_cleaner_gui.py: column 0 is QUEUE over NEEDS REVIEW, two equal halves. Belt(vertical=True): NEEDS REVIEW's pages one
+           above the other, as many as the half holds (at most REVIEW_SLOTS 4); they get smaller to fit, down to REVIEW_MIN_H (64 px) tall,
+           before one is left out; title, count and Flagged on lines of their own. The FIX TOOLS card has rows 1-3 of column 1 (the whole height)
+           inside a scroll area (_lcanvas): _ltools_fit keeps it as wide as the card and shows a scroll bar only when the card is taller than
+           the room; the mouse wheel scrolls it then.
+        3. NOT CHANGED. Which pages NEEDS REVIEW shows and in what order; a click opens a page; QUEUE paging; the tools themselves.
+        4. LIMITS. At 900 px high NEEDS REVIEW shows 2 or 3 pages (it said 4 in a row before); the count above them still says how many wait.
+           With Add colour on at 900 px the tools are 14 px taller than the room, so the thin scroll bar shows.
+        5. TESTS. v120_review_under_queue_and_tool_scroll (real widgets): 3 waiting pages in one column inside the half (mutant: the old row
+           layout - noticed; mutant: pages never made smaller - noticed), at most 4, a short column shows fewer not cut pages; no scroll bar when
+           the tools fit, one when they do not (mutant: never - noticed). Window check: QUEUE over NEEDS REVIEW, slots one above the other.
+           v95 / v115 / v118 layout text checks updated.
+        6. RESULTS. Window at 1560x900: QUEUE, then NEEDS REVIEW with 2 of 2 waiting pages, the tools down the whole column. Checks: edge ALL
+           PASS after three old text checks were brought up to date (v81, v102, v111); session, tools ALL PASS; cover 18; fuzz 1722 / 0;
+           window 22 of 22. Golden not run (no cleaning change).
+
+0.37.27 PROCESS REMAINING IMAGES; SLIDER ON A PROCESSED PAGE WHEN PAUSED; FILL AREA REPLACES FREE-FORM; DEEPER RICH ENRICHMENT.
+        1. WHAT WAS WRONG / ASKED. (a) 'Change Finish Remaining Images to Process Remaining Images.' (b) 'When I pause and select an already processed
+           image, I should see the slider so I can view the difference between clean and not.' A page saved during a run went straight to the output
+           folder and its lined-up original (NNNNN_o.png, what the slider shows) was never written; and _drop_stage deleted it for any page once
+           saved. Paused, such a page had the divider but nothing under it. (c) 'Replace Freeform with a function where if I click the cursor it will
+           perform the cleaning task more like a coloring book section ... within the section that is contained by black ink or is all the same
+           contiguous color set.' Answers: stop at black ink or a colour change; close small gaps; the Brush size slider becomes Colour match; name
+           Fill area; no preview (Z undoes). (d) Enrich: 'it did slightly enrich the right side of the page but ignored the left. Also, I want the
+           highest value to be a much deeper color enrichment. I would place what happened on the right ... at a "gentle" or "Medium" level.'
+        2. FIX. (a) CLEAN_ALL_TEXT and every message say Process remaining images. (b) _submit writes the lined-up original during a run too, and
+           _drop_stage keeps it (only a Convert only page loses it); the temporary folder (with these copies) still goes at Start over / close.
+           (c) comic_cleaner.py fill_area: ink is grey below FILL_INK (110) and nearly neutral (chroma under FILL_INK_CHROMA 28), or darker than
+           FILL_BLACK (40) - a dark red or blue is a colour; ink is thickened FILL_GAP (2 px) so breaks up to about 4 px close; colours are compared
+           after a FILL_SMOOTH blur (printing dots) within Colour match (Lab, default FILL_TOL 12); the area is the connected part round the click,
+           grown back to the ink; holes it surrounds with at most FILL_SPECK (40) dark pixels (dust, a stain) are part of it, holes with drawn art
+           (a character, lettering) are not. fill_rings turns it into outlines (edge and holes); poly_mask fills a list of outlines together, so
+           every tool that took a free-form outline takes a Fill area the same way (kept inside the area only, replayed after a re-clean).
+           Window: Select with is Brush / Box / Fill area (a saved Free-form choice becomes Fill area); a click (not a drag) fills; the Brush size
+           line is 'Colour match' (4 - 40, [ and ] step 2, remembered); hints and banners say 'click inside an area'. The tall tools card is kept
+           narrow with a tool on (the group's empty third column, the hint's wrap and the Strength word no longer widen it; Add colour's Hex and
+           Paper on a line of their own). (d) Enrich levels: Gentle 0.7 (what every page gets by default), Medium 1.0 (the old Rich - what you saw),
+           Rich 1.8. Above 1.0 the weak-colour floor comes down toward ENRICH_DEEP_FLOOR (3.5), so pale washes are lifted too.
+        3. NOT CHANGED. Cleaning at the default enrichment (0.7) - the golden set is untouched; Brush and Box; what each tool does; the run itself.
+        4. LIMITS. Enrich 'ignored the left': I could not reproduce it without page 31. Uniform pale colours were already lifted; the very palest
+           washes (lightness over about 84 with chroma under about 10) are still held back at every level, as a guard against paper grain turning
+           into speckle - if the left side of page 31 is such a wash, Rich lifts it only a little. Fill area: a line with a gap wider than about 4 px
+           leaks (Colour match lower helps; Z undoes); a stain that runs up to the area's edge is a colour change and stops it; a dark speck over
+           40 px counts as art. The slider copies take disk space in the temporary folder for the whole session (one PNG per page). On a window
+           900 px high, Add colour's controls push NEEDS REVIEW below the bottom of the left column.
+        5. TESTS. v119_fill_area_slider_enrich: Fill area stops at a broken line (mutant: gaps not closed - leaks, noticed), takes dust inside it
+           (mutant: dust left out - noticed), leaves out drawn art and a dark red band and takes the band when clicked (mutant: dark red is ink -
+           noticed), outlines give back the area; Free-form gone from every tool; a page saved during a run keeps its slider original (mutant: the
+           0.37.26 rule - noticed); Process remaining images; Enrich levels; Rich lifts a pale wash (mutant without the floor change - noticed),
+           leaves cream paper, deepens red; the default level is bit for bit as before. Window check: the Free-form step is now a Fill area step
+           (a black ring drawn round a speck, a click inside it: the speck goes, a speck outside stays); the tools column stays under 360 px with Add
+           colour on; slider copies are allowed in the working folder. v73 / v118 / older name checks updated.
+        6. RESULTS. Sample 22 page: the orange circle, the burst balloon (letters left out) and the page margin (panels left out) are each one
+           click. Checks: edge ALL PASS after v84 was brought up to date (it expected the slider copy to be deleted); session, tools ALL PASS; cover
+           18; fuzz 1722 / 0; window 22 of 22 (and the new tools-width check fails on a copy with the old column, 491 px). Golden not run here:
+           cleaning at the default level is unchanged.
+
 Comic Page Cleaner - version history
 ====================================
 Every iteration gets a new number in comic_cleaner.py (__version__). The number is shown in the
 window title, by `comic_cleaner.py --version`, in the "version" column of each cleaning report,
 in the exe's file name (ComicPageCleaner-v<version>.exe) and in its Windows Properties > Details.
+
+0.37.26 NO SLIDER WHILE PROCESSING; TALL FIX TOOLS CARD (PICTURE FURTHER LEFT); BANNER WITH WRITING NEAR THE EDGE.
+        1. WHAT WAS WRONG. (a) 'Don't show the slider unless the image is paused or stopped. It should be hidden while processing.' Since 0.37.16 the
+           slider showed the original of the last cleaned page during a Finish remaining images run. (b) 'Move the image further left to make more
+           room for the what was done area. Make the Cleaning tools expand vertically to make up the difference' / 'about 3/4 inch further left'.
+           (c) Sample 22: 'The "Read more FREE comics on ReadComicOnline" border is still not getting cropped. This should be removed 100% of the
+           time on any page that it is found on!' The writing on that banner starts 33 px (3%) from the left edge; find_footer_banner wanted the
+           outer 5% of every banner row black, so it stopped at the writing and found no banner (only 28 px went as a black scan edge).
+        2. FIX. (a) comic_cleaner_gui.py: while a run is going (auto_accept) _aligned gives no original, _slider_place takes the divider away and
+           _sync_view_box hides the Slider / Side by side buttons; _set_batch puts them back the moment the run is paused, stopped or done.
+           (b) CARD_TALL: the FIX TOOLS card is the tall one in every window - each name on its own line above its controls, the five tool
+           buttons three to a line, Undo / Reset / Show before two to a line, sliders 110 px, a group's tools two to a line under its name;
+           NEEDS REVIEW no longer asks for more width than the card. The left column is 330 px instead of 416 at 1560 px: the picture is 86 px
+           further left and the step list ("What was done") 86 px wider. (c) comic_cleaner.py find_footer_banner: a row also counts as banner
+           when only its outer BANNER_EDGE_TIGHT (1.5%) is black at both ends, at least 35% of it is black and BANNER_BW (75%) of it is pure
+           black or white; the writing may run to 1.5% of the ends. The cut still runs first in clean_array, as in 0.37.24.
+        3. NOT CHANGED. The run itself; the picture of the last cleaned page during the run (0.37.5); the slider when no run is going; what each
+           tool does; every banner guard of 0.37.24 (pure computer black, no colour, at most 8% of the height, white writing roughly central,
+           3 all-black rows); a banner 0.37.24 found is found the same (the old row test is tried first).
+        4. LIMITS. The 0.37.16 code that kept the last cleaned page's original for the slider is still there but unused. A banner whose writing
+           touches the very edge (inside 1.5%), or a grey / coloured banner, is still not cut. In a very wide window the tools card is still the
+           tall one (no wide card any more).
+        5. TESTS. v109_run_slider rewritten: no slider during a run - mutant: the 0.37.16 slider during the run - noticed; paused / stopped the
+           page's own original is back; the divider and the view buttons go while processing and come back after. v118_banner_edge_and_tall_tools:
+           a banner with writing from 3% of the width is found whole - mutant without the new row test misses it, noticed; no banner, a part in
+           colour, grey stripes - not banners; the tall card is narrower and taller than the wide card in a real window. v95 text checks updated.
+        6. RESULTS. Sample 22: banner of 83 rows found (was 0). No banner found on any golden or regress page. Window at 1560x900: the picture
+           moved from x=638 to x=552. Checks: edge ALL PASS after two old
+           tests were brought up to date (v73 expected the slider code, v117 the NEEDS REVIEW line); session, tools ALL PASS; cover 18; fuzz
+           1722 / 0; window 22 of 22. Golden not run here (cleaning changed only for pages with a banner; none of the 80 has one).
+
+0.37.25 BOLD TEXT (LETTERS TOOL); REVERT GONE; NEEDS REVIEW SHORTER; COMPLETED WIDER; PICTURE 25% SMALLER.
+        1. WHAT WAS WRONG. (#10) 'Text-strengthen option in the Lettering tool (darken / thicken letters only; undo / reset)'. And: 'Make Needs
+           Review shorter so that there is more room for the cleaning tools'; 'Let's get rid of Revert (R), it seems redundant'; 'make the
+           completion box on the right wider so the images are 25% bigger'; 'Make the big picture 25% smaller and give the space to the What
+           was done column'.
+        2. FIX. comic_cleaner.py strengthen_lettering + _letter_pieces: inside the marked area the dark pieces on a light ground (a balloon,
+           a caption, paper; the ground found by a closing wider than a stroke) are split up, and only pieces that come in rows count as
+           letters - at least 3 others of the same height (within a third), tops and bottoms on one line, a gap under 2 heights; then the
+           rest of each such line joins (narrow letters, words whose letters touch, full stops, dashes). At least 6 letters, or nothing is
+           done. The 1 px rim round each letter is filled 60% toward the stroke's own colour (thicker) and the strokes lose 55% of their
+           lightness (darker), times the Strength (30-170%); ink keeps its hue and nothing is made lighter. comic_cleaner_gui.py: Bold text
+           (J) in the Letters group (Clean text, Bold text, Redraw), box / brush / free-form, Strength; an edit like the others ('bold'): Z
+           undoes it, Reset page takes it off, a page cleaned again gets it back; a 'Lettering made bolder' row. Revert: its group button and
+           the R / K keys are gone (Undo fix and Reset page remain; an older saved Revert edit still replays). NEEDS REVIEW: one row of 150
+           px at the foot of the left column (it took all the height under the tools). COMPLETED: 150 px (120 under 1800 px), 25% wider than
+           QUEUE, so its pages are 25% bigger. The picture: 75% of the size it was; the step list takes the room (weight 1).
+        3. NOT CHANGED. The automatic cleaning (Bold text is a hand tool only); Clean text and Redraw; the other tools.
+        4. LIMITS. Bold text finds letters by rows: a single word alone on a line of fewer than 4 letters, or very irregular hand lettering,
+           may be left out (widen the box to whole lines); a run of art made of letter-sized marks in a line (a row of rivets) could be taken
+           for letters. Letters on a dark ground are not touched. Heavy bold lettering can fill its counters at high Strength.
+        5. TESTS. edge_tools_tests.py v117_bold_text_and_layout (20 checks): letters darker and 20%+ more ink; outline, frame, drawn art and the
+           ground untouched; nothing lighter; no lettering / dark ground - nothing; Strength orders the result - mutants: every dark piece a
+           letter (the art made bolder), thickened but not darkened - noticed; the tool in the Letters group, J, Strength, box / brush /
+           free-form, replayed, named, undoable; Revert gone; the three layout sizes. Tried in the real window at 1560 x 900 on the owner's
+           page 16: Bold text on the top balloons made 3861 letter pixels bolder, Z put the page back exactly, a box over art only changed
+           nothing ('No lettering found').
+        6. RESULTS. edge_tools_tests 1 failure in the first run (a layout text check still naming the 0.37.23 NEEDS REVIEW place), updated and
+           its group re-run: pass; session_tests, tools_tests ALL PASS; cover_tests 18; fuzz_tools 1722 runs, 0 failures; window check 22 of 22.
+           Golden set not run here (the owner runs it on the PC; the automatic cleaning is unchanged).
 
 0.37.24 WEBSITE FOOTER BANNER CUT OFF; AN INSIDE PAGE NO LONGER TRIMMED LIKE A COVER OR PAINTED OVER AT ITS SIDES.
         1. WHAT WAS WRONG. (#7) 'Auto-crop the black footer banner "Read more FREE comics on ReadComicOnline", with false-positive guards' (3 sample

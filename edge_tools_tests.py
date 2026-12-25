@@ -167,7 +167,7 @@ def geometry():
     check("trim: keep-size gives back the same size", k is not None and k.shape == pg.shape)
     check("trim: ... and the middle of the page is unchanged", np.array_equal(k[60:H - 60, 40:W - 40], pg[60:H - 60, 40:W - 40]))
     check("trim: ... and the added margin is paper colour (no art copied)", float(k[:, :30].std(axis=(0, 1)).max()) < 0.06)
-    for bad in ({"frac": [0.3, 0, 0.3, 0]}, {"frac": [0, 0.3, 0, 0.3]}, {"frac": [0, 0, 0, 0]}, {"frac": [-0.1, 0, 0, 0]},
+    for bad in ({"frac": [0.3, 0, 0.3, 0]}, {"frac": [0, 0.3, 0, 0.3]}, {"frac": [0, 0, 0, 0]}, {"frac": [-0.5, 0, 0, 0]},   # (v0.37.29: -0.1 adds paper now; past -30 % is refused)
                 {"frac": [float("nan"), 0, 0, 0]}, {"frac": [0.1, 0]}, {"frac": "abc"}, {}):
         check("trim: refused %r" % (bad,), cc.geometry_edit(pg, dict(bad, kind="trim")) is None)
     check("trim: a page that would be left under 64 px is refused", cc.geometry_edit(np.zeros((70, 70, 3), np.float32), {"kind": "trim", "frac": [0.1, 0, 0, 0]}) is None)
@@ -5217,7 +5217,7 @@ def v81_strip_bar():
     gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
     check("window: the strip uses the new bar, says which page is on screen, and the window check presses it",
           "self.sb = StripBar(self, command=self.canvas.xview)" in gui and '"Page %d of %d" % (idx + 1, len(jobs))' in gui
-          and 'self.step("layout: QUEUE | tools over NEEDS REVIEW | picture, buttons, THIS PAGE | step list | COMPLETED", line)' in gui)     # (v0.36.95: the strip gave way to the belts; the window check presses those)
+          and 'self.step("layout: QUEUE over NEEDS REVIEW | tools | picture, buttons, THIS PAGE | step list | COMPLETED", line)' in gui)     # (v0.36.95: the strip gave way to the belts; the window check presses those)
 
 
 def v80_cover_strip():
@@ -5474,7 +5474,7 @@ def v73_slider_view():
         ref = (np.arange(30 * 20 * 3) % 251).astype(np.uint8).reshape(30, 20, 3)
         job = types.SimpleNamespace(conv=False, clean=ref.copy(), ref=ref, state="saved", work="p1", _ref_img=None)
         pane = types.SimpleNamespace(split=None, redraw=lambda: None)
-        w = types.SimpleNamespace(view_mode="slider", _split_pos=0.5, pane_c=pane, fix_mode=False, _other_tool=lambda: None, _work=tmp, _saved_shown=False,
+        w = types.SimpleNamespace(view_mode="slider", _split_pos=0.5, pane_c=pane, fix_mode=False, auto_accept=False, _other_tool=lambda: None, _work=tmp, _saved_shown=False,
                                   saver=types.SimpleNamespace(busy_for=lambda p: False), _page=lambda: job,
                                   _run_view_on=lambda: False)                    # (v0.37.16: no run going on)
         for k in ("_aligned", "_slider_place", "_dst_o"):
@@ -5494,7 +5494,7 @@ def v73_slider_view():
     got = run(methods(gui))
     check("slider: under it the lined-up original (also from the kept copy); none for convert-only or unprocessed pages; tools move it aside and put it back", got == want, got)
     for name, old, new in (("a convert-only page with an original under the slider", "        if job is None or job.conv:\n            return None\n", "        if job is None:\n            return None\n"),
-                           ("a slider that stays on while a tool is drawing", "if self.view_mode == \"slider\" and not tool_on else None", "if self.view_mode == \"slider\" else None"),
+                           ("a slider that stays on while a tool is drawing", "if self.view_mode == \"slider\" and not tool_on and not self.auto_accept else None", "if self.view_mode == \"slider\" and not self.auto_accept else None"),
                            ("a slider that forgets its place", "        if pc.split is not None:\n            self._split_pos = pc.split\n", "")):
         assert gui.count(old) == 1, name
         check("slider (mutant): %s is caught" % name, run(methods(gui.replace(old, new))) != want)
@@ -6842,7 +6842,7 @@ def v111_busy_words_red_tools():
     check("run: the page being cleaned says Cleaning (Converting for a converted page)", '"Converting" if j.conv else "Cleaning"), False)' in gui)
     check("small pages: Cleaning / Converting on a second line, other words cut to the number",
           'BELT_BUSY_WORDS = ("Cleaning", "Converting")' in gui and 'word = ("%s\\n%s" % (num_, what_)) if what_ in BELT_BUSY_WORDS else num_' in gui)
-    check("NEEDS REVIEW is red", 'title_fg=STATE_COLOURS["flag"], cap=REVIEW_SLOTS)' in gui and "fg=title_fg or MUTED" in gui)
+    check("NEEDS REVIEW is red", 'title_fg=STATE_COLOURS["flag"], cap=REVIEW_SLOTS,' in gui and "fg=title_fg or MUTED" in gui)
     check("v0.37.19: no Flagged button on NEEDS REVIEW; its title line counts the flagged pages",
           'self.btn_review.pack(side="right")' not in gui and '"  \\u00b7  %d flagged" % nflag_ if nflag_ else ""' in gui)
     check("moving to another page switches the fix tool off",
@@ -6912,14 +6912,40 @@ def v109_run_slider():
         r._run_view_on = lambda: mod.App._run_view_on(r)
         return r
 
+    # v0.37.26 ('Don't show the slider unless the image is paused or stopped. It should be hidden while processing'): no slider during a run
     r = fake(g)
-    got = g.App._aligned(r)
-    check("run: the slider has the last cleaned page's original after the run freed it", got is r._run_ref)
-    r.pane_c.img = Image.new("RGB", (41, 60))
-    check("run: ... not when the picture is another size (no misplaced slider)", g.App._aligned(r) is None)
-    m = gui_mutant(("        if self._run_view_on():                                # v0.37.16", "        if False:                                # v0.37.16"))
+    check("run (v0.37.26): no slider while the run is processing", g.App._aligned(r) is None)
+    m = gui_mutant(("        if self.auto_accept:                                   # v0.37.26", "        if False:                                   # v0.37.26"))
     rm = fake(m)
-    check("run (mutant): taking the page being cleaned leaves no slider - noticed", m.App._aligned(rm) is None)
+    check("run (mutant): a slider shown during processing (the 0.37.16 one) - noticed", m.App._aligned(rm) is rm._run_ref)
+    r.auto_accept, r._run_view = False, None                     # paused or stopped: the page's own original again
+    pg = type("J", (), {})()
+    pg.conv, pg.state = False, "saved"
+    pg.clean = np.zeros((60, 40, 3), np.uint8)
+    pg.ref = np.full((60, 40, 3), 9, np.uint8)
+    pg._ref_img = None
+    r._page = lambda: pg
+    got = g.App._aligned(r)
+    check("run (v0.37.26): paused or stopped, the slider is back (the page's original)", got is not None and got.size == (40, 60))
+    sp = type("R", (), {})()
+    sp.pane_c = type("P", (), {"split": None, "redraw": lambda self: None})()
+    sp._split_pos, sp.view_mode, sp.auto_accept, sp.fix_mode = 0.5, "slider", True, False
+    sp._other_tool = lambda: False
+    g.App._slider_place(sp)
+    hid = sp.pane_c.split is None
+    sp.auto_accept = False
+    g.App._slider_place(sp)
+    check("run (v0.37.26): the divider goes while processing and comes back after (%s / %s)" % (hid, sp.pane_c.split), hid and sp.pane_c.split == 0.5)
+    vb = type("R", (), {})()
+    packed = []
+    vb._view_box = type("V", (), {"winfo_manager": lambda self: "pack" if packed else "", "pack": lambda self, **k: packed.append(1),
+                                   "pack_forget": lambda self: packed.clear()})()
+    vb.jobs, vb._finished, vb.idx, vb.auto_accept = [1], False, 0, True
+    g.App._sync_view_box(vb)
+    off = not packed
+    vb.auto_accept = False
+    g.App._sync_view_box(vb)
+    check("run (v0.37.26): the Slider / Side by side buttons are hidden while processing, back after", off and bool(packed))
     gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
     check("run: the copy is made when a page is done, dropped for a converted page and when the run ends",
           "self._run_ref = Image.fromarray(job.ref) if ok_ else None" in gui and gui.count("self._run_ref = None") >= 2)
@@ -7325,7 +7351,7 @@ def v102_fewer_counts():
     check("path (mutant): cutting the end off loses the folder's name - noticed", not m4.middle_cut(p_, 30).endswith("0010"))
     for txt_, what in (("self.status.pack_configure(before=self._line)", "the status line keeps its place"),
                        ("self._details.pack_propagate(False)", "the step list keeps its own size (v0.37.6: a column, the window's height)"),
-                       ('self.belt_todo.grid(row=0, column=0, rowspan=4, sticky="nsew"', "QUEUE down the left side (v0.37.23)"),
+                       ('lcol.grid(row=0, column=0, rowspan=4, sticky="nsew"', "QUEUE down the left side (v0.37.23; v0.37.28 over NEEDS REVIEW)"),
                        ("self.lbl_run = ttk.Label(self.lbl_acts_run,", "the run's progress, Pause and Stop under the picture (v0.37.5)"),
                        ('if job.resave or (job.state == "pending" and self._cleaning_shown(job)):', "a page being cleaned says so (not 'waiting')"),
                        ('st.configure("Main.TButton", background="#2f7d52"', "green = go (Finish remaining images)"),
@@ -7506,9 +7532,9 @@ def v98_white_gap():
     m = gui_mutant(("    out, n2 = cc.fill_white_dots(out, box, dots_params(s), di)", "    n2, di = 0, {}"))
     check("spots (mutant): Spots that only removes specks is noticed - the check can fail", m.spots_fix(sp, box)[0][410, 311].min() > 0.95)
     gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
-    check("spots: the Clean group is Stain, Spots, Eraser; D and H both open Spots",
+    check("spots: the Clean group is Stain, Spots, Eraser; D opens Spots (v0.37.29: H is Move)",
           [t for t, _l, _k in g.GROUP_TOOLS["clean"]] == ["fix", "specks", "eraser"] and g.TOOL_LABEL["specks"] == "Spots"
-          and '("h", self.toggle_specks_mode)' in gui and '("d", self.toggle_specks_mode)' in gui)
+          and '("h", self.toggle_move)' in gui and '("d", self.toggle_specks_mode)' in gui)
 
 
 def v97_forced_steps():
@@ -7740,11 +7766,11 @@ def v95_construction_line():
                        "done_now = []", 1)
     check("line (mutant): saved pages that stay on CLEANED are noticed - the check can fail", parts(bad2)[1] != [3, 2, 1, 9])
     # (v0.37.0: left to right - TO DO | Next | the page | Back | CLEANED | COMPLETED; the tools under the belts)
-    for txt, what in (("self.belt_todo.grid(row=0, column=0, rowspan=4", "QUEUE at the left (v0.37.23)"), ("self._ltools.grid(row=1, column=1", "the tools beside it"),
+    for txt, what in (("lcol.grid(row=0, column=0, rowspan=4", "QUEUE (over NEEDS REVIEW) at the left (v0.37.23 / 0.37.28)"), ("lwrap.grid(row=1, column=1, rowspan=3", "the tools beside it, the column's whole height (v0.37.28)"),
                       ("self.btn_next.grid(row=1, column=2, rowspan=3", "Next beside the tools, at the picture's middle (v0.37.6)"),
                       ("ccol.grid(row=1, column=3, rowspan=3", "the picture's column in the middle (v0.37.6)"),
                       ("self.btn_back.grid(row=1, column=4, rowspan=3", "Back right of the picture (v0.37.6)"),
-                      ("self.belt_done.grid(row=2, column=1, rowspan=2", "NEEDS REVIEW under the tools (v0.37.23)"),
+                      ("self.belt_done.grid(row=1, column=0, sticky=\"nsew\", pady=(8, 0))", "NEEDS REVIEW under QUEUE (v0.37.28)"),
                       ('self._rtools.pack(side="bottom", fill="x"', "THIS PAGE under the picture (v0.37.6)"),
                       ("comp.grid(row=0, column=6, rowspan=4", "COMPLETED at the right end, the window's height (v0.37.6)"),
                       ("self._details.grid(row=0, column=5, rowspan=4", "the step list down the right side (v0.37.6)"),
@@ -7753,10 +7779,10 @@ def v95_construction_line():
                       ('self._pic_head.pack(side="top", fill="x", pady=(0, 2), before=centre)', "the page's name over the picture, in its column (v0.37.6)"),
                       ("self.btn_conv_all = ttk.Checkbutton(g_book,", "Convert all as a button (v0.37.23: under the picture)"),
                       ('g_sel = group("Select with", l2_, "(Tab)")', "Select with on the left, under the tool buttons"),
-                      ("rb.grid(row=n_ // per, column=1 + n_ % per", "a group's tools three (or two) to a line (v0.37.1)"),
-                      ("self._card_layout(W - self._card_w_wide - dmin - comp_w - queue_w - 2 * 80 >= 480)", "a narrow card in a small window (v0.37.1 / 0.37.6)"),
+                      ("rb.grid(row=n_ // per + (0 if wide else 1), column=1 + n_ % per", "a group's tools three (or two) to a line (v0.37.1 / 0.37.26)"),
+                      ("self._card_layout(not CARD_TALL and W - self._card_w_wide - dmin - comp_w - queue_w - 2 * 80 >= 480)", "the tall card (v0.37.26)"),
                       ("self.brush_row = ttk.Frame(bar2,", "the tool's own controls inside the card (v0.37.1)"),
-                      ('self._ltools.grid(row=1, column=1, sticky="new"', "the card in the left column (v0.37.23)"),
+                      ('self._lwin = self._lcanvas.create_window(0, 0, window=self._ltools, anchor="nw")', "the card in the left column, in a scroll area (v0.37.23 / 0.37.28)"),
                       ('self._details = tk.Frame(line, width=300, height=200, bg=BG, highlightbackground=CARD_EDGE', "the step list in a card of its own (v0.37.2 / 0.37.6)"),
                       ("m = 2 * FIT_MARGIN if self.img.width > 4 * FIT_MARGIN else 0", "a grey frame round the fitted page"),
                       ("self.strip = ThumbStrip(self._spare", "the old strip is not shown")):
@@ -7790,7 +7816,7 @@ def v94_bottom_row():
         app = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "App")
         cls = ast.ClassDef(name="R", bases=[], keywords=[], body=[x for x in app.body if isinstance(x, ast.FunctionDef) and x.name in names],
                            decorator_list=[], type_params=[])
-        ns = {"time": _t, "CLEAN_ALL_TEXT": "Finish remaining images"}
+        ns = {"time": _t, "CLEAN_ALL_TEXT": "Process remaining images"}
         mod = ast.Module([cls], []); ast.fix_missing_locations(mod); exec(compile(mod, "row", "exec"), ns)
         return ns["R"]()
 
@@ -7838,7 +7864,7 @@ def v94_bottom_row():
     check("Save & next (mutant): the old Enter that only went to the next page is noticed - the check can fail", did2 == ["next"], did2)
 
     check("names: Save & next, Convert only (v0.36.99: the owner's word again), Next unsaved, Finish remaining images",
-          g.SAVE_NEXT_TEXT.startswith("Save & next") and g.CONV_TEXT == "Convert only" and g.START_TEXT == "Next unsaved" and g.CLEAN_ALL_TEXT == "Finish remaining images")
+          g.SAVE_NEXT_TEXT.startswith("Save & next") and g.CONV_TEXT == "Convert only" and g.START_TEXT == "Next unsaved" and g.CLEAN_ALL_TEXT == "Process remaining images")
     check("names (mutant): the 0.36.94-98 name Keep original is noticed - the check can fail",
           gui_mutant(('CONV_TEXT, CONV_ALL_TEXT = "Convert only"', 'CONV_TEXT, CONV_ALL_TEXT = "Keep original"')).CONV_TEXT != "Convert only")
     # (v0.36.95: the groups moved onto the construction line: this page's buttons under the picture, the whole book's on the TO DO belt)
@@ -7886,17 +7912,20 @@ def v91_clean_all_direct():
     except Exception:
         old = ""
     if "def _gate(self):" not in old:                       # (no git history here: put the old step back from its known text)
-        old = gui.replace("        self._stash(self._page())\n        self.walk = True\n        self._save_converts()\n",
-                          "        if self._gate():\n            self._goto(self._gate()[0])\n            return\n        self._stash(self._page())\n        self.walk = True\n        self._save_converts()\n", 1)
+        # (v0.37.24: a line now sits between 'walk = True' and '_save_converts()', so the old pattern no longer matched and the 'old version' was the
+        # new one: this check failed on a copy with no git history - the owner's PC. Only the two lines that are still there are matched.)
+        old = gui.replace("        self._stash(self._page())\n        self.walk = True\n",
+                          "        if self._gate():\n            self._goto(self._gate()[0])\n            return\n        self._stash(self._page())\n        self.walk = True\n", 1)
+        check("clean all: the old version could be put back from its text (no git history here)", old != gui)
         old = old.replace("    def clean_all_remaining(self):", "    def _gate(self):\n        return [0, 1, 2, 5, 6, 7, 10, 11, 12]\n\n    def clean_all_remaining(self):", 1)
     w, r_, b = run(old)
     check("clean all (mutant): the old version goes to a cover and waits - the check can fail", w and not r_)
     # v0.36.92: 'change the blue button in the lower right to "Finish remaining images" and then it would convert first (if needed) and clean second'
     g = gui_mutant()
     if g is not None:
-        named = lambda m: m.CLEAN_ALL_TEXT == "Finish remaining images"
-        check("finish: the button is called Finish remaining images", named(g))
-        check("finish (mutant): the old name is noticed - the check can fail", not named(gui_mutant(('"Finish remaining images", "Save & next', '"Clean all remaining", "Save & next'))))
+        named = lambda m: m.CLEAN_ALL_TEXT == "Process remaining images"
+        check("finish: the button is called Process remaining images (v0.37.27; was Finish remaining images)", named(g))
+        check("finish (mutant): the old name is noticed - the check can fail", not named(gui_mutant(('"Process remaining images", "Save & next', '"Finish remaining images", "Save & next'))))
         src = gui
         check("finish: it is the main (blue) button, and Start cleaning is not",
               'command=self.clean_all_remaining, style="Main.TButton")' in src and 'command=self.start_walk)\n' in src)
@@ -8038,7 +8067,7 @@ def v88_next_unsaved():
         app = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "App")
         cls = ast.ClassDef(name="R", bases=[], keywords=[], body=[m for m in app.body if isinstance(m, ast.FunctionDef) and m.name in ("start_walk", "_next_unsaved")],
                            decorator_list=[], type_params=[])
-        ns = {"CLEAN_ON_OPEN": False, "CLEAN_ALL_TEXT": "Finish remaining images",   # (v0.37.5)
+        ns = {"CLEAN_ON_OPEN": False, "CLEAN_ALL_TEXT": "Process remaining images",   # (v0.37.5)
               "needs_check": lambda j: bool(getattr(j, "review", None) and not getattr(j, "reviewed", False) and not getattr(j, "conv", False))}   # (v0.37.21)
         mod = ast.Module([cls], []); ast.fix_missing_locations(mod); exec(compile(mod, "walk", "exec"), ns)
         r = ns["R"]()
@@ -8152,9 +8181,9 @@ def v115_layout_queue_review_completed():
                      "    return (STRIP_W, DETAILS_COL_MIN)"))
     check("1560 px (mutant): no narrowing is noticed", m4.strip_widths(1544) != (g.STRIP_W_NARROW, g.DETAILS_COL_MIN_NARROW))
     gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
-    for txt_, what in (('self.belt_todo = PagedStrip(line, "QUEUE"', "QUEUE is a paged column"),
+    for txt_, what in (('self.belt_todo = PagedStrip(lcol, "QUEUE"', "QUEUE is a paged column"),
                        ('comp = PagedStrip(line, "COMPLETED"', "COMPLETED is a paged column"),
-                       ("cap=REVIEW_SLOTS)", "NEEDS REVIEW capped"),
+                       ("cap=REVIEW_SLOTS,", "NEEDS REVIEW capped"),
                        ("g_book = self._todo_row", "the TO DO buttons under the picture"),
                        ('self._view_box = ttk.Frame(info)', "the view buttons beside the page's name"),
                        ("self._page_card_shown(anyon)", "THIS PAGE follows the tools"),
@@ -8281,6 +8310,508 @@ def v116_banner_and_sides():
     check("profile (mutant): following the run into the art is noticed (%d)" % p5[200], p5[200] > 110)
 
 
+def v118_banner_edge_and_tall_tools():
+    """v0.37.26: a website banner whose writing runs to 3% of the edge (sample 22, 'This should be removed 100% of the time') is cut; the tall FIX TOOLS card
+    ('Move the image further left ... Make the Cleaning tools expand vertically'). Broken copies must fail."""
+    import cv2
+    import numpy as np
+    import comic_cleaner as cc
+
+    def page(h=1600, w=1069, x0=33, scale=1.4, bands=True):
+        a = np.full((h, w, 3), (200, 176, 148), np.uint8)
+        cv2.rectangle(a, (60, 60), (w - 60, h - 160), (20, 20, 20), 3)
+        cv2.rectangle(a, (63, 63), (w - 63, h - 163), (150, 190, 225), -1)
+        if bands:
+            a[h - 83:] = 0
+            cv2.putText(a, "Read more FREE comics on ReadComicOnline", (x0, h - 30), cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 255, 255), 3, cv2.LINE_AA)
+        return a
+    a = page()
+    g_ = cv2.cvtColor(a, cv2.COLOR_RGB2GRAY)
+    xs = np.nonzero((g_[-83:] > 170).any(0))[0]
+    hb = cc.find_footer_banner(a)
+    check("banner edge: writing from %d to %d px of 1069 - the whole banner found (%d of 83 rows)" % (xs.min(), xs.max(), hb), xs.min() < 53 and 80 <= hb <= 86)
+    m = mutant(("        elif ((g[r, :es] < BANNER_DARK).mean() >= 0.95", "        elif False and ((g[r, :es] < BANNER_DARK).mean() >= 0.95"))
+    check("banner edge (mutant): only the 5% black ends (0.37.24) - missed, noticed", m.find_footer_banner(a) < 80)
+    check("banner edge: a page without one - nothing", cc.find_footer_banner(page(bands=False)) == 0)
+    b = page(); b[-83:, :400] = (0, 0, 90)
+    check("banner edge: part of the band in colour - not a banner", cc.find_footer_banner(b) == 0)
+    c = page(); c[-83:, ::7] = 120
+    check("banner edge: grey stripes in the band (not black and white) - not a banner", cc.find_footer_banner(c) < 80)
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("tools: the tall card in every window (CARD_TALL)", "CARD_TALL = True " in gui and "self._card_layout(not CARD_TALL and W" in gui)
+    check("tools: five tool buttons three to a line, Undo row two to a line, names above",
+          "column=k_ if wide else k_ % 3" in gui and "column=k_ if wide else k_ % 2" in gui and 'fr.grid(row=2 * i_, column=0, columnspan=2, sticky="w"' in gui)
+    check("tools: NEEDS REVIEW asks for no width or height of its own", "self.belt_done.canvas.configure(height=1, width=1)" in gui)
+    gm = gui_mutant()
+    if gm is None:
+        print("  skipped: tkinter is not installed"); return
+    import tkinter as tk
+    try:
+        root = tk.Tk()
+    except Exception:
+        print("  skipped: no display"); return
+    try:
+        widths = {}
+        for tall in (True, False):
+            gm.CARD_TALL = tall
+            app = type("R", (), {})()
+            app._sub_layout = lambda: None
+            fr = tk.Frame(root)
+            app._card, app._card_rows, app._card_wide = tk.Frame(fr), [], None
+            mk = lambda: tk.Frame(app._card)
+            rows = []
+            for k_ in range(5):
+                f_ = mk(); w_ = mk()
+                rows.append((f_, [tk.Label(f_, text="Name %d" % k_)], w_))
+            app._card_rows = rows
+            app.group_btns = {k: tk.Button(rows[0][2], text="Group %d" % k) for k in range(5)}
+            for b_ in app.group_btns.values():
+                b_.pack(side="left")
+            app.btn_undo, app.btn_full, app.btn_peek = (tk.Button(rows[4][2], text=t_) for t_ in ("Undo fix (Z)", "Reset page", "Show before (V)"))
+            for b_ in (app.btn_undo, app.btn_full, app.btn_peek):
+                b_.pack(side="left")
+            from tkinter import ttk as _ttk
+            app.rb_brush, app.rb_box, app.rb_lasso = (_ttk.Radiobutton(rows[1][2], text=t_) for t_ in ("Brush", "Box", "Fill area"))
+            app.lbl_str = _ttk.Label(rows[2][2], text="strength")
+            for b_ in (app.rb_brush, app.rb_box, app.rb_lasso):
+                b_.pack(side="left")
+            app.scl_str = tk.Scale(rows[2][2], orient="horizontal"); app.scl_str.pack()
+            app.scl_brush = tk.Scale(rows[3][2], orient="horizontal"); app.scl_brush.pack()
+            app._card.pack()
+            gm.App._card_layout(app, not tall)
+            fr.pack(); root.update_idletasks()
+            widths[tall] = (app._card.winfo_reqwidth(), app._card.winfo_reqheight())
+            fr.destroy()
+        check("tools: the tall card is narrower and taller than the wide one (%s / %s)" % (widths[True], widths[False]),
+              widths[True][0] < widths[False][0] - 60 and widths[True][1] > widths[False][1])
+    finally:
+        root.destroy()
+
+
+def v119_fill_area_slider_enrich():
+    """v0.37.27: Fill area replaces Free-form ('perform the cleaning item within the section that is contained by black ink or is all the same contiguous
+    color set'); a page processed in a run keeps its lined-up original for the slider ('When I pause and select an already processed image, I should see
+    the slider'); Process remaining images; Enrich levels with a much deeper Rich. Broken copies must fail."""
+    import cv2
+    import numpy as np
+    import comic_cleaner as cc
+    import comic_cleaner_gui as g
+
+    def page():
+        a = np.full((400, 600, 3), (250, 248, 240), np.uint8)
+        a[40:360, 40:290] = (150, 200, 235)                          # a pale blue sky ...
+        a[40:360, 310:560] = (150, 200, 235)                         # ... and the same blue beside it (only the line parts them)
+        a[60:110, 400:450] = (10, 10, 10)                            # a solid black shape
+        cv2.rectangle(a, (40, 40), (560, 360), (15, 15, 15), 3)
+        cv2.line(a, (300, 40), (300, 360), (15, 15, 15), 3)          # the black line between them, with a 3 px gap in it
+        a[190:194, 297:304] = (150, 200, 235)                        # (a 4 px break)
+        cv2.circle(a, (150, 120), 30, (15, 15, 15), 3)               # a drawn shape in the sky (its inside is white paper: art)
+        cv2.circle(a, (150, 120), 26, (250, 248, 240), -1)
+        a[250:258, 200:208] = (245, 245, 245)                        # a light spot of dust in the sky
+        a[300:340, 60:270] = (130, 20, 30)                           # a dark red band at the foot of the sky
+        cv2.line(a, (60, 300), (270, 300), (15, 15, 15), 2)
+        return a
+    a = page()
+    m = cc.fill_area(a, 100 / 600.0, 200 / 400.0)
+    check("fill: the sky is taken (%.3f of the page)" % ((m > 0).mean() if m is not None else -1), m is not None and m[200, 100] and m[60, 280] and m[280, 60])
+    check("fill: it stops at the black line with a gap in it - the same blue beyond it is not taken", m is not None and not m[200, 400])
+    check("fill: the spot of dust inside the sky belongs to it", m is not None and m[253, 203] > 0)
+    check("fill: the drawn shape in the sky (ink round it) is left out", m is not None and not m[120, 150])
+    check("fill: the dark red band (a colour, not ink) is left out of the sky", m is not None and not m[320, 150])
+    r = cc.fill_area(a, 150 / 600.0, 320 / 400.0)
+    check("fill: a click in the dark red band takes the band (dark red is a colour, not ink)", r is not None and r[320, 150] and not r[200, 100])
+    rings = cc.fill_rings(m)
+    pm = cc.poly_mask(a.shape, rings)
+    check("fill: its outlines (edge and holes) give back the same area (%d outlines)" % len(rings),
+          len(rings) >= 2 and ((pm > 127) == (m > 0)).mean() > 0.99 and not pm[120, 150])
+    check("fill: a click in the middle of solid black gives nothing", cc.fill_area(a, 425 / 600.0, 85 / 400.0) is None)
+    m1 = mutant(("FILL_GAP = 2  ", "FILL_GAP = 0  "))
+    l1 = m1.fill_area(a, 100 / 600.0, 200 / 400.0, tol=30.0)
+    l0 = cc.fill_area(a, 100 / 600.0, 200 / 400.0, tol=30.0)
+    check("fill: with a loose Colour match (30) it still stops at the broken line", l0 is not None and not l0[200, 400])
+    check("fill (mutant): gaps in a line not closed - leaks past the line, noticed", l1 is not None and l1[200, 400] > 0)
+    m2 = mutant(("    ink0 = (((g < FILL_INK) & (chroma < FILL_INK_CHROMA)) | (g < FILL_BLACK)).astype(np.uint8)", "    ink0 = (g < FILL_INK).astype(np.uint8)"))
+    l2 = m2.fill_area(a, 150 / 600.0, 320 / 400.0)
+    check("fill (mutant): dark red taken for ink - noticed", l2 is None or not l2[320, 150])
+    m3 = mutant(("        take = inside & (inkn <= FILL_SPECK)", "        take = inside & (inkn < 0)"))
+    l3 = m3.fill_area(a, 100 / 600.0, 200 / 400.0)
+    check("fill (mutant): the spot left out of the area - noticed", l3 is not None and not l3[253, 203])
+    check("fill: one outline (Free-form's kind) still works as before", cc.poly_mask(a.shape, [(0.1, 0.1), (0.5, 0.1), (0.5, 0.5)])[60, 200] > 0)
+    # the window: Fill area in place of Free-form
+    check("fill: every tool that had Free-form has Fill area", all("lasso" not in v for v in g.TOOL_MODES.values()) and "fill" in g.TOOL_MODES["specks"])
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("fill: the button is called Fill area and a saved Free-form choice becomes Fill area",
+          'text="Fill area", width=8, value="fill"' in gui and '_mw = {"lasso": "fill"}.get(cfg.get("mark_with")' in gui)
+    check("fill: the Brush size line is Colour match while Fill area is on", 'self.lbl_size_name.configure(text="Colour match" if fill else "Brush size")' in gui)
+    # the slider's original during a run
+    class Saver:
+        def __init__(self):
+            self.paths = []
+
+        def submit(self, p, *a, **k):
+            self.paths.append(Path(p).name)
+    fake = type("A", (), {})()
+    fake.saver = Saver()
+    fake._dst = lambda j: Path("/x/00001.png")
+    fake._dst_o = lambda j: Path("/x/00001_o.png")
+    fake._edit_sig = lambda j: None
+    job = type("J", (), {})()
+    job.ref = np.zeros((10, 10, 3), np.uint8)
+    job.rel, job.meta, job.stage_ver = Path("p.jpg"), {}, 0
+    try:
+        g.App._submit(fake, job, np.zeros((10, 10, 3), np.uint8), "", keep=False)
+    except Exception:
+        pass
+    check("slider: a page saved during a run keeps its lined-up original (%s)" % fake.saver.paths, "00001_o.png" in fake.saver.paths)
+    gm = gui_mutant(("        if job.ref is not None and job.ref.shape == arr.shape:                  # v0.36.73",
+                     "        if keep and job.ref is not None and job.ref.shape == arr.shape:                  # v0.36.73"))
+    fake.saver = Saver()
+    try:
+        gm.App._submit(fake, job, np.zeros((10, 10, 3), np.uint8), "", keep=False)
+    except Exception:
+        pass
+    check("slider (mutant): none during a run (0.37.26) - noticed", "00001_o.png" not in fake.saver.paths)
+    check("slider: the cleanup after saving keeps the slider's original (only a Convert only page loses it)",
+          "for p in (self._dst(job),) if not job.conv else (self._dst(job), self._dst_o(job)):" in gui)
+    check("name: Process remaining images", g.CLEAN_ALL_TEXT == "Process remaining images")
+    # Enrich
+    check("enrich: Gentle is the default every page gets, Medium the old Rich, Rich much deeper",
+          dict(g.ENRICH_LEVELS) == {"Off": 0.0, "Gentle": 0.7, "Medium": 1.0, "Rich": 1.8} and cc.Options().vibrance == 0.7)
+
+    def patch(L, a_, b_):
+        lab = np.zeros((120, 120, 3), np.float32)
+        lab[...] = (L, a_, b_)
+        rgb = cv2.cvtColor(lab, cv2.COLOR_Lab2RGB)
+        rgb = np.clip(rgb + np.random.default_rng(0).normal(0, 0.01, rgb.shape), 0, 1).astype(np.float32)
+        rgb[:12] = 1.0
+        return rgb
+
+    def chroma(img):
+        l = cv2.cvtColor(np.asarray(img, np.float32), cv2.COLOR_RGB2Lab)[60:].reshape(-1, 3).mean(0)
+        return float(np.hypot(l[1], l[2])), float(l[0])
+    wash = patch(80, -1, -6)
+    c10, c18 = chroma(cc.enrich_colour(wash, 1.0)[0])[0], chroma(cc.enrich_colour(wash, 1.8)[0])[0]
+    check("enrich: Rich lifts a pale wash that Medium hardly touches (%.1f -> %.1f / %.1f)" % (6.1, c10, c18), c18 > c10 + 2.5)
+    paper = patch(92, 1, 9)
+    check("enrich: Rich leaves cream paper alone", abs(chroma(cc.enrich_colour(paper, 1.8)[0])[0] - chroma(paper)[0]) < 0.5)
+    red = patch(50, 55, 40)
+    check("enrich: Rich makes a red deeper than Medium", chroma(cc.enrich_colour(red, 1.8)[0])[1] < chroma(cc.enrich_colour(red, 1.0)[0])[1] - 1.0)
+    m4 = mutant(("    if amount > 1.0:                                                     # v0.37.27", "    if False:                                                     # v0.37.27"))
+    check("enrich (mutant): no pale-wash lift at Rich - noticed", chroma(m4.enrich_colour(wash, 1.8)[0])[0] < c18 - 1.5)
+    check("enrich: the default level gives exactly what it gave before (0.7 untouched by the change)",
+          np.array_equal(cc.enrich_colour(wash, 0.7)[0], m4.enrich_colour(wash, 0.7)[0]))
+
+
+def v121_move_and_keepcol_fill():
+    """v0.37.29 ('a selector so that when you zoom into the image you can move it around' / 'Keep Color ... should also have a pick tool that
+    behaves like add color but instead restores colors within the black outlined border. Same rules'): Move keeps the tool chosen while dragging
+    only moves the picture; Keep colour's Fill area finds the dark area that Deep black ink turned black, up to its black outline. Broken copies
+    must fail."""
+    import numpy as np
+    import comic_cleaner as cc
+
+    def pages():
+        rng = np.random.default_rng(5)
+        before = np.clip(np.array([226, 205, 160], np.float32) + rng.normal(0, 2, (400, 500, 3)), 0, 255)
+        before[100:300, 100:400] = (32, 36, 52)                  # a very dark navy jacket, as it was before Deep black ink (dark enough
+                                                                 #  that the ordinary Fill area takes it for ink even there) ...
+        before[95:100, 95:405] = before[300:305, 95:405] = 5     # ... its black outline ...
+        before[100:300, 95:100] = before[100:300, 400:405] = 5
+        before[198:203, 100:400] = 5                             # ... and a black line across it (two areas)
+        clean = before.copy()
+        clean[100:300, 100:400] = (18, 19, 24)                    # what Deep black ink made of it: black
+        clean[198:203, 100:400] = 5
+        return before.astype(np.uint8), clean.astype(np.uint8)
+    before, clean = pages()
+
+    def area(mod):
+        m = mod.keepcol_fill_area(before, clean, 250 / 500.0, 150 / 400.0)
+        if m is None:
+            return None, 0.0, 0.0
+        top = (m[100:198, 100:400] > 0).mean()
+        rest = (m[205:300, 100:400] > 0).mean() + (m[:90] > 0).mean() + (m[310:] > 0).mean()
+        return m, top, rest
+    plain = cc.fill_area(clean, 250 / 500.0, 150 / 400.0)
+    check("keep colour fill: the ordinary Fill area takes the blackened jacket for a black line (why it needs its own)", plain is None)
+    m, top, rest = area(cc)
+    check("keep colour fill: the clicked half of the jacket is the area (%.2f), the other half and the page are not (%.3f)" % (top, rest),
+          m is not None and top > 0.97 and rest < 0.01)
+    mm = mutant(("        ink0[np.asarray(not_ink, dtype=bool)] = 0", "        pass"))
+    m2, top2, _r2 = area(mm)
+    check("keep colour fill (mutant): what Deep black ink darkened still a wall - noticed", m2 is None or top2 < 0.9)
+    mm2 = mutant(("    return fill_area(b, x, y, tol=tol, gap=gap, not_ink=changed)", "    return fill_area(c, x, y, tol=tol, gap=gap)"))
+    m3, top3, _r3 = area(mm2)
+    check("keep colour fill (mutant): found on the cleaned page - noticed", m3 is None or top3 < 0.9)
+
+    gm = gui_mutant()
+    if gm is None:
+        print("  skipped: tkinter is not installed"); return
+
+    def fake(mod, mark):
+        a = type("A", (), {})()
+        a._v = mark
+        a.var_mark = type("V", (), {"get": lambda s: a._v, "set": lambda s, v: setattr(a, "_v", v)})()
+        a.status = type("S", (), {"configure": lambda s, **k: setattr(a, "_said", k.get("text"))})()
+        a._cur_tool = lambda: "keepcol"
+        a._eff_mode = lambda t: mod.App._eff_mode(a, t)
+        return a
+    a = fake(gm, "move")
+    check("move: a tool that is on, with Move chosen, does not work on the page (mode %s)" % gm.App._eff_mode(a, "keepcol"),
+          gm.App._eff_mode(a, "keepcol") == "move")
+    check("move: with no tool on there is nothing to keep chosen", gm.App._eff_mode(a, None) is None)
+    a = fake(gm, "fill")
+    gm.App.toggle_move(a)
+    went = a._v
+    gm.App.toggle_move(a)
+    check("move: H switches Move on (%s) and back to the way used before it (%s)" % (went, a._v), went == "move" and a._v == "fill")
+    a = fake(gm, "move")
+    gm.App._tab_mark(a, None)
+    check("move: Tab from Move goes to the tool's first way of selecting (%s)" % a._v, a._v == gm.TOOL_MODES["keepcol"][0])
+    m4 = gui_mutant(('        if tool and self.var_mark.get() == "move":\n            return "move"',
+                     '        if False:\n            return "move"'))
+    a = fake(m4, "move")
+    check("move (mutant): Move ignored, the tool keeps working - noticed", m4.App._eff_mode(a, "keepcol") != "move")
+    m5 = gui_mutant(('            back = getattr(self, "_mark_before_move", None) or "box"', '            back = "box"'))
+    a = fake(m5, "fill")
+    m5.App.toggle_move(a)
+    m5.App.toggle_move(a)
+    check("move (mutant): H always goes back to Box - noticed", a._v != "fill")
+
+
+def v122_trim_adds_paper():
+    """v0.37.29 ('Allow trim to use negative values to add paper border to pages when needed'): in Trim / rotate a negative side adds a border
+    of plain paper that wide (the page's own edge colour); positive still cuts; both can be mixed. Broken copies must fail."""
+    import numpy as np
+    import comic_cleaner as cc
+    import restoration_session as rs
+    rng = np.random.default_rng(1)
+    a = np.clip(np.array([0.93, 0.90, 0.82]) + rng.normal(0, 0.004, (400, 300, 3)), 0, 1).astype(np.float32)
+    a[100:300, 80:220] = (0.6, 0.2, 0.2)                                   # art in the middle
+    e = {"kind": "trim", "frac": [-0.1, 0.0, 0.05, -0.2], "keep": False}
+    o = cc.geometry_edit(a, e)
+    ok_shape = o is not None and o.shape == (400 + 80, 300 + 30 - 15, 3)
+    check("trim: left 10%% and bottom 20%% added, right 5%% cut (%s)" % (None if o is None else o.shape,), ok_shape)
+    if ok_shape:
+        paper = np.median(np.concatenate([a[0], a[-1], a[:, 0]]), axis=0)
+        added = np.concatenate([o[:, :30].reshape(-1, 3), o[400:].reshape(-1, 3)])
+        check("trim: the added border is plain paper (largest difference %.3f)" % float(np.abs(added - paper).max()),
+              float(np.abs(added - paper).max()) < 0.03)
+        check("trim: the page itself is kept, moved by the added left border",
+              np.allclose(o[100:300, 30 + 80:30 + 220], a[100:300, 80:220], atol=1e-6))
+    check("trim: only additions is still a change (not refused)", cc.geometry_edit(a, {"kind": "trim", "frac": [0, -0.05, 0, 0]}) is not None)
+    check("trim: more than the most it adds is refused", cc.geometry_edit(a, {"kind": "trim", "frac": [-0.5, 0, 0, 0]}) is None)
+    m = mutant(("        if al or at or ar or ab:\n            out = extend_page(out, (al, at, ar, ab))", "        pass"))
+    o2 = m.geometry_edit(a, e)
+    check("trim (mutant): the paper never added - noticed", o2 is None or o2.shape != (480, 315, 3))
+    eff = rs.trim_effective({"kind": "trim", "frac": (-0.1, 0, 0.05, -0.2), "pad": 5}, (300, 400))
+    check("trim: the page margin setting moves the cuts only, not what is added (%s)" % (eff,),
+          eff is not None and eff["frac"][0] == -0.1 and eff["frac"][3] == -0.2 and abs(eff["frac"][2] - (15 - 5) / 300.0) < 1e-4)
+    check("trim: an addition is kept even when the margin leaves nothing to cut",
+          rs.trim_effective({"kind": "trim", "frac": (-0.1, 0, 0, 0), "pad": 30}, (300, 400)) is not None)
+    gm = gui_mutant()
+    if gm is None:
+        print("  skipped: tkinter is not installed"); return
+    import tkinter as tk
+    try:
+        root = tk.Tk()
+    except Exception:
+        print("  skipped: no display"); return
+    try:
+        job = type("J", (), {"clean": (a * 255).astype(np.uint8)})()
+        d = gm.TrimRotateDialog(root, job, lambda edits: True)
+        d.vars["left"].set(-10.0); d.vars["right"].set(5.0)
+        root.update()
+        ed = d.result_edits()
+        check("trim dialog: -10 on the left is kept as an addition (%s)" % (ed,), ed and ed[-1]["frac"] == [-0.1, 0.0, 0.05, 0.0])
+        check("trim dialog: says what is added (%s)" % d.lbl_px["left"].cget("text"), "added" in str(d.lbl_px["left"].cget("text")))
+        d.destroy()
+        m2 = gui_mutant(('        return tuple(round(self._num(self.vars[k], self.MIN_PCT, self.MAX_PCT) / 100.0, 4) for _n, k in self.SIDES)',
+                         '        return tuple(round(self._num(self.vars[k], 0.0, self.MAX_PCT) / 100.0, 4) for _n, k in self.SIDES)'))
+        d2 = m2.TrimRotateDialog(root, job, lambda edits: True)
+        d2.vars["left"].set(-10.0)
+        root.update()
+        check("trim dialog (mutant): negatives turned into 0 - noticed", not d2.result_edits())
+        d2.destroy()
+    finally:
+        root.destroy()
+
+
+def v123_banner_grey_text_rows():
+    """v0.37.30 (sample 19, 'Did not remove bottom as it should have'): the soft bottom edge of a banner's JPEG writing makes a row only 63% black or
+    white; that row ended the banner and only the strip below it was taken (27 px of 80, as a black scan edge). Up to BANNER_SKIP such rows in a row are
+    skipped now. Broken copies must fail."""
+    import cv2
+    import numpy as np
+    import comic_cleaner as cc
+
+    def page(grey_rows=1, h=1600, w=968):
+        a = np.full((h, w, 3), (200, 176, 148), np.uint8)
+        cv2.rectangle(a, (60, 60), (w - 60, h - 160), (20, 20, 20), 3)
+        cv2.rectangle(a, (63, 63), (w - 63, h - 163), (150, 190, 225), -1)
+        a[h - 80:] = 0
+        cv2.putText(a, "Read more FREE comics on ReadComicOnline", (30, h - 30), cv2.FONT_HERSHEY_SIMPLEX, 1.25, (255, 255, 255), 3, cv2.LINE_AA)
+        r0 = h - 26
+        for r in range(r0, r0 - grey_rows, -1):                       # the bottom of the writing, greyed: 45% black, 20% white, 35% grey
+            row = np.zeros((w, 3), np.uint8)
+            row[int(0.45 * w):int(0.65 * w)] = 255
+            row[int(0.65 * w):int(0.97 * w)] = 110
+            row[int(0.10 * w):int(0.13 * w)] = 110
+            a[r] = row
+        return a
+    hb = cc.find_footer_banner(page(1))
+    check("banner grey rows: one greyed row of writing - the whole 80 px banner found (%d)" % hb, 78 <= hb <= 82)
+    hb2 = cc.find_footer_banner(page(2))
+    check("banner grey rows: two greyed rows - still the whole banner (%d)" % hb2, 78 <= hb2 <= 82)
+    hb5 = cc.find_footer_banner(page(5))
+    check("banner grey rows: five greyed rows in a row (not writing) - the banner ends there, not taken whole (%d)" % hb5, hb5 < 78)
+    m = mutant(("BANNER_SKIP = 2  ", "BANNER_SKIP = 0  "))
+    check("banner grey rows (mutant): no row skipped (0.37.29) - only the strip below, noticed", m.find_footer_banner(page(1)) < 78)
+    m2 = mutant(("            miss += 1                                      # v0.37.30", "            pass                                           # v0.37.30"))
+    check("banner grey rows (mutant): skips never counted - noticed", m2.find_footer_banner(page(5)) >= 78)
+
+
+def v120_review_under_queue_and_tool_scroll():
+    """v0.37.28 ('For the short windows issue ... That one works'): NEEDS REVIEW under QUEUE, its pages one above the other (as many as fit, at most 4,
+    smaller rather than fewer); the tools take the whole height and scroll only when a short window cannot hold them. Broken copies must fail."""
+    gm = gui_mutant()
+    if gm is None:
+        print("  skipped: tkinter is not installed"); return
+    import tkinter as tk
+    from PIL import Image
+    try:
+        root = tk.Tk()
+    except Exception:
+        print("  skipped: no display"); return
+    try:
+        def belt(mod, n_items, h=420):
+            fr = tk.Frame(root, width=120, height=h)
+            fr.pack_propagate(False)
+            fr.pack(side="left")
+            b = mod.Belt(fr, "NEEDS REVIEW", lambda k: None, "left", cap=mod.REVIEW_SLOTS, extra_below=True, vertical=True, empty="Cleaned pages wait here")
+            b.pack(fill="both", expand=True)
+            root.update()
+            b.redraw([(k, Image.new("RGB", (68, 100), (200, 50, 50)), "#30d158", "%d" % k, False) for k in range(n_items)])
+            root.update()
+            c = b.canvas
+            boxes = [c.bbox("b%d" % k) for k in b.shown]
+            hc_, wc_ = c.winfo_height(), c.winfo_width()
+            fr.destroy()
+            return b.shown, boxes, hc_, wc_
+        def column_ok(res, n):
+            shown_, boxes_, hc_, wc_ = res
+            if len(shown_) != n or not boxes_:
+                return False
+            l_, t_ = [bb[0] for bb in boxes_], [bb[1] for bb in boxes_]
+            return max(l_) - min(l_) <= 4 and t_ == sorted(t_) and len(set(t_)) == n and all(bb[3] <= hc_ + 2 and bb[2] <= wc_ + 2 for bb in boxes_)
+        res = belt(gm, 3)
+        check("review: 3 pages waiting under QUEUE - all 3 shown, one above the other, inside (%s, tops %s)" % (res[0], [bb[1] for bb in res[1]]), column_ok(res, 3))
+        shown6 = belt(gm, 6)[0]
+        check("review: 6 waiting - at most 4 slots (%s)" % shown6, 1 <= len(shown6) <= 4)
+        shown_s = belt(gm, 3, h=200)[0]
+        check("review: a short column shows fewer, not cut pages (%s)" % shown_s, 1 <= len(shown_s) < 3)
+        m = gui_mutant(("        self.vertical = vertical  ", "        self.vertical = False  "))
+        if m is not None:
+            check("review (mutant): the 0.37.23 row layout in the narrow column - noticed", not column_ok(belt(m, 3), 3))
+        m2 = gui_mutant(("                sh = min(int(sw / 0.68), room // n - 24 - gap)", "                sh = int(sw / 0.68)"))
+        if m2 is not None:
+            check("review (mutant): pages never made smaller to fit - noticed", not column_ok(belt(m2, 3), 3))
+
+        def scroll(mod, tools_h, room_h):
+            fr = tk.Frame(root, width=300, height=room_h)
+            fr.pack_propagate(False)
+            fr.pack(side="left")
+            app = type("A", (), {})()
+            app._lcanvas = tk.Canvas(fr, highlightthickness=0, width=1, height=1)
+            app._lcanvas.pack(side="left", fill="both", expand=True)
+            app._lsb = tk.Scrollbar(fr, orient="vertical", command=app._lcanvas.yview)
+            app._ltools = tk.Frame(app._lcanvas, width=260, height=tools_h)
+            app._lwin = app._lcanvas.create_window(0, 0, window=app._ltools, anchor="nw")
+            app.after_idle = lambda f: None
+            app._fit_centre = lambda: None
+            root.update()
+            mod.App._ltools_fit(app)
+            root.update()
+            on = bool(app._lsb.winfo_manager())
+            fr.destroy()
+            return on
+        check("tools: no scroll bar when they fit", scroll(gm, 400, 600) is False)
+        check("tools: a scroll bar when the window is too short for them", scroll(gm, 800, 500) is True)
+        m3 = gui_mutant(("            need = hc > 20 and rh > hc + 2", "            need = False"))
+        if m3 is not None:
+            check("tools (mutant): never a scroll bar - cut off in a short window, noticed", scroll(m3, 800, 500) is False)
+    finally:
+        root.destroy()
+
+
+def v117_bold_text_and_layout():
+    """v0.37.25: Bold text (#10) - the letters of a caption darker and a little thicker, outlines, frames, art and the ground untouched; Revert gone;
+    NEEDS REVIEW a short row; COMPLETED 25% wider; the picture 25% smaller."""
+    import cv2
+    import numpy as np
+    import comic_cleaner as cc
+    import comic_cleaner_gui as g
+
+    def page(ground=(242, 240, 230), ink=(90, 90, 90), text=True):
+        a = np.full((600, 800, 3), ground, np.uint8)
+        cv2.ellipse(a, (400, 180), (330, 120), 0, 0, 360, (20, 20, 20), 3)                 # balloon outline
+        if text:
+            for i, t in enumerate(["HEY, THIS IS A TEST", "OF THE LETTERING", "TOOL - IT WORKS!"]):
+                cv2.putText(a, t, (160, 140 + i * 40), cv2.FONT_HERSHEY_SIMPLEX, 0.9, ink, 2, cv2.LINE_AA)
+        cv2.rectangle(a, (20, 20), (780, 580), (12, 12, 12), 3)                           # panel frame
+        cv2.circle(a, (400, 450), 80, (25, 25, 25), 3)
+        cv2.line(a, (300, 400), (500, 520), (25, 25, 25), 3)                               # drawn art
+        return a.astype(np.float32) / 255.0
+    a = page()
+    o, n = cc.strengthen_lettering(a, (0, 0, 1, 1), 1.0)
+    L, Lo = a.mean(-1), o.mean(-1)
+    t_ = (slice(110, 240), slice(150, 660))
+    ink = L[t_] < 0.6
+    d = np.abs(o - a).max(-1)
+    check("bold: the letters are darker (%.2f -> %.2f)" % (L[t_][ink].mean(), Lo[t_][ink].mean()), Lo[t_][ink].mean() <= L[t_][ink].mean() - 0.08)
+    check("bold: ... and thicker (%d -> %d ink pixels)" % (ink.sum(), (Lo[t_] < 0.6).sum()), (Lo[t_] < 0.6).sum() >= 1.2 * ink.sum())
+    check("bold: the balloon outline, the frame and the drawn art are not touched (%.3f / %.3f / %.3f)" % (d[55:70, 300:500].max(), d[15:30, :].max(), d[360:540, 300:500].max()),
+          d[55:70, 300:500].max() == 0 and d[15:30, :].max() == 0 and d[360:540, 300:500].max() == 0)
+    far = cv2.dilate((L < 0.85).astype(np.uint8), np.ones((5, 5), np.uint8)) == 0
+    check("bold: the ground away from the letters is not touched", d[far].max() == 0)
+    check("bold: nothing is made lighter anywhere", float((o - a).max()) <= 1e-6)
+    o2, n2 = cc.strengthen_lettering(page(text=False), (0, 0, 1, 1), 1.0)
+    check("bold: a box with no lettering (an outline, a frame, art) changes nothing", n2 == 0)
+    o3, n3 = cc.strengthen_lettering(page(ground=(40, 40, 60), ink=(220, 220, 220)), (0, 0, 1, 1), 1.0)
+    check("bold: white letters on a dark panel are left (no light ground)", n3 == 0)
+    oa, _ = cc.strengthen_lettering(a, (0, 0, 1, 1), 0.5)
+    ob, _ = cc.strengthen_lettering(a, (0, 0, 1, 1), 1.5)
+    ma, mb = oa.mean(-1)[t_][ink].mean(), ob.mean(-1)[t_][ink].mean()
+    check("bold: Strength sets how much (50%%: %.2f, 100%%: %.2f, 150%%: %.2f)" % (ma, Lo[t_][ink].mean(), mb), ma > Lo[t_][ink].mean() > mb)
+    m = mutant(("    keep = _letter_pieces(st, h, w)", "    keep = np.arange(n) > 0"))
+    om, _ = m.strengthen_lettering(a, (0, 0, 1, 1), 1.0)
+    dm = np.abs(om - a).max(-1)
+    check("bold (mutant): every dark piece taken for a letter makes the art and outline bolder too - noticed", max(dm[360:540, 300:500].max(), dm[55:70, 300:500].max()) > 0.02)
+    m2 = mutant(("    res = np.where(letters[..., None], res * k_[..., None], res)", "    pass"))
+    om2, _ = m2.strengthen_lettering(a, (0, 0, 1, 1), 1.0)
+    inner = cv2.erode(ink.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    check("bold (mutant): letters that are only thickened, not darkened - noticed", np.abs(om2.mean(-1)[t_][inner] - L[t_][inner]).max() < 0.02)
+    # the window: a tool of the Letters group, an edit like the others (replayed, undone, named)
+    check("bold: Bold text (J) is in the Letters group", ("bold", "Bold text", "J") in g.GROUP_TOOLS["letter"] and g.TOOL_GROUP["bold"] == "letter")
+    a8 = cc.to_u8(a)
+    r = g.apply_edit(a8, None, None, {"kind": "bold", "box": (0, 0, 1, 1), "strength": 1.0})
+    check("bold: a recorded Bold text edit is replayed when the page is cleaned again", r is not None and r[1].get("bold_boxes") == 1 and np.abs(r[0].astype(int) - a8.astype(int)).max() > 10)
+    check("bold: its line in the hand-fix list reads 'Lettering made bolder'", "Lettering made bolder" in g.edit_label({"kind": "bold", "box": (0, 0, 1, 1)}))
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("bold: J switches it on, the box / brush / free-form all reach it, and it has a Strength", '("j", self.toggle_bold_mode)' in gui and '"bold": "bold_marked"' in gui
+          and "self.bold_marked((x0, y0, x1, y1))" in gui and g.STRENGTH_UI.get("bold") == (30, 170, "strength") and g.PAINTABLE.get("bold") == "bold")
+    check("bold: it is an edit like the others (Z undoes it, Reset page takes it off)", 'self._commit_edit(out, "bold_boxes"' in gui)
+    # Revert gone
+    check("revert: no Revert group, no R / K key", all(gk != "revert" for gk, _l, _i in g.TOOL_GROUPS) and "revert" not in g.GROUP_TOOLS
+          and '("r", self.toggle_keep_mode)' not in gui and '("k", self.toggle_keep_mode)' not in gui)
+    check("revert: an old Revert edit on a saved page still replays (kind 'keep')", 'if k == "keep":' in gui)
+    # layout
+    check("layout: COMPLETED is 25%% wider than QUEUE (%d / %d, %d / %d)" % (g.COMP_W, g.STRIP_W, g.COMP_W_NARROW, g.STRIP_W_NARROW),
+          abs(g.COMP_W - 1.25 * g.STRIP_W) <= 1 and abs(g.COMP_W_NARROW - 1.25 * g.STRIP_W_NARROW) <= 1)
+    check("layout: the picture is 75% of the size it was", g.PICTURE_SHARE == 0.75 and "int(PICTURE_SHARE * ((H - extra - 2 * FIT_MARGIN) * a * pages))" in gui)
+    check("layout (v0.37.28): NEEDS REVIEW is the lower half of the QUEUE column, pages one above the other", 'self.belt_done.grid(row=1, column=0, sticky="nsew"' in gui
+          and 'lcol.rowconfigure(1, weight=1, uniform="lcol")' in gui and "extra_below=True, vertical=True)" in gui)
+
+
 def v114_hex_brush_letters():
     """v0.37.22: #12 the hex colour box (#RRGGBB / RRGGBB, normalised, wrong codes refused); #15 the brush outline's radius kept between limits and
     its colour following the strength; #9 'Letters'; typing in a text box does not fire the number / Z / V / L / F keys. Broken copies must fail."""
@@ -8395,7 +8926,7 @@ def v84_review_flow():
         w._queue_save(js[1]); settle(w)
         out1 = np.asarray(Image.open(w._out(js[1])).convert("RGB"))
         check("review: Enter saves the cleaned page to the output folder at once", w._saved_now(js[1]) and np.array_equal(out1, 255 - px))
-        check("review: ... and its working copies are let go of (few pictures are kept)", not w._dst(js[1]).exists() and not w._dst_o(js[1]).exists() and js[1].stage_gone)
+        check("review: ... and its cleaned working copy is let go of (v0.37.27: the slider's lined-up original stays)", not w._dst(js[1]).exists() and js[1].stage_gone)
         shown = w._saved_copy(js[1])
         check("review: a saved page opened again is shown from its saved file", shown is not None and np.array_equal(np.asarray(shown), 255 - px))
         wb = window(ns_of(gui.replace("    def _drop_stage(self, job):\n", "    def _drop_stage(self, job):\n        return\n")), td / "d")
@@ -8560,7 +9091,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

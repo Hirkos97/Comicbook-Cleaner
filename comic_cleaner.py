@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.24"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.30"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -101,7 +101,7 @@ class Options:
     edge_zone_in: float = 1.4    # inches from the page edge; a stain starting further in is left for the manual 'Fix stain on art'
     page_width_in: float = 6.625 # assumed page width in inches (standard US comic) to turn inches into pixels
     ink_fix: bool = False        # automatic stain removal on printed colour (a guess: off by default - mark the stain with 'Fix stain on art' instead)
-    vibrance: float = 0.7         # colour-only enrichment of printed colour after cleaning: 0 off, 0.4 gentle, 0.7 medium, 1.0 rich (on at 0.7: a new copy's inks are deeper and richer than a scan's)
+    vibrance: float = 0.7         # colour-only enrichment of printed colour after cleaning: 0 off, 0.7 gentle (the default), 1.0 medium, 1.8 rich (v0.37.27) (on at 0.7: a new copy's inks are deeper and richer than a scan's)
     black_anchor: float = 1.0     # set the page's tones from its lettering (lettering is black ink): the lettering's black point becomes the page's (0 = off)
     deep_black: float = 1.0       # make large black-ink areas a deep neutral black (0 = off); removes the blue / brown cast the paper correction leaves in them
     colour_reach: float = 1.0     # > 1 (set by 'Match colour') also strengthens paler faded colours; still never past the original
@@ -3830,6 +3830,113 @@ def thin_strokes(rgb: np.ndarray, strength: float = 0.4, width: int = 9, lo: flo
     return np.clip(cv2.cvtColor(ycc, cv2.COLOR_YCrCb2RGB), 0, 1), float((wt > 0.3).mean())
 
 
+LETTER_INK = 0.62          # v0.37.25 Strengthen text: a pixel is lettering ink when it is darker than this share of the light ground behind it
+LETTER_GROUND = 0.55       # ... and that ground is at least this light (a balloon, a caption, paper - not a dark panel)
+LETTER_ROW = 3             # a letter has at least this many pieces of its height beside it, tops and bottoms on one line (words, not art)
+LETTER_MIN = 6             # fewer letters than this in the box: it holds no lettering, nothing is changed
+LETTER_DARKEN = 0.55       # how much of its lightness the ink loses at Strength 1 (it is darkened, never lightened)
+LETTER_GROW = 0.6          # how far toward the ink the 1 px rim round each stroke is filled at Strength 1 (thicker strokes)
+
+
+def _letter_pieces(st, h, w):
+    """v0.37.25: which dark pieces (connectedComponentsWithStats rows; 0 is the ground) are lettering. A letter is one of a row: at least
+    LETTER_ROW other pieces of its height (within a third) sit on its line (tops and bottoms within a quarter of its height) and close by (a gap
+    under 2 heights). The typical letter height is the median of those; letters 0.6 - 1.5 times it are kept, and then everything else on a kept
+    letter's line right beside it (narrow letters, words whose letters touch, full stops, dashes, the dot of a '!') joins them. Panel edges, balloon outlines and drawn art are not in rows of
+    letter-sized pieces, so they stay as they are."""
+    n = st.shape[0]
+    keep = np.zeros(n, bool)
+    if n <= 1:
+        return keep
+    X, Y_, Wd, Ht, A = (st[:, cv2.CC_STAT_LEFT].astype(np.float64), st[:, cv2.CC_STAT_TOP].astype(np.float64), st[:, cv2.CC_STAT_WIDTH].astype(np.float64),
+                        st[:, cv2.CC_STAT_HEIGHT].astype(np.float64), st[:, cv2.CC_STAT_AREA])
+    idx = np.nonzero((np.arange(n) > 0) & (A >= 4) & (Ht >= 3) & (Ht <= 0.5 * h) & (Wd <= 0.6 * w))[0]
+    if idx.size < LETTER_ROW + 1 or idx.size > 6000:
+        return keep
+    cy, x0, x1, hh = Y_[idx] + Ht[idx] / 2.0, X[idx], X[idx] + Wd[idx], Ht[idx]
+    mh = np.maximum(hh[:, None], hh[None, :])
+    gap = np.maximum(0.0, np.maximum(x0[None, :] - x1[:, None], x0[:, None] - x1[None, :]))
+    top, bot = Y_[idx], Y_[idx] + hh
+    near = ((np.abs(top[:, None] - top[None, :]) < 0.25 * mh) & (np.abs(bot[:, None] - bot[None, :]) < 0.25 * mh)   # tops AND bottoms on one line
+            & (np.abs(hh[:, None] - hh[None, :]) < 0.35 * mh) & (gap < 2.0 * mh))
+    np.fill_diagonal(near, False)
+    rowlike = near.sum(1) >= LETTER_ROW
+    if not rowlike.any():
+        return keep
+    hl = float(np.median(hh[rowlike]))
+    sel = rowlike & (hh >= 0.6 * hl) & (hh <= 1.5 * hl)
+    if not sel.any():
+        return keep
+    # the rest of each line: any piece no taller than a letter, on the line of a kept letter (top and bottom inside its band) and close beside
+    # it, joins - narrow letters (I, 1), words whose letters touch, full stops, dashes, the dot of a '!'. Repeated until nothing more joins.
+    cand = (~sel) & (hh <= 1.5 * hl) & ((x1 - x0) <= 14 * hl)
+    for _ in range(12):
+        k_ = np.nonzero(sel)[0]
+        c_ = np.nonzero(cand & ~sel)[0]
+        if not k_.size or not c_.size:
+            break
+        on_line = ((top[c_][:, None] >= top[k_][None, :] - 0.35 * hl) & (bot[c_][:, None] <= bot[k_][None, :] + 0.35 * hl))
+        g = np.maximum(0.0, np.maximum(x0[k_][None, :] - x1[c_][:, None], x0[c_][:, None] - x1[k_][None, :]))
+        add = np.any(on_line & (g < 2.0 * hl), axis=1)
+        if not add.any():
+            break
+        sel[c_[add]] = True
+    if int(sel.sum()) < LETTER_MIN:
+        return keep
+    keep[idx[sel]] = True
+    return keep
+
+
+def strengthen_lettering(out: np.ndarray, box, strength: float = 1.0, info_out: dict = None):
+    """v0.37.25 (#10 'Text-strengthen option in the Lettering tool: darken / thicken letters only; undo / reset'): inside `box` (fractions
+    x0, y0, x1, y1 of the page) the strokes of the lettering are made darker and a little thicker. Only ink that lies on a light ground (a
+    balloon, a caption box, paper) counts as lettering, and a dark piece as big and tall as a figure or a panel edge is left out; the ground
+    itself, colour away from the letters and everything outside the box are not touched. Ink keeps its hue (a red title stays red, only
+    deeper). `strength` 0.3 - 1.7 (1 = as made). Returns (image, changed pixel count); the box is undone with the rest of the hand fixes."""
+    H, W = out.shape[:2]
+    x0, y0, x1, y1 = int(box[0] * W), int(box[1] * H), int(round(box[2] * W)), int(round(box[3] * H))
+    x0, y0, x1, y1 = max(x0, 0), max(y0, 0), min(x1, W), min(y1, H)
+    s = float(np.clip(strength, 0.0, 2.0))
+    if x1 - x0 < 16 or y1 - y0 < 16 or s <= 0.0:
+        return out, 0
+    sub = np.ascontiguousarray(out[y0:y1, x0:x1], dtype=np.float32)
+    h, w = sub.shape[:2]
+    Y = sub @ np.array([0.299, 0.587, 0.114], np.float32)
+    kk = max(9, int(19 * max(W, 900) / 1500.0) | 1)                     # wider than a stroke: the closing takes the letters out of the ground
+    B = cv2.morphologyEx(Y, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kk, kk)))
+    B = np.maximum(cv2.GaussianBlur(B, (0, 0), kk / 3.0), Y)
+    if float(np.percentile(B, 90)) < LETTER_GROUND:
+        return out, 0                                                   # no light ground in the box: no lettering to strengthen
+    flat = Y / np.maximum(B, 0.05)
+    ink = ((flat < LETTER_INK) & (B >= LETTER_GROUND)).astype(np.uint8)
+    n, lab, st, _c = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    if n <= 1:
+        return out, 0
+    keep = _letter_pieces(st, h, w)
+    letters = keep[lab]
+    if not letters.any():
+        return out, 0
+    res = sub.copy()
+    # thicker: the 1 px rim round each stroke (on the light ground only) is filled toward the stroke's own colour
+    grow = min(1.0, LETTER_GROW * s)
+    k3 = np.ones((3, 3), np.uint8)
+    rim = (cv2.dilate(letters.astype(np.uint8), k3) > 0) & ~letters & (B >= LETTER_GROUND)
+    if grow > 0 and rim.any():
+        lo = np.stack([cv2.erode(sub[..., c], k3) for c in range(3)], -1)  # the darkest neighbour, channel by channel: the stroke beside it
+        res[rim] = sub[rim] + grow * (lo[rim] - sub[rim])
+    # darker: the strokes themselves lose part of their lightness; fully dark ink a lot, the soft edge of a stroke in proportion
+    wgt = np.clip((LETTER_INK - flat) / 0.3, 0.0, 1.0) * letters
+    k_ = 1.0 - min(0.9, LETTER_DARKEN * s) * wgt
+    res = np.where(letters[..., None], res * k_[..., None], res)
+    res = np.minimum(res, sub)                                          # never lighter anywhere
+    changed = np.abs(res - sub).max(-1) > 0.02
+    o = out.copy()
+    o[y0:y1, x0:x1] = np.clip(res, 0.0, 1.0).astype(out.dtype)
+    if info_out is not None:
+        info_out.update({"letters_px": int(letters.sum()), "rim_px": int(rim.sum()), "changed": int(changed.sum()), "strength": round(s, 2)})
+    return o, int(changed.sum())
+
+
 def clean_text_box(out: np.ndarray, box, k: int = 19, lo: float = 0.25, hi: float = 0.55, feather: float = 6.0,
                    sharpen: bool = True, info_out: dict = None, protect_faint: bool = True):
     """Clean a caption / lettering box: smudges, stains and show-through from the other side of the page that lie
@@ -3974,15 +4081,139 @@ POLY_SOFT = 1.5          # the edge of a free-form area is softened by this (px)
 POLY_PAD = 0.15          # a box tool used with a free-form area works on the box round it, widened by this share of its size (at least 8 px)
 
 
+def poly_rings(poly):
+    """v0.37.27: an area is one outline ((x, y) points) or, from Fill area, a list of outlines - the area's edge and its holes. Returns the list."""
+    if not poly:
+        return []
+    if isinstance(poly[0][0], (list, tuple)):
+        return [r for r in poly if len(r) >= 3]
+    return [poly]
+
+
+def poly_first(poly):
+    """The first point of an area's outline (one outline or Fill area's list of them)."""
+    r = poly_rings(poly)
+    return tuple(r[0][0]) if r else (0.0, 0.0)
+
+
+def poly_centre(poly):
+    """The middle of an area's (outer) outline."""
+    r = poly_rings(poly)
+    if not r:
+        return (0.5, 0.5)
+    return (sum(float(p[0]) for p in r[0]) / len(r[0]), sum(float(p[1]) for p in r[0]) / len(r[0]))
+
+
 def poly_mask(shape, poly):
     """The pixels inside a free-form outline (`poly`: (x, y) page fractions, closed). Returns a uint8 mask 0 / 255 (all 0 when it has
-    fewer than 3 points)."""
+    fewer than 3 points). v0.37.27: `poly` may also be Fill area's list of outlines; they are filled together, so its holes stay out."""
     H, W = shape[:2]
     mask = np.zeros((H, W), np.uint8)
-    p = np.array([[float(x) * W, float(y) * H] for x, y in (poly or [])], np.float32)
-    if len(p) >= 3:
-        cv2.fillPoly(mask, [np.round(p).astype(np.int32).reshape(-1, 1, 2)], 255, cv2.LINE_AA)
+    ps = []
+    for ring in poly_rings(poly):
+        p = np.array([[float(x) * W, float(y) * H] for x, y in ring], np.float32)
+        if len(p) >= 3:
+            ps.append(np.round(p).astype(np.int32).reshape(-1, 1, 2))
+    if ps:
+        cv2.fillPoly(mask, ps, 255, cv2.LINE_AA)
     return mask
+
+
+FILL_INK = 110         # v0.37.27 Fill area: grey (0..255) below this is black ink - a wall the area stops at ...
+FILL_INK_CHROMA = 28   # ... when it is nearly grey (a dark red, blue or green is a colour) ...
+FILL_BLACK = 40        # ... or when it is darker than this whatever its colour
+FILL_GAP = 2           # ... thickened by this (px) first, so breaks in a line up to about twice this wide are closed
+FILL_SMOOTH = 1.6      # the printing dots are blurred away (sigma, px) before colours are compared
+FILL_SPECK = 40        # a hole in the area with at most this many dark pixels (a speck, dust, a stain) is part of the area; more is drawn art
+FILL_TOL = 12.0        # how far (Lab units) a colour may be from the clicked one and still count as the same area (the Colour match slider)
+
+
+def fill_area(rgb, x: float, y: float, tol: float = FILL_TOL, gap: int = FILL_GAP, not_ink=None):
+    """v0.37.27 ('perform the cleaning item within the section that is contained by black ink or is all the same contiguous color set'): the area
+    round the clicked point (`x`, `y`: page fractions) like a colouring book's - it stops at black ink (with small gaps in the ink closed) and
+    where the colour changes by more than `tol`. Returns a uint8 mask 0 / 255, or None when the click is on black ink.
+    v0.37.29: `not_ink` (a bool mask, optional) marks pixels that are never a wall whatever their darkness (Keep colour: what Deep black ink made
+    black - the dark jacket itself - is the area, not its outline)."""
+    a = np.asarray(rgb)
+    if a.dtype != np.uint8:
+        a = to_u8(a)
+    a = np.ascontiguousarray(a[..., :3])
+    H, W = a.shape[:2]
+    px, py = int(min(max(round(x * W), 0), W - 1)), int(min(max(round(y * H), 0), H - 1))
+    g = cv2.cvtColor(a, cv2.COLOR_RGB2GRAY)
+    lab8 = cv2.cvtColor(a, cv2.COLOR_RGB2LAB).astype(np.int16)
+    chroma = np.hypot(lab8[..., 1] - 128, lab8[..., 2] - 128)
+    ink0 = (((g < FILL_INK) & (chroma < FILL_INK_CHROMA)) | (g < FILL_BLACK)).astype(np.uint8)   # (a dark red or blue is colour, not ink)
+    if not_ink is not None:
+        ink0[np.asarray(not_ink, dtype=bool)] = 0
+    gap = int(max(0, gap))
+    ink = cv2.dilate(ink0, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * gap + 1, 2 * gap + 1))) if gap else ink0
+    r = 8                                                    # a click on a line or on its thickened edge: the nearest open pixel
+    y0, y1, x0, x1 = max(py - r, 0), min(py + r + 1, H), max(px - r, 0), min(px + r + 1, W)
+    ys, xs = np.nonzero(ink[y0:y1, x0:x1] == 0)
+    if not len(ys):
+        return None
+    k = int(np.argmin((ys + y0 - py) ** 2 + (xs + x0 - px) ** 2))
+    sy, sx = int(ys[k] + y0), int(xs[k] + x0)
+    lab = cv2.cvtColor(cv2.GaussianBlur(a, (0, 0), FILL_SMOOTH).astype(np.float32) / 255.0, cv2.COLOR_RGB2LAB)
+    win = lab[max(sy - 3, 0):sy + 4, max(sx - 3, 0):sx + 4].reshape(-1, 3)
+    ok_win = (ink[max(sy - 3, 0):sy + 4, max(sx - 3, 0):sx + 4] == 0).reshape(-1)
+    ref = np.median(win[ok_win] if ok_win.any() else win, axis=0)
+    d = np.sqrt(((lab - ref) ** 2).sum(-1))
+    same = (d <= float(tol)) & (ink == 0)
+    n, cc_ = cv2.connectedComponents(same.astype(np.uint8), connectivity=4)
+    if not same[sy, sx]:
+        return None
+    reg = (cc_ == cc_[sy, sx]).astype(np.uint8)
+    if gap:                                                  # back over the thickened rim, up to the ink itself
+        grow = cv2.dilate(reg, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * gap + 3, 2 * gap + 3)))
+        reg = reg | (grow & (ink0 == 0) & (d <= float(tol) * 1.5)).astype(np.uint8)
+    reg = cv2.morphologyEx(reg, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+    # what the area surrounds and has no drawn lines in it - a stain, a speck, dust - belongs to it (the tool is meant for it); what has
+    # ink in it (a character standing in the sky, the words in a balloon) stays out
+    n2, lab2, st2, _c2 = cv2.connectedComponentsWithStats((reg == 0).astype(np.uint8), connectivity=4)
+    if n2 > 1:
+        inkn = np.bincount(lab2.ravel(), weights=ink0.ravel().astype(np.float64), minlength=n2)
+        x_, y_, w_, h_ = st2[:, 0], st2[:, 1], st2[:, 2], st2[:, 3]
+        inside = (x_ > 0) & (y_ > 0) & (x_ + w_ < W) & (y_ + h_ < H)
+        take = inside & (inkn <= FILL_SPECK)
+        take[0] = take[0] and inside[0]
+        if take.any():
+            reg = (reg | take[lab2].astype(np.uint8)).astype(np.uint8)
+    return reg * 255
+
+
+KEEPCOL_FILL_CHANGED = 12   # v0.37.29 Keep colour, Fill area: a pixel Deep black ink moved by more than this (0..255) is part of an area, not a wall
+
+
+def keepcol_fill_area(before, clean, x: float, y: float, tol: float = FILL_TOL, gap: int = FILL_GAP):
+    """v0.37.29 ('Keep Color ... should also have a pick tool that behaves like add color but instead restores colors within the black outlined
+    border. Same rules'): Fill area for Keep colour. A dark jacket that Deep black ink turned black is black ink to the ordinary Fill area, so the
+    area is found on the page as it was before that step (`before`), where it still has its colour; and whatever that step darkened is never a
+    wall, so only the lines that were black already (the outlines) stop it. Returns a uint8 mask 0 / 255 or None, like fill_area."""
+    b, c = np.asarray(before), np.asarray(clean)
+    if b.dtype != np.uint8:
+        b = to_u8(b)
+    if c.dtype != np.uint8:
+        c = to_u8(c)
+    changed = np.abs(b[..., :3].astype(np.int16) - c[..., :3].astype(np.int16)).max(axis=-1) > KEEPCOL_FILL_CHANGED
+    return fill_area(b, x, y, tol=tol, gap=gap, not_ink=changed)
+
+
+def fill_rings(mask, min_area: float = 6.0):
+    """Fill area's mask as outlines (page fractions): its edge and its holes (a character inside a sky), for poly_mask and the saved edit."""
+    if mask is None:
+        return []
+    H, W = mask.shape[:2]
+    cs, _h = cv2.findContours((mask > 0).astype(np.uint8), cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+    rings = []
+    for c in cs:
+        if abs(cv2.contourArea(c)) < min_area:
+            continue
+        c = cv2.approxPolyDP(c, 0.7, True).reshape(-1, 2)
+        if len(c) >= 3:
+            rings.append([(round(float(px_) / W, 5), round(float(py_) / H, 5)) for px_, py_ in c])
+    return rings
 
 
 def poly_box(shape, poly):
@@ -4376,6 +4607,7 @@ def _paper_ab(img: np.ndarray):
     return cv2.resize(ab, (W, H), interpolation=cv2.INTER_CUBIC)
 
 
+ENRICH_DEEP_FLOOR = 3.5        # v0.37.27: above amount 1.0 the weak-colour floor comes down toward this (a pale wash counts)
 ENRICH_DEPTH = 10.0              # lightness units a strongly coloured area deepens at amount 1.0 (fresh ink is denser than faded ink)
 ENRICH_COVER_FLOOR = 12.0       # on a page with no paper to measure, colour weaker than this (Lab chroma) is not lifted: an aged grey's faint yellow is a stain (v0.36.35)
 ENRICH_BLUE_DEPTH = 6.0           # extra lightness units a printed blue deepens (a fresh blue ink is deep, not bright; v0.36.39)
@@ -5210,6 +5442,8 @@ def enrich_colour(rgb: np.ndarray, amount: float = 0.7, yellow_keep: float = 0.0
     # a grey (aged ink, a stained carriage) was doubled by the lift, which is what made the yellow "muddy"; a faint blue (a sky) is printed colour and keeps the old rule.
     warm = np.clip(1.0 - np.abs(hue - 80.0) / 50.0, 0, 1)
     c0 = 6.0 + (float(weak_floor) - 6.0) * warm if float(weak_floor) != 6.0 else float(weak_floor)
+    if amount > 1.0:                                                     # v0.37.27 ('I want the highest value to be a much deeper color enrichment'; the
+        c0 = np.maximum(ENRICH_DEEP_FLOOR, c0 - 3.0 * (float(amount) - 1.0))   # pale left side was left out): above 1.0 paler washes are lifted too
     cw = 8.0 + 1.5 * np.maximum(0.0, c0 - 6.0)                           # width of the ramp that brings the lift in (8 at the default floor)
     Cg = np.where(tint > 0, C * (1.0 - tint) + 0.0, C)                 # (the chroma that counts for the gate and the deepening)
     gate = np.clip((Cg - c0) / cw, 0, 1) * np.clip((L - 12.0) / 14.0, 0, 1) * np.clip((99.0 - L) / 6.0, 0, 1)
@@ -5572,15 +5806,20 @@ def geometry_edit(rgb, e):
     if k == "trim":
         try:
             fr = [float(v) for v in e.get("frac", (0, 0, 0, 0))]
-            assert len(fr) == 4 and all(math.isfinite(v) and v >= 0.0 for v in fr)
+            assert len(fr) == 4 and all(math.isfinite(v) and v >= -TRIM_ADD_MAX for v in fr)
         except Exception:
             return None
-        l, t, r, b = int(round(fr[0] * W)), int(round(fr[1] * H)), int(round(fr[2] * W)), int(round(fr[3] * H))
-        if l + r > 0.4 * W or t + b > 0.4 * H or W - l - r < 64 or H - t - b < 64 or not (l or t or r or b):
+        cut = [max(v, 0.0) for v in fr]                      # v0.37.29: a negative side ADDS a strip of plain paper that wide
+        add = [max(-v, 0.0) for v in fr]
+        l, t, r, b = int(round(cut[0] * W)), int(round(cut[1] * H)), int(round(cut[2] * W)), int(round(cut[3] * H))
+        al, at, ar, ab = int(round(add[0] * W)), int(round(add[1] * H)), int(round(add[2] * W)), int(round(add[3] * H))
+        if l + r > 0.4 * W or t + b > 0.4 * H or W - l - r < 64 or H - t - b < 64 or not (l or t or r or b or al or at or ar or ab):
             return None
         out = np.ascontiguousarray(f[t:H - b, l:W - r])
         if e.get("keep"):
             out = extend_page(out, (l, t, r, b))
+        if al or at or ar or ab:
+            out = extend_page(out, (al, at, ar, ab))
         return back(np.ascontiguousarray(out))
     return None
 
@@ -8056,8 +8295,11 @@ def _frame_line_depth(Lv: np.ndarray, maxd: int, light_run: int = 12, dark_L: fl
 BANNER_EDGE = 0.05             # v0.37.24 website footer banner: this share of the width at each end of every banner row is black ...
 BANNER_MIN = 0.012             # ... the banner is this share of the page height at least ...
 BANNER_MAX = 0.08              # ... and at most this
+BANNER_EDGE_TIGHT = 0.015      # v0.37.26: ... or this share, when the row is black and white only (BANNER_BW of it) - the writing can run close to the ends
+BANNER_BW = 0.75
 BANNER_DARK = 45               # 'black' (grey 0..255)
 BANNER_PURE = 12               # the banner's black is a computer's black (0..12), not printed ink (a scanned black is 15 or more)
+BANNER_SKIP = 2                # v0.37.30: up to this many rows in a row that are greyer (the soft bottom edge of JPEG letters) do not end the banner
 
 
 def find_footer_banner(rgb: np.ndarray) -> int:
@@ -8074,12 +8316,19 @@ def find_footer_banner(rgb: np.ndarray) -> int:
         return 0
     g = cv2.cvtColor(np.ascontiguousarray(a[..., :3]), cv2.COLOR_RGB2GRAY).astype(np.int16)
     e = max(8, int(round(BANNER_EDGE * w)))
-    lim = int(BANNER_MAX * h) + 2
-    t = h
+    es = max(6, int(round(BANNER_EDGE_TIGHT * w)))         # v0.37.26 (sample 22: 'This should be removed 100% of the time'): the writing can start 3% from the
+    lim = int(BANNER_MAX * h) + 2                          # edge; such a row still counts when only the outer 1.5% is black and the row is black and white only
+    t, miss = h, 0
     for r in range(h - 1, max(-1, h - 1 - lim), -1):
         if (g[r, :e] < BANNER_DARK).mean() >= 0.95 and (g[r, -e:] < BANNER_DARK).mean() >= 0.95:
-            t = r
-        else:
+            t, miss = r, 0
+        elif ((g[r, :es] < BANNER_DARK).mean() >= 0.95 and (g[r, -es:] < BANNER_DARK).mean() >= 0.95
+              and (g[r] < BANNER_DARK).mean() >= 0.35 and ((g[r] < BANNER_DARK) | (g[r] > 170)).mean() >= BANNER_BW):
+            t, miss = r, 0
+        elif (miss < BANNER_SKIP and (g[r, :es] < BANNER_DARK).mean() >= 0.95 and (g[r, -es:] < BANNER_DARK).mean() >= 0.95
+              and (g[r] < BANNER_DARK).mean() >= 0.35):
+            miss += 1                                      # v0.37.30 (sample 19, 'Did not remove bottom as it should have'): the bottom of the writing,
+        else:                                              # greyed by JPEG (63% black or white), ended the banner there; a row or two like it is skipped
             break
     hb = h - t
     if hb < BANNER_MIN * h or hb > BANNER_MAX * h:
@@ -8095,7 +8344,7 @@ def find_footer_banner(rgb: np.ndarray) -> int:
     if not (0.003 <= float(white.mean()) <= 0.30):
         return 0
     cols = np.nonzero(white.any(0))[0]
-    if cols.min() < e or cols.max() > w - e or not (0.35 <= cols.mean() / float(w) <= 0.65):
+    if cols.min() < es or cols.max() > w - es or not (0.35 <= cols.mean() / float(w) <= 0.65):
         return 0
     return int(hb)
 
@@ -8757,6 +9006,9 @@ def trim_cover_margin(rgb: np.ndarray, max_frac: float = 0.08):
     if not (l or t or r or b):
         return rgb, (0, 0, 0, 0)
     return np.ascontiguousarray(rgb[t:H - b, l:W - r]), (l, t, r, b)
+
+
+TRIM_ADD_MAX = 0.30   # v0.37.29: Trim / rotate - a negative side adds at most this share of the side's length as plain paper
 
 
 def extend_page(rgb: np.ndarray, trim) -> np.ndarray:

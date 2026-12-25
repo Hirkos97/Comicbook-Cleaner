@@ -221,14 +221,16 @@ def trim_effective(e: dict, size: Tuple[int, int]):
     dims = (W, H, W, H)
     out = []
     for v, d in zip(fr, dims):
+        if float(v) < 0:                                      # v0.37.29: a side that ADDS paper is left as asked (the margin only moves cuts)
+            out.append(float(v))
+            continue
         px = float(v) * d - pad
         out.append(max(0.0, px) / float(d))
-    if out[0] + out[2] > 0.4:
-        k = 0.4 / (out[0] + out[2])
-        out[0], out[2] = out[0] * k, out[2] * k
-    if out[1] + out[3] > 0.4:
-        k = 0.4 / (out[1] + out[3])
-        out[1], out[3] = out[1] * k, out[3] * k
+    for i, j in ((0, 2), (1, 3)):                          # (only the cut sides count towards the 40 %)
+        cs = max(out[i], 0.0) + max(out[j], 0.0)
+        if cs > 0.4:
+            k = 0.4 / cs
+            out[i], out[j] = (out[i] * k if out[i] > 0 else out[i]), (out[j] * k if out[j] > 0 else out[j])
     if not any(round(v * d) for v, d in zip(out, dims)):
         return None
     ne = {k: v for k, v in e.items() if k not in ("pad", "enabled", "id")}
