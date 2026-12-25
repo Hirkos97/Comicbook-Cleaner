@@ -1,0 +1,250 @@
+{
+  "options": {
+    "deskew": true,
+    "color": true,
+    "levels": true,
+    "light_strength": 1.0,
+    "denoise": 1.0,
+    "deblur": 1.0,
+    "max_angle": 3.0,
+    "min_angle": 0.15,
+    "white_target": 250,
+    "spread_match": true,
+    "paper_tone": 1.0,
+    "max_gain": 3.2,
+    "consistency": true,
+    "ink_k": 1.0,
+    "ink_relax": 0.0,
+    "edge_paper": true,
+    "edge_ink_fix": true,
+    "edge_zone_in": 1.4,
+    "page_width_in": 6.625,
+    "ink_fix": false,
+    "vibrance": 1.0,
+    "black_anchor": 1.0,
+    "deep_black": 1.0,
+    "colour_reach": 1.0,
+    "palette": 1.0,
+    "restore_colour": 1.0,
+    "lettering": 1.0,
+    "thin_text": 0.0,
+    "fix_frame": true,
+    "extend_page": true,
+    "cover": false,
+    "crop_cover": true,
+    "trim_edges": true,
+    "rotate_edges": "pad",
+    "footer_banner": true,
+    "remove_smudges": true,
+    "smudge_mix": 1.0,
+    "crease_fix": 0.0,
+    "stain_spot": 0.0,
+    "cool_fringe": 0.0,
+    "centre_art": true,
+    "force": [],
+    "record": false,
+    "page_kind": "auto",
+    "blend_colour": 1.0,
+    "color_strength": 1.0,
+    "saturation": 1.0,
+    "convert_only": false,
+    "fmt": "webp",
+    "quality": 0
+  },
+  "global_options": {
+    "deskew": true,
+    "color": true,
+    "levels": true,
+    "light_strength": 1.0,
+    "denoise": 1.0,
+    "deblur": 1.0,
+    "max_angle": 3.0,
+    "min_angle": 0.15,
+    "white_target": 250,
+    "spread_match": true,
+    "paper_tone": 1.0,
+    "max_gain": 3.2,
+    "consistency": true,
+    "ink_k": 1.0,
+    "ink_relax": 0.0,
+    "edge_paper": true,
+    "edge_ink_fix": true,
+    "edge_zone_in": 1.4,
+    "page_width_in": 6.625,
+    "ink_fix": false,
+    "vibrance": 1.0,
+    "black_anchor": 1.0,
+    "deep_black": 1.0,
+    "colour_reach": 1.0,
+    "palette": 1.0,
+    "restore_colour": 1.0,
+    "lettering": 1.0,
+    "thin_text": 0.0,
+    "fix_frame": true,
+    "extend_page": true,
+    "cover": false,
+    "crop_cover": true,
+    "trim_edges": true,
+    "rotate_edges": "pad",
+    "footer_banner": true,
+    "remove_smudges": true,
+    "smudge_mix": 1.0,
+    "crease_fix": 0.0,
+    "stain_spot": 0.0,
+    "cool_fringe": 0.0,
+    "centre_art": true,
+    "force": [],
+    "record": false,
+    "page_kind": "auto",
+    "blend_colour": 1.0,
+    "color_strength": 1.0,
+    "saturation": 1.0,
+    "convert_only": false,
+    "fmt": "webp",
+    "quality": 0
+  },
+  "preset": "normal",
+  "page_overrides": {},
+  "hand_edits": [],
+  "cover": true,
+  "page_state": "saved",
+  "pipeline": {
+    "steps": {
+      "auto_light": {
+        "enabled": true,
+        "params": {
+          "intensity": 50,
+          "margin_pad_px": 0,
+          "rect": null
+        }
+      },
+      "auto_denoise": {
+        "enabled": true,
+        "params": {
+          "intensity": 50,
+          "margin_pad_px": 0,
+          "rect": null
+        }
+      },
+      "auto_deblur": {
+        "enabled": true,
+        "params": {
+          "intensity": 50,
+          "margin_pad_px": 0,
+          "rect": null
+        }
+      },
+      "colour_2": {
+        "enabled": true,
+        "params": {
+          "intensity": 40,
+          "margin_pad_px": 0,
+          "rect": null
+        }
+      },
+      "colour_3": {
+        "enabled": true,
+        "params": {
+          "intensity": 40,
+          "margin_pad_px": 0,
+          "rect": null
+        }
+      },
+      "colour_5": {
+        "enabled": true,
+        "params": {
+          "intensity": 50,
+          "margin_pad_px": 0,
+          "rect": null
+        }
+      },
+      "page_2": {
+        "enabled": true,
+        "params": {
+          "intensity": 40,
+          "margin_pad_px": 0,
+          "rect": null
+        }
+      }
+    },
+    "switch": {},
+    "force": [],
+    "selected": null,
+    "selected_edit": null,
+    "tool": "repair",
+    "next_edit": 1,
+    "external": {}
+  },
+  "pipeline_active": [
+    {
+      "id": "step_page_2",
+      "tool": "page_2",
+      "label": "Stain & Foxing",
+      "params": {
+        "intensity": 40,
+        "margin_pad_px": 0,
+        "rect": null
+      }
+    },
+    {
+      "id": "step_colour_2",
+      "tool": "colour_2",
+      "label": "Tint & Highlights",
+      "params": {
+        "intensity": 40,
+        "margin_pad_px": 0,
+        "rect": null
+      }
+    },
+    {
+      "id": "step_colour_3",
+      "tool": "colour_3",
+      "label": "Shadow Depth",
+      "params": {
+        "intensity": 40,
+        "margin_pad_px": 0,
+        "rect": null
+      }
+    },
+    {
+      "id": "step_colour_5",
+      "tool": "colour_5",
+      "label": "Spot Color",
+      "params": {
+        "intensity": 50,
+        "margin_pad_px": 0,
+        "rect": null
+      }
+    },
+    {
+      "id": "step_auto_denoise",
+      "tool": "auto_denoise",
+      "label": "Reduce noise",
+      "params": {
+        "intensity": 50,
+        "margin_pad_px": 0,
+        "rect": null
+      }
+    },
+    {
+      "id": "step_auto_deblur",
+      "tool": "auto_deblur",
+      "label": "Sharpen / deblur",
+      "params": {
+        "intensity": 50,
+        "margin_pad_px": 0,
+        "rect": null
+      }
+    },
+    {
+      "id": "step_auto_light",
+      "tool": "auto_light",
+      "label": "Auto lighting",
+      "params": {
+        "intensity": 50,
+        "margin_pad_px": 0,
+        "rect": null
+      }
+    }
+  ]
+}

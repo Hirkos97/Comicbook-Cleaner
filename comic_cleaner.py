@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.30"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.42"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -41,6 +41,7 @@ import json
 import math
 import multiprocessing
 import os
+import warnings
 import queue
 import re
 import shutil
@@ -91,6 +92,7 @@ class Options:
     max_angle: float = 3.0       # never rotate by more than this (degrees)
     min_angle: float = 0.15      # smaller skews are not worth the resampling
     white_target: int = 250      # paper brightness after correction (0-255)
+    spread_match: bool = True    # v0.37.34: a two-page spread whose halves were scanned differently (one darker or tinted) gets both halves matched where they meet
     paper_tone: float = 1.0      # v0.36.37: paper of a VINTAGE page (aged paper that was corrected) ends cream newsprint #F2EBD9 instead of white: 1 = full cream, 0 = white. Modern pages with white paper are never toned
     max_gain: float = 3.2        # cap on per-channel paper correction (stains can need a lot)
     consistency: bool = True     # match pages of one batch to each other (paper reference, black point)
@@ -159,9 +161,145 @@ def hexcol(rgb01) -> str:
 # --------------------------------------------------------------------------- #
 # I/O
 # --------------------------------------------------------------------------- #
+class PageError(Exception):
+    """v0.37.35 (harden): a page that cannot be cleaned, said in plain words (too big for this computer, ...)."""
+
+
+PAGE_GB_PER_MPX = 0.36        # v0.37.35: memory one cleaning needs, measured: 6.3 Mpx -> 2.2 GB at its peak (a 24 Mpx page ran a 7 GB machine out of memory)
+PAGE_GB_BASE = 0.3            # ... plus this for the program itself
+PAGE_RAM_SHARE = 0.75         # a page is refused when it would need more than this share of the computer's memory on its own
+
+
+def ram_gb():
+    """The computer's memory (GB), or None when it cannot be read."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            class _MS(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong), ("ullTotalPhys", ctypes.c_ulonglong),
+                            ("ullAvailPhys", ctypes.c_ulonglong), ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong), ("sullAvailExtendedVirtual", ctypes.c_ulonglong)]
+            ms = _MS()
+            ms.dwLength = ctypes.sizeof(_MS)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):
+                return ms.ullTotalPhys / 2 ** 30
+            return None
+        total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2 ** 30
+        try:                                               # a container's own limit, when lower (Linux cgroups)
+            for f in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+                if os.path.exists(f):
+                    v = open(f).read().strip()
+                    if v.isdigit() and int(v) < total * 2 ** 30:
+                        total = int(v) / 2 ** 30
+                    break
+        except Exception:
+            pass
+        return total
+    except Exception:
+        return None
+
+
+def page_gb(mpx: float) -> float:
+    """About how much memory cleaning a page of `mpx` megapixels needs at its peak (GB)."""
+    return PAGE_GB_BASE + PAGE_GB_PER_MPX * max(0.0, float(mpx))
+
+
+def page_size(path):
+    """(width, height) from the file's header, without decoding the picture; None when it is not a readable picture."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", Image.DecompressionBombWarning)   # (only the size is read here; check_page_fits decides)
+            with Image.open(path) as im:
+                return im.size
+    except Exception:
+        return None
+
+
+def check_page_fits(path, ram=None):
+    """v0.37.35: refuse, before it is decoded, a page too big to clean on this computer (a 9000 x 14000 scan needed ~46 GB and stopped
+    the whole run when the computer ran out of memory). Raises PageError."""
+    sz = page_size(path)
+    if not sz:
+        return
+    mpx = sz[0] * sz[1] / 1e6
+    ram = ram_gb() if ram is None else ram
+    need = page_gb(mpx)
+    if ram and need > PAGE_RAM_SHARE * ram:
+        raise PageError("too big to clean on this computer: %d x %d pixels (%.0f megapixels) would need about %.0f GB of memory, and this computer "
+                        "has %.0f GB. Scan it smaller (600 dpi or less: about %.0f megapixels fit)"
+                        % (sz[0], sz[1], mpx, need, ram, max(1.0, (PAGE_RAM_SHARE * ram - PAGE_GB_BASE) / PAGE_GB_PER_MPX)))
+
+
+def output_whole(path) -> bool:
+    """v0.37.35: True when a page already in the output folder is a whole picture file (not empty, not cut off)."""
+    try:
+        if Path(path).stat().st_size == 0:
+            return False
+        readable_quick(path)
+        return True
+    except Exception:
+        return False
+
+
+def max_mpx(paths, ram=None) -> float:
+    """The biggest page's megapixels (pages too big to be cleaned at all are left out: they are refused)."""
+    ram = ram_gb() if ram is None else ram
+    m = 0.0
+    for p in paths:
+        sz = page_size(p)
+        if sz:
+            mp = sz[0] * sz[1] / 1e6
+            if not ram or page_gb(mp) <= PAGE_RAM_SHARE * ram:
+                m = max(m, mp)
+    return m
+
+
+def memory_workers(paths, wanted: int, ram=None) -> int:
+    """v0.37.35: how many pages may be cleaned at once so that `wanted` of the biggest ones fit in memory together (at least 1)."""
+    ram = ram_gb() if ram is None else ram
+    if not ram:
+        return wanted
+    need = page_gb(max_mpx(paths, ram))
+    return max(1, min(wanted, int((0.85 * ram - 1.0) // max(need, 0.5))))
+
+
+def friendly_error(e) -> str:
+    """v0.37.35 (harden): what went wrong with a page, in plain words, with the technical message after it in brackets."""
+    tech = "%s: %s" % (type(e).__name__, e)
+    msg = "%s" % e
+    if isinstance(e, PageError):
+        return msg
+    if isinstance(e, MemoryError):
+        return "not enough memory to clean this page - close other programs, or clean fewer pages at once (%s)" % tech
+    if isinstance(e, FileNotFoundError):
+        return "the file is gone - it was moved, renamed or deleted after it was chosen (%s)" % tech
+    if isinstance(e, PermissionError):
+        return "Windows did not allow the file to be read or written - it may be open in another program, read-only, or in a protected folder (%s)" % tech
+    if isinstance(e, OSError) and getattr(e, "errno", None) == 28 or "No space left" in msg:
+        return "the disk is full (%s)" % tech
+    if type(e).__name__ == "UnidentifiedImageError":
+        try:
+            fn = getattr(e, "filename", None) or msg.split("'")[1]
+            if Path(fn).is_file() and Path(fn).stat().st_size == 0:
+                return "the file is empty (0 bytes) - it was not copied or downloaded fully (%s)" % tech
+        except Exception:
+            pass
+        return "not a picture file, or the file is damaged (%s)" % tech
+    if "truncated" in msg or "broken data stream" in msg or "image file is truncated" in msg:
+        return "the file is cut off or damaged: part of the picture is missing. Copy or download it again (%s)" % tech
+    if type(e).__name__ == "DecompressionBombError":
+        return "the picture is far too big to open (%s)" % tech
+    return tech
+
+
 def load_rgb(path: Path):
-    """Return (float32 RGB in 0..1, meta dict)."""
-    with Image.open(path) as im:
+    """Return (float32 RGB in 0..1, meta dict). v0.37.35: a page too big for this computer's memory is refused first (PageError)."""
+    check_page_fits(path)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", Image.DecompressionBombWarning)      # (the size was checked just above against this computer's memory)
+        im0 = Image.open(path)
+    with im0 as im:
         im.load()
         meta = dict(
             dpi=im.info.get("dpi"),
@@ -255,10 +393,41 @@ def encode_webp_visually_lossless(im: Image.Image, kw: dict):
     return best if best else (None, None)
 
 
+def replace_file(tmp, dst, tries=40):
+    """Give a finished file its real name (one step: the old file stays whole until then). Windows does not replace a file another program
+    has open: wait a moment and try again (about 2 s)."""
+    for left in range(tries, -1, -1):
+        try:
+            os.replace(tmp, dst)
+            return
+        except PermissionError:
+            if not left:
+                raise
+            time.sleep(0.05)
+
+
 def save_image(rgb_u8: np.ndarray, dst: Path, meta: dict, quality: int) -> str:
     """Write the image. For WebP: quality 0 = smallest file that looks identical
     (searched per image), 100 = lossless, 1-99 = fixed lossy quality.
-    Returns a short description of what was written (e.g. 'webp q92')."""
+    Returns a short description of what was written (e.g. 'webp q92').
+    v0.37.35 (harden: 'never lose work'): written to <name>.tmp and only then given its name, so a crash, a power cut or a full disk while
+    it is written never leaves a half file - and never spoils the earlier good one it replaces. The .tmp is removed when writing fails."""
+    dst = Path(dst)
+    tmp = dst.with_name(dst.name + ".tmp")
+    try:
+        msg = _save_image(rgb_u8, dst, meta, quality, tmp)
+        replace_file(tmp, dst)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    return msg
+
+
+def _save_image(rgb_u8: np.ndarray, dst: Path, meta: dict, quality: int, into: Path) -> str:
+    """save_image's writing: the file type comes from `dst`, the bytes go to `into`."""
     im = Image.fromarray(rgb_u8, "RGB")
     if meta.get("gray"):
         im = im.convert("L")
@@ -269,12 +438,12 @@ def save_image(rgb_u8: np.ndarray, dst: Path, meta: dict, quality: int) -> str:
     if ext in (".jpg", ".jpeg"):
         if meta.get("icc"):
             kw["icc_profile"] = meta["icc"]
-        im.save(dst, "JPEG", quality=quality, subsampling=0, optimize=True, **kw)
+        im.save(into, "JPEG", quality=quality, subsampling=0, optimize=True, **kw)
         return "jpg q%d" % quality
     elif ext == ".png":
         if meta.get("icc"):
             kw["icc_profile"] = meta["icc"]
-        im.save(dst, "PNG", compress_level=6, **kw)
+        im.save(into, "PNG", compress_level=6, **kw)
         return "png"
     elif ext == ".webp":
         if meta.get("icc"):
@@ -288,12 +457,12 @@ def save_image(rgb_u8: np.ndarray, dst: Path, meta: dict, quality: int) -> str:
             except Exception:
                 pass
         if quality >= 100:                       # lossless: pixel-exact
-            im.save(dst, "WEBP", lossless=True, quality=100, method=4, exact=True, **kw)
+            im.save(into, "WEBP", lossless=True, quality=100, method=4, exact=True, **kw)
             return "webp lossless"
         if quality <= 0:                         # automatic: lowest quality that looks identical
             data, q = encode_webp_visually_lossless(im, kw)
             if data is None:                     # nothing lossy is good enough -> lossless
-                im.save(dst, "WEBP", lossless=True, quality=100, method=4, exact=True, **kw)
+                im.save(into, "WEBP", lossless=True, quality=100, method=4, exact=True, **kw)
                 return "webp lossless (lossy was visibly different)"
             import io                            # v0.37.10 ('sometimes small is bigger'): never larger than lossless - flat (digital) art
             quick = io.BytesIO()                 # can be smaller lossless than lossy at a high quality; then the exact file is written.
@@ -302,14 +471,14 @@ def save_image(rgb_u8: np.ndarray, dst: Path, meta: dict, quality: int) -> str:
             if quick.tell() <= WEBP_LOSSLESS_CHECK * len(data):
                 im.save(buf, "WEBP", lossless=True, quality=100, method=4, exact=True, **kw)
             if buf.tell() and buf.tell() <= len(data):
-                dst.write_bytes(buf.getvalue())
+                into.write_bytes(buf.getvalue())
                 return "webp lossless (smaller than lossy q%d)" % q
-            dst.write_bytes(data)
+            into.write_bytes(data)
             return "webp q%d" % q
-        im.save(dst, "WEBP", quality=quality, method=4, **kw)
+        im.save(into, "WEBP", quality=quality, method=4, **kw)
         return "webp q%d" % quality
     else:
-        im.save(dst, **kw)
+        im.save(into, format=Image.registered_extensions().get(ext) or ext.lstrip(".").upper(), **kw)
         return ext.lstrip(".")
     return ""
 
@@ -337,8 +506,15 @@ def copy_page(src, dst) -> str:
     """Copy a page's file byte for byte (nothing is encoded again); the copy only takes its name once it is complete."""
     dst = Path(dst)
     tmp = dst.with_name(dst.name + ".tmp")
-    shutil.copyfile(src, tmp)
-    os.replace(tmp, dst)
+    try:
+        shutil.copyfile(src, tmp)
+        replace_file(tmp, dst)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
     return "copied as it is"
 
 
@@ -3429,7 +3605,47 @@ def make_profile(stats: list) -> dict:
         close = [c for c in cores if float(np.abs(c - med).max()) <= 2 * PROFILE_BLACK_TOL]
         if len(close) >= 2:
             prof["black"] = {"core": [float(x) for x in np.median(close, axis=0)], "n": len(close)}
+    prof["tone"] = book_tone_vote(stats)
     return prof
+
+
+BOOK_TONE_MIN = 3             # v0.37.33 Book match: at least this many of the measured pages are plain paper pages (paper margin, not full bleed / printed ground / digital / cover)
+BOOK_TONE_SHARE = 0.6         # ... and at least this share of them agree (vintage paper -> cream, or white stock -> white); otherwise the book is mixed and each page decides
+BOOK_TONE_BAND = (0.86, 0.97)  # ... a page follows the book only when its own paper (darkest channel, before cleaning) is in this band: near the line PAPER_MODERN_MIN where a
+                               # page's own reading tips either way. Clearly yellowed paper always goes cream, clearly white coated stock (an insert) stays white.
+
+
+def book_tone_vote(stats: list):
+    """v0.37.33 ('I like item 1 but only for books with white pages... some modern books have art that bleeds to the edge'; old paper too: 'Yes, any paper
+    border'; 'On automatically'): Shadow 1 came out with pages 9 and 13 white and 4, 18 and 22 cream, because each page's paper read just above or just below
+    PAPER_MODERN_MIN (#EFF1EE white, #EFEEEA cream). The book's measured pages vote: 'cream', 'white', or None (too few plain paper pages, or no clear majority)."""
+    votes = []
+    for st in stats or []:
+        pb = _hex_to_rgb01((st or {}).get("pb"))
+        if pb is None or list((st or {}).get("kinds") or ["paper"]) != ["paper"]:
+            continue
+        votes.append(min(pb) < PAPER_MODERN_MIN)
+    if len(votes) < BOOK_TONE_MIN:
+        return None
+    share = sum(votes) / float(len(votes))
+    if share >= BOOK_TONE_SHARE:
+        return "cream"
+    if share <= 1.0 - BOOK_TONE_SHARE:
+        return "white"
+    return None
+
+
+def book_tone_for_page(rep: dict, profile, cover: bool = False):
+    """v0.37.33: the book's paper tone for this page ('cream' / 'white'), or None when the page decides for itself: no book vote, the page is not a plain paper
+    page, or its own paper is clearly yellowed or clearly white (outside BOOK_TONE_BAND)."""
+    tone = (profile or {}).get("tone")
+    if tone not in ("cream", "white") or cover:
+        return None
+    pb = _hex_to_rgb01((rep or {}).get("paper_before"))
+    if pb is None or page_kinds_of(rep, cover) != ["paper"]:
+        return None
+    lo, hi = BOOK_TONE_BAND
+    return tone if lo <= min(pb) < hi else None
 
 
 def pick_samples(n: int, k: int = 6):
@@ -3450,7 +3666,8 @@ def build_profile(paths, opts: Options, progress=None, workers: int = 1) -> dict
         try:
             rgb, _ = load_rgb(Path(paths[i]))
             _, r = clean_array(rgb, popts, _guard=False, _profile_only=True)
-            return {"ref": r.get("ref_paper_rgb"), "bp": r.get("bp"), "black": r.get("black_core")}
+            return {"ref": r.get("ref_paper_rgb"), "bp": r.get("bp"), "black": r.get("black_core"),
+                    "pb": r.get("paper_before"), "kinds": page_kinds_of(r)}          # (v0.37.33: for the book's paper tone)
         except Exception:
             return None
 
@@ -4327,6 +4544,180 @@ def repair_area(out: np.ndarray, poly, sens: float = 1.0):
     return res.astype(np.float32), n
 
 
+PEN_FIND = dict(
+    reach=0.005,       # a pen line is at most about this share of the page's short side wide (the closing that covers it is 2x + 1)
+    dark=7.0,          # Lab L a line pixel is darker than the colour the closing finds round it ...
+    grey_dark=4.0,     # ... or, when it is also greyer (or a different hue: ballpoint blue) than that colour by grey (chroma), this much darker
+    grey=4.0,
+    ink_L=20.0,        # Lab L under which a pixel is printed black ink: it, and a ring round it (ink_ring px), are never taken
+    ink_ring=2,
+    ink_over=14.0,     # ... or the page's own darkest print (1st percentile of L) plus this, when that is higher, up to ink_L_max
+    ink_L_max=40.0,
+    ink_core_max=28.0, # ... only when that darkest print is itself dark (a page with no dark print keeps ink_L)
+    past_box=0.06,     # strict: at most this share of a mark may lie past the box (more: the line goes on, it is printed)
+    clutter=0.03,      # at most this share of the ring round a mark may be other line pixels: more is a texture (x3 when painted)
+    min_px=0.00012,    # a mark smaller than this share of the page's short side squared is a speck, not handwriting (Spots does those)
+    max_share=0.35,    # more than this share of the box found means the box is on drawn art, not a pen mark: nothing is done
+    grow=2,            # the found line is widened by this (px) so its soft edge goes too
+)
+
+
+def _pen_ink_level(f: np.ndarray) -> float:
+    """Lab L under which a pixel of this page counts as printed ink for the pen tool: PEN_FIND ink_L, raised on a page whose darkest
+    print is not black (old brown or grey ink: its lines must stay too), up to ink_L_max; a page with no dark print at all keeps ink_L."""
+    P = PEN_FIND
+    H, W = f.shape[:2]
+    sc = 256.0 / max(H, W)
+    small = cv2.resize(np.ascontiguousarray(np.clip(f[..., :3], 0, 1).astype(np.float32)), (max(1, int(W * sc)), max(1, int(H * sc))),
+                       interpolation=cv2.INTER_AREA) if sc < 1 else np.clip(f[..., :3], 0, 1).astype(np.float32)
+    core = float(np.percentile(cv2.cvtColor(np.ascontiguousarray(small), cv2.COLOR_RGB2LAB)[..., 0], 1.0))
+    if core > P["ink_core_max"]:                                      # nothing on the page is dark enough to be ink: no print to raise it for
+        return float(P["ink_L"])
+    return float(np.clip(core + P["ink_over"], P["ink_L"], P["ink_L_max"]))
+
+
+def find_pen_mask(f: np.ndarray, box, sens: float = 1.0, strict: bool = True):
+    """v0.37.37 ('we need a new repair tool... to remove pen and pencil marks. Someone drew a cursive A to the left of the T in Toons'): the pen
+    and pencil strokes inside `box` (fractions x0, y0, x1, y1 of the page), as a uint8 mask 0 / 255 (page size). A stroke is a THIN line that is
+    darker than the printed colour right round it, or a little darker and greyer / of another hue (graphite, ballpoint). Printed black ink, and a
+    ring round it, is never taken, so linework and lettering stay. With `strict` (a box or Fill area) a line that runs into printed black is
+    taken for printed art (a whisker, fur, the thin end of a line) and left; painted with the brush, the person has shown the mark, so it is
+    taken up to the black, and a line that goes on past the box (a panel border) is left too: the box must hold the whole mark. `sens` (1 = as
+    made; the toolbar's Sensitivity) takes fainter marks when higher. Returns (mask, share of the box)."""
+    P = PEN_FIND
+    sens = float(np.clip(sens, 0.3, 3.0))
+    H, W = f.shape[:2]
+    mask = np.zeros((H, W), np.uint8)
+    bx = _box_px(box, H, W)
+    if bx is None:
+        return mask, 0.0
+    x0, y0, x1, y1 = bx
+    if x1 - x0 < 4 or y1 - y0 < 4:
+        return mask, 0.0
+    s = min(H, W)
+    r = max(3, int(round(P["reach"] * s)))
+    X0, Y0, X1, Y1 = max(x0 - 2 * r, 0), max(y0 - 2 * r, 0), min(x1 + 2 * r, W), min(y1 + 2 * r, H)
+    c = np.ascontiguousarray(np.clip(f[Y0:Y1, X0:X1, :3], 0, 1).astype(np.float32))
+    lab = cv2.cvtColor(c, cv2.COLOR_RGB2LAB)
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+    L = lab[..., 0]
+    bgL = cv2.morphologyEx(L, cv2.MORPH_CLOSE, k)                     # the colour round a thin dark line: the line closed over
+    bga = cv2.morphologyEx(lab[..., 1], cv2.MORPH_CLOSE, k)
+    bgb = cv2.morphologyEx(lab[..., 2], cv2.MORPH_CLOSE, k)
+    dark = bgL - L
+    grey = np.hypot(bga, bgb) - np.hypot(lab[..., 1], lab[..., 2])
+    hue = np.hypot(bga - lab[..., 1], bgb - lab[..., 2])              # a blue line on red has no less chroma, but another hue
+    q = math.sqrt(sens)                                               # (gentler than 1 / sens: at 300% the grain of the paper is not a mark)
+    cand = (dark > P["dark"] / q) | ((dark > P["grey_dark"] / q) & ((grey > P["grey"] / q) | (hue > 2 * P["grey"] / q)))
+    ink = (L < _pen_ink_level(f)).astype(np.uint8)
+    ink = cv2.dilate(ink, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * P["ink_ring"] + 1,) * 2)) > 0
+    inside = np.zeros_like(cand)
+    inside[y0 - Y0:y1 - Y0, x0 - X0:x1 - X0] = True
+    cand &= ~ink if strict else (inside & ~ink)                       # strict: seen past the box too, to tell a mark the box holds whole ...
+    n, lab_, st, _ = cv2.connectedComponentsWithStats(cand.astype(np.uint8), connectivity=8)
+    min_px = max(8, int(round(P["min_px"] * s * s / q)))
+    keep = np.zeros(n, bool)
+    keep[1:] = st[1:, cv2.CC_STAT_AREA] >= min_px
+    ring_k = np.ones((4 * r + 1, 4 * r + 1), np.uint8)
+    for i in np.nonzero(keep)[0]:                                     # a mark on clean ground, not one line of a texture (fur, shading, grain)
+        xa, ya, wa, ha = st[i, 0], st[i, 1], st[i, 2], st[i, 3]
+        qa, qb = max(ya - 2 * r, 0), max(xa - 2 * r, 0)
+        sub = lab_[qa:ya + ha + 2 * r, qb:xa + wa + 2 * r]
+        comp = (sub == i).astype(np.uint8)
+        ring = (cv2.dilate(comp, ring_k) > 0) & (comp == 0)
+        if ring.any() and float(cand[qa:ya + ha + 2 * r, qb:xa + wa + 2 * r][ring].mean()) > P["clutter"] * (1.0 if strict else 3.0):
+            keep[i] = False
+    if strict and n > 1:
+        near = cv2.dilate(ink.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+        keep[np.unique(lab_[near & (lab_ > 0)])] = False
+        outside = np.bincount(lab_[~inside].ravel(), minlength=n)          # ... from a line that goes on past it (a panel border, a printed
+        keep[1:] &= outside[1:] <= P["past_box"] * st[1:, cv2.CC_STAT_AREA]   # line); a box drawn tight that clips the mark's edge is fine
+    m = keep[lab_].astype(np.uint8)
+    if P["grow"]:
+        m = cv2.dilate(m, np.ones((3, 3), np.uint8), iterations=int(P["grow"]))
+    m &= (inside & ~ink).astype(np.uint8)
+    found = int(m.sum())
+    share = found / float(max(1, (x1 - x0) * (y1 - y0)))
+    mask[Y0:Y1, X0:X1] = m * 255
+    return mask, share
+
+
+def remove_pen_marks(out: np.ndarray, box, sens: float = 1.0, info_out: dict = None, strict: bool = True):
+    """v0.37.37, Repair > Pen / pencil mark: the strokes find_pen_mask finds inside `box` are filled in from the printed colour round them
+    (cv2.inpaint); everything else stays. Nothing is done when the box is mostly 'mark' (PEN_FIND max_share: the box is on drawn art).
+    Returns (image float32, pixels filled); info_out['message'] says why when nothing was done."""
+    info = info_out if info_out is not None else {}
+    info["message"] = ""
+    f, _back = _as_float(out)
+    if f is None:
+        return out, 0
+    H, W = f.shape[:2]
+    mask, share = find_pen_mask(f, box, sens, strict)
+    n = int((mask > 0).sum())
+    if n == 0:
+        info["message"] = ("No pen or pencil mark found in that box. Raise Sensitivity for a fainter mark" +
+                           (", or paint over a mark that runs into a black line (Brush)." if strict else "."))
+        return f, 0
+    if share > PEN_FIND["max_share"]:
+        info["message"] = "Too much of that box looks like a line to be a pen mark (it is probably drawn art). Draw a closer box round the mark."
+        return f, 0
+    ys, xs = np.nonzero(mask)
+    pad = 12
+    y0, y1, x0, x1 = max(int(ys.min()) - pad, 0), min(int(ys.max()) + pad + 1, H), max(int(xs.min()) - pad, 0), min(int(xs.max()) + pad + 1, W)
+    img8 = (np.clip(f[y0:y1, x0:x1, :3], 0, 1) * 255 + 0.5).astype(np.uint8)
+    res8 = cv2.inpaint(img8, mask[y0:y1, x0:x1], 4, cv2.INPAINT_TELEA)
+    soft = cv2.GaussianBlur((mask[y0:y1, x0:x1] > 0).astype(np.float32), (0, 0), 0.8)[..., None]
+    soft = np.maximum(soft, (mask[y0:y1, x0:x1] > 0).astype(np.float32)[..., None])   # the stroke itself is replaced in full
+    res = f.copy()
+    res[y0:y1, x0:x1, :3] = f[y0:y1, x0:x1, :3] + (res8.astype(np.float32) / 255.0 - f[y0:y1, x0:x1, :3]) * soft
+    return res.astype(np.float32), n
+
+
+FIND_DAMAGE = dict(
+    flat=0.02,       # a pen mark suggested on its own must lie on flat ground: at most this share of edge pixels in the ring round it
+    ring=10,         # ... the ring reaches this many pen widths (PEN_FIND reach) out from the mark
+    margin=3,        # the suggested box is the mark's, widened by this many pen widths
+    most=12,         # at most this many suggestions per page (the biggest first)
+)
+
+
+def find_damage(img, info_out: dict = None) -> list:
+    """v0.37.41 (the five-features list: 'Auto-find damage, you confirm'): pen and pencil marks this page may have, found without a box -
+    the strokes find_pen_mask finds on the whole page that lie on flat ground (a line next to drawn edges is taken for art), each with a box
+    round it that Repair > Pen / pencil takes on its own. Nothing is changed here: each is a suggestion for the person to fix or skip.
+    Returns [{'kind': 'pen', 'box': (x0, y0, x1, y1) fractions, 'px': pixels}], the biggest first."""
+    P = FIND_DAMAGE
+    f, _b = _as_float(img)
+    if f is None:
+        return []
+    H, W = f.shape[:2]
+    mask, _share = find_pen_mask(f, (0.0, 0.0, 1.0, 1.0), 1.0, strict=True)
+    if not mask.any():
+        return []
+    r = max(3, int(round(PEN_FIND["reach"] * min(H, W))))
+    L8 = np.clip(cv2.cvtColor(np.ascontiguousarray(f[..., :3]), cv2.COLOR_RGB2LAB)[..., 0] * 2.55, 0, 255).astype(np.uint8)
+    edges = cv2.Canny(cv2.GaussianBlur(L8, (0, 0), 1.0), 30, 80) > 0
+    n, lab_, st, _ = cv2.connectedComponentsWithStats((mask > 0).astype(np.uint8), connectivity=8)
+    R = P["ring"] * r
+    out = []
+    for i in range(1, n):
+        x, y, w, h, area = (int(v) for v in st[i])
+        y0, y1, x0, x1 = max(0, y - R), min(H, y + h + R), max(0, x - R), min(W, x + w + R)
+        comp = (lab_[y0:y1, x0:x1] == i).astype(np.uint8)
+        outer = cv2.dilate(comp, np.ones((2 * R + 1, 2 * R + 1), np.uint8)) > 0
+        inner = cv2.dilate(comp, np.ones((4 * r + 1, 4 * r + 1), np.uint8)) > 0
+        ring = outer & ~inner
+        if not ring.any() or float(edges[y0:y1, x0:x1][ring].mean()) > P["flat"]:
+            continue
+        m_ = P["margin"] * r
+        box = (max(0, x - m_) / W, max(0, y - m_) / H, min(W, x + w + m_) / W, min(H, y + h + m_) / H)
+        out.append({"kind": "pen", "box": tuple(round(v, 5) for v in box), "px": area})
+    out.sort(key=lambda d: -d["px"])
+    if info_out is not None:
+        info_out["found"] = len(out)
+    return out[:P["most"]]
+
+
 TONE_BLACK_L = 8.0       # Contrast / light: Lab L at and under which a pixel is black ink (stays black) ...
 TONE_FEATHER = 0.006     # ... an area's edge fades over this share of the page's short side
 
@@ -4674,6 +5065,75 @@ def paper_weight(out: np.ndarray) -> np.ndarray:
     lab = cv2.cvtColor(np.ascontiguousarray(out, np.float32), cv2.COLOR_RGB2LAB)
     C = np.hypot(lab[..., 1], lab[..., 2])
     return np.clip((lab[..., 0] - PAPER_TONE_L0) / PAPER_TONE_LRAMP, 0, 1) * np.clip((PAPER_TONE_C0 - C) / PAPER_TONE_CRAMP, 0, 1)
+
+
+SPREAD_ASPECT = 1.25          # v0.37.34: a page this much wider than tall (width / height) is a two-page spread
+SPREAD_GAP = 0.012            # the halves are compared row by row on narrow bands this share of the width each side of the fold (past the binding's shadow) ...
+SPREAD_BAND = 0.006           # ... each band this share of the width wide (rows averaged over 9 px of an 800 px high copy)
+SPREAD_MIN_STEP = 0.04        # the halves differ when, row by row, the right band is brighter or darker than the left by at least this much (log of the ratio, about 6%) in a channel ...
+SPREAD_FLAT = 0.06            # ... measured only on the rows where the art is even on each side (bands 3x the gap out differ by less than this): a ground, a sky ...
+SPREAD_ROWS = 0.08            # ... at least this share of the rows, or nothing is done (the fold runs through busy art or a gutter)
+SPREAD_STEP_X = 2.0           # ... and the step is this many times what it varies from row to row (one even step: one exposure or tint, not the picture changing)
+SPREAD_EVEN = 0.35            # ... and the same at the top, middle and bottom of the page (the even rows in three parts differ by no more than this share of it): two different
+                              # pictures that meet at the fold (one sky darkening faster than the other) differ by more in some rows than in others
+SPREAD_MAX = 0.25             # a larger difference (more than about 28%) is not a scan step: nothing is done
+SPREAD_RAMP = 0.02            # the correction changes from one half to the other over this share of the width at the fold (no visible line)
+
+
+def match_spread_halves(img: np.ndarray, paper=None, use=None):
+    """v0.37.34 ('Item 5 I want to keep the double spread whole but agree the two sides should match or blend in quality'): a spread scanned as two pages (or
+    from a curled book) can come out with one half darker or tinted against the other: a step where the art runs across the fold. Row by row, the art just left
+    and just right of the fold is the same picture, so the bands there should match: the median over the rows of right / left, per colour channel, is the
+    step, read on the rows where the art is even on both sides (SPREAD_FLAT). When it is clear (SPREAD_MIN_STEP) and even (SPREAD_STEP_X), each half is moved half
+    the way toward the other (a gain per channel), meeting at the fold over a short ramp. Paper (`paper`: weight 0..1, paper_weight) keeps its colour: the paper
+    steps already evened it. `use` (an info returned before) applies the same gains to another copy of the page (Keep colour). Returns (image, info) - info None
+    when nothing was done (not a spread, no step, or the picture changes there)."""
+    if img.ndim != 3 or img.shape[1] < SPREAD_ASPECT * img.shape[0] or img.shape[0] < 200:
+        return img, None
+    H, W = img.shape[:2]
+    if use is not None:
+        gl, gr, info = np.asarray(use["gain_left"], np.float32), np.asarray(use["gain_right"], np.float32), use
+        return _spread_apply(img, gl, gr, paper), info
+    k = min(1.0, 800.0 / H)
+    sm = cv2.resize(np.ascontiguousarray(img, np.float32), (max(8, round(W * k)), max(8, round(H * k))), interpolation=cv2.INTER_AREA) if k < 1 else np.ascontiguousarray(img, np.float32)
+    sm = cv2.blur(sm, (1, 9))
+    w = sm.shape[1]
+    c, g, b = w / 2.0, SPREAD_GAP * w, max(2.0, SPREAD_BAND * w)
+    band = lambda x0: np.maximum(sm[:, int(round(x0)):int(round(x0)) + int(round(b))].mean(axis=1), 0.02)
+    L1, R1, L2, R2 = band(c - g - b), band(c + g), band(c - 3 * g - b), band(c + 3 * g)
+    dl, dr, d = np.log(L1 / L2), np.log(R2 / R1), np.log(R1 / L1)
+    flat = (np.abs(dl).max(axis=1) < SPREAD_FLAT) & (np.abs(dr).max(axis=1) < SPREAD_FLAT)   # rows where the art is even on both sides of the fold (a ground, a sky)
+    info = {"rows": round(float(flat.mean()), 3)}
+    if flat.mean() < SPREAD_ROWS or flat.sum() < 20:
+        return img, None
+    s_ch = np.median(d[flat], axis=0)                                     # the step per channel (right vs left) on those rows
+    spread_ = np.median(np.abs(d[flat] - s_ch[None, :]), axis=0)          # how much it varies from row to row
+    size = float(np.abs(s_ch).max())
+    info.update(step=[round(float(v), 4) for v in s_ch], var=[round(float(v), 4) for v in spread_])
+    if size < SPREAD_MIN_STEP or size > np.log(1.0 + SPREAD_MAX):
+        return img, None
+    if size < SPREAD_STEP_X * float(spread_.max()):
+        return img, None
+    rows = np.flatnonzero(flat)                                           # one exposure / tint: the same step at the top, middle and bottom of the page
+    parts = [np.median(d[r], axis=0) for r in np.array_split(rows, 3) if len(r) >= 5]
+    if len(parts) < 2 or float(np.ptp(np.array(parts), axis=0).max()) > SPREAD_EVEN * size + 0.01:
+        return img, None
+    gl, gr = np.exp(s_ch / 2.0), np.exp(-s_ch / 2.0)                   # left brightened toward the right by half, right toward the left by half
+    info["gain_left"] = [round(float(v), 4) for v in gl]
+    info["gain_right"] = [round(float(v), 4) for v in gr]
+    return _spread_apply(img, gl, gr, paper), info
+
+
+def _spread_apply(img, gl, gr, paper=None):
+    H, W = img.shape[:2]
+    x = (np.arange(W, dtype=np.float32) - W / 2.0) / max(1.0, SPREAD_RAMP * W)
+    t = (1.0 / (1.0 + np.exp(-np.clip(x * 4.0, -40.0, 40.0))))[None, :, None]                 # 0 on the left, 1 on the right
+    gain = gl[None, None, :] * (1 - t) + gr[None, None, :] * t
+    new = np.asarray(img, np.float32) * gain
+    if paper is not None:
+        pw = paper[..., None] if paper.shape == img.shape[:2] else cv2.resize(paper, (W, H), interpolation=cv2.INTER_LINEAR)[..., None]
+        new = new * (1 - pw) + np.asarray(img, np.float32) * pw
+    return np.clip(new, 0, 1).astype(img.dtype)
 
 
 def even_cover_ground(img: np.ndarray):
@@ -9184,6 +9644,54 @@ def trace_close(trace, out, t0=None):
         trace[-1].pop("_th", None)
 
 
+WHY_RADIUS = 2       # v0.37.31 'Why did it do that?': the spot is read as the (2r+1) x (2r+1) pixels round it in the small step pictures
+WHY_SEEN = 6.0       # a step counts as having changed the spot when it moved a colour channel there by more than this (of 255)
+
+
+def trace_at(trace, x: float, y: float, r: int = WHY_RADIUS):
+    """v0.37.31 ('Click any spot on a cleaned page and see which steps changed it and by how much'): for a spot (x, y as shares of the page's
+    width and height), each cleaning step of the debug log `trace` (trace_step) that changed it: {"step", "detail", "moved" (largest channel
+    move there, 0..255), "before" and "after" (RGB there before and after the step), "darker" (lightness change, + = lighter), "approx"
+    (True when the page was cut or turned after that step, so the spot is matched by its share of the page and may be a little off)}.
+    In step order, only steps that moved the spot by more than WHY_SEEN. Read from the small step pictures (TRACE_SIDE), so it is a guide,
+    not an exact pixel value."""
+    out = []
+    try:
+        items = [e for e in (trace or []) if e.get("thumb")]
+        if len(items) < 2:
+            return out
+        final = items[-1].get("size")
+        thumbs = [cv2.imdecode(np.frombuffer(e["thumb"], np.uint8), cv2.IMREAD_COLOR)[:, :, ::-1] for e in items]
+        later_geom = [False] * len(items)                          # was the page cut / turned AFTER step k?
+        seen = False
+        for k in range(len(items) - 1, -1, -1):
+            later_geom[k] = seen
+            if items[k].get("geometry_changed"):
+                seen = True
+        for k in range(1, len(items)):
+            a, b = thumbs[k - 1], thumbs[k]
+            if a.shape != b.shape:                                  # a crop / rotation here: nothing to compare at a spot
+                continue
+
+            def at(img):
+                h, w = img.shape[:2]
+                cx, cy = int(round(min(max(x, 0.0), 1.0) * (w - 1))), int(round(min(max(y, 0.0), 1.0) * (h - 1)))
+                return img[max(0, cy - r):cy + r + 1, max(0, cx - r):cx + r + 1].reshape(-1, 3).astype(np.float32).mean(0)
+            pa, pb = at(a), at(b)
+            moved = float(np.abs(pb - pa).max())
+            if moved <= WHY_SEEN:
+                continue
+            la = float(cv2.cvtColor(pa.reshape(1, 1, 3).astype(np.uint8), cv2.COLOR_RGB2LAB)[0, 0, 0]) * 100.0 / 255.0
+            lb = float(cv2.cvtColor(pb.reshape(1, 1, 3).astype(np.uint8), cv2.COLOR_RGB2LAB)[0, 0, 0]) * 100.0 / 255.0
+            e = items[k]
+            out.append({"step": e.get("step", ""), "detail": e.get("detail", ""), "moved": round(moved, 1),
+                        "before": [int(round(v)) for v in pa], "after": [int(round(v)) for v in pb], "lighter": round(lb - la, 1),
+                        "approx": bool(later_geom[k] and e.get("size") != final)})
+    except Exception:
+        return out
+    return out
+
+
 def render_trace_sheet(trace, per_row=6):
     """One picture of the whole log: for every step, the page after it (top) and where it changed the page (below, bright = changed),
     labelled with the step name and the share of the page it changed. Returns uint8 RGB, or None when there is nothing to show."""
@@ -9436,6 +9944,20 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
             r_ = np.ascontiguousarray(r_[t_:h_ - b_, l_:w_ - rr_])
         _rot_memo["last"] = (key, img, r_)
         return r_.copy()
+
+    # --- v0.37.34: the two halves of a spread brought together at the fold, before anything is measured on the page
+    if opts.color and getattr(opts, "spread_match", True) and not opts.cover and not _profile_only and not rep.get("digital_original") \
+            and out.shape[1] >= SPREAD_ASPECT * out.shape[0]:
+        _p("Spread halves")
+        try:
+            out, _si = match_spread_halves(out)
+        except Exception:
+            _si = None
+        rep["spread_match"] = _si
+        _pct = lambda v: "/".join("%+.0f" % (100 * (np.exp(x) - 1)) for x in v)
+        if _si:
+            notes.append("two-page spread: the halves were scanned differently (the right half %s%% R/G/B at the fold); both brought halfway to meet" % _pct(_si["step"]))
+        _p("Spread halves", "halves matched at the fold (right half %s%% R/G/B)" % _pct(_si["step"]) if _si else "halves already match")
 
     # --- paper colour / stains / illumination
     lum_gain = 1.0
@@ -10194,7 +10716,13 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
         _p("Cover ground colour", "pale ground evened in colour on %.0f%% of the page" % (100 * _eg) if _eg > 0.005 else "no uneven ground")
     if opts.color and opts.paper_tone > 0 and not analyze_only:
         _pb = _hex_to_rgb01(rep.get("paper_before"))
-        if _pb is not None and (min(_pb) < PAPER_MODERN_MIN or forced(opts, "paper_tone")) and rep.get("paper_after"):          # vintage stock (its paper was tinted): cream newsprint, not white
+        _vint = _pb is not None and min(_pb) < PAPER_MODERN_MIN
+        _bt = book_tone_for_page(rep, profile if opts.consistency else None, bool(opts.cover)) if _pb is not None else None
+        if _bt is not None and _vint != (_bt == "cream"):                  # v0.37.33 Book match: a page near the line follows its book
+            _vint = _bt == "cream"
+            rep["book_tone"] = _bt
+            notes.append("paper %s like the rest of the book (its own paper was near the line between white and vintage stock)" % ("toned cream" if _vint else "kept white"))
+        if _pb is not None and (_vint or forced(opts, "paper_tone")) and rep.get("paper_after"):          # vintage stock (its paper was tinted): cream newsprint, not white
             _p("Paper tone")
             _pt, _pg = 0.0, None
             try:
@@ -10674,7 +11202,8 @@ def _work(job):
                     rep["auto_sample"] = {"status": "failed", "path": None, "reason": rep.get("review"),
                                           "message": "test sample NOT saved: %s: %s" % (type(e).__name__, e)}
     except Exception as e:  # keep going on a bad file
-        rep["error"] = "%s: %s" % (type(e).__name__, e)
+        rep["error"] = friendly_error(e)                   # v0.37.35: in plain words (the technical message in brackets)
+        rep["error_kind"] = "disk_full" if (isinstance(e, OSError) and getattr(e, "errno", None) == 28) else type(e).__name__
     rep["seconds"] = round(time.perf_counter() - t0, 1)
     return rep
 
@@ -10748,6 +11277,53 @@ def _json_safe(o, depth=0):
     if isinstance(o, Path):
         return o.name                                       # never a folder name from the person's computer
     return str(o)
+
+
+def golden_dir() -> Path:
+    """v0.37.31: the golden test pages next to this program (golden/manifest.json + golden/inputs/<id>/), where the owner unzipped them."""
+    return Path(__file__).resolve().parent / "golden"
+
+
+def add_sample_to_golden(zip_path, gold=None, note: str = "", tags=None) -> str:
+    """v0.37.31 ('make samples becoming tests optional'): put a test sample's original scan, settings and batch profile in the golden set as a
+    NEW page (golden/inputs/<id>/, a manifest entry with "new": true and "from_sample": true). It has no accepted result yet: golden_tests.py lists it
+    and leaves it out of the pass / fail count until the owner accepts it (python golden_tests.py --accept <id>). Returns the page id; raises
+    when there is no golden set here or the sample has no original scan. The golden folder is private (git-ignored), like every test page."""
+    gold = Path(gold) if gold is not None else golden_dir()
+    man_p = gold / "manifest.json"
+    if not man_p.exists():
+        raise FileNotFoundError("no golden set next to the program (golden/manifest.json)")
+    with zipfile.ZipFile(zip_path) as z:
+        names = z.namelist()
+        orig = next((n for n in names if n.startswith("original.")), None)
+        if orig is None or "settings.json" not in names:
+            raise ValueError("the sample has no original scan (tick 'Include the original scan')")
+        with open(man_p, encoding="utf-8") as f:
+            man = json.load(f)
+        base = "sample_" + re.sub(r"[^a-z0-9]+", "_", Path(zip_path).stem.lower().replace("sample_", "")).strip("_")
+        sid, k = base, 2
+        while sid in man["samples"] or (gold / "inputs" / sid).exists():
+            sid, k = "%s_%d" % (base, k), k + 1
+        d = gold / "inputs" / sid
+        d.mkdir(parents=True)
+        (d / "original.jpg").write_bytes(z.read(orig))           # (golden_tests reads by content; the name is fixed there)
+        (d / "settings.json").write_bytes(z.read("settings.json"))
+        if "profile.json" in names:
+            (d / "profile.json").write_bytes(z.read("profile.json"))
+        info = {}
+        if "info.json" in names:
+            try:
+                info = json.loads(z.read("info.json").decode("utf-8"))
+            except Exception:
+                info = {}
+        st = json.loads(z.read("settings.json").decode("utf-8"))
+    first = (note or "").strip().splitlines()[0][:160] if (note or "").strip() else ""
+    why = "From test sample %s%s%s" % (Path(zip_path).name, (": " + first) if first else "", (" [" + ", ".join(tags) + "]") if tags else "")
+    (d / "origin.txt").write_text(why + "\n" + (note or "").strip() + "\n", encoding="utf-8")
+    man["samples"][sid] = {"why": why, "from": info.get("original_file", orig), "cover": bool(st.get("cover", False)),
+                           "from_sample": True, "new": True}
+    write_json_atomic(man_p, man)
+    return sid
 
 
 def build_test_sample(dest_root, src_path, clean, report, settings=None, changes=None, note="", include_original=True,
@@ -11351,6 +11927,139 @@ class FolderPicks:
         return "%s     (%d page%s)     %s" % (p.name or str(p), self.count_images(p), "" if self.count_images(p) == 1 else "s", p)
 
 
+# --------------------------------------------------------------------------- #
+# v0.37.39 (the five-features list: 'Open and save CBZ in the window, keeping ComicInfo.xml')
+# --------------------------------------------------------------------------- #
+CBZ_EXTS = {".cbz"}
+CBZ_MARK = ".cbz_source.txt"     # in an unpacked comic's folder: the .cbz it came from
+CBZ_MAX_ENTRY = 400 * 1024 * 1024
+CBZ_MAX_TOTAL = 4 * 1024 * 1024 * 1024
+COMICINFO = "ComicInfo.xml"
+
+
+def cbz_work_root() -> Path:
+    """Where .cbz files are unpacked to be cleaned (the temporary folder; one sub-folder per .cbz and version of it)."""
+    import tempfile
+    return Path(tempfile.gettempdir()) / "ComicPageCleaner_cbz"
+
+
+def open_cbz(path, work_root=None) -> Path:
+    """Unpack the pages (and ComicInfo.xml) of a .cbz into a folder named after it, and return that folder, so the comic is cleaned like any
+    folder of pages and comes out under its own name. The same .cbz (same path, size and time) is unpacked once. Only images and
+    ComicInfo.xml are taken, by their file name alone (a path inside the zip can never write outside the folder); pages in sub-folders keep
+    their order (the sub-folder goes in front of the name). Raises zipfile.BadZipFile for a file that is not a zip."""
+    src = Path(path).resolve()
+    st = src.stat()
+    key = hashlib.sha1(("%s|%d|%d" % (src, st.st_size, int(st.st_mtime))).encode("utf-8", "replace")).hexdigest()[:12]
+    dest = Path(work_root or cbz_work_root()) / key / (src.stem or "comic")
+    if (dest / CBZ_MARK).exists():
+        return dest
+    try:
+        z = zipfile.ZipFile(src)
+    except zipfile.BadZipFile:
+        raise zipfile.BadZipFile("%s is not a .cbz (zip) file" % src.name) from None
+    dest.mkdir(parents=True, exist_ok=True)
+    total, used = 0, set()
+    split = lambda i: [q for q in i.filename.replace("\\", "/").split("/") if q and q not in (".", "..")]
+    junk = lambda ps: not ps or ps[0] == "__MACOSX" or any(q.startswith(".") for q in ps)
+    dirs = [split(i)[:-1] for i in z.infolist() if not i.is_dir() and Path(i.filename).suffix.lower() in IMAGE_EXTS and not junk(split(i))]
+    common = 0                                                        # the folder every page sits in ('pages/') is left off their names
+    while dirs and all(len(d) > common for d in dirs) and len({d[common] for d in dirs}) == 1:
+        common += 1
+    with z:
+        for info in sorted(z.infolist(), key=lambda i: natural_key(i.filename)):
+            parts = split(info)
+            if info.is_dir() or junk(parts):
+                continue
+            base = parts[-1]
+            parts = parts[min(common, len(parts) - 1):]
+            if base.lower() == COMICINFO.lower():
+                out = dest / COMICINFO
+            elif Path(base).suffix.lower() in IMAGE_EXTS:
+                flat = "_".join(parts)
+                flat = "".join(c if (c.isalnum() or c in " ._-()") else "_" for c in flat)
+                n, stem_, ext_ = 1, Path(flat).stem, Path(flat).suffix
+                while flat.lower() in used:
+                    n += 1
+                    flat = "%s_%d%s" % (stem_, n, ext_)
+                used.add(flat.lower())
+                out = dest / flat
+            else:
+                continue
+            if info.file_size > CBZ_MAX_ENTRY or total + info.file_size > CBZ_MAX_TOTAL:
+                continue
+            total += info.file_size
+            with z.open(info) as fi, open(out, "wb") as fo:
+                shutil.copyfileobj(fi, fo, 1 << 20)
+    (dest / CBZ_MARK).write_text(str(src), encoding="utf-8")
+    return dest
+
+
+def cbz_source_of(folder):
+    """The .cbz a folder of pages was unpacked from (open_cbz), or None."""
+    try:
+        t = (Path(folder) / CBZ_MARK).read_text(encoding="utf-8").strip()
+        return Path(t) if t else None
+    except OSError:
+        return None
+
+
+def expand_cbz_inputs(paths, work_root=None) -> list:
+    """Inputs with each .cbz replaced by the folder it is unpacked to; a folder also brings the .cbz files right inside it (each its own
+    comic). Other inputs are kept as they are."""
+    out = []
+    for p in paths:
+        p = Path(p)
+        if p.is_file() and p.suffix.lower() in CBZ_EXTS:
+            out.append(open_cbz(p, work_root))
+            continue
+        out.append(p)
+        if p.is_dir():
+            for c in sorted((c for c in p.iterdir() if c.is_file() and c.suffix.lower() in CBZ_EXTS and not c.name.startswith(".")),
+                            key=lambda c: natural_key(c.name)):
+                out.append(open_cbz(c, work_root))
+    return out
+
+
+def pack_cbz(page_dir, cbz_path, comicinfo=None) -> int:
+    """Pack the cleaned pages in `page_dir` (images only, in page order) into `cbz_path`, with `comicinfo` (a ComicInfo.xml file) added
+    unchanged. Written to a temporary name and moved into place, so a half-written .cbz is never left. Returns the number of pages."""
+    page_dir, cbz_path = Path(page_dir), Path(cbz_path)
+    pages = sorted((p for p in page_dir.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTS and not p.name.startswith(".")),
+                   key=lambda p: natural_key(p.name))
+    if not pages:
+        return 0
+    tmp = cbz_path.with_name(cbz_path.name + ".part")
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as z:
+        for p in pages:
+            z.write(p, p.name)
+        if comicinfo is not None and Path(comicinfo).is_file():
+            z.write(comicinfo, COMICINFO, compress_type=zipfile.ZIP_DEFLATED)
+    os.replace(tmp, cbz_path)
+    return len(pages)
+
+
+def cbz_has_info(cbz_path) -> bool:
+    """Does the .cbz hold a ComicInfo.xml?"""
+    try:
+        with zipfile.ZipFile(cbz_path) as z:
+            return any(n.split("/")[-1].lower() == COMICINFO.lower() for n in z.namelist())
+    except (OSError, zipfile.BadZipFile):
+        return False
+
+
+def cbz_target(out_root, label, source=None) -> Path:
+    """Where the cleaned .cbz of comic `label` goes: <out_root>/<label>.cbz, or '<label> (cleaned).cbz' when that would be the .cbz it came
+    from (the output folder set to the comic's own folder) - an original is never written over."""
+    t = Path(out_root) / (label + ".cbz")
+    try:
+        if source is not None and t.resolve() == Path(source).resolve():
+            t = Path(out_root) / (label + " (cleaned).cbz")
+    except OSError:
+        pass
+    return t
+
+
 def plan_inputs(inputs, recursive=False, out_root=None):
     """Turn any mix of image files and folders into [(source_path, relative_output_path)].
 
@@ -11362,8 +12071,9 @@ def plan_inputs(inputs, recursive=False, out_root=None):
     for p in paths:
         if not p.exists():
             raise FileNotFoundError(str(p))
-    first = paths[0] if paths[0].is_dir() else paths[0].parent
+    first = paths[0] if (paths[0].is_dir() or paths[0].suffix.lower() in CBZ_EXTS) else paths[0].parent   # (a .cbz is a comic, like a folder)
     root = Path(out_root).resolve() if out_root else default_output_root(first).resolve()
+    paths = [Path(p).resolve() for p in expand_cbz_inputs(paths)]      # v0.37.39: a .cbz is cleaned as the folder it unpacks to
 
     entries = []                                   # (file, folder it came from, path inside that folder)
     for p in paths:
@@ -11790,7 +12500,7 @@ def main(argv=None) -> int:
     out_root = a.output or load_config().get("output_root") or None
     try:
         pairs, out_dir, desc = plan_inputs(a.input, a.recursive, out_root)
-    except (FileNotFoundError, ValueError) as e:
+    except (FileNotFoundError, ValueError, zipfile.BadZipFile) as e:
         print("error: %s" % e, file=sys.stderr)
         return 2
     if not pairs:
@@ -11803,11 +12513,21 @@ def main(argv=None) -> int:
     first_of = {}                                  # the first page of EACH folder is its cover (several folders = several comics)
     for f, rel in pairs:
         first_of.setdefault(rel.parts[0], f)
+    unfinished = 0
     for f, rel in pairs:
         dst = _out_path(rel, out_dir, opts.fmt)
+        if not a.analyze:
+            _stale = dst.with_name(dst.name + ".tmp")     # v0.37.35: a file an earlier run was writing when it stopped (power cut, crash)
+            if _stale.exists():
+                try:
+                    _stale.unlink()
+                except OSError:
+                    pass
         if not a.analyze and dst.exists() and not a.overwrite:
-            skipped += 1
-            continue
+            if output_whole(dst):
+                skipped += 1
+                continue
+            unfinished += 1                                # an empty or cut-off file (from an older version, or copied badly): made again
         cmp_dst = (cmp_dir / rel).with_suffix(".jpg") if (a.compare and not a.analyze) else None
         page_opts = replace(opts, cover=True) if (f == first_of[rel.parts[0]] and not a.no_cover) else opts    # the first page of a folder is always the cover
         jobs.append((f, rel, dst, cmp_dst, page_opts, a.analyze, None) + (
@@ -11820,6 +12540,8 @@ def main(argv=None) -> int:
                                         "" if a.analyze else "  ->  %s" % target))
     if skipped:
         print("skipping %d page(s) already present in the output folder (use --overwrite to redo)" % skipped)
+    if unfinished:
+        print("making %d page(s) again: their file in the output folder is empty or damaged" % unfinished)
 
     if canvas_pick != "off":
         print("Canvas: %s (300 DPI)" % ("era told from each folder's pages" if canvas_pick == "auto" else canvas_pick + " " + "x".join(str(v) for v in CANVAS_ERAS[canvas_pick])), flush=True)
@@ -11847,6 +12569,8 @@ def main(argv=None) -> int:
                   % (len(pick_samples(len(files))), " of %s" % folder if len(by_folder) > 1 else ""), flush=True)
             profile = build_profile(files, opts)
             profiles[folder] = profile
+            if profile.get("tone"):                               # v0.37.33 Book match
+                print("  book paper: %s (pages near the line between white and vintage stock follow it)" % profile["tone"])
             if profile.get("ref") is not None or profile.get("bp") is not None or profile.get("black") is not None:
                 print("  shared black ink %s" % ("/".join("%d" % round(v * 255) for v in profile["black"]["core"]) if profile.get("black") else "-"))
                 print("  shared paper reference %s, shared black point %s" % (
@@ -11855,21 +12579,55 @@ def main(argv=None) -> int:
         jobs = [j[:6] + (profiles.get(j[1].parts[0]),) + j[7:] for j in jobs]
     workers = a.jobs or 1
     workers = max(1, min(workers, len(jobs) or 1))
+    if workers > 1:                                # v0.37.35 (harden): as many pages at once as fit in memory with the biggest of them
+        fit = memory_workers([j[0] for j in jobs], workers)
+        if fit < workers:
+            print("cleaning %d page(s) at a time, not %d: the biggest pages need about %.1f GB each and this computer has %.0f GB"
+                  % (fit, workers, page_gb(max_mpx([j[0] for j in jobs])), ram_gb() or 0), flush=True)
+            workers = fit
     results = []
     t0 = time.perf_counter()
+    stopped = None
+
+    def _full(r):                                  # v0.37.35: a full disk stops the run (every later page would fail the same way)
+        return r.get("error_kind") == "disk_full"
     if workers == 1:
         for i, j in enumerate(jobs, 1):
             r = _work(j)
             results.append(r)
             print(fmt_line(i, len(jobs), r), flush=True)
+            if _full(r):
+                stopped = i
+                break
     else:
         with ProcessPoolExecutor(max_workers=workers, initializer=_init_worker,
                                  mp_context=multiprocessing.get_context("spawn")) as ex:   # same on every system (a forked worker can hang after OpenCV has used its threads)
             futs = [ex.submit(_work, j) for j in jobs]
             for i, fu in enumerate(as_completed(futs), 1):
-                r = fu.result()
+                try:
+                    r = fu.result()
+                except Exception as e:             # v0.37.35: a worker that died (out of memory) is one failed page, not the end of the run
+                    r = {"file": "?", "error": "a cleaning process stopped unexpectedly - most likely the computer ran out of memory (%s)" % friendly_error(e)}
+                    for f_, j_ in zip(futs, jobs):
+                        if f_ is fu:
+                            r["file"] = str(j_[1])
+                    if "BrokenProcessPool" in type(e).__name__:
+                        results.append(r)
+                        print(fmt_line(i, len(jobs), r), flush=True)
+                        print("the cleaning processes stopped (out of memory?): try again with fewer pages at once (-j 1)", flush=True)
+                        stopped = i
+                        break
                 results.append(r)
                 print(fmt_line(i, len(jobs), r), flush=True)
+                if _full(r):
+                    stopped = i
+                    for f_ in futs:
+                        f_.cancel()
+                    break
+    if stopped is not None and stopped < len(jobs):
+        print("STOPPED after %d of %d page(s): %s. The pages saved so far are complete; run again (after making room) and the rest are "
+              "cleaned - the finished ones are skipped." % (stopped, len(jobs), "the disk is full" if any(_full(r) for r in results) else "see above"),
+              flush=True)
 
     results.sort(key=lambda r: natural_key(Path(r["file"])))
     for r in results:
@@ -11918,17 +12676,28 @@ def main(argv=None) -> int:
             if n_old:
                 print("%d page(s) also have an older copy of another file type in the output folder (--overwrite replaces it)" % n_old)
 
-    if a.cbz and not a.analyze:
-        for label in folders:                      # one .cbz per original folder
+    src_of = {}
+    for p_, rel_ in pairs:                         # v0.37.39: the folder each comic came from (a .cbz unpacked: its ComicInfo.xml goes back in)
+        src_of.setdefault(rel_.parts[0], p_.parent)
+    if not a.analyze:
+        for label in folders:                      # one .cbz per original folder (--cbz), and always for a comic that came as a .cbz
+            from_cbz = cbz_source_of(src_of.get(label, Path("."))) if label in src_of else None
+            if not (a.cbz or from_cbz):
+                continue
             outs = [_out_path(Path(r["file"]), out_dir, opts.fmt) for r in results
                     if not r.get("error") and Path(r["file"]).parts[0] == label]
             outs = [p for p in outs if p.exists()]
             if not outs:
                 continue
-            cbz = out_dir / (label + ".cbz")
-            with zipfile.ZipFile(cbz, "w", zipfile.ZIP_STORED) as z:
+            cbz = cbz_target(out_dir, label, from_cbz)
+            info = src_of[label] / COMICINFO if label in src_of else None
+            tmp = cbz.with_name(cbz.name + ".part")
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as z:
                 for p in sorted(outs, key=natural_key):
                     z.write(p, p.relative_to(out_dir / label).as_posix())
+                if info is not None and info.is_file():
+                    z.write(info, COMICINFO, compress_type=zipfile.ZIP_DEFLATED)
+            os.replace(tmp, cbz)
             print("cbz: %s" % cbz)
     if a.compare and not a.analyze:
         print("before/after sheets: %s" % cmp_dir)

@@ -28,6 +28,20 @@ report pictures (--report DIR), and if they are better, accept them:  python gol
   python golden_tests.py --module-dir PATH     test another copy of comic_cleaner.py (e.g. an older version, to see what it would flag)
   python golden_tests.py --other-computer     wider LOCAL limits for a computer other than the one the accepted results were made on
   python golden_tests.py --jobs N              pages cleaned at the same time (default: up to 4)
+  python golden_tests.py --samples             only the pages added from test samples (v0.37.31: the tick box in Save test sample)
+  python golden_tests.py --all                 check every page even when its code did not change (see v0.37.32 below)
+
+v0.37.32: ONLY THE PAGES A CHANGE CAN AFFECT ARE CLEANED. Each time a page is accepted or passes, the check writes down which parts of the
+program cleaning it used (every function it ran, the settings it took from the defaults) and a fingerprint of each one (golden/expected/
+<id>.uses.json). Next time, a page whose parts are all unchanged, with the same original and settings, and with the same Python, OpenCV and
+numpy, gives the same result, so it is not cleaned again: it is listed as 'same code' and counts as passed. A page is cleaned when any part
+it used changed, when it has no record yet (the first run is a full one), or with --all. A change to a constant (PAPER_GROUND_DROP = 28.0)
+counts for every function that names it; a change outside the functions (imports, a setting's default) counts for every page that
+could depend on it.
+
+v0.37.31: a page added from a test sample is NEW until it is accepted: it is cleaned and listed, but it is not counted as passed or
+failed. Look at it (--report DIR --all-reports writes its picture) and, once it is fixed and looks right, accept it:
+python golden_tests.py --accept <id>. Until then the other pages are checked as usual.
 """
 from __future__ import annotations
 
@@ -36,6 +50,7 @@ import dataclasses
 import json
 import os
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -161,7 +176,210 @@ def compare(exp, fp, max_size=None):
     return m, problems
 
 
-def run_one(cc, man, sid):
+# ---- v0.37.32: which parts of the program a page used, and whether any of them changed since
+import ast
+import hashlib
+import platform
+
+USES_FORMAT = 1
+
+
+def _h(text):
+    return hashlib.sha1(text.encode("utf-8", "replace")).hexdigest()[:12]
+
+
+def code_index(path):
+    """{key: fingerprint} for one source file. Keys: 'file:qualname' for every function and method (as Python names them:
+    outer.<locals>.inner, Class.method), 'file:Class.<body>' for a class body without its methods, 'file:Class.<field>.NAME' for a
+    dataclass field's default, 'file:<module>' for everything outside functions and classes that is not a plain NAME = value line.
+    A function's fingerprint covers its own text (decorators and defaults too) and the text of every module-level NAME = value line
+    it names, so changing a constant changes every function that uses it."""
+    src = Path(path).read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    fn = Path(path).name
+    seg = lambda n: ast.get_source_segment(src, n) or ast.dump(n)
+    consts, rest = {}, []
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        tgt = None
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            tgt = node.targets[0].id
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            tgt = node.target.id
+        if tgt:
+            consts[tgt] = consts.get(tgt, "") + seg(node) + "\n"
+        else:
+            rest.append(seg(node))
+    out = {fn + ":<module>": _h("\n".join(rest))}
+    classes = {}
+
+    def names_in(node):
+        return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+
+    def deco(node):
+        return "".join("@" + seg(d) + "\n" for d in getattr(node, "decorator_list", []))
+
+    def visit(node, qual):
+        for ch in ast.iter_child_nodes(node):
+            if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                q = qual + ch.name
+                used = sorted(n for n in names_in(ch) if n in consts or n in classes)
+                text = deco(ch) + seg(ch) + "".join("\n#" + n + "=" + (consts.get(n) or classes.get(n, "")) for n in used)
+                out[fn + ":" + q] = _h(text)
+                visit(ch, q + ".<locals>.")
+            elif isinstance(ch, ast.ClassDef):
+                q = qual + ch.name
+                body = [b for b in ch.body if not isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef))]
+                for b in body:
+                    if isinstance(b, ast.AnnAssign) and isinstance(b.target, ast.Name):
+                        out[fn + ":" + q + ".<field>." + b.target.id] = _h(seg(b))
+                other = [b for b in body if not (isinstance(b, ast.AnnAssign) and isinstance(b.target, ast.Name))]
+                out[fn + ":" + q + ".<body>"] = _h(deco(ch) + ch.name + "".join(seg(b) for b in other))
+                visit(ch, q + ".")
+            else:
+                visit(ch, qual)
+    # class bodies first, so a function that names a class depends on it
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            classes[node.name] = "".join(seg(b) for b in node.body if not isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef)))
+    visit(tree, "")
+    return out
+
+
+def code_key(index, filename, qualname):
+    """The index key for a code object Python ran: a lambda, comprehension or nested class falls back to the function round it."""
+    q = qualname
+    while True:
+        k = filename + ":" + q
+        if k in index:
+            return k
+        if "." not in q:
+            return filename + ":<module>"
+        q = q.rsplit(".", 1)[0]
+        if q.endswith(".<locals>"):
+            q = q[: -len(".<locals>")]
+
+
+def runtime_tag(cc_mod=None):
+    return {"python": platform.python_version(), "opencv": cv2.__version__, "numpy": np.__version__, "machine": platform.machine(),
+            "format": USES_FORMAT}
+
+
+def input_hash(d, expected=None):
+    """Fingerprint of a page's original, settings, profile and (v0.37.32) its accepted result: a page re-accepted or restored from
+    the private zip is cleaned again."""
+    h = hashlib.sha1()
+    if expected is not None and Path(expected).exists():
+        h.update(b"expected:" + Path(expected).read_bytes())
+    for name in ("original.jpg", "settings.json", "profile.json"):
+        p = d / name
+        h.update(name.encode() + b":")
+        if p.exists():
+            h.update(p.read_bytes())
+    return h.hexdigest()[:16]
+
+
+class UsesRecorder:
+    """Writes down which Python functions of this folder's .py files run while a page is cleaned. With one page at a time, each function
+    is noted once and then left alone (sys.monitoring DISABLE: almost no slow-down); with several pages at the same time, every call is
+    looked at, in the thread that made it."""
+    TOOL = 4
+
+    def __init__(self, folder, one_at_a_time):
+        self.folder = str(Path(folder).resolve())
+        self.once = one_at_a_time
+        self.local = threading.local()
+        self.on = False
+
+    def start(self):
+        m = getattr(sys, "monitoring", None)
+        if m is None:
+            return False
+        try:
+            m.use_tool_id(self.TOOL, "golden_uses")
+        except ValueError:
+            return False
+        m.register_callback(self.TOOL, m.events.PY_START, self._start)
+        m.set_events(self.TOOL, m.events.PY_START)
+        m.restart_events()                                   # (places switched off by an earlier recorder count again)
+        self.on = True
+        return True
+
+    def stop(self):
+        if self.on:
+            m = sys.monitoring
+            m.set_events(self.TOOL, 0)
+            m.register_callback(self.TOOL, m.events.PY_START, None)
+            m.free_tool_id(self.TOOL)
+            self.on = False
+
+    def _start(self, code, offset):
+        seen = getattr(self.local, "seen", None)
+        if seen is not None and code.co_filename.startswith(self.folder):
+            seen.add((Path(code.co_filename).name, code.co_qualname))
+        return sys.monitoring.DISABLE if self.once else None
+
+    def begin_page(self):
+        if self.on and self.once:
+            sys.monitoring.restart_events()
+        self.local.seen = set()
+
+    def end_page(self):
+        seen, self.local.seen = getattr(self.local, "seen", set()), None
+        return seen
+
+
+def page_uses(seen, indexes, defaults_used):
+    """{key: fingerprint} of what a page used: its functions, the module and class bodies of the files it ran, the defaults it took."""
+    uses = {}
+    files = {f for f, _q in seen}
+    for f in files:
+        idx = indexes.get(f, {})
+        uses[f + ":<module>"] = idx.get(f + ":<module>", "?")
+    for f, q in seen:
+        idx = indexes.get(f)
+        if idx is None:
+            continue
+        k = code_key(idx, f, q)
+        uses[k] = idx[k]
+        cls = k.split(":", 1)[1].split(".")
+        for i in range(1, len(cls)):                                   # a method also depends on its class body
+            bk = f + ":" + ".".join(cls[:i]) + ".<body>"
+            if bk in idx:
+                uses[bk] = idx[bk]
+    for k in defaults_used:
+        for idx in indexes.values():
+            if k in idx:
+                uses[k] = idx[k]
+    return uses
+
+
+def why_changed(rec, indexes, tag, inp):
+    """None when nothing the page used changed; otherwise a short reason."""
+    if not rec:
+        return "no record yet"
+    if rec.get("runtime") != tag:
+        return "another Python / OpenCV / numpy"
+    if rec.get("input") != inp:
+        return "its original or settings changed"
+    changed = []
+    for k, h in rec.get("uses", {}).items():
+        f = k.split(":", 1)[0]
+        if indexes.get(f, {}).get(k) != h:
+            changed.append(k.split(":", 1)[1])
+    if not changed:
+        return None
+    return "changed: " + ", ".join(changed[:3]) + (" and %d more" % (len(changed) - 3) if len(changed) > 3 else "")
+
+
+def defaults_taken(cc, st):
+    """The Options fields this page's settings do not give (so it takes their defaults)."""
+    given = set(st.get("options", {}))
+    return ["comic_cleaner.py:Options.<field>." + f.name for f in dataclasses.fields(cc.Options) if f.name not in given]
+
+
+def run_one(cc, man, sid, recorder=None):
     """Clean one sample exactly as the program would (its saved options, cover flag and batch profile). -> (fingerprint, seconds, preview)"""
     d = sample_dir(man, sid)
     with open(d / "settings.json", encoding="utf-8") as f:
@@ -176,8 +394,16 @@ def run_one(cc, man, sid):
         with open(d / "profile.json", encoding="utf-8") as f:
             profile = json.load(f)
     rgb, _meta = cc.load_rgb(d / "original.jpg")
+    if recorder is not None:
+        recorder.begin_page()
+        with getattr(cc, "_PN_LOCK", threading.Lock()):
+            if hasattr(cc, "_PN_CACHE"):
+                cc._PN_CACHE.clear()                      # (a remembered answer would hide the code that made it)
     t0 = time.perf_counter()
-    out, _rep = cc.clean_array(rgb, opts, profile=profile)
+    try:
+        out, _rep = cc.clean_array(rgb, opts, profile=profile)
+    finally:
+        seen = recorder.end_page() if recorder is not None else None
     secs = time.perf_counter() - t0
     out = np.clip(np.asarray(out, np.float32), 0, 1)
     fp = fingerprint(out)
@@ -189,7 +415,12 @@ def run_one(cc, man, sid):
         if w > width:
             img = cv2.resize(img, (width, max(1, round(h * width / float(w)))), interpolation=cv2.INTER_AREA)
         return (np.clip(img, 0, 1) * 255 + 0.5).astype(np.uint8)
+    if seen is not None:
+        run_one.seen[sid] = (seen, defaults_taken(cc, st))
     return fp, secs, small(np.asarray(rgb, np.float32)), small(out)
+
+
+run_one.seen = {}
 
 
 def thumb(img01, width=360):
@@ -243,6 +474,8 @@ def main(argv=None):
     ap.add_argument("--other-computer", action="store_true",
                     help="allow for the small differences another computer makes (use it anywhere but where the accepted results were made)")
     ap.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1))
+    ap.add_argument("--samples", action="store_true", help="only the pages added from test samples (v0.37.31)")
+    ap.add_argument("--all", action="store_true", help="clean every page, even those whose code did not change (v0.37.32)")
     a = ap.parse_args(argv)
 
     if not (GOLD / "manifest.json").exists() or not (GOLD / "inputs").is_dir():
@@ -257,6 +490,11 @@ def main(argv=None):
         print('no quick set in golden/manifest.json (key "quick")')
         return 2
     want = a.only if a.only else (a.accept if a.accept else (list(man["quick"]) if a.quick else ids))
+    if a.samples:                                                 # v0.37.31: the pages added from test samples
+        want = [s for s in want if man["samples"][s].get("from_sample")]
+        if not want:
+            print("no pages added from test samples yet (tick 'Also keep it as a golden test page' in Save test sample)")
+            return 0
     for s in want:
         if s not in man["samples"]:
             print("unknown page id: %s (known: %s)" % (s, ", ".join(ids)))
@@ -265,27 +503,78 @@ def main(argv=None):
     ids = [s for s in ids if (sample_dir(man, s) / "original.jpg").exists()]
     exp_dir = GOLD / "expected"
     accepting = a.accept is not None
+    new = []
     if not accepting:
         missing = [s for s in ids if not (exp_dir / (s + ".npz")).exists()]
+        new = [s for s in missing if man["samples"][s].get("new")]         # v0.37.31: added from a test sample, not accepted yet
+        missing = [s for s in missing if s not in new]
         if missing:
             print("no accepted result yet for: %s (run: python golden_tests.py --accept)" % ", ".join(missing))
             return 2
     ver = getattr(cc, "__version__", "?")
+    # v0.37.32: pages none of whose code changed are not cleaned again
+    folder = Path(cc.__file__).resolve().parent
+    indexes = {}
+    for f in sorted(folder.glob("*.py")):
+        try:
+            indexes[f.name] = code_index(f)
+        except (SyntaxError, UnicodeDecodeError, OSError):
+            pass
+    tag = runtime_tag()
+    same = {}
+    if not accepting and not a.all:
+        for s in ids:
+            if s in new:
+                continue
+            up = exp_dir / (s + ".uses.json")
+            rec = None
+            if up.exists():
+                try:
+                    with open(up, encoding="utf-8") as f:
+                        rec = json.load(f)
+                except (OSError, ValueError):
+                    rec = None
+            if why_changed(rec, indexes, tag, input_hash(sample_dir(man, s), exp_dir / (s + ".npz"))) is None:
+                same[s] = rec
+    run_ids = [s for s in ids if s not in same]
     print("Golden check - comic_cleaner %s, %d page(s), tiles %d px%s%s" % (
         ver, len(ids), TILE, " [ACCEPTING]" if accepting else "", " [limits for another computer]" if LEVEL == "other" else ""))
-    print("  cleaning every page first (a line as each is done), then the table", flush=True)
+    if same:
+        print("  %d page(s) use no code that changed since they last passed: not cleaned again (--all cleans them too)" % len(same))
+    if run_ids:
+        print("  cleaning %s first (a line as each is done), then the table" % ("every page" if len(run_ids) == len(ids) else "%d page(s)" % len(run_ids)), flush=True)
     t0 = time.perf_counter()
     results = {}
-    with ThreadPoolExecutor(max_workers=max(1, a.jobs)) as ex:
-        futs = {s: ex.submit(run_one, cc, man, s) for s in ids}
-        for k, s in enumerate(ids, 1):
+    recorder = UsesRecorder(folder, one_at_a_time=a.jobs <= 1)
+    recording = recorder.start()
+    run_one.seen = {}
+    try:
+      with ThreadPoolExecutor(max_workers=max(1, a.jobs)) as ex:
+        futs = {s: ex.submit(run_one, cc, man, s, recorder if recording else None) for s in run_ids}
+        for k, s in enumerate(run_ids, 1):
             try:
                 results[s] = futs[s].result()
             except Exception as e:                              # a crash on a page is a failure, never a skip
                 results[s] = e
             # v0.36.80: a line as each page is done, so a long run does not look stuck (the table comes at the end)
-            print("  [%d/%d] %-20s %s  (%.0fs so far)" % (k, len(ids), s, "error" if isinstance(results[s], Exception) else "done",
+            print("  [%d/%d] %-20s %s  (%.0fs so far)" % (k, len(run_ids), s, "error" if isinstance(results[s], Exception) else "done",
                                                          time.perf_counter() - t0), flush=True)
+    finally:
+        recorder.stop()
+
+    def remember(s):                                             # v0.37.32: what this page used, for next time
+        if s not in run_one.seen:
+            return
+        seen, defaults = run_one.seen[s]
+        rec = {"version": ver, "runtime": tag, "input": input_hash(sample_dir(man, s), exp_dir / (s + ".npz")), "uses": page_uses(seen, indexes, defaults)}
+        with open(exp_dir / (s + ".uses.json"), "w", encoding="utf-8") as f:
+            json.dump(rec, f, indent=0, sort_keys=True)
+
+    def forget(s):
+        try:
+            (exp_dir / (s + ".uses.json")).unlink()
+        except OSError:
+            pass
     failed = []
     if accepting:
         exp_dir.mkdir(exist_ok=True)
@@ -299,7 +588,10 @@ def main(argv=None):
             np.savez_compressed(exp_dir / (s + ".npz"), version=np.array(ver), seconds=np.array(round(secs, 1)), **fp)
             cv2.imwrite(str(exp_dir / (s + ".jpg")), thumb(out.astype(np.float32) / 255.0)[..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, 85])
             print("  %-20s accepted  %dx%d  %.0fs" % (s, int(fp["size"][0]), int(fp["size"][1]), secs))
-        man["accepted_version"] = ver
+            remember(s)
+            man["samples"][s].pop("new", None)                     # (v0.37.31: a page from a test sample is no longer new)
+        if not a.accept:                                          # (v0.37.31: accepting a few pages does not relabel the whole set)
+            man["accepted_version"] = ver
         with open(GOLD / "manifest.json", "w", encoding="utf-8") as f:
             json.dump(man, f, indent=1)
         print("accepted with comic_cleaner %s" % ver)
@@ -310,12 +602,24 @@ def main(argv=None):
         rep_dir.mkdir(parents=True, exist_ok=True)
     print("  %-20s %7s %7s %7s %6s %6s %7s %6s  %s" % ("page", "meanDE", "worstDE", "moved", "lost", "gained", "spotDE", "secs", "result"))
     for s in ids:
+        if s in same:
+            print("  %-20s %7s %7s %7s %6s %6s %7s %6s  %s" % (s, "", "", "", "", "", "", "-", "ok (same code, last passed with %s)" % same[s].get("version", "?")))
+            continue
         r = results[s]
         if isinstance(r, Exception):
             print("  %-20s ERROR %s: %s" % (s, type(r).__name__, r))
             failed.append(s)
+            forget(s)
             continue
         fp, secs, rgb, out = r
+        if s in new:                                             # v0.37.31: nothing accepted to compare with yet
+            print("  %-20s %7s %7s %7s %6s %6s %7s %5.0f  %s" % (s, "-", "-", "-", "-", "-", "-", secs, "NEW (not accepted yet)"))
+            if rep_dir:                                          # its original and how it comes out now, side by side
+                a_, b_ = label(thumb(rgb.astype(np.float32) / 255.0), "original"), label(thumb(out.astype(np.float32) / 255.0), "now (new page)")
+                hh = max(a_.shape[0], b_.shape[0])
+                pad = lambda im: np.pad(im, ((0, hh - im.shape[0]), (0, 0), (0, 0)))
+                cv2.imwrite(str(rep_dir / (s + "_new.jpg")), np.hstack([pad(a_), pad(b_)])[..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, 88])
+            continue
         with np.load(exp_dir / (s + ".npz")) as z:
             exp = {k: z[k] for k in ("size", "lab", "energy", "fine")}
         m, problems = compare(exp, fp, man["samples"][s].get("max_size"))
@@ -324,14 +628,22 @@ def main(argv=None):
             "ok" if not problems else "FAIL"))
         if problems:
             failed.append(s)
+            forget(s)
             for p in problems:
                 print("        - " + p)
             print("        why this page is here: " + man["samples"][s].get("why", ""))
+        else:
+            remember(s)
         if rep_dir and (problems or a.all_reports):
             tp = exp_dir / (s + ".jpg")
             et = cv2.imread(str(tp))[..., ::-1] if tp.exists() else None
             write_report(rep_dir / (s + "_compare.jpg"), s, rgb.astype(np.float32) / 255.0, out.astype(np.float32) / 255.0, et, m, problems)
-    print("%d of %d page(s) changed too much, %.0fs" % (len(failed), len(ids), time.perf_counter() - t0))
+    print("%d of %d page(s) changed too much, %.0fs%s" % (len(failed), len(ids) - len(new), time.perf_counter() - t0,
+                                                         " (%d not cleaned: same code)" % len(same) if same else ""))
+    if not recording and run_ids:
+        print("(this Python cannot note which code a page uses - 3.12 or newer can - so every page is cleaned each time)")
+    if new:
+        print("NEW pages from test samples, not checked until accepted (look at them, then: python golden_tests.py --accept %s)" % " ".join(new))
     if a.quick:
         print("QUICK SET only (%d of %d pages): run all pages (without --quick) before a version goes to GitHub." % (len(ids), len(man["samples"])))
     if failed:

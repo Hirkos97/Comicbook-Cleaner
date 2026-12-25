@@ -1,3 +1,362 @@
+0.37.42 THIS PAGE'S BUTTONS STAY PUT; A MOVE (H) BUTTON OVER THE PICTURE.
+        1. WHAT WAS ASKED. 'The THIS PAGE box changes the words inside so the approve button constantly shifts. I would like this section
+           either moved or hard coded to size so that the buttons are consistent.' And 'In the fix tools I need a selector option. When I zoom
+           in on the picture, I can't move it around without enacting a cleaning. Sometimes I just want to zoom and check spots.'
+        2. THE FIX. THIS PAGE is laid out in fixed slots (_wrap_slots): after its label, every button gets a slot of one width (the widest
+           of Clean again, Convert only, Approve, Clean and Original; each button is SLOT_W = 13 characters and fills its slot), as many to a
+           line as fit, and the row always has four slots: Approve / Clean / Original / Page on a page waiting for your OK, Clean again /
+           Convert only / (empty) / Page on the others - an empty slot keeps the others in place when Clean again is not shown. So Page, and
+           Approve in the first slot (where Clean again is), never move when the words change ('Clean 12 pages' and 'Convert only (12)' are
+           shorter forms for picked pages) or the page changes. Move (H) is now a button over the picture, beside Slider / Side by side /
+           Before / Why?, there with or without a tool: on, dragging only moves the zoomed picture (click zooms in, right-click out) and no
+           tool works; picking a tool turns Move off so the tool works at once. H and the Move choice under Select with work as before.
+        3. WHAT IS NOT CHANGED. What the buttons do; the WHOLE BOOK row; right-drag still pans with any tool.
+        4. LIMITS. In a narrow window the slots go two or more to a line (always the same way for every page). The slots are as wide as the
+           widest button, so the row is a little wider than before.
+        5. TESTS. edge_tools_tests.py v135_steady_page_row_and_move (the row's code run with stand-ins): Page in the same slot for a normal
+           page, longer words, a page waiting for an OK and no Clean again; Approve where Clean again is; an empty slot keeps Convert only in
+           place; the Move button. Mutant that fails: no empty slot. v96 / v129 / v72 updated for the slots and the shorter words. Window
+           check: new step 'Move button over the picture; THIS PAGE buttons keep their place' (the button shows; on with no tool a drag moves
+           the picture and changes nothing; picking a tool ends it; Page in the same place with longer words and with Approve / Clean /
+           Original, Approve where the first button was). Results for 0.37.38 to 0.37.42 together (run on 0.37.42): edge ALL PASS, session
+           ALL PASS, tools ALL PASS, cover 18 passed, fuzz 1722 runs 0 failures, window check 28 of 28. Golden set not run here (no
+           automatic cleaning code changed in these versions; the owner runs it on the PC).
+
+0.37.41 PAGE > FIND DAMAGE (F): PEN AND PENCIL MARKS FOUND FOR YOU, FIXED WHEN YOU SAY SO.
+        1. WHAT WAS ASKED. From the five-features list: 'Auto-find damage, you confirm: the app looks for likely pen marks, tape smudges,
+           creases and big stains and puts a box on each one; you fix it or skip it.'
+        2. THE FIX. Page > Find damage... (F) looks at the cleaned page on screen without a box (comic_cleaner.find_damage): the strokes
+           Repair > Pen / pencil finds on the whole page (the same rules: printed black, lines that run into black, textures left), kept
+           only when they lie on flat ground (at most 2% edge pixels in a ring ten pen widths round the mark; a line among drawn edges is
+           taken for art), each with a box round it, the biggest first (12 at most). A window shows each place as it is and fixed, all
+           ticked; untick any that are art, then Fix ticked: each becomes its own Pen / pencil edit (marked 'found'), undoable with Z or in
+           the Changes list. Looking changes nothing. Nothing is found: the status line says so and points to Repair > Pen / pencil.
+        3. WHAT IS NOT CHANGED. The cleaning, and the Pen / pencil tool itself (Find damage uses it as it is).
+        4. LIMITS. Only pen and pencil marks for now: tape smudges, creases and stains are not looked for on their own yet (their finders
+           need a box round the damage and on a whole page take too much art; they stay box tools). It runs when asked (F), not by itself
+           on every page, and lists the places in a window rather than drawing boxes on the picture. The flat-ground rule was set on the
+           one real marked page there is (the Terry-Toons cover) and the 40 golden pages it was tried on (6 places on 41 pages would be
+           listed that are art; on the cover only the cursive a); a mark on busy art is not found (use the tool with the Brush).
+        5. TESTS. edge_tools_tests.py v134_find_damage: a mark on flat colour found with a box that fixes it; a line among colour shapes
+           left; a clean page gives nothing; looking changes nothing; Fix ticked makes a Pen / pencil edit marked found and nothing when
+           another page is on screen; the Page menu entry and F. Real page: on the Terry-Toons cover the cursive a is found and nothing
+           else. Window check: new step 'Page > Find damage (F): a pen line found and fixed'. Mutant that fails: no flat-ground test.
+
+0.37.40 BOOK RECIPES: A SERIES' SETTINGS SAVED ONCE, USED BY ITS NEXT ISSUE.
+        1. WHAT WAS ASKED. From the five-features list: 'Book recipes: after you finish a book, save its settings and tool choices as a
+           recipe named for the series; the next issue of that series starts from the recipe, so every issue comes out looking the same.'
+        2. THE FIX. More > Save as book recipe... saves the book on screen's Settings (every option, colour enrichment included), its file
+           type and its page types (the cover's own, and the type most inside pages were given, when more than half have one) under a
+           series name: the comic's name without its issue number (series_name: 'Terry-Toons 066', 'Terry-Toons #66 (1948)' ->
+           'Terry-Toons'; 'Shadow v2 012' -> 'Shadow'; asked, so it can be changed). Opening a comic (folder or .cbz) of a series that has
+           a recipe starts from it: the settings, the file type and the page types (a page with its own type keeps it), and the status line
+           says so. When the comics opened are of several series, none is used (Settings are for the whole batch). More > Book recipes...
+           lists them, says what each holds, and deletes one. Kept in the settings file ('recipes').
+        3. WHAT IS NOT CHANGED. Without a recipe, opening works as before. Hand fixes (stains, pen marks, trims) are page-specific and are not
+           part of a recipe; Apply to similar pages (0.37.38) copies those choices within a book.
+        4. LIMITS. A recipe is matched by name only: a series whose issues are named differently (a typo, another word order) is not found
+           (save the recipe under the name the issues use). Settings a later version adds keep their default; a value of the wrong type in
+           the file keeps the current setting. Page types beyond the cover and the most common inside type are not kept.
+        5. TESTS. edge_tools_tests.py v133_book_recipes: series names for eight kinds of names; a recipe holds the settings, file type, the
+           cover's and the most common inside type (none when most pages have none); options come back (unknown fields left out, a wrong
+           type kept); page types given and a page's own kept; the next issue starts from its recipe (settings, cleaner, file type, page
+           types); two series or another series use none; More's entries and the hook on opening. Mutants that fail: own page type
+           overwritten, issue number kept in the series.
+
+0.37.39 OPEN A .CBZ AND SAVE IT BACK AS A .CBZ, COMICINFO.XML KEPT.
+        1. WHAT WAS ASKED. From the five-features list: 'Open and save CBZ in the window, keeping ComicInfo.xml' - the window opened folders
+           and image files only, and the command line's --cbz packed pages without the comic's ComicInfo.xml.
+        2. THE FIX. comic_cleaner.open_cbz unpacks a .cbz (pages and ComicInfo.xml only) into a folder named after it, in the temporary
+           folder (ComicPageCleaner_cbz/<key>/<name>; the same .cbz - same path, size and time - is unpacked once), so it is cleaned exactly
+           like a folder of pages and comes out under its own name. plan_inputs takes .cbz files, and a folder brings the .cbz files right
+           inside it, each as its own comic; the output folder of a .cbz defaults to 'Cleaned' next to it. After Finalize the window packs
+           each comic that came as a .cbz from its saved pages into <output>/<comic>.cbz with its ComicInfo.xml put back unchanged (pack_cbz:
+           pages in page order, no .cleaning.json records, written to a .part name and moved into place), and the summary names it. The
+           command line does the same for a .cbz input (and --cbz now adds ComicInfo.xml when the folder has one). The .cbz it came from
+           is never written over: when the output folder is the comic's own folder the new one is '<comic> (cleaned).cbz'. Open files
+           offers .cbz. Safety: an entry is taken by its file name alone (folders inside the zip become part of the name, other characters
+           are replaced), so nothing can be written outside the folder; __MACOSX and hidden entries are skipped; an entry over 400 MB or past
+           4 GB in all is skipped; a broken .cbz says so (a zip error, not 'choose another output folder').
+        3. WHAT IS NOT CHANGED. Cleaning, folders and image files as before; the page files are still saved in <output>/<comic>/ beside the
+           .cbz.
+        4. LIMITS. ComicInfo.xml is kept as it was: its PageCount and page list are not rewritten (a page that failed to clean is missing
+           from the .cbz but still in ComicInfo's page list). .cbr / .cb7 are not read. Pages are unpacked to the temporary folder, so a big
+           book needs room there; if Windows clears it, the .cbz is unpacked again (hand edits are kept by page). The window's own
+           open-and-Finalize path is tested with a stand-in window, not a real one.
+        5. TESTS. edge_tools_tests.py v132_cbz_in_and_out: unpacked pages by name with ComicInfo.xml and no junk; unpacked once; knows its
+           .cbz; nothing written outside its folder (an entry '../../escaped.jpg'); a broken .cbz is a zip error; a .cbz input is its
+           folder; packed in page order with ComicInfo.xml unchanged and no records; never over its own .cbz; planned as one comic named
+           after the .cbz with 'Cleaned' next to it; Finalize's packing (a .cbz comic packed with ComicInfo.xml, a folder comic not); Open
+           files offers .cbz; the command line cleans a .cbz end to end and packs 3 pages with ComicInfo.xml. Mutants that fail: names
+           taken with their folders, junk kept, ComicInfo.xml left out, source written over.
+
+0.37.38 APPLY TO SIMILAR PAGES: PAGE TYPE, COLOUR CHOICES AND WHOLE-PAGE CONTRAST / LIGHT TOO.
+        1. WHAT WAS ASKED. From the five-features list ('Let's do all of these!'): 'Apply to similar pages, for more tools' - it copied only a
+           Trim / rotate (0.37.31).
+        2. THE FIX. Page > Apply to similar pages... (new entry; Shift+M as before) now also offers this page's own choices: its page type,
+           its colour enrichment and its colour match (the page-only options of Page > Page type / Enrich colour / Match colour), and its
+           whole-page Contrast / light edits. The dialog says what goes; for these choices a page the cleaner took for the same kind of page
+           (cover, paper, full-bleed art...) is ticked, another kind is not, a page not cleaned yet is not (it can still be ticked), and a
+           page with its own choice for one of them keeps it (not ticked). Given pages get the options (rebuilt into their settings) and
+           their own copy of the Contrast / light edit (marked copied, undoable on its own); a processed page is processed again, a waiting
+           page uses them when it is processed. From the Trim / rotate window, Apply + similar pages still sends only the trim / rotate.
+        3. WHAT IS NOT CHANGED. The trim / rotate verdict (same strip, mirrored for facing pages, same scan size); Enrich colour's own 'all
+           pages' choice; the cleaning; area tools (an area's Contrast / light, stains, pen marks) are page-specific and not copied.
+        4. LIMITS. 'The same kind of page' is the cleaner's own page type for each page; pages not cleaned yet have none, so they are left
+           unticked. A colour match is copied as 'matched' (the wider colour reach), not as a match to one particular page.
+        5. TESTS. edge_tools_tests.py v131_apply_choices_to_similar: what is copied (page type and enrichment, not other options; whole-page
+           Contrast / light only, without its id); said in words; the same kind ticked, another kind / own choice / not cleaned not; both
+           pages given the options and their own copy of the edit, the processed one processed again; the status line; the Page menu entry;
+           Trim / rotate's own button sends only the trim. Mutants that fail: own choices overwritten, any kind of page picked, options not
+           given.
+
+0.37.37 REPAIR > PEN / PENCIL MARK: HANDWRITING AND SCRIBBLES REMOVED FROM PRINTED COLOUR.
+        1. WHAT WAS ASKED. A test sample (Terry-Toons 66 cover) with the note 'This is an example where we need a new repair tool. Something
+           to remove pen and pencil marks. Someone drew a cursive A to the left of the T in Toons'. The tools there could not do it: the
+           Eraser works on bare paper only, Repair > Tear / crease found nothing at any Strength (it takes lines lighter than the ground or
+           only a little darker), and Fix stain keeps lines as art.
+        2. THE FIX. A new tool in the Repair group, Pen / pencil (K), with Brush, Box and Fill area, and a Sensitivity of 30-300%.
+           comic_cleaner.find_pen_mask finds, inside the box, the thin lines that are darker than the printed colour round them (a closing
+           of the lightness covers a line up to about 1% of the page's short side wide), or a little darker and greyer / of another hue
+           (graphite, ballpoint blue). remove_pen_marks fills them in from that colour (cv2.inpaint, Telea) with a soft edge. Kept as
+           printed art: printed black ink and a ring round it (Lab L under 20, raised on a page whose darkest print is brown or grey, up to
+           40); with a box or Fill area, a line that runs into black (a whisker, a fur line, the thin end of a printed line), a line of
+           which more than 6% goes on past the box (a panel border or rule in grey ink: the box must hold the mark), and a line in a
+           texture (more than 3% of the ring round it is other line pixels: fur, grain, shading); pieces smaller than a speck (Spots does
+           those). Painted with the Brush, the stroke shows the mark, so a mark that touches a black line is taken up to the black (the
+           black itself still stays, and 'Leave black lines alone' keeps the linework under the paint). More than 35% of a box found
+           means the box is on drawn art: nothing is done, and the status line says why. A saved edit replays the same way (kind 'pen';
+           painted edits not strict).
+        3. WHAT IS NOT CHANGED. The automatic cleaning, the other tools, the golden set (no cleaning code changed: only new functions).
+        4. LIMITS. A mark drawn right across printed black lines or lettering: the black stays, and in a box the mark is left (paint it with
+           the Brush). A pen line much wider than about 1% of the page's short side (a heavy marker) is not a thin line: it is not found.
+           A mark in a busy texture (fur, crosshatching) is taken for texture in a box; paint it with the Brush (three times the texture
+           allowance). Where a line doubles back on itself thicker than a pen line, a dark knot can stay; a second box or the Brush takes
+           it. On pages printed in grey or brown ink, a pen mark as dark as the ink is kept as ink. Ink that soaked into the paper and left
+           a coloured shadow wider than the line: the line goes, the shadow can stay (Fix stain).
+        5. TESTS. edge_tools_tests.py v130_pen_marks: a wavy pen line on red is removed; a black line in the box stays; a grey rule running
+           past the box stays; a mark touching black is left by a box and taken by the Brush; a dot screen with hatching and a line in
+           wood grain are not marks; Sensitivity takes more at 300% than at 50%; the tool is in Repair with K, Brush / Box / Fill area,
+           30-300%, paintable; a saved edit replays (box strict, painted not). Real page regress_pages/terrytoons066_pen (git-ignored scan,
+           added to the private pages): the cursive a is removed (919 dark pixels -> 0) and boxes on the TOONS letters, balloon lettering,
+           the cat's face, whiskers, signature and grey fur change nothing. Mutants that fail: printed black not guarded, no past-the-box
+           rule, no clutter rule, strict ignored, replay always strict. Also checked by hand: 240 random boxes on 40 golden pages find
+           nothing at 100% (4 at 300%). session_tests: the tool table knows 17 hand tools (Pen / pencil has no session row, like
+           Tear / crease). Window check: new step 'Repair > Pen / pencil (K): a box takes a pen line' (in Repair's row with K, the line
+           gone, the edit recorded, undone and off). Results: edge ALL PASS, session ALL PASS, tools ALL PASS, cover 18 passed, fuzz 1722
+           runs 0 failures, window check 26 of 26. Golden set not run here (no cleaning code changed; the owner runs it on the PC).
+
+0.37.36 THE PAGE BELT, A CLEARER FIX TOOLS CARD, LABELLED BUTTON ROWS AND MENUS.
+        1. WHAT WAS ASKED. 'Let's explore what can be done to improve the gui' - the fix tools, and the menus and buttons. A design review of
+           the window (screenshots of every step of the window check) with mock-ups the owner went through: the tools' group was picked at
+           the top and its tools appeared at the bottom, under Strength, Brush size and Undo; rows that did not apply stayed as 'Strength
+           (none)' or greyed buttons; two green buttons (Save & next, Process remaining images) competed; '...' did not say what it held;
+           Start over sat in the top bar next to Add images; Test sample / Enrich / Match were loose buttons. Next was LEFT of the picture and
+           Back RIGHT - the owner had set them up for how pages flow in (QUEUE -> picture -> COMPLETED). The owner chose 'Pull from Queue' /
+           'Push to Completed', then: 'when I click an image from the completed, it moves back into the large picture window ... the button on
+           the right should be move to completed so that once the edits are made, it can be moved back', and then 'Should it be that you
+           click an image in the scroll... it moves to the picture... then the button is return to queue?'.
+        2. FIX. (a) The page belt: both buttons beside the picture say where the page on screen goes, and the next page waiting (not saved,
+           or waiting for your OK, as Save & next went to) comes in; a click on any page in QUEUE or COMPLETED brings that page in. The left
+           button is Return to Queue (its arrow points into QUEUE; Right arrow key) - the page waits again, nothing saved; the right button is Push to Completed (Enter), green - it does what Save & next did and
+           says what Enter does on the page ('Push original to Completed' for a Convert only page; 'Next page (waiting)', not green, on a
+           page that is not cleaned yet). A COMPLETED page comes back by a click, as before, or by the Left arrow key: the last page saved
+           first, pressed again the one saved before it (every page handed to the saver gets the next number; pages saved before this
+           session come after, the latest page first). While only the flagged pages are shown, the arrows still go to the next / previous
+           flagged page. (b) FIX TOOLS: the five groups on one line; the group's tools right under them; Select with shows only the ways
+           the tool takes, Move last (True black: 'Just click the spot on the page'); Strength only for a tool that has one, named for what it
+           is (Strength / Sensitivity / Coverage); Brush size / Colour match only while Brush or Fill area is chosen; with no tool on only the
+           groups show; then the tool's own controls and what it does; Undo fix / Reset page at the foot. Show before ('Before', V) and Why?
+           (Y) moved over the picture beside Slider / Side by side, on a line of their own under the page's name. (c) Under the picture:
+           THIS PAGE - Clean again, Convert only, Page (the page type, Enrich colour..., Match colour to another page..., Save a test
+           sample...; the line of those buttons in the THIS PAGE card is gone); WHOLE BOOK - Process remaining images (first, blue: only Push
+           is green), Convert all, More (was '...'). Start over is in More, in red; it is no longer in the top bar.
+        3. NOT CHANGED. The cleaning (no page changes); what Enter / Push saves (the page as you see it, as Save & next did); Approve / Clean /
+           Original on a page waiting for your OK; Home / End; every tool and key; Finalize, Process and Convert.
+        4. LIMITS. The Left / Right arrows no longer step through the book in page order (Home / End and a click on any page still go
+           anywhere). A page pulled back from COMPLETED and changed, then left without a Push, keeps its changes and waits again (as before:
+           leaving a page never loses its changes; its earlier saved file stays until it is pushed). On a page waiting for your OK both Approve
+           and Push to Completed are green. Measured in the window check at 1560 x 900; a smaller window wraps the rows under the picture.
+        5. TESTS. v129_page_belt_and_tools: Return to Queue brings the next page waiting, not the next in the book (mutant: book order -
+           noticed); nothing waiting - stays and says so; flagged-only view unchanged; COMPLETED in the order saved, the Left arrow brings back
+           the last page saved then the one before (mutant: book order - noticed); each save numbered (mutant: none - noticed); the right
+           button says what Enter does, green only when it saves (mutant: always green - noticed); card_rows_for / mark_choices_for for no tool,
+           Contrast, Stain, Spots, Eraser, True black (mutants: every line shown, greyed ways shown - noticed); in a real window the lines hide
+           and come back in their place (mutant: never hidden - noticed); the rows, Page and More menus, Start over off the top bar. v118 and
+           the window check brought up to date (the groups on one line; Process remaining images first and blue; the buttons that moved into
+           Page), and a new window-check step clicks through the belt: Left brings back the last page saved and then the one before, Return to
+           Queue saves nothing, the right button says 'Next page (waiting)' on a page not cleaned, Push saves the page again and it is the
+           last one saved.
+0.37.35 HARDENING: ODD OR BROKEN FILES, NEVER LOSE WORK, LONG RUNS STAY STEADY, THE WINDOW NEVER STALLS.
+        1. WHAT WAS ASKED. 'Do a harden on comic cleaner' (all four: odd or broken files; never lose work; long runs stay steady; window never
+           freezes). First tried what breaks: 27 odd files (cut-off, empty and text-as-.jpg files, CMYK, 16-bit grey and colour PNG / TIFF, grey,
+           palette, transparent, 1-bit, 32-bit float TIFF, 12 x 18 and 40 x 3000 pages, progressive and EXIF-turned JPEGs, a name with accents,
+           Japanese, # & and ', a PNG named .jpg, WebP, a 2-page TIFF, blank, black, noise, flat grey, .JPG, a 9000 x 14193 scan) through the
+           command line and the window; a full disk; a damaged earlier output; 30 real pages in the window with clicks and keys all the way.
+           Found: (a) the 9000 x 14193 page (128 megapixels) ran the computer out of memory while the sample pages were measured: the whole run
+           died (cleaning needs about 0.36 GB per megapixel at its peak: 6.3 Mpx -> 2.2 GB); (b) pages were written straight to their name:
+           a crash or power cut while one was written left a half file, and the command line then skipped it next time as 'already there';
+           a failed write over an earlier page spoiled the good one; (c) a full disk: every page was still cleaned and failed in turn (40 s of
+           work each in a long book); (d) broken files said 'UnidentifiedImageError: cannot identify image file'; (e) in the window, opening
+           another page (arrow keys, Home / End, the strip) while Process was running stopped the run without a word and the button kept
+           saying Stop; (f) a damaged hand_edits.json was silently written over by the next save (its edits lost for good). Everything else
+           above was already handled: the odd formats clean; tiny pages are left as they are; the originals' folder is never written to.
+        2. FIX. (a) check_page_fits(): before a page is decoded its size is read from the file's header; a page that would need more than 75%
+           of the computer's memory is refused in plain words ('too big to clean on this computer: 9000 x 14193 pixels (128 megapixels) would
+           need about 46 GB ... Scan it smaller'); the command line cleans only as many pages at once (-j) as fit with the biggest of them
+           (memory_workers, said when it lowers -j), and a cleaning process that dies is one failed page, not the end of the run; the window's
+           workers take memory from MemoryGate (85% of the memory less 2.5 GB for the window): a big page waits until the others are done, one
+           bigger than the whole budget is cleaned alone. (b) save_image and copy_page write <name>.tmp and only then rename it (replace_file:
+           one step, retried for about 2 s when Windows has the file open); a failed write removes its .tmp and leaves the earlier file whole.
+           The command line removes .tmp files a stopped run left, and makes again an output that is empty or cut off (output_whole) instead of
+           skipping it. (c) A full disk stops the command line at once ('STOPPED after 3 of 120 page(s): the disk is full. ... run again and the
+           rest are cleaned'); in the window the rest of that folder's pages fail at once instead of each being encoded first (until the next
+           Finalize). (d) friendly_error(): 'the file is cut off or damaged: part of the picture is missing. Copy or download it again', 'the
+           file is empty (0 bytes)', 'not a picture file, or the file is damaged', 'the disk is full', 'Windows did not allow the file to be read
+           or written - it may be open in another program...', 'not enough memory...', 'the file is gone...' - with the technical message in
+           brackets; on the command line, in the window's page list and its save errors. (e) Opening another page during Process stops it the
+           way Stop does (the button reads Process remaining images) and says 'Processing paused because another page was opened. Pages already
+           processed are kept; press the Process button to carry on'. (f) A damaged hand_edits.json is kept as hand_edits.damaged-<time>.json.
+        3. NOT CHANGED. The cleaning (no page changes); file types and names; Finalize, Process and the hand tools; what a run does with good
+           files; the originals are never written to (as before).
+        4. LIMITS. The memory need is a measured average (0.36 GB per megapixel); a page of unusual content can need more. A cut-off file is
+           refused, not rescued (no half pages are made). The window can still be busy for up to about a second while a big page is drawn
+           (measured: no pause over 1 s in a 30-page run with constant clicking; many of 0.5-1 s on this 2-core test machine while pages were
+           being cleaned). A crash in the window still loses pages processed but not finalized (their working copies are temporary; the
+           hand edits are kept, as before); a run is started again with Process.
+        5. TESTS. v128_harden: cut-off, empty and not-a-picture files, a full disk, a locked file and out of memory said in plain words with the
+           technical text kept (mutant: technical only - noticed); a page too big for the memory refused from its header, a normal one fits,
+           pages at once that fit (32 GB: 3; 2.2 GB: 1); a write that fails leaves the earlier file whole and no .tmp (mutant: written straight to
+           its name, the earlier file spoiled - noticed); jpg / png / webp / tif / bmp all through the .tmp; empty and cut-off outputs are not
+           whole; the command line stops after the first page on a full disk (mutant: every page tried - noticed); run again, an empty earlier
+           output is made again and a left .tmp removed; MemoryGate makes the second big page wait and lets one bigger than the budget run
+           alone (mutant: no waiting - noticed); a damaged hand-edits file kept aside. Probes (not in the test files): the 27 odd files through
+           the command line and the window (0 window errors); opening pages during Process (paused with the message, button Process remaining
+           images); 30 real pages in the window (memory and pauses: see RESULTS).
+        6. RESULTS. The 27 odd files: the command line and the window clean every readable one and say in plain words what is wrong with the
+           cut-off, empty and text files; the 9000 x 14193 page is refused from its header (the run goes on). 30 real pages in the window:
+           all processed in 533 s, memory 0.9-2.9 GB while pages were cleaned and back to about 1.1 GB after (no growth), no pause over 1 s.
+           One older test brought up to date (v108: its stand-in window has no run flag). Then: edge tools ALL PASS, session ALL PASS, tools
+           ALL PASS, cover 18 passed, fuzz 1722 runs 0 failures, window check 24 of 24. Golden set not run here (no page changes in this
+           version; the owner runs it on the PC). On the PC (build_windows.bat): golden 0 of 80 pages changed; tools, cover, fuzz passed; edge tools
+           1 failed: v118's stand-in window had no Why? button (added in 0.37.31; that part of the test only runs with a screen, so this computer
+           never ran it). Fixed in the test; the program is unchanged.
+
+0.37.34 TWO-PAGE SPREADS: KEPT WHOLE, THE TWO HALVES MATCHED AT THE FOLD WHEN THEY WERE SCANNED DIFFERENTLY.
+        1. WHAT WAS ASKED. 'Item 5 I want to keep the double spread whole but agree the two sides should match or blend in quality.' / spreads matched to each
+           other, and to the book if paper. A spread is already cleaned as one page (never split). Tried on made-up spreads: a full-bleed spread whose right
+           half was scanned 12% darker came out of the cleaning with the step GROWN to 42% in red (the colour steps read the two halves as different
+           colours); on paper spreads (the Shadow pages put side by side, the Valkyrie spread darkened on one side) the paper step already evened most of it.
+        2. FIX. match_spread_halves(), run right after straightening and before anything is measured on the page, on pages at least 1.25 times wider than
+           tall (not covers, not digital originals; Options.spread_match, on): row by row, the art just left and just right of the fold (narrow bands 1.2%
+           of the width out, past the binding's shadow) is the same picture, so the median of right / left per colour channel is the scan step. It is
+           read only on rows where the art is even on each side (SPREAD_FLAT), and it must be clear (4% or more), at most 25%, even from row to row
+           (SPREAD_STEP_X) and the same at the top, middle and bottom of the page (SPREAD_EVEN). Then each half is moved half the way toward the other
+           (a gain per channel), meeting at the fold over a 2% ramp. The step is in the notes, the debug log ('Spread halves') and the window's list of
+           what was done (with 'Book match' for 0.37.33). A spread is a paper page like any other for Book match (0.37.33) and 'match pages'.
+        3. NOT CHANGED. Spreads are never split or resized; pages that are not spreads; spreads whose halves already match; the golden spread
+           (valkyrie1_016: nothing found, as before).
+        4. LIMITS. The step is read where the art runs across the fold through even rows (a sky, a ground, a panel crossing the fold); when the fold runs
+           through busy art only, or the two halves are separate pictures, nothing is done (the darkened Valkyrie spread: not found; its paper step already
+           evened most of it). Two different pictures that meet at the fold with a steady difference from top to bottom would be read as a step (the
+           top / middle / bottom rule catches the usual case, two grounds shading differently). Only brightness and colour are matched, not sharpness or
+           grain; the halves are found by the page's centre (a spread cut off-centre is compared off its fold).
+        5. TESTS. v127_spread_halves: the step read (-12.8/-11.7/-7.3% made, -12.8/-11.6/-7.2% read); no step, two different pictures meeting at the fold, halves
+           40% apart and a page not wide enough - nothing done; cleaned, the darker half meets the other like a spread scanned in one go (-0.022/-0.009/-0.004
+           against -0.026/-0.001/0.001) while with the step off it stays (-0.54 in red); named in the notes; no line at the fold (largest column jump 0.002).
+           Mutants: top/middle/bottom rule removed (two different pictures 'matched') - noticed; gains the wrong way round (the step grows) - noticed.
+        6. RESULTS (0.37.32-0.37.34). Two older tests brought up to date: v90 (the golden script's page cleaning now takes the recorder; the quick-set
+           run uses --all) and v97 (its mutant names the new _vint reading). Then: edge tools ALL PASS, session ALL PASS, tools ALL PASS, cover 18 passed,
+           fuzz 1722 runs 0 failures, window check 24 of 24. Golden set not run here as a whole (the owner runs it on the PC; the first run there is a full
+           one and writes the records 0.37.32 uses); shadow1_009 and lukecage3_016 ok; valkyrie1_016 fails here with 0.37.31 too (this computer's rounding,
+           not this version: the spread step finds nothing on it).
+
+0.37.33 BOOK MATCH: A BOOK'S PAGES ALL GET THE SAME PAPER (CREAM OR WHITE).
+        1. WHAT WAS ASKED. 'I like item 1 but only for books with white pages... some modern books have art that bleeds to the edge.'; old paper too ('Yes,
+           any paper border'); 'On automatically'. Measured on the golden pages: Shadow 1 came out with pages 9 and 13 WHITE (#FAFAFA) and pages 4, 18 and
+           22 CREAM (#F2EBD9, Lab L 93 b 10). Each page decided alone: its paper before cleaning read #EFF1EE / #F3F3F2 (just above PAPER_MODERN_MIN 0.93:
+           white stock) or #EFEEEA / #EDEDEB / #F0F0E9 (just below: vintage). The other books' pages already agreed.
+        2. FIX. The sample pages measured for 'match pages' (consistency, on by default; per folder) now also vote on the book's paper: build_profile keeps
+           each sample's paper and kind, book_tone_vote() says 'cream' when at least 60% of at least 3 plain paper pages read vintage, 'white' when at least
+           60% read white, otherwise nothing (a mixed book: each page decides as before). At the Paper tone step a plain paper page whose own paper is near
+           the line (darkest channel 0.86-0.97, BOOK_TONE_BAND) follows the book (book_tone_for_page): toned to the same cream, or kept white; the report
+           gets book_tone and a note. The command line prints 'book paper: cream'.
+        3. NOT CHANGED. Pages that decide for themselves: full bleed, printed ground, digital, modern release, covers, clearly yellowed paper (always
+           cream), clearly white coated stock (an insert: stays white); a page cleaned on its own or with 'match pages' off; how cream or white the paper
+           comes out; the golden pages (their saved batch profiles have no vote, so they clean exactly as before).
+        4. LIMITS. The vote is taken from the up to 6 pages 'match pages' measures (evenly spaced through the folder). A book of mixed stock (half
+           newsprint, half glossy) gets no vote. Only the paper's tone is matched; ink darkness and colour strength already share the book's black
+           point and paper reference ('match pages'). A folder is a book: two comics in one folder share one vote.
+        5. TESTS. v126_book_match: the vote (3 of 5 vintage -> cream, all white -> white, half and half -> none, full-bleed and cover pages do not vote);
+           full-bleed, printed-ground and cover pages decide for themselves; made-up pages cleaned: near-white page alone white, in a cream book cream (the
+           same cream, L 93.0 / 93.0); near-cream page in a white book white; a clearly yellowed page stays cream in a white book; nothing changes with
+           'match pages' off. Mutants: no band (a yellowed page whitened) - noticed; the book ignored - noticed. Real pages: Shadow 1's 5 golden pages
+           with a profile built from them: vote cream; pages 9 and 13 now cream like 4 (paper L 93.3 b 10.0 on all three).
+        6. RESULTS. See 0.37.34.
+
+0.37.32 GOLDEN CHECK: ONLY THE PAGES A CHANGE CAN AFFECT ARE CLEANED AGAIN.
+        1. WHAT WAS ASKED. 'Item 4 would be amazing' (quicker golden checks on the PC): all 80 pages take 25-35 minutes, every time, even
+           for a change that only touches the window or one cleaning step.
+        2. FIX. golden_tests.py notes, for each page it accepts or that passes, which functions of the program ran while it was cleaned
+           (sys.monitoring, Python 3.12 and newer; with --jobs 1 each function is noted once, so the check is not slower) and a fingerprint
+           of each one: its text with the text of every module constant (NAME = value) it names, the class body of a method, the defaults
+           the page took from Options (fields its settings.json does not give), and everything outside the functions (imports and the like).
+           Saved in golden/expected/<id>.uses.json with the Python / OpenCV / numpy versions and a fingerprint of the page's original,
+           settings, profile and accepted result. Next time a page whose fingerprints all match is not cleaned: it is listed 'ok (same
+           code, last passed with x.y.z)'. Any difference - a function it ran, a constant one of them names, a default it took, another
+           Python / OpenCV / numpy, a re-accepted or restored page, no record yet - cleans it as before. A page that fails loses its record
+           (it is always cleaned until it passes). --all cleans every page. The first run after this version is a full one (no records yet).
+        3. NOT CHANGED. How a page is compared and the limits; --accept, --quick, --only, --samples, --report; the cleaning itself.
+        4. LIMITS. A change of a comment or docstring inside a function counts as a change (the page is cleaned; never the other way
+           round). Code reached in an unusual way (a constant read with globals()['NAME'], a value set on the module from outside) is not
+           followed; nothing in the cleaning does that today. Python older than 3.12 cleans every page each time (said at the end). The
+           records are private like the pages (golden/expected/ is not in git).
+        5. TESTS. v125_golden_only_changed_code, on a small made-up module: the functions a page ran, a method's class body and a default
+           it took are noted, and a second page in a row in full; not cleaned again when nothing changed, a comment on a constant's line,
+           a function it never ran, a default it did not take; cleaned again for a constant a function it ran names, that function, a
+           default it took, its class body, an import, no record, another numpy, another original. Mutants: constants not counted (a
+           changed constant missed - noticed); events not restarted between pages (the second page noted empty - noticed). Real run here
+           on two golden pages: first run cleaned both and noted 137 parts for one; second run cleaned none (0 s); a change to WHY_SEEN
+           (used by neither) cleaned none; a change to PAPER_GROUND_DROP cleaned only the page that ran _dark_ground_split. Recording
+           cost: 36 s with and without for the same page.
+        6. RESULTS. See 0.37.34 (checks run once for 0.37.32-0.37.34).
+
+0.37.31 APPLY A TRIM / ROTATE TO SIMILAR PAGES; WHY? (Y) SHOWS WHAT CHANGED A SPOT; A TEST SAMPLE CAN BECOME A GOLDEN PAGE (OPTIONAL).
+        1. WHAT WAS ASKED. 'Do apply to and #2' / 'Both but make samples becoming tests optional. I have 80 images now.' / 'Trim / rotate only'
+           (from 'fix once, apply to the whole book', 'Test samples become permanent tests' and 'Why did it do that? on the page'). A hand trim or
+           rotation belonged to one page; the debug log of what every step did was only in sample zips; a sample's page never became a test.
+        2. FIX. (a) Apply to similar pages: Trim / rotate has 'Apply + similar pages...' (and Shift+M does it for the page's trim / rotate later).
+           Every other page of the same book is compared at 700 px (load_small, side_strip, strip_signature, strips_match): a cut side must show
+           the same strip there (mean grey within 28, dark share within 25 %, colourfulness within 12, and standing apart from the band inside it
+           the same way within 18), or the same strip on the other side - a facing page, which then gets the trim mirrored (mirror_edit); a trim
+           that only adds paper, or a rotation, is offered to pages of the same scan size (3 %). SimilarPagesDialog shows each page with a tick
+           box (matches ticked; pages with their own trim / rotate not), a small picture with the cut (red) or added paper (green) on it, and why.
+           Apply adds the edits to each ticked page as its own copy (marked 'copied'): a processed page is processed again with them, a waiting
+           page gets them when it is processed; each page can undo or switch them off in its own Changes list. (b) Why? (Y, or the 'Why? (Y)'
+           button beside Undo / Reset / Show before): while on, a click on the cleaned page opens WhyPopup: the original and present colour there,
+           every cleaning step that moved that spot by more than 6 of 255 with its before / after colour, how much (a bar; the largest in
+           orange) and which way (lighter, darker, colour only), and any hand fix whose box holds the spot (cc.trace_at, read from the step
+           pictures the debug log keeps; ~position approximate for steps before a crop). Nothing changes; any tool turns it off. (c) Save test
+           sample has 'Also keep it as a golden test page' (off unless it was ticked last time; greyed out when the golden pages are not next to
+           the program): cc.add_sample_to_golden puts the sample's original, settings and profile in golden/inputs/<id>/ with a manifest entry
+           marked new and from_sample. golden_tests.py lists a new page as 'NEW (not accepted yet)' and does not count it as passed or failed
+           (with --report it writes <id>_new.jpg: the original and the result now); --accept <id> makes it an ordinary page; --samples checks
+           only the pages added this way. Accepting a few pages no longer relabels the whole set's accepted version.
+        3. NOT CHANGED. The cleaning; the existing golden pages and how they are checked; Trim / rotate itself; every other tool.
+        4. LIMITS. Apply to similar pages covers Trim / rotate only (as asked); it compares the scans, so a page whose own automatic edge trim
+           differs a lot can still need a look - untick it. Why? needs the page cleaned in this session (a page shown from its saved copy is made
+           ready first); colours are read from small step pictures, a guide rather than exact values; 'Centre art' shows as a change where it moved
+           the art. A golden page from a sample is only a test after it is accepted on the owner's PC; it is private like every test page and is
+           never put in git.
+        5. TESTS. v124_apply_similar_why_golden: the same strip picked, a facing page picked mirrored, no strip / another side not picked, added
+           paper offered by scan size (mutants: never mirrored - noticed; every page matches - noticed); a processed page gets its own copy and is
+           processed again, a waiting one only gets the edit; Why?: the step that lightened the top and the one that coloured the bottom-left are
+           told apart, no step for an untouched spot (mutant: every step everywhere - noticed); a sample becomes a NEW golden page, twice gives a
+           second id, no golden set - refused. Window check: Why? on, a click lists the spot's steps, off again; Apply + similar pages lists the
+           book's other pages. golden_tests.py run end to end on sample 19 added as a new page: NEW, then accepted, then ok.
+        6. RESULTS. edge tools ALL PASS, session ALL PASS, tools ALL PASS, cover 18 passed, fuzz 1722 runs 0 failures, window check 24 of 24
+           (new step: Why? and Apply to similar pages). Golden set not run here (the owner runs it on the PC); the cleaning did not change.
+
 0.37.30 THE WEBSITE FOOTER BANNER IS CUT WHOLE WHEN THE BOTTOM OF ITS WRITING IS GREYED BY JPEG.
         1. WHAT WAS WRONG. Sample 19 ('Did not remove bottom as it should have', tag 'Edge or crop wrong'): the 80 px 'Read more FREE comics on
            ReadComicOnline' banner was not found. find_footer_banner walks up from the bottom row while each row is banner-like; the soft bottom
