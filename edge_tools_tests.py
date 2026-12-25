@@ -5312,7 +5312,7 @@ def v129_page_belt_and_tools():
 
     # the rows under the picture and the menus
     check("rows: THIS PAGE / WHOLE BOOK labels; the page row has no second Push; Process remaining images first and blue, More last",
-          "want = ([self.lbl_row_page] + ([self.btn_one]" in gui and "[self.btn_conv, self.btn_page])" in gui
+          "want = [w for w in [self.lbl_row_page, (self.btn_one if" in gui and "self.btn_conv, gap[1], self.btn_page] if w is not None]" in gui
           and "[self.lbl_row_book, self.btn_all, self.btn_conv_all]" in gui and 'style="Book.TButton")   # v0.36.92' in gui)
     check("menus: Page has the page type, Enrich colour, Match colour and Save a test sample; More has Start over, in red; the top bar does not",
           'add_cascade(label="Page type: Automatic"' in gui and 'label="Enrich colour..."' in gui and 'label="Match colour to another page..."' in gui
@@ -5696,7 +5696,7 @@ def v72_pick_pages():
     check("pick pages: Shift + click picks from the last plain / Ctrl click, Ctrl + click adds or takes off one, a click picks one; the last page stays picked", got == want, got)
     bad = rule(gui.replace("        a = anchor if anchor is not None else (cur if cur >= 0 else k)\n", "        a = cur\n"))
     check("pick pages (mutant): a Shift + click that starts from the page on screen is caught", walk(bad) != want)
-    check("pick pages: the strip has both clicks, and the page row acts on the picked pages", '"<Control-Button-1>"' in gui and '"<Shift-Button-1>"' in gui and "def _targets(self)" in gui and "Clean selected (%d)" in gui and "for j in ts:\n            j.conv = on" in gui)
+    check("pick pages: the strip has both clicks, and the page row acts on the picked pages", '"<Control-Button-1>"' in gui and '"<Shift-Button-1>"' in gui and "def _targets(self)" in gui and "Clean %d pages" in gui and "for j in ts:\n            j.conv = on" in gui)
 
 
 def v71_process_then_finalize():
@@ -7848,7 +7848,7 @@ def v96_one_list():
     import ast as _ast
     tree = _ast.parse(gui)
     app = next(n for n in tree.body if isinstance(n, _ast.ClassDef) and n.name == "App")
-    fns = [x for x in app.body if isinstance(x, _ast.FunctionDef) and x.name in ("_place_acts", "_wrap_into")]   # (v0.37.23: the rows wrap)
+    fns = [x for x in app.body if isinstance(x, _ast.FunctionDef) and x.name in ("_place_acts", "_wrap_into", "_wrap_slots")]   # (v0.37.23: the rows wrap; v0.37.42: in slots)
     cls = _ast.ClassDef(name="R", bases=[], keywords=[], body=fns, decorator_list=[], type_params=[])
     import comic_cleaner_gui as _g
     ns = {"needs_check": _g.needs_check, "wrap_rows": _g.wrap_rows}
@@ -7867,7 +7867,8 @@ def v96_one_list():
             self.on = False
 
     class F:
-        pass
+        def columnconfigure(self, *a, **k):
+            pass
     r = ns["R"]()
     r._acts, r._centre = F(), type("C", (), {"cget": lambda self, k: 600})()
     r.btn_approve, r.btn_reclean, r.btn_original = W("approve"), W("clean"), W("original")
@@ -7875,6 +7876,7 @@ def v96_one_list():
     r.lbl_row_page, r.btn_page = W("label"), W("page")                   # (v0.37.36: THIS PAGE row; Push to Completed is beside the picture)
     r.auto_accept = r._batch_save = r._paused = False
     r._fit_centre = lambda: None
+    r._slot_gap = [W("gap1"), W("gap2")]
     r._one_shown = False
     r._place_acts()
     shown = [w.name for w in (r.btn_accept, r.btn_conv, r.btn_one, r.lbl_acts_run) if w.on]
@@ -9172,6 +9174,442 @@ def v130_pen_marks():
     check("real page: printed art in a box is left alone (letters, lettering, face, whiskers, signature, fur)", not left, ", ".join(left))
 
 
+def v131_apply_choices_to_similar():
+    """v0.37.38 (the five-features list: 'Apply to similar pages, for more tools'): besides a trim / rotate, a page's own page type, colour
+    enrichment, colour match and whole-page Contrast / light can go to the other pages of the book; the same kind of page is picked, a page
+    with its own choice keeps it, a page not cleaned yet is not picked. Broken copies must fail."""
+    gm = gui_mutant()
+    if gm is None:
+        print("  skipped: tkinter is not installed"); return
+
+    class J:
+        def __init__(self, kind=None, ov=None, edits=None, state="saved"):
+            self.report = {"page_kind": kind} if kind else {}
+            self.overrides, self.edits, self.state = dict(ov or {}), list(edits or []), state
+            self.generation, self.resave, self.resave_asked = 3, False, False
+            self.opts = self.want_sig = None
+
+    tone = {"kind": "tone", "contrast": 12, "light": -5, "whole": True, "id": "t1"}
+    src = J("cover", {"page_kind": "full_bleed", "vibrance": 0.6, "other": 1}, [tone, {"kind": "tone", "contrast": 3, "light": 0, "poly": [[0, 0]]},
+                                                                            {"kind": "fix", "box": (0, 0, 1, 1)}])
+    ov, tn = gm.copyable_choices(src)
+    check("similar choices: page type and enrichment copied, other options not", ov == {"page_kind": "full_bleed", "vibrance": 0.6}, str(ov))
+    check("similar choices: only the whole-page contrast / light (no id), not an area one or other tools",
+          len(tn) == 1 and tn[0]["contrast"] == 12 and "id" not in tn[0], str(tn))
+    txt = gm.choices_text(ov, tn)
+    check("similar choices: said in words", "full-bleed" in txt and "0.6" in txt and "+12" in txt, txt)
+    v_same, v_other, v_own, v_new, v_tone = (gm.choice_verdict(src, J("cover"), ov, tn), gm.choice_verdict(src, J("paper"), ov, tn),
+                                             gm.choice_verdict(src, J("cover", {"vibrance": 0.2}), ov, tn), gm.choice_verdict(src, J(None, state="pending"), ov, tn),
+                                             gm.choice_verdict(src, J("cover", edits=[dict(tone)]), ov, tn))
+    check("similar choices: the same kind of page picked (%s)" % (v_same,), v_same[0])
+    check("similar choices: another kind not picked (%s)" % (v_other,), not v_other[0])
+    check("similar choices: a page with its own choice keeps it (%s / %s)" % (v_own, v_tone), not v_own[0] and not v_tone[0] and "enrichment" in v_own[1])
+    check("similar choices: a page not cleaned yet not picked (%s)" % (v_new,), not v_new[0] and "not cleaned" in v_new[1])
+    m = gui_mutant(('    own = [k for k in ov if (getattr(cand_job, "overrides", None) or {}).get(k) is not None]', '    own = []'))
+    check("similar choices (mutant): own choices overwritten - noticed", m.choice_verdict(src, J("cover", {"vibrance": 0.2}), ov, tn)[0])
+    m = gui_mutant(('    if a and a == b:', '    if True:'))
+    check("similar choices (mutant): any kind of page picked - noticed", m.choice_verdict(src, J("paper"), ov, tn)[0])
+
+    def stand(mod):
+        a = type("A", (), {})()
+        a._stash = lambda *x: None
+        a._page = lambda: None
+        a._ensure_ids = lambda j: [e.setdefault("id", "x%d" % i) for i, e in enumerate(j.edits)]
+        a._persist_edits = lambda j: None
+        a._start_resave = lambda: setattr(a, "started", True)
+        a._sync_counts = lambda: None
+        a._set_override = lambda j, k, v=None: (j.overrides.pop(k, None) if v is None else j.overrides.__setitem__(k, v))
+        a._job_opts = lambda j: ("opts", dict(j.overrides))
+        a.status = type("S", (), {"configure": lambda s_, **k: setattr(a, "said", k.get("text"))})()
+        a.started, a.said = False, ""
+        return a
+
+    def run(mod):
+        a = stand(mod)
+        done, waiting = J("cover"), J("cover", state="pending")
+        old = mod.job_sig
+        mod.job_sig = lambda j: "sig"
+        try:
+            n = mod.App._apply_similar(a, [{"job": done}, {"job": waiting}], [], ov, tn)
+        finally:
+            mod.job_sig = old
+        return n, done, waiting, a
+    n, done, waiting, a = run(gm)
+    check("similar choices: both pages get the page type and enrichment, and their options are rebuilt",
+          n == 2 and done.overrides == ov and waiting.overrides == ov and done.opts == ("opts", ov) and done.want_sig == "sig")
+    check("similar choices: both get the whole-page contrast / light, each its own copy, marked copied",
+          [e["kind"] for e in done.edits] == ["tone"] and done.edits[0] is not waiting.edits[0] and done.edits[0].get("copied"))
+    check("similar choices: the processed page is processed again, the waiting one is not",
+          done.resave and done.generation == -1 and not waiting.resave and a.started)
+    check("similar choices: the status line says what was given", "full-bleed" in a.said and "2 page" in a.said, a.said)
+    m = gui_mutant(('            for k_, v_ in ov.items():\n                self._set_override(j, k_, v_)', '            pass'))
+    _n, d2, _w, _a = run(m)
+    check("similar choices (mutant): options not given - noticed", d2.overrides != ov)
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("similar choices: in the Page menu (Shift+M)", 'label="Apply to similar pages...  (Shift+M)", command=lambda: self.apply_to_similar()' in gui)
+    check("similar choices: from Trim / rotate only the trim / rotate goes", "ov, tone = ({}, []) if own_only else copyable_choices(job)" in gui)
+
+
+def v132_cbz_in_and_out():
+    """v0.37.39 (the five-features list: 'Open and save CBZ in the window, keeping ComicInfo.xml'): a .cbz is unpacked to a folder named after it
+    and cleaned like a folder; Finalize (window) or the command line packs the cleaned pages back into <output>/<comic>.cbz with ComicInfo.xml
+    unchanged, never over the .cbz it came from; nothing in the zip can write outside its folder. Broken copies must fail."""
+    import tempfile
+    import zipfile
+    tmp = Path(tempfile.mkdtemp())
+
+    def jpg(n):
+        a = np.full((240, 180, 3), 225, np.uint8)
+        cv2.putText(a, str(n), (40, 140), 0, 2.5, (0, 0, 0), 4)
+        return cv2.imencode(".jpg", a)[1].tobytes()
+    info = b"<ComicInfo><Series>Test</Series><Number>7</Number></ComicInfo>"
+    src_dir = tmp / "lib"
+    src_dir.mkdir()
+    cbz = src_dir / "Test 07.cbz"
+    with zipfile.ZipFile(cbz, "w") as z:
+        for name in ("pages/10.jpg", "pages/2.jpg", "pages/1.jpg"):
+            z.writestr(name, jpg(name))
+        z.writestr("pages/ComicInfo.xml", info)
+        z.writestr("__MACOSX/pages/._1.jpg", b"junk")
+        z.writestr("pages/.hidden.jpg", b"junk")
+    evil = src_dir / "evil.cbz"
+    with zipfile.ZipFile(evil, "w") as z:
+        z.writestr("../../escaped.jpg", jpg(1))
+        z.writestr("ok/1.jpg", jpg(1))
+    (src_dir / "notzip.cbz").write_bytes(b"not a zip")
+    work = tmp / "work"
+
+    def cases(mod):
+        r = {}
+        d = mod.open_cbz(cbz, work)
+        names = sorted(p.name for p in d.iterdir())
+        r["unpacked: pages by name, ComicInfo.xml, no junk"] = (d.name == "Test 07" and names == sorted(["1.jpg", "2.jpg", "10.jpg", mod.COMICINFO, mod.CBZ_MARK])
+                                                                 and (d / mod.COMICINFO).read_bytes() == info)
+        r["unpacked once (the same folder again)"] = mod.open_cbz(cbz, work) == d
+        r["knows where it came from"] = mod.cbz_source_of(d) == cbz.resolve()
+        de = mod.open_cbz(evil, work)
+        r["nothing written outside its folder"] = not any(p.name == "escaped.jpg" for p in tmp.rglob("*") if de not in p.parents)
+        try:
+            mod.open_cbz(src_dir / "notzip.cbz", work)
+            r["a broken .cbz is a zip error"] = False
+        except zipfile.BadZipFile:
+            r["a broken .cbz is a zip error"] = True
+        ex = mod.expand_cbz_inputs([cbz], work)
+        r["a .cbz input is its folder"] = ex == [d]
+        out = tmp / "pk"
+        (out / "Test 07").mkdir(parents=True, exist_ok=True)
+        for n in ("10", "2", "1"):
+            (out / "Test 07" / (n + ".webp")).write_bytes(b"w" + n.encode())
+        (out / "Test 07" / "1.cleaning.json").write_text("{}")
+        tgt = mod.cbz_target(out, "Test 07", cbz)
+        n = mod.pack_cbz(out / "Test 07", tgt, d / mod.COMICINFO)
+        with zipfile.ZipFile(tgt) as z:
+            r["packed: pages in page order, ComicInfo.xml unchanged, no records"] = (n == 3 and z.namelist() == ["1.webp", "2.webp", "10.webp", mod.COMICINFO]
+                                                                                  and z.read(mod.COMICINFO) == info)
+        r["never over the .cbz it came from"] = (mod.cbz_target(src_dir, "Test 07", cbz).name == "Test 07 (cleaned).cbz"
+                                                 and mod.cbz_target(out, "Test 07", cbz).name == "Test 07.cbz")
+        return r
+
+    good = cases(cc)
+    for k_, v_ in good.items():
+        check("cbz: " + k_, v_)
+    import shutil
+    for name, pairs, which in (
+            ("names taken with their folders", (('                flat = "_".join(parts)\n', '                flat = info.filename\n'),
+                                                ('                flat = "".join(c if (c.isalnum() or c in " ._-()") else "_" for c in flat)\n', '')),
+             "nothing written outside its folder"),
+            ("junk kept", (('    junk = lambda ps: not ps or ps[0] == "__MACOSX" or any(q.startswith(".") for q in ps)', '    junk = lambda ps: not ps'),),
+             "unpacked: pages by name, ComicInfo.xml, no junk"),
+            ("ComicInfo.xml left out", (('            z.write(comicinfo, COMICINFO, compress_type=zipfile.ZIP_DEFLATED)', '            pass'),),
+             "packed: pages in page order, ComicInfo.xml unchanged, no records"),
+            ("source written over", (('            t = Path(out_root) / (label + " (cleaned).cbz")', '            pass'),), "never over the .cbz it came from")):
+        shutil.rmtree(work, ignore_errors=True)
+        for p_ in tmp.rglob("escaped.jpg"):
+            p_.unlink()
+        try:
+            bad = cases(mutant(*[(o.replace("\\n", "\n"), n_.replace("\\n", "\n")) for o, n_ in pairs]))[which]
+        except Exception as ex_:
+            bad = "error %s" % ex_
+        check("cbz mutant (%s) fails" % name, bad is not True, str(bad))
+    shutil.rmtree(work, ignore_errors=True)
+
+    old = cc.cbz_work_root
+    cc.cbz_work_root = lambda: work
+    try:
+        pairs, root, _d = cc.plan_inputs([cbz], False, None)
+    finally:
+        cc.cbz_work_root = old
+    check("cbz: planned as one comic named after the .cbz, saved next to it", bool(pairs) and {rel.parts[0] for _p, rel in pairs} == {"Test 07"}
+          and sorted(rel.name for _p, rel in pairs) == ["1.jpg", "10.jpg", "2.jpg"] and root.parent == src_dir.resolve(), str(root))
+
+    gm = gui_mutant()
+    if gm is not None:
+        d = cc.open_cbz(cbz, work)
+        out = tmp / "gui_out"
+        (out / "Test 07").mkdir(parents=True)
+        for n in ("1", "2"):
+            (out / "Test 07" / (n + ".webp")).write_bytes(b"x")
+        a = type("A", (), {})()
+        a.out_dir = out
+        a.jobs = [type("J", (), {"rel": Path("Test 07") / "1.jpg", "path": d / "1.jpg"})(), type("J", (), {"rel": Path("Test 07") / "2.jpg", "path": d / "2.jpg"})()]
+        made = gm.App._pack_cbz_comics(a)
+        ok_ = len(made) == 1 and made[0][1] == 2 and made[0][0].name == "Test 07.cbz" and cc.cbz_has_info(made[0][0])
+        check("cbz: Finalize packs the comic opened as a .cbz, with ComicInfo.xml", ok_, str(made))
+        b = type("A", (), {})()
+        b.out_dir = out
+        plain = tmp / "plain" / "Folder"
+        plain.mkdir(parents=True)
+        (out / "Folder").mkdir()
+        (out / "Folder" / "1.webp").write_bytes(b"x")
+        b.jobs = [type("J", (), {"rel": Path("Folder") / "1.jpg", "path": plain / "1.jpg"})()]
+        check("cbz: a comic opened as a folder is not packed", gm.App._pack_cbz_comics(b) == [])
+        gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+        check("cbz: the Open files window offers .cbz", '("Comics (.cbz)", "*.cbz")' in gui and "self._cbz_made = self._pack_cbz_comics()" in gui)
+
+    import os
+    import subprocess
+    cli = Path(cc.__file__).resolve()
+    env = dict(os.environ, COMICCLEANER_NO_UPDATE_CHECK="1", TMPDIR=str(tmp / "clitmp"), TEMP=str(tmp / "clitmp"), TMP=str(tmp / "clitmp"))
+    (tmp / "clitmp").mkdir()
+    res = subprocess.run([sys.executable, str(cli), str(cbz), "-o", str(tmp / "cli_out")], capture_output=True, text=True, env=env, timeout=600)
+    made = tmp / "cli_out" / "Test 07.cbz"
+    ok_ = res.returncode == 0 and made.exists()
+    if ok_:
+        with zipfile.ZipFile(made) as z:
+            ok_ = len([n for n in z.namelist() if n.endswith(".webp")]) == 3 and z.read(cc.COMICINFO) == info
+    check("cbz: the command line cleans a .cbz and packs it back (3 pages, ComicInfo.xml)", ok_, (res.stdout + res.stderr)[-300:])
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def v133_book_recipes():
+    """v0.37.40 (the five-features list: 'Book recipes'): a book's settings, file type and page types saved under its series name; a comic of
+    that series opened later starts from them; a page with its own page type keeps it; comics of several series use none. Broken copies
+    must fail."""
+    from dataclasses import replace
+    gm = gui_mutant()
+    if gm is None:
+        print("  skipped: tkinter is not installed"); return
+    names = {"Terry-Toons 066": "Terry-Toons", "Terry-Toons #66 (1948)": "Terry-Toons", "Shadow v2 012": "Shadow", "Doc Savage 011 (1940) [scan]": "Doc Savage",
+             "X-Men vol. 3 #12": "X-Men", "2000AD": "2000AD", "001": "001", "Batman (2016) 045": "Batman (2016)"}
+    got = {n: gm.series_name(n) for n in names}
+    check("recipes: the series is the name without its issue number (%s)" % got, got == names)
+
+    class J:
+        def __init__(self, cover=False, kind=None):
+            self.cover, self.overrides = cover, ({"page_kind": kind} if kind else {})
+            self.opts = self.want_sig = None
+    base = cc.Options()
+    opts = replace(base, vibrance=1.3)
+    jobs = [J(True, "cover"), J(kind="printed_ground"), J(kind="printed_ground"), J()]
+    rec = gm.recipe_from(opts, "png", jobs)
+    check("recipes: settings, file type, the cover's and most inside pages' type", rec["options"]["vibrance"] == 1.3 and rec["format"] == "png"
+          and rec.get("cover_kind") == "cover" and rec.get("inside_kind") == "printed_ground", str({k: v for k, v in rec.items() if k != "options"}))
+    check("recipes: no inside type when most pages have none", "inside_kind" not in gm.recipe_from(opts, "png", [J(True), J(kind="paper"), J(), J()]))
+    import json as _json
+    rec2 = _json.loads(_json.dumps(rec))
+    rec2["options"]["not_a_field"] = 5
+    rec2["options"]["deskew"] = "yes"
+    o2 = gm.recipe_options(rec2, base)
+    check("recipes: options come back (unknown fields left out, a wrong type keeps the base's)", o2.vibrance == 1.3 and o2.deskew == base.deskew)
+    fresh = [J(True), J(), J(kind="paper")]
+    n = gm.recipe_page_kinds(rec, fresh)
+    check("recipes: page types given, a page's own kept", n == 2 and fresh[0].overrides["page_kind"] == "cover" and fresh[1].overrides["page_kind"] == "printed_ground"
+          and fresh[2].overrides["page_kind"] == "paper")
+    m = gui_mutant(('        if k and not (j.overrides or {}).get("page_kind"):', '        if k:'))
+    fresh = [J(True), J(), J(kind="paper")]
+    m.recipe_page_kinds(rec, fresh)
+    check("recipes (mutant): own page type overwritten - noticed", fresh[2].overrides["page_kind"] != "paper")
+    m = gui_mutant(('        cut = _ISSUE_TAIL.sub("", name).strip(" _-.#")', '        cut = name'))
+    check("recipes (mutant): the issue number kept in the series - noticed", m.series_name("Terry-Toons 066") != "Terry-Toons")
+
+    def stand(mod, recs):
+        a = type("A", (), {})()
+        a.opts = base
+        a.jobs = [J(True), J()]
+        a._recipes = lambda: recs
+        a._default_opts = lambda: a.opts
+        a.cleaner = type("C", (), {"set_options": lambda s_, o: setattr(a, "set_to", o)})()
+        a.fmt = type("F", (), {"set": lambda s_, v: setattr(a, "fmt_to", v)})()
+        a._job_opts = lambda j: ("opts", dict(j.overrides))
+        a.set_to = a.fmt_to = None
+        return a
+    old = gm.job_sig
+    gm.job_sig = lambda j: "sig"
+    try:
+        a = stand(gm, {"Terry-Toons": rec})
+        used = gm.App._use_recipe(a, ["Terry-Toons 067"])
+        b = stand(gm, {"Terry-Toons": rec})
+        none_ = gm.App._use_recipe(b, ["Terry-Toons 067", "Shadow 1"])
+        c = stand(gm, {"Shadow": rec})
+        other = gm.App._use_recipe(c, ["Terry-Toons 067"])
+    finally:
+        gm.job_sig = old
+    check("recipes: the next issue starts from its series' recipe (settings, file type, page types)",
+          used == "Terry-Toons" and a.opts.vibrance == 1.3 and a.set_to is a.opts and a.fmt_to == "png" and a.jobs[0].overrides.get("page_kind") == "cover"
+          and a.jobs[1].want_sig == "sig")
+    check("recipes: comics of two series, or another series, use none", none_ is None and b.opts is base and other is None and c.fmt_to is None)
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("recipes: in More (save, list), and used when a comic is opened", 'label="Save as book recipe..."' in gui and 'label="Book recipes..."' in gui
+          and "used = self._use_recipe(folders)" in gui)
+
+
+def v134_find_damage():
+    """v0.37.41 (the five-features list: 'Auto-find damage, you confirm'): Page > Find damage (F) finds pen / pencil marks on the whole page
+    without a box - only ones on flat ground, so lines among drawn edges are left - and lists them for the person to fix or skip; the
+    ticked ones are fixed, each its own Pen / pencil edit. Broken copies must fail."""
+    rng = np.random.default_rng(9)
+    H, W = 1000, 700
+
+    def page():
+        img = np.empty((H, W, 3), np.float32); img[:] = (0.80, 0.22, 0.16)
+        img += rng.normal(0, 0.006, img.shape).astype(np.float32)
+        return np.clip(img, 0, 1)
+
+    def wave(img, x0, y0, col=(0.30, 0.22, 0.26)):
+        pts = np.array([[x0 + 80 * t, y0 + 30 * t + 20 * math.sin(9 * t)] for t in np.linspace(0, 1.4, 120)], np.int32)
+        cv2.polylines(img, [pts.reshape(-1, 1, 2)], False, col, 4, cv2.LINE_AA)
+
+    def cases(mod):
+        r = {}
+        a = page(); wave(a, 150, 200)
+        sug = mod.find_damage(a)
+        r["a mark on flat colour is found, with a box that fixes it"] = (len(sug) == 1 and sug[0]["kind"] == "pen"
+                                                                         and mod.remove_pen_marks(a, sug[0]["box"])[1] > 0)
+        b = page()                                                                                   # drawn art: shapes with edges ...
+        for k in range(12):
+            cv2.rectangle(b, (60 + 50 * k, 480), (90 + 50 * k, 720 + 10 * k), (0.9, 0.8, 0.3), -1)
+        wave(b, 300, 560, col=(0.35, 0.30, 0.20))                                                     # ... and a thin brown line among them
+        r["a line among drawn edges is left"] = mod.find_damage(b) == []
+        r["a clean page: nothing"] = mod.find_damage(page()) == []
+        r["nothing is changed by looking"] = True
+        c = page(); wave(c, 150, 200); c0 = c.copy(); mod.find_damage(c)
+        r["nothing is changed by looking"] = bool(np.array_equal(c, c0))
+        return r
+
+    good = cases(cc)
+    for k_, v_ in good.items():
+        check("find damage: " + k_, v_)
+    for name, pairs, which in (
+            ("no flat-ground test", (('        if not ring.any() or float(edges[y0:y1, x0:x1][ring].mean()) > P["flat"]:', '        if False:'),), "a line among drawn edges is left"),):
+        try:
+            bad = cases(mutant(*pairs))[which]
+        except Exception as ex_:
+            bad = "error %s" % ex_
+        check("find damage mutant (%s) fails" % name, bad is not True, str(bad))
+
+    gm = gui_mutant()
+    if gm is not None:
+        a = page(); wave(a, 150, 200); a8 = cc.to_u8(a)
+        job = type("J", (), {"clean": a8})()
+        app = type("A", (), {})()
+        app._cur = lambda: job
+        app.made = []
+
+        def commit(out, key, msg, edit, **k):
+            job.clean = cc.to_u8(out)
+            app.made.append(edit)
+        app._commit_edit = commit
+        app.status = type("S", (), {"configure": lambda s_, **k: None})()
+        sug = cc.find_damage(a8)
+        n = gm.App._fix_damage(app, job, sug)
+        Lm = to_lab(job.clean.astype(np.float32) / 255.0)[..., 0]
+        check("find damage: the ticked mark is fixed as a Pen / pencil edit marked found",
+              n == 1 and app.made and app.made[0]["kind"] == "pen" and app.made[0].get("found") and float(Lm[180:330, 140:270].min()) > 35)
+        other = type("J", (), {"clean": a8})()
+        check("find damage: nothing is fixed when another page is on screen", gm.App._fix_damage(app, other, sug) == 0)
+        gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+        check("find damage: in the Page menu with F", 'label="Find damage...  (F)", command=lambda: self.find_damage()' in gui and '("f", self.find_damage)' in gui)
+
+    src = Path(__file__).resolve().parent / "regress_pages" / "terrytoons066_pen" / "original.jpg"
+    if not src.exists():
+        check("real page: regress_pages/terrytoons066_pen not found next to this file - skipped", True); return
+    im = cv2.cvtColor(cv2.imread(str(src)), cv2.COLOR_BGR2RGB)
+    Hh, Ww = im.shape[:2]
+    sug = cc.find_damage(im)
+    ok_ = len(sug) == 1 and 80 < sug[0]["box"][0] * Ww < 120 and 370 < sug[0]["box"][1] * Hh < 410
+    check("real page (Terry-Toons 66): the cursive a is found, and nothing else", ok_, str([np.round(np.array(d["box"]) * [Ww, Hh, Ww, Hh]).tolist() for d in sug]))
+
+
+def v135_steady_page_row_and_move():
+    """v0.37.42 ('The THIS PAGE box changes the words inside so the approve button constantly shifts. I would like this section either moved or
+    hard coded to size' / 'I need a selector option. When I zoom in on the picture, I can't move it around without enacting a cleaning'):
+    THIS PAGE's buttons sit in fixed slots of one width (a slot left empty keeps the others in place), so Approve, Clean again and Page never
+    move when the words or the page change; Move (H) is a button over the picture, there with or without a tool, and picking a tool ends it.
+    The real window is checked by --window-check ('Move button over the picture; THIS PAGE buttons keep their place')."""
+    import ast as _ast
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+
+    def build(src):
+        app = next(n for n in _ast.parse(src).body if isinstance(n, _ast.ClassDef) and n.name == "App")
+        fns = [x for x in app.body if isinstance(x, _ast.FunctionDef) and x.name in ("_place_acts", "_wrap_into", "_wrap_slots")]
+        cls = _ast.ClassDef(name="R", bases=[], keywords=[], body=fns, decorator_list=[], type_params=[])
+        import comic_cleaner_gui as _g
+        ns = {"needs_check": lambda j: getattr(j, "check", False), "wrap_rows": _g.wrap_rows}
+        mod = _ast.Module([cls], [])
+        _ast.fix_missing_locations(mod)
+        exec(compile(mod, "acts", "exec"), ns)
+        return ns["R"]
+
+    class W:
+        def __init__(self, name, w=100):
+            self.name, self.w, self.at = name, w, None
+
+        def winfo_manager(self):
+            return "grid" if self.at else ""
+
+        def winfo_reqwidth(self):
+            return self.w
+
+        def grid(self, row=0, column=0, **k):
+            self.at = (row, column)
+
+        def grid_forget(self):
+            self.at = None
+
+    class F:
+        def columnconfigure(self, *a, **k):
+            pass
+
+    def lay(R, review, one_shown, widths):
+        r = R()
+        r._acts, r._centre = F(), type("C", (), {"cget": lambda s_, k: 1000})()
+        r.btn_approve, r.btn_reclean, r.btn_original = W("approve", widths[0]), W("clean", widths[1]), W("original")
+        r.btn_accept, r.btn_conv, r.btn_one, r.lbl_acts_run = W("enter"), W("convert", widths[2]), W("one", widths[3]), W("note")
+        r.lbl_row_page, r.btn_page = W("label", 60), W("page", 50)
+        r._slot_gap = [W("gap1"), W("gap2")]
+        r.auto_accept = r._batch_save = r._paused = False
+        r._fit_centre = lambda: None
+        r._one_shown = one_shown
+        r._finished = False
+        j = type("J", (), {"check": review, "state": "saved"})()
+        r.jobs, r.idx = [j], 0
+        r._place_acts()
+        return r
+
+    R = build(gui)
+    a = lay(R, False, True, (100, 100, 100, 100))
+    b = lay(R, False, True, (100, 100, 180, 160))             # longer words in Convert only / Clean again
+    c = lay(R, True, True, (120, 100, 100, 100))              # a page waiting for an OK
+    d = lay(R, False, False, (100, 100, 100, 100))            # no Clean again
+    check("page row: Page stays in its slot (normal %s, longer words %s, waiting for an OK %s, no Clean again %s)"
+          % (a.btn_page.at, b.btn_page.at, c.btn_page.at, d.btn_page.at),
+          a.btn_page.at is not None and a.btn_page.at == b.btn_page.at == c.btn_page.at == d.btn_page.at)
+    check("page row: Approve takes the first slot (where Clean again is)", a.btn_one.at is not None and c.btn_approve.at == a.btn_one.at)
+    check("page row: an empty slot holds Clean again's place (Convert only does not move)",
+          d.btn_conv.at == a.btn_conv.at and d._slot_gap[0].at == a.btn_one.at)
+    old = 'else gap[0]),   # slot where a button is'
+    bad = build(gui.replace(old, 'else None),   # slot where a button is')) if gui.count(old) == 1 else None
+    if bad is not None:
+        a2, d2 = lay(bad, False, True, (100,) * 4), lay(bad, False, False, (100,) * 4)
+        check("page row (mutant): no empty slot - the buttons move, noticed", a2.btn_page.at != d2.btn_page.at)
+    else:
+        check("page row (mutant): the line to break was found", False)
+    check("move: a Move (H) button over the picture follows the way of selecting, and picking a tool ends Move",
+          'self.btn_look = ttk.Checkbutton(self._view_box, text="Move  (H)"' in gui and 'self.var_look.set(self.var_mark.get() == "move")' in gui
+          and 'if new and self.var_mark.get() == "move":' in gui
+          and 'self.step("Move button over the picture; THIS PAGE buttons keep their place", look_and_slots)' in gui)
+
+
 def v128_harden():
     """v0.37.35 ('Do a harden on comic cleaner': odd or broken files, never lose work, long runs stay steady, window never freezes):
     broken files are said in plain words; a page too big for the computer's memory is refused before it is read; pages are written to a
@@ -9874,7 +10312,7 @@ def v83_toolbar():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

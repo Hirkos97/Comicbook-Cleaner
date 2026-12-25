@@ -1,3 +1,115 @@
+0.37.42 THIS PAGE'S BUTTONS STAY PUT; A MOVE (H) BUTTON OVER THE PICTURE.
+        1. WHAT WAS ASKED. 'The THIS PAGE box changes the words inside so the approve button constantly shifts. I would like this section
+           either moved or hard coded to size so that the buttons are consistent.' And 'In the fix tools I need a selector option. When I zoom
+           in on the picture, I can't move it around without enacting a cleaning. Sometimes I just want to zoom and check spots.'
+        2. THE FIX. THIS PAGE is laid out in fixed slots (_wrap_slots): after its label, every button gets a slot of one width (the widest
+           of Clean again, Convert only, Approve, Clean and Original; each button is SLOT_W = 13 characters and fills its slot), as many to a
+           line as fit, and the row always has four slots: Approve / Clean / Original / Page on a page waiting for your OK, Clean again /
+           Convert only / (empty) / Page on the others - an empty slot keeps the others in place when Clean again is not shown. So Page, and
+           Approve in the first slot (where Clean again is), never move when the words change ('Clean 12 pages' and 'Convert only (12)' are
+           shorter forms for picked pages) or the page changes. Move (H) is now a button over the picture, beside Slider / Side by side /
+           Before / Why?, there with or without a tool: on, dragging only moves the zoomed picture (click zooms in, right-click out) and no
+           tool works; picking a tool turns Move off so the tool works at once. H and the Move choice under Select with work as before.
+        3. WHAT IS NOT CHANGED. What the buttons do; the WHOLE BOOK row; right-drag still pans with any tool.
+        4. LIMITS. In a narrow window the slots go two or more to a line (always the same way for every page). The slots are as wide as the
+           widest button, so the row is a little wider than before.
+        5. TESTS. edge_tools_tests.py v135_steady_page_row_and_move (the row's code run with stand-ins): Page in the same slot for a normal
+           page, longer words, a page waiting for an OK and no Clean again; Approve where Clean again is; an empty slot keeps Convert only in
+           place; the Move button. Mutant that fails: no empty slot. v96 / v129 / v72 updated for the slots and the shorter words. Window
+           check: new step 'Move button over the picture; THIS PAGE buttons keep their place' (the button shows; on with no tool a drag moves
+           the picture and changes nothing; picking a tool ends it; Page in the same place with longer words and with Approve / Clean /
+           Original, Approve where the first button was). Results for 0.37.38 to 0.37.42 together (run on 0.37.42): edge ALL PASS, session
+           ALL PASS, tools ALL PASS, cover 18 passed, fuzz 1722 runs 0 failures, window check 28 of 28. Golden set not run here (no
+           automatic cleaning code changed in these versions; the owner runs it on the PC).
+
+0.37.41 PAGE > FIND DAMAGE (F): PEN AND PENCIL MARKS FOUND FOR YOU, FIXED WHEN YOU SAY SO.
+        1. WHAT WAS ASKED. From the five-features list: 'Auto-find damage, you confirm: the app looks for likely pen marks, tape smudges,
+           creases and big stains and puts a box on each one; you fix it or skip it.'
+        2. THE FIX. Page > Find damage... (F) looks at the cleaned page on screen without a box (comic_cleaner.find_damage): the strokes
+           Repair > Pen / pencil finds on the whole page (the same rules: printed black, lines that run into black, textures left), kept
+           only when they lie on flat ground (at most 2% edge pixels in a ring ten pen widths round the mark; a line among drawn edges is
+           taken for art), each with a box round it, the biggest first (12 at most). A window shows each place as it is and fixed, all
+           ticked; untick any that are art, then Fix ticked: each becomes its own Pen / pencil edit (marked 'found'), undoable with Z or in
+           the Changes list. Looking changes nothing. Nothing is found: the status line says so and points to Repair > Pen / pencil.
+        3. WHAT IS NOT CHANGED. The cleaning, and the Pen / pencil tool itself (Find damage uses it as it is).
+        4. LIMITS. Only pen and pencil marks for now: tape smudges, creases and stains are not looked for on their own yet (their finders
+           need a box round the damage and on a whole page take too much art; they stay box tools). It runs when asked (F), not by itself
+           on every page, and lists the places in a window rather than drawing boxes on the picture. The flat-ground rule was set on the
+           one real marked page there is (the Terry-Toons cover) and the 40 golden pages it was tried on (6 places on 41 pages would be
+           listed that are art; on the cover only the cursive a); a mark on busy art is not found (use the tool with the Brush).
+        5. TESTS. edge_tools_tests.py v134_find_damage: a mark on flat colour found with a box that fixes it; a line among colour shapes
+           left; a clean page gives nothing; looking changes nothing; Fix ticked makes a Pen / pencil edit marked found and nothing when
+           another page is on screen; the Page menu entry and F. Real page: on the Terry-Toons cover the cursive a is found and nothing
+           else. Window check: new step 'Page > Find damage (F): a pen line found and fixed'. Mutant that fails: no flat-ground test.
+
+0.37.40 BOOK RECIPES: A SERIES' SETTINGS SAVED ONCE, USED BY ITS NEXT ISSUE.
+        1. WHAT WAS ASKED. From the five-features list: 'Book recipes: after you finish a book, save its settings and tool choices as a
+           recipe named for the series; the next issue of that series starts from the recipe, so every issue comes out looking the same.'
+        2. THE FIX. More > Save as book recipe... saves the book on screen's Settings (every option, colour enrichment included), its file
+           type and its page types (the cover's own, and the type most inside pages were given, when more than half have one) under a
+           series name: the comic's name without its issue number (series_name: 'Terry-Toons 066', 'Terry-Toons #66 (1948)' ->
+           'Terry-Toons'; 'Shadow v2 012' -> 'Shadow'; asked, so it can be changed). Opening a comic (folder or .cbz) of a series that has
+           a recipe starts from it: the settings, the file type and the page types (a page with its own type keeps it), and the status line
+           says so. When the comics opened are of several series, none is used (Settings are for the whole batch). More > Book recipes...
+           lists them, says what each holds, and deletes one. Kept in the settings file ('recipes').
+        3. WHAT IS NOT CHANGED. Without a recipe, opening works as before. Hand fixes (stains, pen marks, trims) are page-specific and are not
+           part of a recipe; Apply to similar pages (0.37.38) copies those choices within a book.
+        4. LIMITS. A recipe is matched by name only: a series whose issues are named differently (a typo, another word order) is not found
+           (save the recipe under the name the issues use). Settings a later version adds keep their default; a value of the wrong type in
+           the file keeps the current setting. Page types beyond the cover and the most common inside type are not kept.
+        5. TESTS. edge_tools_tests.py v133_book_recipes: series names for eight kinds of names; a recipe holds the settings, file type, the
+           cover's and the most common inside type (none when most pages have none); options come back (unknown fields left out, a wrong
+           type kept); page types given and a page's own kept; the next issue starts from its recipe (settings, cleaner, file type, page
+           types); two series or another series use none; More's entries and the hook on opening. Mutants that fail: own page type
+           overwritten, issue number kept in the series.
+
+0.37.39 OPEN A .CBZ AND SAVE IT BACK AS A .CBZ, COMICINFO.XML KEPT.
+        1. WHAT WAS ASKED. From the five-features list: 'Open and save CBZ in the window, keeping ComicInfo.xml' - the window opened folders
+           and image files only, and the command line's --cbz packed pages without the comic's ComicInfo.xml.
+        2. THE FIX. comic_cleaner.open_cbz unpacks a .cbz (pages and ComicInfo.xml only) into a folder named after it, in the temporary
+           folder (ComicPageCleaner_cbz/<key>/<name>; the same .cbz - same path, size and time - is unpacked once), so it is cleaned exactly
+           like a folder of pages and comes out under its own name. plan_inputs takes .cbz files, and a folder brings the .cbz files right
+           inside it, each as its own comic; the output folder of a .cbz defaults to 'Cleaned' next to it. After Finalize the window packs
+           each comic that came as a .cbz from its saved pages into <output>/<comic>.cbz with its ComicInfo.xml put back unchanged (pack_cbz:
+           pages in page order, no .cleaning.json records, written to a .part name and moved into place), and the summary names it. The
+           command line does the same for a .cbz input (and --cbz now adds ComicInfo.xml when the folder has one). The .cbz it came from
+           is never written over: when the output folder is the comic's own folder the new one is '<comic> (cleaned).cbz'. Open files
+           offers .cbz. Safety: an entry is taken by its file name alone (folders inside the zip become part of the name, other characters
+           are replaced), so nothing can be written outside the folder; __MACOSX and hidden entries are skipped; an entry over 400 MB or past
+           4 GB in all is skipped; a broken .cbz says so (a zip error, not 'choose another output folder').
+        3. WHAT IS NOT CHANGED. Cleaning, folders and image files as before; the page files are still saved in <output>/<comic>/ beside the
+           .cbz.
+        4. LIMITS. ComicInfo.xml is kept as it was: its PageCount and page list are not rewritten (a page that failed to clean is missing
+           from the .cbz but still in ComicInfo's page list). .cbr / .cb7 are not read. Pages are unpacked to the temporary folder, so a big
+           book needs room there; if Windows clears it, the .cbz is unpacked again (hand edits are kept by page). The window's own
+           open-and-Finalize path is tested with a stand-in window, not a real one.
+        5. TESTS. edge_tools_tests.py v132_cbz_in_and_out: unpacked pages by name with ComicInfo.xml and no junk; unpacked once; knows its
+           .cbz; nothing written outside its folder (an entry '../../escaped.jpg'); a broken .cbz is a zip error; a .cbz input is its
+           folder; packed in page order with ComicInfo.xml unchanged and no records; never over its own .cbz; planned as one comic named
+           after the .cbz with 'Cleaned' next to it; Finalize's packing (a .cbz comic packed with ComicInfo.xml, a folder comic not); Open
+           files offers .cbz; the command line cleans a .cbz end to end and packs 3 pages with ComicInfo.xml. Mutants that fail: names
+           taken with their folders, junk kept, ComicInfo.xml left out, source written over.
+
+0.37.38 APPLY TO SIMILAR PAGES: PAGE TYPE, COLOUR CHOICES AND WHOLE-PAGE CONTRAST / LIGHT TOO.
+        1. WHAT WAS ASKED. From the five-features list ('Let's do all of these!'): 'Apply to similar pages, for more tools' - it copied only a
+           Trim / rotate (0.37.31).
+        2. THE FIX. Page > Apply to similar pages... (new entry; Shift+M as before) now also offers this page's own choices: its page type,
+           its colour enrichment and its colour match (the page-only options of Page > Page type / Enrich colour / Match colour), and its
+           whole-page Contrast / light edits. The dialog says what goes; for these choices a page the cleaner took for the same kind of page
+           (cover, paper, full-bleed art...) is ticked, another kind is not, a page not cleaned yet is not (it can still be ticked), and a
+           page with its own choice for one of them keeps it (not ticked). Given pages get the options (rebuilt into their settings) and
+           their own copy of the Contrast / light edit (marked copied, undoable on its own); a processed page is processed again, a waiting
+           page uses them when it is processed. From the Trim / rotate window, Apply + similar pages still sends only the trim / rotate.
+        3. WHAT IS NOT CHANGED. The trim / rotate verdict (same strip, mirrored for facing pages, same scan size); Enrich colour's own 'all
+           pages' choice; the cleaning; area tools (an area's Contrast / light, stains, pen marks) are page-specific and not copied.
+        4. LIMITS. 'The same kind of page' is the cleaner's own page type for each page; pages not cleaned yet have none, so they are left
+           unticked. A colour match is copied as 'matched' (the wider colour reach), not as a match to one particular page.
+        5. TESTS. edge_tools_tests.py v131_apply_choices_to_similar: what is copied (page type and enrichment, not other options; whole-page
+           Contrast / light only, without its id); said in words; the same kind ticked, another kind / own choice / not cleaned not; both
+           pages given the options and their own copy of the edit, the processed one processed again; the status line; the Page menu entry;
+           Trim / rotate's own button sends only the trim. Mutants that fail: own choices overwritten, any kind of page picked, options not
+           given.
+
 0.37.37 REPAIR > PEN / PENCIL MARK: HANDWRITING AND SCRIBBLES REMOVED FROM PRINTED COLOUR.
         1. WHAT WAS ASKED. A test sample (Terry-Toons 66 cover) with the note 'This is an example where we need a new repair tool. Something
            to remove pen and pencil marks. Someone drew a cursive A to the left of the T in Toons'. The tools there could not do it: the

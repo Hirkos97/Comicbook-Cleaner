@@ -25,7 +25,8 @@ import time
 import re
 import threading
 import traceback
-from dataclasses import asdict, replace
+import zipfile
+from dataclasses import asdict, fields as dc_fields, replace
 from pathlib import Path
 
 import tkinter as tk
@@ -129,7 +130,9 @@ def latest_release(current, token, opener=None):
 PROCESS_TEXT, STOP_BATCH_TEXT = "Process images", "Stop processing"
 CONV_AHEAD = 4                 # v0.37.13: converted pages handed to the saver at a time (the rest wait in the queue, so Pause / Stop can hold them)
 CONV_ISSUE_TEXT, CONV_EVERY_TEXT = "Convert issue", "Convert all issues"   # v0.37.5 ('allow convert all for that issue (all images in that particular folder)')
-CONV_TEXT, CONV_ALL_TEXT = "Convert only", "Convert all"   # (v0.36.99: the owner's words again - 'I am not seeing where to do a convert only'; 0.36.94-98 said "Keep original")
+CONV_TEXT, CONV_ALL_TEXT = "Convert only", "Convert all"
+SLOT_W = 13          # v0.37.42 ('The THIS PAGE box changes the words inside so the approve button constantly shifts'): every button of THIS PAGE
+#                      is this wide (characters) and the row always has the same slots, so a button never moves when the words change   # (v0.36.99: the owner's words again - 'I am not seeing where to do a convert only'; 0.36.94-98 said "Keep original")
 FINAL_TEXT, FINAL_AUTO_TEXT = "Save unsaved pages", "Finalize when done"
 # v0.36.84: review as you go. Start cleaning saves the Convert only pages first, then cleans one page at a time for you to look at; Enter saves it to the output
 # folder at once and goes on (the next page is already being cleaned). Clean all remaining cleans and saves every page not saved yet, at once (v0.36.91).
@@ -279,6 +282,8 @@ MOVE_BANNER = "Move: drag to move the picture (H to work again)"   # v0.37.29
 WHY_BANNER = "Why? click a spot to see what changed it (Y to stop)"   # v0.37.31
 WHY_HINT = ("Why? (Y): click any spot on the cleaned page to see which cleaning steps changed it, how much and which way (lighter, darker, colour), "
             "and whether a hand fix did. Nothing on the page changes. Y again, or any tool, to stop.")
+LOOK_HINT = ("Move (H): look round the page without changing it - drag moves the zoomed picture, the wheel or a click zooms in, right-click "
+             "zooms out; no tool works while it is on. Click it (or H) again, or pick a tool, to fix again.")   # v0.37.42
 MOVE_HINT = ("Move (H): the tool stays chosen, but dragging only moves the zoomed picture and nothing on the page changes. Click zooms in, "
              "right-click zooms out. Press H again, or pick Brush, Box or Fill area, to work with the tool again. (Dragging with the right "
              "button moves the picture with any tool, too.)")
@@ -1367,6 +1372,106 @@ def mirror_edit(e: dict) -> dict:
     return m
 
 
+# --------------------------------------------------------------------------- #
+# v0.37.40 (the five-features list: 'Book recipes: save a book's settings named for the series; the next issue starts from it')
+# --------------------------------------------------------------------------- #
+_ISSUE_TAIL = re.compile(r"[\s_.#-]*(?:(?:v|vol|volume|no|issue|#)\.?\s*)?\d+(?:\.\d+)?\s*(?:\([^)]*\)\s*)*$", re.I)
+
+
+def series_name(label: str) -> str:
+    """The series a comic's folder (or .cbz) name belongs to: its name without the issue number at the end and anything in brackets after
+    it ('Terry-Toons 066' / 'Terry-Toons #66 (1948)' -> 'Terry-Toons'; 'Shadow v2 012' -> 'Shadow'). A name that is only a number stays."""
+    name = re.sub(r"\s*\[[^\]]*\]\s*$", "", str(label or "")).strip()
+    prev = None
+    while prev != name:
+        prev = name
+        cut = _ISSUE_TAIL.sub("", name).strip(" _-.#")
+        name = cut if cut else name
+    return name or str(label or "")
+
+
+def recipe_from(opts, fmt, jobs) -> dict:
+    """v0.37.40: a book's recipe - its settings (every Options field), the file type, and the page types it was given by hand: the cover's
+    own and, when most of the other pages were set to one type, that one ('inside')."""
+    rec = {"options": asdict(opts), "format": fmt}
+    cover = [j for j in jobs if getattr(j, "cover", False)]
+    inside = [j for j in jobs if not getattr(j, "cover", False)]
+    if cover and (cover[0].overrides or {}).get("page_kind"):
+        rec["cover_kind"] = cover[0].overrides["page_kind"]
+    kinds = [(j.overrides or {}).get("page_kind") for j in inside]
+    if kinds:
+        top = max(set(kinds), key=kinds.count)
+        if top and kinds.count(top) * 2 > len(kinds):
+            rec["inside_kind"] = top
+    return rec
+
+
+def recipe_options(rec: dict, base):
+    """The Options a recipe holds, on top of `base` (fields this version does not know are left out; a broken value keeps the base's)."""
+    known = {f.name for f in dc_fields(base)}
+    vals = {k: v for k, v in (rec.get("options") or {}).items() if k in known and type(v) is type(getattr(base, k))}
+    try:
+        return replace(base, **vals)
+    except Exception:
+        return base
+
+
+def recipe_page_kinds(rec: dict, jobs) -> int:
+    """Give the pages the recipe's page types (a page with its own choice keeps it). Returns how many pages got one."""
+    n = 0
+    for j in jobs:
+        k = rec.get("cover_kind") if getattr(j, "cover", False) else rec.get("inside_kind")
+        if k and not (j.overrides or {}).get("page_kind"):
+            j.overrides["page_kind"] = k
+            n += 1
+    return n
+
+
+CHOICE_KEYS = ("page_kind", "vibrance", "colour_reach")   # v0.37.38: the page-only choices Apply to similar pages can copy
+
+
+def copyable_choices(job) -> tuple:
+    """v0.37.38 ('Apply to similar pages, for more tools'): what of this page's own choices can go to other pages - its page-only options
+    (page type, colour enrichment, colour match; CHOICE_KEYS) and its whole-page Contrast / light edits. Returns (options dict, edits list)."""
+    ov = {k: v for k, v in (getattr(job, "overrides", None) or {}).items() if k in CHOICE_KEYS and v is not None}
+    tone = [{k: v for k, v in e.items() if k not in ("id", "skipped", "enabled")} for e in (getattr(job, "edits", None) or [])
+            if e.get("kind") == "tone" and e.get("whole") and e.get("enabled", True) is not False]
+    return ov, tone
+
+
+def choices_text(ov: dict, tone: list) -> str:
+    """The choices in words, for the dialog and the status line."""
+    bits = []
+    if ov.get("page_kind"):
+        bits.append("page type %s" % KIND_SHORT.get(ov["page_kind"], ov["page_kind"]))
+    if "vibrance" in ov:
+        bits.append("colour enrichment %s" % ("%.1f" % ov["vibrance"] if ov["vibrance"] > 0 else "off"))
+    if ov.get("colour_reach"):
+        bits.append("colour matched")
+    for e in tone:
+        bits.append("contrast %+d / light %+d on the whole page" % (int(e.get("contrast", 0)), int(e.get("light", 0))))
+    return ", ".join(bits)
+
+
+def choice_verdict(src_job, cand_job, ov: dict, tone: list) -> tuple:
+    """v0.37.38: should page `cand_job` get this page's choices? A page that has its own choice for one of them keeps it (not picked); a page
+    the cleaner took for the same kind of page (cover, paper, full-bleed...) is picked; another kind, or a page not cleaned yet, is not
+    (it can still be ticked). Returns (pick, why)."""
+    own = [k for k in ov if (getattr(cand_job, "overrides", None) or {}).get(k) is not None]
+    if tone and any(e.get("kind") == "tone" and e.get("whole") for e in (getattr(cand_job, "edits", None) or [])):
+        own.append("contrast / light")
+    if own:
+        names = {"page_kind": "page type", "vibrance": "enrichment", "colour_reach": "colour match"}
+        return False, "has its own %s already" % ", ".join(names.get(k, k) for k in own)
+    seen = lambda j: ((getattr(j, "report", None) or {}).get("page_kind"))
+    a, b = seen(src_job), seen(cand_job)
+    if not b:
+        return False, "not cleaned yet (tick to give it the same)"
+    if a and a == b:
+        return True, "the same kind of page (%s)" % KIND_SHORT.get(b, b)
+    return False, "a different kind of page (%s)" % KIND_SHORT.get(b, b)
+
+
 def similar_verdict(src, cand, edits) -> tuple:
     """Does page `cand` (RGB, any size) need the trim / rotate made on page `src` (RGB, the page before that edit)? Returns
     (pick: bool, mirrored: bool, why: str). A trim's cut sides must look the same on both pages (or, mirrored left <-> right, on a facing page);
@@ -2157,7 +2262,7 @@ class ThumbStrip(tk.Frame):
         n_other = sum(1 for k, j in enumerate(jobs) if needs_check(j) and k != idx)
         self.lbl.configure(fg=STATE_COLOURS["flag"])
         if len(self.sel) > 1:
-            self.lbl.configure(fg=ACCENT, text="%d pages selected: Convert only and Clean selected act on all of them. Ctrl + click adds or takes off a page, Shift + click a range, Esc clears." % len(self.sel))
+            self.lbl.configure(fg=ACCENT, text="%d pages selected: Convert only and Clean N pages act on all of them. Ctrl + click adds or takes off a page, Shift + click a range, Esc clears." % len(self.sel))
         elif n_other:                                          # (other pages to go to: say how many; the page you are ON needs no 'click to open')
             self.lbl.configure(text="%d %spage(s) need attention - outlined in red; click one to open it" % (n_other, "other " if n_need > n_other else ""))
         elif n_need:
@@ -2826,12 +2931,149 @@ class WhyPopup(tk.Toplevel):
             pass
 
 
+class DamageDialog(tk.Toplevel):
+    """v0.37.41: what Find damage found on the page - each place before and after, ticked; Fix ticked fixes them."""
+    THUMB = 220
+
+    def __init__(self, app, job, rows, on_fix):
+        super().__init__(app)
+        self.title("Find damage")
+        self.configure(bg=BG)
+        self.app, self.job, self.rows, self.on_fix = app, job, rows, on_fix
+        self._photos = []
+        try:
+            self.transient(app)
+        except Exception:
+            pass
+        ttk.Label(self, text="Possible pen / pencil marks on this page", font=FONT_B, padding=(14, 12, 14, 2)).pack(anchor="w")
+        ttk.Label(self, foreground=MUTED, padding=(14, 0, 14, 8), wraplength=700, justify="left",
+                  text="Each place as it is (left) and fixed (right). Untick any that are part of the art, then Fix ticked. Each fix can be "
+                       "undone on its own (Z, or the Changes list).").pack(anchor="w")
+        bar = ttk.Frame(self, padding=(14, 8, 14, 14))
+        bar.pack(fill="x", side="bottom")
+        self.btn_ok = ttk.Button(bar, text="Fix ticked", command=self._ok, padding=(18, 6))
+        self.btn_ok.pack(side="right")
+        ttk.Button(bar, text="Cancel", command=self.destroy, padding=(18, 6)).pack(side="right", padx=(0, 10))
+        body = ttk.Frame(self, padding=(14, 0, 14, 0))
+        body.pack(fill="both", expand=True)
+        self.vars = []
+        H, W = job.clean.shape[:2]
+        for k, r in enumerate(rows):
+            v = tk.BooleanVar(value=True)
+            v.trace_add("write", lambda *a: self._count())
+            self.vars.append(v)
+            cell = ttk.Frame(body, padding=6)
+            cell.grid(row=k // 2, column=k % 2, sticky="nw")
+            x0, y0, x1, y1 = r["box"]
+            bx = (int(x0 * W), int(y0 * H), max(int(x1 * W), int(x0 * W) + 2), max(int(y1 * H), int(y0 * H) + 2))
+            try:
+                a = Image.fromarray(job.clean[bx[1]:bx[3], bx[0]:bx[2]])
+                b = Image.fromarray(r["after"][bx[1]:bx[3], bx[0]:bx[2]])
+                both = Image.new("RGB", (a.width * 2 + 6, a.height), (40, 40, 42))
+                both.paste(a, (0, 0))
+                both.paste(b, (a.width + 6, 0))
+                both.thumbnail((self.THUMB * 2, self.THUMB))
+                ph = ImageTk.PhotoImage(both)
+                self._photos.append(ph)
+                lbl = tk.Label(cell, image=ph, bg=BG, cursor="hand2")
+                lbl.pack()
+                lbl.bind("<Button-1>", lambda e, v=v: v.set(not v.get()))
+            except Exception:
+                pass
+            ttk.Checkbutton(cell, text="Mark %d (%s %s)" % (k + 1, "top" if (y0 + y1) < 0.68 else ("bottom" if (y0 + y1) > 1.32 else "middle"),
+                                                            "left" if (x0 + x1) < 0.68 else ("right" if (x0 + x1) > 1.32 else "centre")),
+                            variable=v).pack(anchor="w")
+        self._count()
+        self.bind("<Escape>", lambda e: self.destroy())
+        try:
+            self.grab_set()
+        except Exception:
+            pass
+
+    def _count(self):
+        n = sum(1 for v in self.vars if v.get())
+        self.btn_ok.configure(text="Fix %d ticked" % n, state="normal" if n else "disabled")
+
+    def picked(self):
+        return [r for r, v in zip(self.rows, self.vars) if v.get()]
+
+    def _ok(self):
+        rows = self.picked()
+        self.destroy()
+        if rows:
+            self.on_fix(self.job, rows)
+
+
+class RecipesDialog(tk.Toplevel):
+    """v0.37.40: the book recipes saved (one per series), what each holds, and Delete."""
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.title("Book recipes")
+        self.configure(bg=BG)
+        self.app = app
+        try:
+            self.transient(app)
+        except Exception:
+            pass
+        ttk.Label(self, text="Book recipes", font=FONT_B, padding=(14, 12, 14, 2)).pack(anchor="w")
+        ttk.Label(self, foreground=MUTED, padding=(14, 0, 14, 8), wraplength=520, justify="left",
+                  text="A comic you open whose name is of one of these series (its name without the issue number) starts from its recipe: "
+                       "the settings, file type and page types. Make one with More > Save as book recipe.").pack(anchor="w")
+        self.lst = tk.Listbox(self, height=10, width=60, bg="#1c1c1e", fg="#f2f2f7", selectbackground="#0a84ff", highlightthickness=0)
+        self.lst.pack(fill="both", expand=True, padx=14)
+        self.lbl = ttk.Label(self, text="", foreground=MUTED, padding=(14, 6, 14, 0), wraplength=520, justify="left")
+        self.lbl.pack(anchor="w")
+        bar = ttk.Frame(self, padding=(14, 8, 14, 14))
+        bar.pack(fill="x")
+        ttk.Button(bar, text="Close", command=self.destroy).pack(side="right")
+        self.btn_del = ttk.Button(bar, text="Delete", command=self._delete)
+        self.btn_del.pack(side="left")
+        self.lst.bind("<<ListboxSelect>>", lambda e: self._show())
+        self.bind("<Escape>", lambda e: self.destroy())
+        self._fill()
+
+    def _fill(self):
+        self.recs = self.app._recipes()
+        self.names = sorted(self.recs, key=str.lower)
+        self.lst.delete(0, "end")
+        for n in self.names:
+            self.lst.insert("end", n)
+        if not self.names:
+            self.lbl.configure(text="No recipes saved yet.")
+        self.btn_del.configure(state="normal" if self.names else "disabled")
+
+    def _show(self):
+        sel = self.lst.curselection()
+        if not sel:
+            return
+        r = self.recs.get(self.names[sel[0]]) or {}
+        o = r.get("options") or {}
+        bits = ["file type %s" % FMT_LABELS.get(r.get("format"), r.get("format") or "?")]
+        if "vibrance" in o:
+            bits.append("colour enrichment %.1f" % float(o["vibrance"]))
+        if r.get("cover_kind"):
+            bits.append("cover: %s" % KIND_SHORT.get(r["cover_kind"], r["cover_kind"]))
+        if r.get("inside_kind"):
+            bits.append("inside pages: %s" % KIND_SHORT.get(r["inside_kind"], r["inside_kind"]))
+        self.lbl.configure(text="; ".join(bits) + "; and the rest of Settings.")
+
+    def _delete(self):
+        sel = self.lst.curselection()
+        if not sel:
+            return
+        recs = dict(self.recs)
+        recs.pop(self.names[sel[0]], None)
+        cc.save_config({"recipes": recs})
+        self._fill()
+
+
 class SimilarPagesDialog(tk.Toplevel):
     """v0.37.31 ('fix once, apply to the whole book'): the pages of the book that look like they need the trim / rotate just made, each with a tick box
     (the ones that match are ticked), a small picture with the cut (red) or added paper (green) drawn on it, and why it was or wasn't picked."""
     THUMB = 150
 
-    def __init__(self, app, rows, edits, on_apply):
+    def __init__(self, app, rows, edits, on_apply, what=None):
         super().__init__(app)
         self.title("Apply to similar pages")
         self.configure(bg=BG)
@@ -2841,10 +3083,11 @@ class SimilarPagesDialog(tk.Toplevel):
             self.transient(app)
         except Exception:
             pass
-        what = "; ".join(geometry_text(e) for e in edits)
-        ttk.Label(self, text="Apply the same trim / rotate to other pages of this book", font=FONT_B, padding=(14, 12, 14, 2)).pack(anchor="w")
+        what = what or "; ".join(geometry_text(e) for e in edits)
+        ttk.Label(self, text="Apply the same to other pages of this book", font=FONT_B, padding=(14, 12, 14, 2)).pack(anchor="w")
         ttk.Label(self, foreground=MUTED, padding=(14, 0, 14, 8), wraplength=760, justify="left",
-                  text="This page: %s. Ticked pages look like they need the same (the same strip along that edge, or the same scan size). "
+                  text="This page: %s. Ticked pages look like they need the same (for a trim: the same strip along that edge, or the same scan size; "
+                       "for a page's choices: the same kind of page). "
                        "Untick any that don't. A processed page is processed again with it; the others get it when they are processed. "
                        "Each page can undo it on its own (Changes list or Z)." % what).pack(anchor="w")
         bar = ttk.Frame(self, padding=(14, 8, 14, 14))
@@ -5565,7 +5808,7 @@ class App(_TkBase):
         for key, fn in (("x", self.toggle_fix_mode), ("t", self.toggle_text_mode),
                         ("c", self.toggle_colour_mode), ("e", self.toggle_recover_mode), ("n", self.toggle_keepcol_mode),
                         ("d", self.toggle_specks_mode), ("b", self.toggle_repair_mode), ("w", self.toggle_redraw_mode),
-                        ("g", self.toggle_tape_mode), ("k", self.toggle_pen_mode), ("h", self.toggle_move), ("p", self.toggle_black_mode),   # (v0.37.29: H is Move; Spots is D)
+                        ("g", self.toggle_tape_mode), ("k", self.toggle_pen_mode), ("f", self.find_damage), ("h", self.toggle_move), ("p", self.toggle_black_mode),   # (v0.37.29: H is Move; Spots is D)
                         ("m", self.open_trim_rotate), ("s", self.toggle_view), ("a", self.open_contact_sheet),
                         ("i", self.toggle_pencil_mode), ("o", self.toggle_eraser_mode), ("u", self.toggle_pencil_texture), ("q", self.toggle_tone_mode), ("j", self.toggle_bold_mode),
                         ("bracketleft", lambda: self.brush_size(-1)), ("bracketright", lambda: self.brush_size(1))):   # (v0.37.22: no F - the tools are always open)
@@ -6004,7 +6247,7 @@ class App(_TkBase):
                       (self.btn_keepcol, "Keep colour (N): drag a box round a dark area that turned black but should keep its colour (a navy jacket)"),
                       (self.btn_black, "Set true black (P): click a spot that should be pure black (a grey black is deepened; a dark blue / purple / brown ink is turned black)"),
                       (self.btn_trim, "Trim / rotate (M): cut a strip off the left, top, right or bottom (or add paper), turn the page 90 degrees, or straighten it. "
-                                     "Shift+M: put this page's trim / rotate on the similar pages of the book"),
+                                     "Shift+M: put this page's trim / rotate, page type, colour choices and whole-page contrast / light on the similar pages of the book"),
                       (self.btn_specks, "Spots (D or H): dust specks are removed and white dots / gaps in colour take that colour"),
                       (self.btn_repair, "Repair tear / crease (B): paint along the damage to fill it in from its surroundings"),
                       (self.btn_pencil, "Pencil (I): Alt + click to take a colour from the page, then paint spots in; Texture (U) copies the printing dots too"),
@@ -6025,7 +6268,15 @@ class App(_TkBase):
         hover_text(self.btn_why, lambda s, t=None: self.status.configure(text=s), WHY_HINT, tip=True)
         for i_, b_ in enumerate((self.btn_undo, self.btn_full)):
             b_.grid(row=1, column=i_, sticky="ew", padx=(0 if i_ == 0 else 3, 0))
-        self.btn_peek.pack(side="left", padx=(10, 0))
+        # v0.37.42 ('In the fix tools I need a selector option. When I zoom in on the picture, I can't move it around without enacting a
+        # cleaning'): Move (H) over the picture, always there - on, dragging only moves the picture and no tool works on it
+        self.var_look = tk.BooleanVar(value=False)
+        self.btn_look = ttk.Checkbutton(self._view_box, text="Move  (H)", style="Toolbutton", variable=self.var_look,
+                                        command=self._look_clicked, padding=(6, 1))
+        hover_text(self.btn_look, lambda s, t=None: self.status.configure(text=s), LOOK_HINT, tip=True)
+        self.var_mark.trace_add("write", lambda *a: self.var_look.set(self.var_mark.get() == "move"))
+        self.btn_look.pack(side="left", padx=(10, 0))
+        self.btn_peek.pack(side="left", padx=(4, 0))
         self.btn_why.pack(side="left", padx=(4, 0))
         self.lbl_nomode = ttk.Label(self.mark_box, text="Just click the spot on the page", foreground=MUTED)   # v0.37.36: True black / Trim
         self._card_layout(not CARD_TALL)
@@ -6154,7 +6405,9 @@ class App(_TkBase):
         self.btn_accept = ttk.Button(g_page, text=SAVE_NEXT_TEXT, command=self.accept, style="Save.TButton")
         self.var_conv = tk.BooleanVar(value=False)                               # v0.36.71: for the page on screen (kept in job.conv); v0.36.94: in THIS PAGE
         self.btn_conv = ttk.Checkbutton(g_page, text=CONV_TEXT, variable=self.var_conv, command=self.toggle_conv)
-        self.btn_one = ttk.Button(g_page, text="Clean again", command=self.process_one)
+        self.btn_one = ttk.Button(g_page, text="Clean again", command=self.process_one, width=SLOT_W)
+        self.btn_conv.configure(width=SLOT_W - 3)                         # (v0.37.42: a tick box: its box takes the rest of the slot)
+        self._slot_gap = [ttk.Label(g_page, text="", width=SLOT_W) for _i in range(2)]   # v0.37.42: an empty slot keeps the others in place
         # v0.37.36 (design review, the owner's choice): the two rows under the picture say what they act on, and the page's rare choices are one menu
         self.lbl_row_page = ttk.Label(g_page, text="THIS PAGE", foreground=MUTED, font=("Segoe UI", 8), width=11)
         self.lbl_row_book = ttk.Label(self._todo_row, text="WHOLE BOOK", foreground=MUTED, font=("Segoe UI", 8), width=11)
@@ -6166,13 +6419,15 @@ class App(_TkBase):
         self._page_menu.add_command(label="Match colour to another page...", command=lambda: self.open_colour_match())   # (entry 2)
         self._page_menu.add_separator()                                                                  # (entry 3)
         self._page_menu.add_command(label="Save a test sample...", command=lambda: self.open_test_sample())   # (entry 4)
+        self._page_menu.add_command(label="Apply to similar pages...  (Shift+M)", command=lambda: self.apply_to_similar())   # (entry 5, v0.37.38)
+        self._page_menu.add_command(label="Find damage...  (F)", command=lambda: self.find_damage())                         # (entry 6, v0.37.41)
         self.btn_page.configure(menu=self._page_menu)
         hover_text(self.btn_page, lambda s: self.status.configure(text=s), "Page: this page's type, Enrich colour, Match colour to another page, "
                    "and Save a test sample.", tip=True)
         # v0.37.23 #17: a page waiting for your OK gets Approve / Clean / Original in place of the usual buttons
-        self.btn_approve = ttk.Button(g_page, text="Approve", command=self.approve_page, style="Save.TButton")
-        self.btn_reclean = ttk.Button(g_page, text="Clean", command=self.process_one)
-        self.btn_original = ttk.Button(g_page, text="Original", command=self.original_page)
+        self.btn_approve = ttk.Button(g_page, text="Approve", command=self.approve_page, style="Save.TButton", width=SLOT_W)
+        self.btn_reclean = ttk.Button(g_page, text="Clean", command=self.process_one, width=SLOT_W)
+        self.btn_original = ttk.Button(g_page, text="Original", command=self.original_page, width=SLOT_W)
         g_book = self._todo_row                                             # v0.37.23: under the picture (was on the TO DO belt)
         self.btn_more = ttk.Menubutton(g_book, text=MORE_MENU_TEXT, width=5)             # v0.37.36: 'More' says what it is (was \u22ef)
         self._more = tk.Menu(self.btn_more, tearoff=0)
@@ -6181,6 +6436,9 @@ class App(_TkBase):
         self._more.add_command(label="Before / after sheet of all pages   (A)", command=lambda: self.open_contact_sheet())
         self._more.add_checkbutton(label=CONV_EVERY_TEXT, variable=self.var_conv_every, command=self.toggle_conv_every)
         self._more.add_command(label="Save unsaved pages", command=lambda: self.finalize())
+        self._more.add_separator()
+        self._more.add_command(label="Save as book recipe...", command=lambda: self.save_recipe())      # v0.37.40
+        self._more.add_command(label="Book recipes...", command=lambda: self.open_recipes())
         self._more.add_separator()
         self._more.add_command(label="Start over...", command=lambda: self.start_over(), foreground="#ff8a80", activeforeground="#ffb3ab")   # (v0.37.36: from the top bar)
         self.btn_more.configure(menu=self._more)
@@ -6405,13 +6663,14 @@ class App(_TkBase):
             want = []                                                    # v0.37.23 #16: the last page is done - no page, no page buttons
         elif job is not None and needs_check(job) and job.state == "saved":
             want = [self.lbl_row_page, self.btn_approve, self.btn_reclean, self.btn_original, self.btn_page]   # v0.37.23 #17
-        else:
-            want = ([self.lbl_row_page] + ([self.btn_one] if getattr(self, "_one_shown", True) else []) +
-                    [self.btn_conv, self.btn_page])                       # (v0.37.36: labelled; Clean again, Convert only, Page - Push to Completed is
-            #                                                               the green button beside the picture)
+        else:                                                              # (v0.37.36: labelled; Push to Completed is beside the picture)
+            gap = getattr(self, "_slot_gap", None) or [None, None]       # v0.37.42: the same four slots as a page waiting for an OK, an empty
+            want = [w for w in [self.lbl_row_page, (self.btn_one if getattr(self, "_one_shown", True) else gap[0]),   # slot where a button is
+                                self.btn_conv, gap[1], self.btn_page] if w is not None]                              # not shown
+        every_ = (self.lbl_row_page, self.btn_accept, self.btn_conv, self.btn_one, self.btn_approve, self.btn_reclean,
+                  self.btn_original, self.btn_page, self.lbl_acts_run) + tuple(getattr(self, "_slot_gap", None) or ())
         self._acts_want = want
-        if self._wrap_into(self._acts, (self.lbl_row_page, self.btn_accept, self.btn_conv, self.btn_one, self.btn_approve, self.btn_reclean,
-                                        self.btn_original, self.btn_page, self.lbl_acts_run), want):
+        if self._wrap_into(self._acts, every_, want):
             try:
                 self._fit_centre()
             except Exception:
@@ -6425,6 +6684,8 @@ class App(_TkBase):
                 avail = max(200, int(self._centre.cget("width")) + 40)
             except Exception:
                 avail = 600
+        if frame is getattr(self, "_acts", None) and len(want) > 1 and want[0] is getattr(self, "lbl_row_page", None):
+            return self._wrap_slots(frame, every, want, avail)
         rows = wrap_rows([w.winfo_reqwidth() for w in want], avail, 8)
         key = (tuple(id(w) for w in want), tuple(rows))
         if getattr(frame, "_wrap_key", None) == key:
@@ -6438,6 +6699,26 @@ class App(_TkBase):
             c = col.get(r, 0)
             col[r] = c + 1
             w.grid(row=r, column=c, padx=(0 if c == 0 else 8, 0), pady=(0 if r == 0 else 4, 0), sticky="w")
+        return True
+
+    def _wrap_slots(self, frame, every, want, avail):
+        """v0.37.42 ('the approve button constantly shifts'): THIS PAGE as fixed slots - the label, then each button in a slot as wide as the
+        widest button the row can hold, as many slots to a line as fit; so a button is in the same place whatever the words or the page."""
+        slot = max(w.winfo_reqwidth() for w in (self.btn_one, self.btn_conv, self.btn_approve, self.btn_reclean, self.btn_original))
+        per = max(1, (avail - want[0].winfo_reqwidth()) // (slot + 8))
+        key = ("slots", tuple(id(w) for w in want), per, slot)
+        if getattr(frame, "_wrap_key", None) == key:
+            return False
+        frame._wrap_key = key
+        for w in every:
+            if w not in want and w.winfo_manager():
+                w.grid_forget()
+        for c in range(1, per + 1):
+            frame.columnconfigure(c, minsize=slot, uniform="slot")
+        want[0].grid(row=0, column=0, padx=(0, 0), sticky="w")
+        for i, w in enumerate(want[1:]):
+            r, c = divmod(i, per)
+            w.grid(row=r, column=1 + c, padx=(8, 0), pady=(0 if r == 0 else 4, 0), sticky="ew")
         return True
 
     def _run_text(self):
@@ -6485,11 +6766,11 @@ class App(_TkBase):
         ts = self._targets()
         multi = len(ts) > 1
         self.var_conv.set(bool(ts) and all(j.conv for j in ts))
-        self.btn_conv.configure(text="%s (%d selected)" % (CONV_TEXT.split(" (")[0], len(ts)) if multi else CONV_TEXT,
+        self.btn_conv.configure(text="%s (%d)" % (CONV_TEXT.split(" (")[0], len(ts)) if multi else CONV_TEXT,
                                 state="normal" if ts and not self._busy_now() else "disabled")
         go = [j for j in ts if not j.conv and not j.resave]
         if multi:
-            text = "Clean selected (%d)" % len(go)
+            text = "Clean %d pages" % len(go)                         # (v0.37.42: short enough for its slot)
         elif job is not None and job.resave:
             text = "Cleaning..."
         else:
@@ -7159,6 +7440,7 @@ class App(_TkBase):
             return
         self._finalizing = False
         self._final_box_close()
+        self._cbz_made = self._pack_cbz_comics()                # v0.37.39: a comic opened as a .cbz is saved as a .cbz too
         self._finish_when_saved()
 
     def _final_box_open(self):
@@ -7477,8 +7759,9 @@ class App(_TkBase):
     def choose_files(self):
         fs = filedialog.askopenfilenames(
             initialdir=cc.load_config().get("last_folder") or None,
-            title="Select comic page images (hold Ctrl or Shift to choose several)",
-            filetypes=[("Images", "*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff"), ("All files", "*.*")])
+            title="Select comics (.cbz) or page images (hold Ctrl or Shift to choose several)",
+            filetypes=[("Comics and images", "*.cbz *.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff"), ("Comics (.cbz)", "*.cbz"),
+                       ("Images", "*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff"), ("All files", "*.*")])   # (v0.37.39: .cbz too)
         if fs:
             self._begin([Path(f) for f in fs])
 
@@ -7489,7 +7772,7 @@ class App(_TkBase):
         while True:
             try:
                 pairs, out, desc = cc.plan_inputs(inputs, False, self.output_root or None)
-            except OSError as e:                                # a file or folder that is missing / cannot be read
+            except (OSError, zipfile.BadZipFile) as e:          # a file or folder that is missing / cannot be read (v0.37.39: or a broken .cbz)
                 messagebox.showerror(APP_TITLE, "Could not read the pages: %s" % e)
                 return
             except ValueError as e:                             # the output location is not usable
@@ -7553,9 +7836,104 @@ class App(_TkBase):
         self._sample0 = self.sampler.count()               # this run's automatic test samples are counted from here
         self._folder_parts = (desc, out)
         self._set_folder("%s   ->   %s" % (desc, out))
+        used = self._use_recipe(folders)                   # v0.37.40: the series' book recipe, if one was saved
         self.show(0)                           # v0.36.71: the original only; nothing is cleaned until Process is clicked
-        self.status.configure(text="%d page(s) loaded, nothing is running. Tick %s on pages that should only change file type, then press Enter on each page, "
-                                   "or click %s to do them all." % (len(self.jobs), CONV_TEXT, CLEAN_ALL_TEXT))
+        self.status.configure(text="%d page(s) loaded, nothing is running. %sTick %s on pages that should only change file type, then press Enter on each page, "
+                                   "or click %s to do them all." % (len(self.jobs), ("Book recipe '%s' used (More > Book recipes). " % used) if used else "",
+                                                                    CONV_TEXT, CLEAN_ALL_TEXT))
+
+    # -- v0.37.40: book recipes
+    def _recipes(self) -> dict:
+        r = cc.load_config().get("recipes")
+        return r if isinstance(r, dict) else {}
+
+    def _use_recipe(self, folders):
+        """When every comic opened is of one series that has a recipe, start from it: its settings, file type and page types. Returns the
+        series name, or None."""
+        names = {series_name(f) for f in folders}
+        if len(names) != 1:
+            return None
+        name = names.pop()
+        rec = self._recipes().get(name)
+        if not isinstance(rec, dict):
+            return None
+        new = recipe_options(rec, self.opts)
+        if new != self.opts:
+            self.opts = new
+            self.cleaner.set_options(self._default_opts())
+        if rec.get("format") in FMT_LABELS:
+            self.fmt.set(rec["format"])
+        if recipe_page_kinds(rec, self.jobs):
+            for j in self.jobs:
+                if j.overrides:
+                    j.opts = self._job_opts(j)
+                    j.want_sig = job_sig(j)
+        self._recipe_used = name
+        return name
+
+    def save_recipe(self):
+        """More > Save as book recipe: this book's settings, file type and page types, named for its series (asked, the series filled in)."""
+        if not self.jobs:
+            self.status.configure(text="Open a comic first: a recipe is made from the book on screen.")
+            return
+        folders = sorted({j.rel.parts[0] for j in self.jobs if len(j.rel.parts) > 1}) or [self.jobs[0].path.parent.name]
+        from tkinter import simpledialog
+        name = simpledialog.askstring(APP_TITLE, "Save this book's settings, file type and page types as the recipe for the series:\n"
+                                                 "(the next issue of it you open starts from them)", initialvalue=series_name(folders[0]), parent=self)
+        name = (name or "").strip()
+        if not name:
+            return
+        recs = self._recipes()
+        recs[name] = recipe_from(self.opts, self.fmt.get(), self.jobs)
+        cc.save_config({"recipes": recs})
+        self.status.configure(text="Book recipe '%s' saved. A comic of that series you open next starts from it." % name)
+
+    def find_damage(self):
+        """v0.37.41 Page > Find damage (F): look for pen / pencil marks on the cleaned page on screen (cc.find_damage) and list them, each
+        ticked, with the page before and after; the ticked ones are fixed (each its own Pen / pencil edit, undoable with Z), the rest left."""
+        if self._convert_blocks():
+            return
+        if self._when_tools_ready(self.find_damage):
+            return
+        job = self._cur()
+        if job is None or job.clean is None:
+            self.status.configure(text="Find damage: open a cleaned page first (it looks at the cleaned page).")
+            return
+        self.status.configure(text="Looking for pen and pencil marks on this page...")
+        self.update_idletasks()
+        sug = cc.find_damage(job.clean)
+        if not sug:
+            self.status.configure(text="Find damage: no pen or pencil marks found on this page. For a mark it missed, use Repair > Pen / pencil (K).")
+            return None
+        rows = []
+        for d in sug:
+            out, n = cc.remove_pen_marks(job.clean.astype(np.float32) / 255.0, d["box"])
+            if n:
+                rows.append(dict(d, after=cc.to_u8(out)))
+        if not rows:
+            self.status.configure(text="Find damage: nothing on this page could be fixed on its own.")
+            return None
+        self.status.configure(text="Find damage: %d possible pen / pencil mark(s). Untick any that are art." % len(rows))
+        return DamageDialog(self, job, rows, self._fix_damage)
+
+    def _fix_damage(self, job, rows):
+        """Fix the ticked suggestions on `job` (still the page on screen), each as its own Pen / pencil edit."""
+        if job is not self._cur() or job.clean is None:
+            self.status.configure(text="Find damage: the page changed; open it again and look again.")
+            return 0
+        done = 0
+        for d in rows:
+            out, n = cc.remove_pen_marks(job.clean.astype(np.float32) / 255.0, d["box"])
+            if n:
+                self._commit_edit(out, "pen_marks", "Pen / pencil mark removed (found by Find damage). Z undoes, V compares.",
+                                  {"kind": "pen", "box": tuple(d["box"]), "found": True})
+                done += 1
+        self.status.configure(text="Find damage: %d mark(s) fixed. Z undoes the last one, V compares." % done)
+        return done
+
+    def open_recipes(self):
+        """More > Book recipes: the saved recipes; one can be deleted."""
+        RecipesDialog(self)
 
     def _ok_to_drop(self, title, go):
         """Asked before the loaded pages are let go of (other pages, Start over): True when no cleaned page would be lost, or the person agrees."""
@@ -8670,6 +9048,8 @@ class App(_TkBase):
                 self.status.configure(text="Open a cleaned page first: the fix tools work on a cleaned page (%s cleans the pages that wait)." % CLEAN_ALL_TEXT)
             return
         new = not getattr(self, attr)
+        if new and self.var_mark.get() == "move":                   # v0.37.42: picking a tool ends Move - the tool is meant to work
+            self.var_mark.set(getattr(self, "_mark_before_move", None) or "box")
         for t in self.TOOL_HINTS:
             setattr(self, t + "_mode", False)
         setattr(self, attr, new)
@@ -8743,6 +9123,11 @@ class App(_TkBase):
             return None
         m = self.var_mark.get()
         return m if m in modes else modes[0]
+
+    def _look_clicked(self):
+        """v0.37.42: the Move button over the picture (its tick follows var_mark through the trace; this does the switching)."""
+        self.var_look.set(self.var_mark.get() == "move")                # (put back first: toggle_move decides)
+        self.toggle_move()
 
     def toggle_move(self):
         """v0.37.29 ('a selector so that when you zoom into the image you can move it around ... without enacting a cleaning tool'): H switches
@@ -10020,11 +10405,14 @@ class App(_TkBase):
         if job is None or self.auto_accept:
             self.status.configure(text="Apply to similar pages: pause the run first." if self.auto_accept else "")
             return None
+        own_only = edits is not None                             # (from Trim / rotate: only the trim / rotate just made)
         if edits is None:
             edits = [e for e in job.edits if e.get("kind") in GEOM_KINDS and e.get("enabled", True) is not False]
         edits = [{k: v for k, v in e.items() if k not in ("id", "skipped", "enabled")} for e in edits if e.get("kind") in GEOM_KINDS]
-        if not edits:
-            self.status.configure(text="Apply to similar pages: this page has no trim / rotate to copy (Trim / rotate, M).")
+        ov, tone = ({}, []) if own_only else copyable_choices(job)  # v0.37.38: and the page's own choices
+        if not edits and not ov and not tone:
+            self.status.configure(text="Apply to similar pages: this page has nothing of its own to copy - no trim / rotate (M), page type, colour "
+                                       "enrichment, colour match or whole-page contrast / light.")
             return None
         src = load_small(job.path)
         if src is None:
@@ -10042,25 +10430,37 @@ class App(_TkBase):
         for j in cands:
             img = load_small(j.path)
             own = [e for e in j.edits if e.get("kind") in GEOM_KINDS]
+            pick, mir, why = True, False, ""
             if img is None:
                 pick, mir, why = False, False, "could not be read"
-            else:
+            elif edits:
                 pick, mir, why = similar_verdict(src, img, edits)
                 if own:
                     pick, why = False, "has its own trim / rotate already"
+            if (ov or tone) and img is not None:
+                p2, w2 = choice_verdict(job, j, ov, tone)
+                pick, why = (pick and p2), ("%s; %s" % (why, w2) if why else w2)
             rows.append({"job": j, "name": j.rel.name, "pick": pick, "mirrored": mir, "why": why,
                          "thumb": Image.fromarray(img) if img is not None else None})
         n = sum(1 for r in rows if r["pick"])
         self.status.configure(text="%d of %d page(s) look like they need the same." % (n, len(rows)))
-        return SimilarPagesDialog(self, rows, edits, self._apply_similar)
+        what = "; ".join([geometry_text(e) for e in edits] + ([choices_text(ov, tone)] if (ov or tone) else []))
+        return SimilarPagesDialog(self, rows, edits, lambda rs, es: self._apply_similar(rs, es, ov, tone), what=what)
 
-    def _apply_similar(self, rows, edits):
-        """Add the edits to each picked page: a processed page is processed again with them, the others get them when they are processed."""
+    def _apply_similar(self, rows, edits, ov=None, tone=None):
+        """Add the edits to each picked page: a processed page is processed again with them, the others get them when they are processed.
+        v0.37.38: also this page's own choices (`ov`: page type, enrichment, colour match) and its whole-page Contrast / light edits (`tone`)."""
         self._stash(self._page())
+        ov, tone = dict(ov or {}), list(tone or [])
         again = 0
         for r in rows:
             j = r["job"]
-            new = [mirror_edit(e) if r.get("mirrored") else json.loads(json.dumps(e)) for e in edits]
+            for k_, v_ in ov.items():
+                self._set_override(j, k_, v_)
+            if ov:
+                j.opts = self._job_opts(j)
+                j.want_sig = job_sig(j)
+            new = [mirror_edit(e) if r.get("mirrored") else json.loads(json.dumps(e)) for e in edits] + [json.loads(json.dumps(e)) for e in tone]
             for e in new:
                 e.pop("id", None)
                 e["copied"] = True                              # (from another page: 'Apply to similar pages')
@@ -10074,8 +10474,9 @@ class App(_TkBase):
         if again:
             self._start_resave()
         self._sync_counts()
-        self.status.configure(text="Trim / rotate added to %d page(s)%s. Each can undo it on its own in its Changes list." % (
-            len(rows), ("; %d processed page(s) are being processed again" % again) if again else ""))
+        what = "; ".join([geometry_text(e) for e in edits] + ([choices_text(ov, tone)] if (ov or tone) else [])) or "nothing"
+        self.status.configure(text="%s: given to %d page(s)%s. Each can undo it on its own in its Changes list." % (
+            what[:1].upper() + what[1:], len(rows), ("; %d processed page(s) are being processed again" % again) if again else ""))
         return len(rows)
 
     def open_trim_rotate(self):
@@ -11098,6 +11499,33 @@ class App(_TkBase):
             self._summary_dialog(text, sections, None, warn=bool(failed))
             self.status.configure(text=text)
 
+    def _pack_cbz_comics(self):
+        """v0.37.39 ('Open and save CBZ in the window, keeping ComicInfo.xml'): after Finalize, each comic that was opened as a .cbz is packed
+        from its saved pages into <output>/<comic>.cbz (never over the .cbz it came from), with its ComicInfo.xml put back unchanged.
+        Returns [(cbz path, pages)] made; a .cbz that could not be written is logged and left out."""
+        made = []
+        seen = {}
+        for j in self.jobs:
+            lab = j.rel.parts[0] if len(j.rel.parts) > 1 else None
+            if lab is None or lab in seen:
+                continue
+            seen[lab] = j.path.parent
+        for lab, src_dir in seen.items():
+            src = cc.cbz_source_of(src_dir)
+            if src is None or self.out_dir is None:
+                continue
+            page_dir = Path(self.out_dir) / lab
+            if not page_dir.is_dir():
+                continue
+            try:
+                target = cc.cbz_target(self.out_dir, lab, src)
+                n = cc.pack_cbz(page_dir, target, src_dir / cc.COMICINFO)
+                if n:
+                    made.append((target, n))
+            except Exception:
+                log_error("Pack .cbz %s: %s" % (lab, traceback.format_exc()))
+        return made
+
     def _finish_when_saved(self):
         """Finalize is over: the summary, then the before / after sheet."""
         self._summary_shown = True
@@ -11125,6 +11553,8 @@ class App(_TkBase):
         _gone_old, _left_old = len(self.saver.old_gone) - _g0, self.saver.old_left[_l0:]
         if _gone_old:
             head += "\n\n%d older copies of another file type were replaced." % _gone_old
+        for _cbz, _n in getattr(self, "_cbz_made", None) or []:     # v0.37.39
+            head += "\n\nSaved as a comic: %s (%d pages%s)." % (_cbz, _n, ", ComicInfo.xml kept" if cc.cbz_has_info(_cbz) else "")
         if _left_old:
             sections.append(("%d older copies could NOT be removed (open in another program?). The new pages are saved beside them:" % len(_left_old), list(_left_old)))
         if errs:
@@ -11718,6 +12148,34 @@ class WindowCheck:
                                                       % (listed, ", ".join(subs), gone, rec, back))
         self.step("Repair > Pen / pencil (K): a box takes a pen line", pen_mark)
 
+        def damage():                                      # v0.37.41: Page > Find damage (F) finds a pen line on its own; Fix ticked takes it
+            job = app._cur()
+            if job is None or job.clean is None:
+                return False, "no cleaned page on screen"
+            H, W = job.clean.shape[:2]
+            saved, n0 = job.clean.copy(), len(job.edits)
+            x0, y0, x1, y1 = int(W * 0.25), int(H * 0.35), int(W * 0.75), int(H * 0.65)
+            job.clean[y0:y1, x0:x1] = (200, 70, 50)
+            pts = np.array([[x0 + (x1 - x0) * (0.3 + 0.4 * t), (y0 + y1) / 2 + (y1 - y0) * 0.12 * math.sin(8 * t)] for t in np.linspace(0, 1, 80)], np.int32)
+            cv2.polylines(job.clean, [pts.reshape(-1, 1, 2)], False, (80, 60, 70), max(3, int(W * 0.004)), cv2.LINE_AA)
+            app.pane_c.set_image(Image.fromarray(job.clean))
+            d = app.find_damage()
+            self.pump((lambda t: lambda: time.time() - t > 0.4)(time.time()))
+            found = d is not None and len(d.rows) >= 1
+            if d is not None:
+                d._ok()
+            reg = job.clean[y0 + 5:y1 - 5, x0 + 5:x1 - 5].astype(int)
+            gone = int(np.abs(reg - np.array([200, 70, 50])).max(axis=2).max()) < 45
+            rec = len(job.edits) > n0 and job.edits[-1].get("kind") == "pen" and job.edits[-1].get("found")
+            while len(job.edits) > n0:
+                app.undo_fix()
+            job.clean = saved
+            app.pane_c.set_image(Image.fromarray(job.clean))
+            self.pump((lambda t: lambda: time.time() - t > 0.3)(time.time()))
+            return found and gone and rec and len(job.edits) == n0, ("found %s, fixed %s, recorded %s, undone %s"
+                                                                       % (found, gone, rec, len(job.edits) == n0))
+        self.step("Page > Find damage (F): a pen line found and fixed", damage)
+
         def groups():                                      # v0.36.83: the six groups, free-form (a fence, not a stencil), Strength, Contrast / light
             job = app._cur()
             if job is None or job.clean is None:
@@ -11932,6 +12390,53 @@ class WindowCheck:
                     "H: Move on with Keep colour still chosen %s; a drag moved the picture and changed nothing %s; H again back to Box %s; "
                     "Fill area on a blackened jacket gave its colour back %s (now %s), outside it unchanged %s" % (moving, panned, back, restored, tuple(int(v) for v in got), outside))
         self.step("Move (H) pans with a tool chosen; Keep colour Fill area", move_and_keepcol)
+
+        def look_and_slots():                              # v0.37.42: the Move button over the picture; THIS PAGE's buttons keep their place
+            job = app._cur()
+            if job is None or job.clean is None:
+                return False, "no cleaned page on screen"
+            pause = lambda s_: self.pump((lambda t: lambda: time.time() - t > s_)(time.time()))
+            app._tools_off(); app.var_mark.set("box"); pause(0.3)
+            shown = bool(app.btn_look.winfo_ismapped())
+            pc = app.pane_c
+            pc.step_zoom(1, pc.winfo_width() // 2, pc.winfo_height() // 2); pause(0.3)
+            app.btn_look.invoke(); pause(0.3)
+            on = app.var_mark.get() == "move" and app.var_look.get() and not pc.fix_mode
+            n0, cx0 = len(job.edits), pc.view["cx"]
+            ev = lambda x_, y_: type("E", (), {"x": x_, "y": y_})()
+            x0_, y0_ = int(pc.winfo_width() * 0.35), pc.winfo_height() // 2     # (away from the Slider view's divider in the middle)
+            pc._press(ev(x0_, y0_)); pc._move(ev(x0_ - 80, y0_)); pc._release(ev(x0_ - 80, y0_)); pause(0.3)
+            panned = pc.view["cx"] > cx0 and len(job.edits) == n0
+            app.toggle_fix_mode(); pause(0.3)
+            tool_ends = app.var_mark.get() != "move" and not app.var_look.get() and app.fix_mode and pc.fix_mode
+            app._tools_off(); app.var_mark.set("box"); pause(0.3)
+            pos = lambda w_: (w_.winfo_rootx(), w_.winfo_rooty()) if w_.winfo_ismapped() else None
+            app._acts._wrap_key = None
+            app._place_acts(); pause(0.3)
+            slot1 = (app._acts.grid_slaves(row=0, column=1) or [None])[0]
+            a_page, a_slot = pos(app.btn_page), (pos(slot1) if slot1 is not None else None)
+            dbg0 = "normal widths %s; " % [w_.winfo_width() for w_ in (app.lbl_row_page, app.btn_one, app.btn_conv, app._slot_gap[1], app.btn_page)]
+            t_one, t_conv = str(app.btn_one.cget("text")), str(app.btn_conv.cget("text"))
+            app.btn_one.configure(text="Clean 12 pages"); app.btn_conv.configure(text="Convert only (12)")
+            app._acts._wrap_key = None
+            app._place_acts(); pause(0.3)
+            b_page = pos(app.btn_page)
+            review = [app.lbl_row_page, app.btn_approve, app.btn_reclean, app.btn_original, app.btn_page]   # (what a page waiting for an OK shows)
+            every = (app.lbl_row_page, app.btn_accept, app.btn_conv, app.btn_one, app.btn_approve, app.btn_reclean, app.btn_original, app.btn_page,
+                     app.lbl_acts_run) + tuple(app._slot_gap)
+            app._acts._wrap_key = None
+            app._wrap_into(app._acts, every, review); pause(0.3)
+            c_page, c_appr = pos(app.btn_page), pos(app.btn_approve)
+            dbg = "review widths %s grid %s; " % ([w_.winfo_width() for w_ in review], [w_.grid_info().get("column") for w_ in review])
+            app.btn_one.configure(text=t_one); app.btn_conv.configure(text=t_conv)
+            app._acts._wrap_key = None
+            app._place_acts(); pause(0.3)
+            steady = a_page is not None and a_page == b_page == c_page and c_appr == a_slot
+            return (shown and on and panned and tool_ends and steady,
+                    "Move over the picture %s; on with no tool, the view pans %s and nothing changes %s; a tool picked ends it %s; THIS PAGE: Page at %s / "
+                    "%s with longer words / %s with Approve, Approve where the first button was %s %s" % (shown, on, panned, tool_ends, a_page, b_page, c_page,
+                                                                                                        c_appr == a_slot, ("" if steady else dbg0 + dbg)))
+        self.step("Move button over the picture; THIS PAGE buttons keep their place", look_and_slots)
 
         def why_and_similar():                             # v0.37.31: Why? lists the steps that changed a spot; Apply to similar pages opens with the book's pages
             pause = lambda s_: self.pump((lambda t: lambda: time.time() - t > s_)(time.time()))
