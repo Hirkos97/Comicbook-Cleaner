@@ -8864,6 +8864,7 @@ def v125_golden_only_changed_code():
     a change elsewhere does not. Broken copies must fail."""
     import importlib
     import json
+    import os
     import shutil
     import tempfile
     if getattr(sys, "monitoring", None) is None:
@@ -8943,6 +8944,25 @@ def v125_golden_only_changed_code():
         ok2, seen2 = record(m2)
         check("uses (mutant): without restarting the events the second page is noted empty (%d) - the check can fail" % len(seen2[1]),
               ok2 and len(seen2[1]) < len(seen2[0]))
+        # v0.37.46: a folder with a second name (on GitHub's Windows computer C:\\Users\\RUNNER~1 is C:\\Users\\runneradmin)
+        real, link = tmp / "real", tmp / "link"
+        real.mkdir()
+        try:
+            os.symlink(real, link, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            print("  skipped: no folder links here (the short folder name of a Windows test computer covers it)"); return
+        (link / "fakemod.py").write_text(base, encoding="utf-8")
+        spec = importlib.util.spec_from_file_location("fakemod_link", link / "fakemod.py")
+        fm = importlib.util.module_from_spec(spec); spec.loader.exec_module(fm)
+        tmp_, tmp = tmp, link
+        try:
+            ok3, seen3 = record(gt)
+            m3 = golden_mutant(("(Path(folder).absolute(), Path(folder).resolve())", "(Path(folder).resolve(),)"))
+            ok4, seen4 = record(m3)
+        finally:
+            tmp = tmp_
+        check("uses: files opened by the folder's other name are noted too (%d)" % len(seen3[0]), ok3 and len(seen3[0]) >= 3, seen3)
+        check("uses (mutant): only the full name looked for - nothing noted (%d), noticed" % len(seen4[0]), ok4 and not seen4[0], seen4)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -10345,9 +10365,103 @@ def v136_settings_fits_screen():
     check("v136 Settings (mutant): notes that do not wrap make it wider than the screen (%.2f) - the check can fail" % m, m > 1.0, m)
 
 
+def v137_page_menu_in_run():
+    """v0.37.44 ('how do I create a sample now?'): the Page menu stays beside Pause / Resume and Stop; while the run goes only the test sample
+    can be picked (the picture shows another page than the one being cleaned). The pausing itself is checked by --window-check."""
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+
+    class M:
+        def __init__(self):
+            self.st = {i: "normal" for i in (0, 1, 2, 4, 5, 6)}
+
+        def entryconfigure(self, i, state=None, label=None):
+            if state:
+                self.st[i] = state
+
+    def app(mod, live, paused):
+        names = ("btn_accept", "btn_conv", "btn_one", "btn_approve", "btn_reclean", "btn_original", "btn_page", "lbl_acts_run", "lbl_row_page")
+        a = type("A", (), {k: getattr(mod.App, k) for k in ("_place_acts", "_page_menu_live", "_run_view_on")})()
+        for n in names:
+            setattr(a, n, n)
+        a._acts, a._page_menu, a._wrap_into = None, M(), lambda *x: False
+        a.auto_accept, a._batch_save, a._paused, a.jobs, a.idx = live, live, paused, [], -1
+        a._run_view = type("J", (), {"conv": False})() if live else None
+        a._place_acts()
+        a._page_menu_live()
+        return a
+    only = {0: "disabled", 1: "disabled", 2: "disabled", 4: "normal", 5: "disabled", 6: "disabled"}
+    go, held = app(g, True, False), app(g, False, True)
+    check("v137 Page is beside Pause / Stop while a run goes and while it is paused",
+          go._acts_want == held._acts_want == ["lbl_acts_run", "btn_page"], (go._acts_want, held._acts_want))
+    check("v137 while the run goes only the test sample can be picked; paused, nothing is taken off", go._page_menu.st == only
+          and set(held._page_menu.st.values()) == {"normal"}, (go._page_menu.st, held._page_menu.st))
+    m = app(gui_mutant(("want = [self.lbl_acts_run, self.btn_page]", "want = [self.lbl_acts_run]")), True, False)
+    check("v137 (mutant): without Page in the row - noticed", "btn_page" not in m._acts_want)
+    m = app(gui_mutant(("            if live:\n                for i_ in (0, 1, 2, 5, 6):", "            if live:\n                for i_ in ():")), True, False)
+    check("v137 (mutant): the choices that change a page left on - noticed", m._page_menu.st != only)
+
+
+def v138_right_thumbnail():
+    """v0.37.44 ('When I pick this image from completed, it pulls the wrong issue'): a new thumbnail that gets the number (id) of one that is
+    gone must show its own picture, not the old one."""
+    if gui_mutant() is None:
+        print("  skipped: tkinter is not installed"); return
+    from PIL import Image
+
+    def second(mod):
+        mod.id = lambda o: 7                                             # (every thumbnail gets the same number: the reuse, made certain)
+        mod.ImageTk = type("T", (), {"PhotoImage": staticmethod(lambda im: im.getpixel((0, 0)))})
+        cache = {}
+        mod.strip_photo(cache, Image.new("RGB", (8, 8), (255, 0, 0)), 4, 4, 10)
+        blue = Image.new("RGB", (8, 8), (0, 0, 255))
+        return mod.strip_photo(cache, blue, 4, 4, 10)
+    got = second(gui_mutant())
+    check("v138 a new thumbnail with an old one's number shows its own picture", got == (0, 0, 255), got)
+    bad = second(gui_mutant(("if hit is None or hit[0] is not img:", "if hit is None:")))
+    check("v138 (mutant): without the check it shows the other page's picture - noticed", bad == (255, 0, 0), bad)
+    m = gui_mutant()
+    m.ImageTk = type("T", (), {"PhotoImage": staticmethod(lambda im: 1)})
+    cache = {}
+    for _i in range(30):
+        m.strip_photo(cache, Image.new("RGB", (8, 8)), 4, 4, 10)
+    check("v138 the kept pictures stay within their limit", len(cache) <= 10, len(cache))
+    src = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("v138 every strip uses it", src.count("strip_photo(self._photos, ") == 4 and "self._photos[key]" not in src)
+
+
+def v139_banner_bold_writing():
+    """v0.37.45 (Terry-Toons 13, 'It skipped the bottom banner'): big bold writing leaves a row through its middle less than 35% black; that row ended the
+    banner and its top half stayed on the page. Broken copies must fail."""
+    import cv2
+    import numpy as np
+    import comic_cleaner as cc
+
+    def page(black=0.30, rows=4, h=1600, w=1028):
+        a = np.full((h, w, 3), (200, 176, 148), np.uint8)
+        cv2.rectangle(a, (60, 60), (w - 60, h - 160), (20, 20, 20), 3)
+        a[h - 98:] = 0
+        a[h - 68:h - 36, 30:w - 30][:, ::2] = 255                           # the writing: half black, half white
+        mid = np.zeros((w, 3), np.uint8)
+        mid[24:w - 24] = 255                                                 # (it runs to 2% of the edge, as on the real banner)
+        n = int(round(black * w)) - 48; mid[np.linspace(40, w - 40, max(1, n)).astype(int)] = 0
+        a[h - 55 - rows + 1:h - 54] = mid                                   # ... and the rows through its middle
+        return a
+    for b in (0.346, 0.30, 0.22):
+        hb = cc.find_footer_banner(page(b))
+        check("v139 rows of writing only %.0f%% black - the whole 98 px banner found (%d)" % (100 * b, hb), hb == 98, hb)
+    hb = cc.find_footer_banner(page(0.10, rows=8))
+    check("v139 white rows (10%% black) are not writing - the banner is not taken past them (%d)" % hb, hb < 98, hb)
+    m = mutant(("BANNER_ROW_DARK = 0.20  ", "BANNER_ROW_DARK = 0.35  "))
+    check("v139 (mutant): the old 35% rule stops in the writing - noticed", m.find_footer_banner(page(0.30)) < 98)
+    m2 = mutant(("BANNER_ROW_DARK = 0.20  ", "BANNER_ROW_DARK = 0.0  "))
+    check("v139 (mutant): no limit at all goes past the white rows - noticed", m2.find_footer_banner(page(0.10, rows=8)) == 98)
+
+
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

@@ -1957,12 +1957,7 @@ class Belt(tk.Frame):
             y0 = top + r_ * row_h + (bh - h) // 2
             tag = "b%d" % k
             if img is not None:
-                key = (id(img), w, h)
-                if key not in self._photos:
-                    if len(self._photos) > 600:
-                        self._photos.clear()
-                    self._photos[key] = ImageTk.PhotoImage(img.resize((max(1, w), max(1, h))))
-                c.create_image(x0, y0, image=self._photos[key], anchor="nw", tags=tag)
+                c.create_image(x0, y0, image=strip_photo(self._photos, img, w, h, 600), anchor="nw", tags=tag)
             else:
                 c.create_rectangle(x0, y0, x0 + w, y0 + h, fill="#1c1c20", outline="", tags=tag)
             c.create_rectangle(x0 - 1, y0 - 1, x0 + w + 1, y0 + h + 1, outline=ACCENT if picked else col, width=3 if picked else 2, tags=tag)
@@ -2024,12 +2019,7 @@ class Belt(tk.Frame):
                 w, h = (sw, int(sw / ar)) if sw / ar <= sh else (int(sh * ar), sh)
             xi, yi = x0 + (sw - w) // 2, top + (sh - h) // 2
             if img is not None:
-                key = (id(img), w, h)
-                if key not in self._photos:
-                    if len(self._photos) > 600:
-                        self._photos.clear()
-                    self._photos[key] = ImageTk.PhotoImage(img.resize((max(1, w), max(1, h))))
-                c.create_image(xi, yi, image=self._photos[key], anchor="nw", tags=tag)
+                c.create_image(xi, yi, image=strip_photo(self._photos, img, w, h, 600), anchor="nw", tags=tag)
             else:
                 c.create_rectangle(xi, yi, xi + w, yi + h, fill="#1c1c20", outline="", tags=tag)
             c.create_rectangle(xi - 1, yi - 1, xi + w + 1, yi + h + 1, outline=ACCENT if picked else col, width=3 if picked else 2, tags=tag)
@@ -2042,6 +2032,19 @@ class Belt(tk.Frame):
             self.shown.append(k)
         c.configure(scrollregion=(0, 0, W, Hc))
         c.xview_moveto(0.0)
+
+
+def strip_photo(cache, img, w, h, cap):
+    """v0.37.44: the screen picture of the thumbnail `img` at w x h, kept in `cache` (the oldest go when there are more than `cap`). The
+    thumbnail itself is kept with it: only its number id(img) was, and Python gives that number to a new picture once the old one is gone, so
+    a page cleaned again could show ANOTHER page's thumbnail."""
+    key = (id(img), w, h)
+    hit = cache.get(key)
+    if hit is None or hit[0] is not img:
+        while len(cache) >= cap:
+            cache.pop(next(iter(cache)))
+        hit = cache[key] = (img, ImageTk.PhotoImage(img.resize((max(1, w), max(1, h)))))
+    return hit[1]
 
 
 class PagedStrip(tk.Frame):
@@ -2100,12 +2103,7 @@ class PagedStrip(tk.Frame):
                 w, h = (tw, int(tw / ar)) if tw / ar <= th else (int(th * ar), th)
             x0, y0 = (W - w) // 2, y + (th - h) // 2
             if img is not None:
-                key = (id(img), w, h)
-                if key not in self._photos:
-                    if len(self._photos) > 400:
-                        self._photos.clear()
-                    self._photos[key] = ImageTk.PhotoImage(img.resize((max(1, w), max(1, h))))
-                c.create_image(x0, y0, image=self._photos[key], anchor="nw", tags=tag)
+                c.create_image(x0, y0, image=strip_photo(self._photos, img, w, h, 400), anchor="nw", tags=tag)
             else:
                 c.create_rectangle(x0, y0, x0 + w, y0 + h, fill="#1c1c20", outline="", tags=tag)
             hot = picked or k == self.active
@@ -2214,10 +2212,7 @@ class ThumbStrip(tk.Frame):
             if self.show_after and not j.conv and j.state == "saved" and j.thumb_clean is not None and not needs_check(j):
                 t, which = j.thumb_clean, "c"                      # finished pages show how they came out
             if t is not None:
-                key = (j.path, which, t.size)
-                if key not in self._photos:
-                    self._photos[key] = ImageTk.PhotoImage(t.resize((max(1, int(t.width * THUMB_H / t.height)), THUMB_H)))
-                ph = self._photos[key]
+                ph = strip_photo(self._photos, t, int(t.width * THUMB_H / t.height), THUMB_H, max(600, 2 * len(jobs)))
                 w = ph.width()
             else:
                 ph, w = None, int(THUMB_H * 0.66)
@@ -6384,7 +6379,8 @@ class App(_TkBase):
         self.btn_back = icon_button(self._line, "next", "Push to Completed  (Enter)", self.accept, self._icons, px=30, show_text=PUSH_DONE_TEXT)
         self.lbl_pos = ttk.Label(g_move, text="", padding=(10, 0), width=16, anchor="center")
         self.btn_next = icon_button(self._line, "back", "Return to Queue", self.pull_queue, self._icons, px=30, show_text=PULL_QUEUE_TEXT)
-        self.btn_back.configure(compound="top", width=9, padding=(1, 8))   # (v0.37.36: the page belt - both pull a page onto the
+        self.btn_back.configure(compound="top", width=11, padding=(1, 8))  # (v0.37.44: 9 -> 11, 'Completed' was cut off on Windows)
+        #                                                                     (v0.37.36: the page belt - both pull a page onto the
         self.btn_next.configure(compound="top", width=9, padding=(1, 8))   #  picture and neither saves; Push to Completed saves)
         self.btn_next.grid(row=1, column=2, rowspan=3, padx=(8, 4))         # (v0.37.0: Next beside TO DO, its arrow into the picture; v0.37.2: at the
         self.btn_back.grid(row=1, column=4, rowspan=3, padx=(4, 8))         #  picture's middle, so it does not move when the tools open)
@@ -6415,11 +6411,11 @@ class App(_TkBase):
         self.var_conv = tk.BooleanVar(value=False)                               # v0.36.71: for the page on screen (kept in job.conv); v0.36.94: in THIS PAGE
         self.btn_conv = ttk.Checkbutton(g_page, text=CONV_TEXT, variable=self.var_conv, command=self.toggle_conv)
         self.btn_one = ttk.Button(g_page, text="Clean again", command=self.process_one, width=SLOT_W)
-        self.btn_conv.configure(width=SLOT_W - 3)                         # (v0.37.42: a tick box: its box takes the rest of the slot)
+        self.btn_conv.configure(width=SLOT_W)                         # (v0.37.42: a tick box: its box takes the rest of the slot)
         self._slot_gap = [ttk.Label(g_page, text="", width=SLOT_W) for _i in range(2)]   # v0.37.42: an empty slot keeps the others in place
         # v0.37.36 (design review, the owner's choice): the two rows under the picture say what they act on, and the page's rare choices are one menu
-        self.lbl_row_page = ttk.Label(g_page, text="THIS PAGE", foreground=MUTED, font=("Segoe UI", 8), width=11)
-        self.lbl_row_book = ttk.Label(self._todo_row, text="WHOLE BOOK", foreground=MUTED, font=("Segoe UI", 8), width=11)
+        self.lbl_row_page = ttk.Label(g_page, text="THIS PAGE", foreground=MUTED, font=("Segoe UI", 8), width=13)
+        self.lbl_row_book = ttk.Label(self._todo_row, text="WHOLE BOOK", foreground=MUTED, font=("Segoe UI", 8), width=13)
         self.btn_page = ttk.Menubutton(g_page, text=PAGE_MENU_TEXT, width=5)   # (its own arrow says it opens)
         self._page_menu = tk.Menu(self.btn_page, tearoff=0)
         self._page_kind_menu = tk.Menu(self._page_menu, tearoff=0)
@@ -6431,6 +6427,7 @@ class App(_TkBase):
         self._page_menu.add_command(label="Apply to similar pages...  (Shift+M)", command=lambda: self.apply_to_similar())   # (entry 5, v0.37.38)
         self._page_menu.add_command(label="Find damage...  (F)", command=lambda: self.find_damage())                         # (entry 6, v0.37.41)
         self.btn_page.configure(menu=self._page_menu)
+        self._page_menu.configure(postcommand=self._page_menu_states)     # v0.37.44: during a run only the test sample can be picked
         hover_text(self.btn_page, lambda s: self.status.configure(text=s), "Page: this page's type, Enrich colour, Match colour to another page, "
                    "and Save a test sample.", tip=True)
         # v0.37.23 #17: a page waiting for your OK gets Approve / Clean / Original in place of the usual buttons
@@ -6667,7 +6664,7 @@ class App(_TkBase):
         jobs_, idx_ = getattr(self, "jobs", []), getattr(self, "idx", -1)
         job = jobs_[idx_] if 0 <= idx_ < len(jobs_) else None
         if running:
-            want = [self.lbl_acts_run]
+            want = [self.lbl_acts_run, self.btn_page]                    # v0.37.44: Page stays, so a test sample can be saved during a run
         elif getattr(self, "_finished", False) or (job is None and jobs_):
             want = []                                                    # v0.37.23 #16: the last page is done - no page, no page buttons
         elif job is not None and needs_check(job) and job.state == "saved":
@@ -6703,6 +6700,9 @@ class App(_TkBase):
         for w in every:
             if w not in want and w.winfo_manager():
                 w.grid_forget()
+        if frame is getattr(self, "_acts", None):
+            for c in range(1, 9):                                          # v0.37.44: the slots of _wrap_slots go (they left empty room beside
+                frame.columnconfigure(c, minsize=0, uniform="")            #  Pause / Stop, which pushed them off the middle)
         col = {}
         for w, r in zip(want, rows):
             c = col.get(r, 0)
@@ -7718,6 +7718,7 @@ class App(_TkBase):
                 self._page_menu.entryconfigure(i_, state="normal" if b_.instate(["!disabled"]) else "disabled")
         except Exception:
             pass
+        self._page_menu_live()
         self.btn_specks.configure(state="normal" if tools or self.specks_mode else "disabled")
         self.btn_repair.configure(state="normal" if tools or self.repair_mode else "disabled")
         self.btn_redraw.configure(state="normal" if tools or self.redraw_mode else "disabled")
@@ -10772,7 +10773,51 @@ class App(_TkBase):
         self._reset_everything()
         self.status.configure(text="Done. The images are cleared and your cleaned pages are saved. Open a folder or add images for the next batch.")
 
+    def _page_menu_states(self):
+        """v0.37.44: the Page menu is about to open: its entries as the page and the run allow."""
+        for i_ in (5, 6):
+            self._page_menu.entryconfigure(i_, state="normal")
+        self._set_fix_buttons()
+
+    def _page_menu_live(self):
+        """v0.37.44: while a run is going (not paused) the picture shows the page cleaned LAST and the program is busy with another one, so
+        the choices that change a page are off; the test sample pauses the run and takes the page in the picture."""
+        try:
+            live = bool(self.auto_accept)
+            self._page_menu.entryconfigure(4, label="Save a test sample...  (pauses the run)" if live else "Save a test sample...")
+            if live:
+                for i_ in (0, 1, 2, 5, 6):
+                    self._page_menu.entryconfigure(i_, state="disabled")
+                view = getattr(self, "_run_view", None)
+                self._page_menu.entryconfigure(4, state="normal" if self._run_view_on() and not view.conv else "disabled")
+        except Exception:
+            pass
+
+    def _sample_from_run(self):
+        """v0.37.44: a test sample asked for during a run: pause it, wait until the page in the picture is saved, open that page and go on
+        with the sample. The run stays paused (Resume carries on). A Resume, Stop or another folder meanwhile ends the wait."""
+        job = self._run_view
+        self.pause_run()
+        self.status.configure(text="Paused for the test sample: getting %s ready..." % Path(job.path).name)
+        t_end = time.time() + 180
+
+        def go():
+            if not self._paused or not any(j is job for j in self.jobs):
+                return
+            if self.auto_accept or self._run_view is not None or self._saving(job) or not self._saved_now(job):
+                if time.time() < t_end:
+                    self.after(150, go)
+                else:
+                    self.status.configure(text="The page is not ready yet. The run is paused: click the page in COMPLETED, then Page > Save a test sample.")
+                return
+            self._goto(next(k for k, j in enumerate(self.jobs) if j is job))
+            self.after(50, lambda: self._paused and self._page() is job and self.open_test_sample())
+        self.after(150, go)
+
     def open_test_sample(self):
+        if self._run_view_on():
+            self._sample_from_run()
+            return
         if self._convert_blocks():
             return
         if self._when_tools_ready(self.open_test_sample):
@@ -12722,7 +12767,21 @@ class WindowCheck:
                 right = app.winfo_rootx() + app.winfo_width()
                 edge = right                                                                     # (v0.37.5: under the picture, inside the window)
                 fits = all(w.winfo_rootx() + w.winfo_width() <= edge + 2 and w.winfo_width() >= w.winfo_reqwidth() - 2 for w in (app.lbl_run, app.btn_pause, app.btn_stop))
-                app.btn_pause.invoke()
+                app._page_menu_states()                    # v0.37.44: Page is beside Stop; only the test sample can be picked, and it takes the
+                st_ = [str(app._page_menu.entrycget(i_, "state")) for i_ in (0, 1, 2, 4, 5, 6)]          # page in the picture
+                in_run = app.btn_page.winfo_ismapped() and app.btn_page.winfo_rootx() + app.btn_page.winfo_width() <= edge + 2 and \
+                    app.btn_page.winfo_rooty() + app.btn_page.winfo_height() <= app.winfo_rooty() + app.winfo_height() and \
+                    st_ == ["disabled"] * 3 + ["normal"] + ["disabled"] * 2
+                asked, real_dlg = [], globals()["TestSampleDialog"]
+                globals()["TestSampleDialog"] = lambda a_, cb_: asked.append(a_._cur())
+                want_ = app._run_view
+                try:
+                    app._page_menu.invoke(4)
+                    self.pump(lambda: bool(asked), 240)
+                finally:
+                    globals()["TestSampleDialog"] = real_dlg
+                self.shot("Paused by Save a test sample")
+                sampled = in_run and want_ is not None and asked == [want_] and app._paused and want_.clean is not None
                 self.pump(lambda: not app.auto_accept, 120)
                 done_then = int(app._run.get("done", 0)) if app._run else -1
                 self.pump(lambda: app._run_view is None and not str(app.lbl_page.cget("text")).startswith("Last cleaned"), 30)
@@ -12737,8 +12796,9 @@ class WindowCheck:
                 some = 0 < sum(1 for j in app.jobs if app._saved_now(j)) < len(app.jobs)
             finally:
                 messagebox.showinfo = box
-            ok = shown and fits and "Finishing" in run_txt and "of" not in run_txt and view and opened and paused and resumed and stopped and some
-            return ok, ("running row under the picture shown %s and fits %s (%r); last cleaned page in the picture, the page being cleaned first on TO DO %s; "
+            ok = sampled and shown and fits and "Finishing" in run_txt and "of" not in run_txt and view and opened and paused and resumed and stopped and some
+            return ok, (("Page beside Stop with only the test sample on %s, it paused the run and took the page in the picture %s; " % (in_run, sampled)) +
+                        "running row under the picture shown %s and fits %s (%r); last cleaned page in the picture, the page being cleaned first on TO DO %s; "
                         "Pause went back to the page being cleaned %s; paused %s, resumed with the same count %s, stopped %s, some pages saved and some waiting %s") % (
                 shown, fits, run_txt, view, opened, paused, resumed, stopped, some)
         self.step("Process remaining images: how far, time left, Pause / Resume and Stop", pausestop)

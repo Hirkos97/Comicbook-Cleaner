@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.43"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.46"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import csv
@@ -8757,6 +8757,7 @@ BANNER_MIN = 0.012             # ... the banner is this share of the page height
 BANNER_MAX = 0.08              # ... and at most this
 BANNER_EDGE_TIGHT = 0.015      # v0.37.26: ... or this share, when the row is black and white only (BANNER_BW of it) - the writing can run close to the ends
 BANNER_BW = 0.75
+BANNER_ROW_DARK = 0.20         # v0.37.45: this share of a row with writing in it is black at least (was 0.35: big bold letters fill 65% of the row through their middle)
 BANNER_DARK = 45               # 'black' (grey 0..255)
 BANNER_PURE = 12               # the banner's black is a computer's black (0..12), not printed ink (a scanned black is 15 or more)
 BANNER_SKIP = 2                # v0.37.30: up to this many rows in a row that are greyer (the soft bottom edge of JPEG letters) do not end the banner
@@ -8783,10 +8784,10 @@ def find_footer_banner(rgb: np.ndarray) -> int:
         if (g[r, :e] < BANNER_DARK).mean() >= 0.95 and (g[r, -e:] < BANNER_DARK).mean() >= 0.95:
             t, miss = r, 0
         elif ((g[r, :es] < BANNER_DARK).mean() >= 0.95 and (g[r, -es:] < BANNER_DARK).mean() >= 0.95
-              and (g[r] < BANNER_DARK).mean() >= 0.35 and ((g[r] < BANNER_DARK) | (g[r] > 170)).mean() >= BANNER_BW):
+              and (g[r] < BANNER_DARK).mean() >= BANNER_ROW_DARK and ((g[r] < BANNER_DARK) | (g[r] > 170)).mean() >= BANNER_BW):
             t, miss = r, 0
         elif (miss < BANNER_SKIP and (g[r, :es] < BANNER_DARK).mean() >= 0.95 and (g[r, -es:] < BANNER_DARK).mean() >= 0.95
-              and (g[r] < BANNER_DARK).mean() >= 0.35):
+              and (g[r] < BANNER_DARK).mean() >= BANNER_ROW_DARK):
             miss += 1                                      # v0.37.30 (sample 19, 'Did not remove bottom as it should have'): the bottom of the writing,
         else:                                              # greyed by JPEG (63% black or white), ended the banner there; a row or two like it is skipped
             break

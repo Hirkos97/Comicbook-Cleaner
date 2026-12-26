@@ -1,3 +1,47 @@
+0.37.46 THE AUTOMATIC TESTS PASS ON GITHUB AGAIN.
+        1. WHAT WAS WRONG. 7 checks of v125_golden_only_changed_code failed on GitHub, so nothing could be released. The golden check notes which
+           functions a page used by the start of their file's name. GitHub's Windows computer opens them by a short folder name
+           (C:\Users\RUNNER~1), the note looked for the full one (C:\Users\runneradmin), and nothing was noted.
+        2. THE FIX. golden_tests.py UsesRecorder: the folder's name as given counts as well as its full name.
+        3. WHAT IS NOT CHANGED. The program and the cleaning.
+        4. LIMITS. A golden check that ran from a folder opened by its short name noted nothing and could skip a page it should have cleaned.
+           H:\My Apps is a full name, so the golden checks there were right.
+        5. TESTS. v125: a folder with a second name (a link); mutant that fails: only the full name looked for.
+
+0.37.45 A WEBSITE BANNER WAS CUT HALFWAY THROUGH ITS WRITING.
+        1. WHAT WAS WRONG. 'It skipped the bottom banner', 'bottom did not crop' (Terry-Toons 13, pages 12 and 41). 54 of the banner's 98 rows were
+           cut. Every row with writing in it had to be at least 35% black; the big bold letters fill 65.2% of the row through their middle, so
+           that row (34.8% black) ended the banner and its top half stayed on the page.
+        2. THE FIX. find_footer_banner: a row with writing needs BANNER_ROW_DARK = 20% black (was 35%). Its two ends must still be black and 75%
+           of it black or white, as before.
+        3. WHAT IS NOT CHANGED. All other rules that keep art from being taken for a banner: height, pure black, no colour, white writing in the
+           middle, at least 3 all-black rows. Pages without a banner.
+        4. LIMITS. Pages already finished keep what they have: clean them again from the original scan. In the finished folder, Terry-Toons 13 pages
+           21 and 39 still show half a banner.
+        5. TESTS. edge_tools_tests.py v139_banner_bold_writing; mutants that fail: the 35% rule back; no limit at all. The two pages: 98 of 98 rows.
+           The two pages at 57 widths and 3 JPEG qualities (342 pictures): 0 wrong (the old rule: 329). 506 real scans without a banner (Processing,
+           golden and regress pages): nothing cut on any, old rule and new. Golden set not run.
+
+0.37.44 THE PAGE MENU STAYS DURING A RUN; A THUMBNAIL COULD SHOW ANOTHER PAGE; WORDS CUT OFF ON BUTTONS.
+        1. WHAT WAS WRONG. 'How do I create a sample now?' Save a test sample is in the Page menu, and that menu was taken off while Process
+           remaining images ran or was paused; only Stop brought it back. 'When I pick this image from completed, it pulls the wrong issue':
+           the THUMBNAIL was the wrong one, the page opened and the saved file were right. The strips kept each screen picture under the
+           number id(thumbnail); once a page was cleaned again its old thumbnail was let go of, Python gave the number to a new one, and that
+           page then showed the old picture. Also words cut off on Windows: Push to 'Completec', 'Convert onl', 'WHOLE BOOI'.
+        2. THE FIX. Page stands beside Pause / Resume and Stop. Paused, all its choices work as usual. While the run is going the picture shows
+           the page cleaned last and the program is busy with another one, so only the test sample can be picked: it pauses the run, waits
+           until that page is saved, opens it and shows the sample window; the run stays paused and Resume carries on. The row is now in the
+           middle under the picture (the empty button slots of 0.37.42 pushed it aside). Push to Completed is 11 characters wide (was 9),
+           Convert only 13 (was 10), the two row labels 13 (were 11). Thumbnails: strip_photo keeps the thumbnail itself with its screen picture
+           and uses that picture for this very thumbnail only (QUEUE, NEEDS REVIEW, COMPLETED and the page strip).
+        3. WHAT IS NOT CHANGED. The cleaning, the samples, Pause / Resume / Stop, and THIS PAGE when no run is going.
+        4. LIMITS. The run does pause: a saved page's pictures are let go to save memory, so the page is got ready again first (some seconds).
+           Resume is not pressed for you. The picture can be a little narrower in a small window (the wider green button).
+        5. TESTS. edge_tools_tests.py v137_page_menu_in_run: Page beside Pause / Stop; only the sample on while the run goes, all as usual when
+           paused. Mutants that fail: no Page in the row; the choices left on.
+           v138_right_thumbnail: two thumbnails with the same number get their own pictures; mutant that fails: the check left out. Window check: the step 'how far, time left, Pause / Resume and
+           Stop' picks the sample during a real run and checks that it paused and took the page in the picture. Golden set not run.
+
 0.37.43 THE SETTINGS WINDOW FITS THE SCREEN AGAIN.
         1. WHAT WAS WRONG. 'The settings window is too wide for the screen.' The grey notes under the tick boxes had no wrap width, so the
            window was as wide as its longest note on one line ('Blend colour inside outlined areas'): 2003 px on a 1920 px screen.
