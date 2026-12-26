@@ -4841,7 +4841,7 @@ class SettingsDialog(tk.Toplevel):
         f = ttk.Frame(body.inner, padding=(12, 12, 12, 0))
         f.grid()
         r = 0
-        ttk.Label(f, foreground=MUTED, text="Cleaning strength (Gentle / Normal / Strong) is the slide in the "
+        ttk.Label(f, foreground=MUTED, justify="left", wraplength=430, text="Cleaning strength (Gentle / Normal / Strong) is the slide in the "
                                              "Page assistant window.").grid(row=r, column=0, columnspan=3, sticky="w", **pad)
         r += 1
         for key, label, note in (("deskew", "Straighten (deskew)", ""),
@@ -4865,7 +4865,7 @@ class SettingsDialog(tk.Toplevel):
             ttk.Checkbutton(f, text=label, variable=self.vars[key]).grid(row=r, column=0, columnspan=3, sticky="w", **pad)
             r += 1
             if note:
-                ttk.Label(f, text=note, foreground=MUTED, font=("Segoe UI", 9)).grid(
+                ttk.Label(f, text=note, foreground=MUTED, font=("Segoe UI", 9), justify="left", wraplength=430).grid(
                     row=r, column=0, columnspan=3, sticky="w", padx=(34, 10), pady=(0, 3))
                 r += 1
         for key, label, lo, hi in (("denoise", "Noise reduction", 0.2, 2.5), ("deblur", "Sharpen / deblur", 0.2, 2.5)):
@@ -4926,7 +4926,7 @@ class SettingsDialog(tk.Toplevel):
         ttk.Entry(f, textvariable=self.root_var, width=46).grid(row=r, column=0, columnspan=2, sticky="we", padx=10)
         ttk.Button(f, text="Browse...", command=self._browse).grid(row=r, column=2, padx=(0, 10))
         r += 1
-        ttk.Label(f, foreground=MUTED, justify="left",
+        ttk.Label(f, foreground=MUTED, justify="left", wraplength=430,
                   text="A sub-folder named after each original folder is created here.\n"
                        "Leave empty to use a 'Cleaned' folder next to the originals.").grid(
             row=r, column=0, columnspan=3, sticky="w", padx=10, pady=(0, 6))
@@ -4937,12 +4937,21 @@ class SettingsDialog(tk.Toplevel):
         self.grab_set()
 
     def _fit(self, body, content, foot):
-        """Size the window to its list, but never taller than the screen: a tall list scrolls and the buttons stay in view."""
+        """Size the window to its list, but never taller than the screen: a tall list scrolls and the buttons stay in view.
+        v0.37.43: the grey notes wrap to the width of the tick boxes and sliders, so a long note makes the list longer, never wider."""
         try:
+            self.update_idletasks()
+            room_w = int(self.winfo_screenwidth() * 0.9)
+            notes = [w for w in content.winfo_children() if w.winfo_class() == "TLabel" and int(str(w.cget("wraplength") or 0)) > 0]
+            rows = [int(w.winfo_reqwidth()) + 20 for w in content.winfo_children() if w not in notes]
+            wide = max(430, min(max(rows + [430]), room_w - 80))
+            for w in notes:
+                left = int(str(w.grid_info().get("padx", "10")).strip("()").replace(",", " ").split()[0])
+                w.configure(wraplength=wide - left - 10)
             self.update_idletasks()
             want_w, want_h = int(content.winfo_reqwidth()) + 4, int(content.winfo_reqheight())
             room = int(self.winfo_screenheight() * 0.88) - int(foot.winfo_reqheight()) - 40
-            body.canvas.configure(width=want_w, height=max(200, min(want_h, room)))
+            body.canvas.configure(width=min(want_w, room_w), height=max(200, min(want_h, room)))
         except Exception:
             pass
 
