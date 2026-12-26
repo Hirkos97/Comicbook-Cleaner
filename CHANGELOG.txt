@@ -1,3 +1,13 @@
+0.37.46 THE AUTOMATIC TESTS PASS ON GITHUB AGAIN.
+        1. WHAT WAS WRONG. 7 checks of v125_golden_only_changed_code failed on GitHub, so nothing could be released. The golden check notes which
+           functions a page used by the start of their file's name. GitHub's Windows computer opens them by a short folder name
+           (C:\Users\RUNNER~1), the note looked for the full one (C:\Users\runneradmin), and nothing was noted.
+        2. THE FIX. golden_tests.py UsesRecorder: the folder's name as given counts as well as its full name.
+        3. WHAT IS NOT CHANGED. The program and the cleaning.
+        4. LIMITS. A golden check that ran from a folder opened by its short name noted nothing and could skip a page it should have cleaned.
+           H:\My Apps is a full name, so the golden checks there were right.
+        5. TESTS. v125: a folder with a second name (a link); mutant that fails: only the full name looked for.
+
 0.37.45 A WEBSITE BANNER WAS CUT HALFWAY THROUGH ITS WRITING.
         1. WHAT WAS WRONG. 'It skipped the bottom banner', 'bottom did not crop' (Terry-Toons 13, pages 12 and 41). 54 of the banner's 98 rows were
            cut. Every row with writing in it had to be at least 35% black; the big bold letters fill 65.2% of the row through their middle, so

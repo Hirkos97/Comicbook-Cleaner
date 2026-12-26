@@ -8864,6 +8864,7 @@ def v125_golden_only_changed_code():
     a change elsewhere does not. Broken copies must fail."""
     import importlib
     import json
+    import os
     import shutil
     import tempfile
     if getattr(sys, "monitoring", None) is None:
@@ -8943,6 +8944,25 @@ def v125_golden_only_changed_code():
         ok2, seen2 = record(m2)
         check("uses (mutant): without restarting the events the second page is noted empty (%d) - the check can fail" % len(seen2[1]),
               ok2 and len(seen2[1]) < len(seen2[0]))
+        # v0.37.46: a folder with a second name (on GitHub's Windows computer C:\\Users\\RUNNER~1 is C:\\Users\\runneradmin)
+        real, link = tmp / "real", tmp / "link"
+        real.mkdir()
+        try:
+            os.symlink(real, link, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            print("  skipped: no folder links here (the short folder name of a Windows test computer covers it)"); return
+        (link / "fakemod.py").write_text(base, encoding="utf-8")
+        spec = importlib.util.spec_from_file_location("fakemod_link", link / "fakemod.py")
+        fm = importlib.util.module_from_spec(spec); spec.loader.exec_module(fm)
+        tmp_, tmp = tmp, link
+        try:
+            ok3, seen3 = record(gt)
+            m3 = golden_mutant(("(Path(folder).absolute(), Path(folder).resolve())", "(Path(folder).resolve(),)"))
+            ok4, seen4 = record(m3)
+        finally:
+            tmp = tmp_
+        check("uses: files opened by the folder's other name are noted too (%d)" % len(seen3[0]), ok3 and len(seen3[0]) >= 3, seen3)
+        check("uses (mutant): only the full name looked for - nothing noted (%d), noticed" % len(seen4[0]), ok4 and not seen4[0], seen4)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

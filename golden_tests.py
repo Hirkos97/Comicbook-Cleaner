@@ -287,7 +287,9 @@ class UsesRecorder:
     TOOL = 4
 
     def __init__(self, folder, one_at_a_time):
-        self.folder = str(Path(folder).resolve())
+        # v0.37.46: the folder as given and written out in full. Python names a file the way it was opened, and on Windows that can be the short
+        # form (C:\\Users\\RUNNER~1\\...), which never starts with the full name: nothing was noted there.
+        self.folders = tuple({os.path.join(os.path.normcase(str(f)), "") for f in (Path(folder).absolute(), Path(folder).resolve())})
         self.once = one_at_a_time
         self.local = threading.local()
         self.on = False
@@ -316,7 +318,7 @@ class UsesRecorder:
 
     def _start(self, code, offset):
         seen = getattr(self.local, "seen", None)
-        if seen is not None and code.co_filename.startswith(self.folder):
+        if seen is not None and os.path.normcase(code.co_filename).startswith(self.folders):
             seen.add((Path(code.co_filename).name, code.co_qualname))
         return sys.monitoring.DISABLE if self.once else None
 
