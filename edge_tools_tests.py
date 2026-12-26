@@ -10310,9 +10310,44 @@ def v83_toolbar():
           None if r1m is None else int(r1m[0][200, 320].min()))
 
 
+def v136_settings_fits_screen():
+    """v0.37.43 ('the settings window is too wide for the screen'): the notes in Settings wrap, so a long one never widens the window."""
+    if gui_mutant() is None:
+        print("  skipped: tkinter is not installed"); return
+    import tkinter as tk
+
+    def ratio(mod, scaling):
+        root = tk.Tk()
+        try:
+            root.withdraw()
+            root.tk.call("tk", "scaling", scaling)
+            real = mod.SettingsDialog.grab_set
+            mod.SettingsDialog.grab_set = lambda self: None
+            mod.SettingsDialog.transient = lambda self, *a: None
+            try:
+                d = mod.SettingsDialog(root, cc.Options(), lambda *a: None, "")
+            finally:
+                mod.SettingsDialog.grab_set = real
+            d.update_idletasks()
+            return d.winfo_reqwidth() / float(d.winfo_screenwidth())
+        finally:
+            try:
+                root.destroy()
+            except tk.TclError:                                  # (closing only: a slider's own command may be gone already)
+                pass
+    try:
+        tk.Tk().destroy()
+    except tk.TclError as e:
+        print("  skipped: no display (%s)" % e); return
+    r1, r2 = ratio(gui_mutant(), 1.33), ratio(gui_mutant(), 2.67)
+    check("v136 Settings is narrower than the screen at normal (%.2f of it) and 200%% (%.2f) text size" % (r1, r2), r1 <= 0.95 and r2 <= 0.95, (r1, r2))
+    m = ratio(gui_mutant(("w.configure(wraplength=wide - left - 10)", "w.configure(wraplength=0)"), ("width=min(want_w, room_w)", "width=want_w")), 2.67)
+    check("v136 Settings (mutant): notes that do not wrap make it wider than the screen (%.2f) - the check can fail" % m, m > 1.0, m)
+
+
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

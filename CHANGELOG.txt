@@ -1,3 +1,13 @@
+0.37.43 THE SETTINGS WINDOW FITS THE SCREEN AGAIN.
+        1. WHAT WAS WRONG. 'The settings window is too wide for the screen.' The grey notes under the tick boxes had no wrap width, so the
+           window was as wide as its longest note on one line ('Blend colour inside outlined areas'): 2003 px on a 1920 px screen.
+        2. THE FIX. SettingsDialog: every note wraps to the width of the tick boxes and sliders (_fit works it out from the real text size, so
+           it holds at any Windows display scaling), and the list is never wider than 90% of the screen.
+        3. WHAT IS NOT CHANGED. The settings, what they do, and the cleaning. The list still scrolls and the buttons stay in view.
+        4. LIMITS. The list is longer, as the long notes take several lines.
+        5. TESTS. edge_tools_tests.py v136_settings_fits_screen (the real window; skipped without a display): narrower than the screen at normal
+           and 200% text size. Mutant that fails: notes without a wrap width. Golden set not run (no cleaning code changed).
+
 0.37.42 THIS PAGE'S BUTTONS STAY PUT; A MOVE (H) BUTTON OVER THE PICTURE.
         1. WHAT WAS ASKED. 'The THIS PAGE box changes the words inside so the approve button constantly shifts. I would like this section
            either moved or hard coded to size so that the buttons are consistent.' And 'In the fix tools I need a selector option. When I zoom
