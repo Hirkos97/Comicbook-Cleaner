@@ -215,12 +215,12 @@ TOOL_BANNER["tone"] = "set Contrast / Light, then drag a box or click inside an 
 TOOL_GROUPS = (("clean", "Clean", "fix_stain"), ("repair", "Repair", "repair"), ("colour", "Colour", "colour"),
                ("letter", "Letters", "clean_text"), ("shape", "Shape", "trim"))   # (v0.37.22: 'Letters' - 'Lettering' was cut off; v0.37.25: Revert gone)
 GROUP_TIPS = {"clean": "Clean: dirt on the page - Stain (X), Spots (D or H), Eraser (O)",
-              "repair": "Repair: damage to the paper - Tear / crease (B), Tape smudge (G), Pen / pencil mark (K)",
+              "repair": "Repair: damage to the paper - Tear / crease (B), Tape smudge (G), Pen / pencil mark (K); Typing put over the scan",
               "colour": "Colour: Strengthen (C), Recover faded (E), Keep colour (N), True black (P), Add colour (I), Contrast / light (Q)",
               "letter": "Lettering: Clean text (T), Bold text (J), Redraw (W)", "shape": "Shape: Trim / rotate (M) - opens its window",
               "revert": "Revert (R): undo hand fixes in an area, or show the original scan there"}
 GROUP_TOOLS = {"clean": (("fix", "Stain", "X"), ("specks", "Spots", "D"), ("eraser", "Eraser", "O")),   # v0.36.98: Specks + White dots = Spots (H opens it too)
-               "repair": (("repair", "Tear / crease", "B"), ("tape", "Tape smudge", "G"), ("pen", "Pen / pencil", "K")),
+               "repair": (("repair", "Tear / crease", "B"), ("tape", "Tape smudge", "G"), ("pen", "Pen / pencil", "K"), ("typing", "Typing...", "")),   # (v0.37.47: Typing opens its own window)
                "colour": (("colour", "Strengthen", "C"), ("recover", "Recover faded", "E"), ("keepcol", "Keep colour", "N"),
                           ("black", "True black", "P"), ("pencil", "Add colour", "I"), ("tone", "Contrast / light", "Q")),
                "letter": (("text", "Clean text", "T"), ("bold", "Bold text", "J"), ("redraw", "Redraw", "W")),   # (v0.37.25: Bold text)
@@ -981,6 +981,10 @@ def describe_changes(r, opts=None):
     if r.get("review"):
         rows.append(("warn", "Check this page", r["review"]))
         rows.append(("warn", "Suggested fix", review_help(r["review"])[0]))
+    if r.get("typing_letters") or r.get("typing_logo"):
+        rows.append((True, "Typing over the scan removed", "; ".join((["%d letter(s) filled in from the page round them (what was printed under them is a guess)" % r["typing_letters"]]
+                                                                      if r.get("typing_letters") else []) +
+                                                                     (["the Internet Archive's see-through building taken off (what is under it is the scan's own)"] if r.get("typing_logo") else []))))
     if r.get("geometry"):
         rows.append((True, "Trimmed / rotated by hand", "%d change(s): %s (the page is only cut or turned; nothing is redrawn)" % (r["geometry"], r.get("geometry_text", ""))))
     if r.get("black_clicks"):
@@ -3364,6 +3368,192 @@ class TrimRotateDialog(tk.Toplevel):
                     self.app.apply_to_similar(edits)
                 except Exception:
                     log_error("Apply to similar pages: " + traceback.format_exc())
+
+
+class TypingDialog(tk.Toplevel):
+    """v0.37.47 'Remove typing': the ORIGINAL scan; drag a box round typing that was put over it and the letters found light up in red (a click on
+    a letter in a box picks its colour by hand). Nothing changes until Remove; then the page is cleaned again from the scan without them."""
+
+    def __init__(self, app, job, on_apply):
+        super().__init__(app)
+        self.title("Remove typing from this page")
+        self.configure(bg=BG)
+        self.app, self.job, self.on_apply = app, job, on_apply
+        self.orig = job.orig
+        had = cc.parse_untype((job.overrides or {}).get("untype", ""))
+        self.had = bool(had)
+        self.ia = "ia" in had                                         # (kept as it is: Page > Remove Internet Archive text sets it)
+        self.boxes = []                                               # [box (fractions), colour or None, mask cut to the box, info]
+        self.zoom, self.cx, self.cy = 1.0, 0.5, 0.5                    # 1 = the whole page
+        self._drag = self._pan = None
+        self._photo = self._small = None
+        bar = ttk.Frame(self, padding=(16, 8, 16, 14))
+        bar.pack(fill="x", side="bottom")
+        self.btn_go = ttk.Button(bar, text="Remove", command=self._apply, padding=(18, 6))
+        self.btn_go.pack(side="right")
+        ttk.Button(bar, text="Close", command=self.destroy, padding=(18, 6)).pack(side="right", padx=(0, 10))
+        ttk.Button(bar, text="Clear boxes", command=self._clear, padding=(12, 6)).pack(side="left")
+        ttk.Button(bar, text="\u2212", width=3, command=lambda: self._zoom_by(1 / 1.5)).pack(side="left", padx=(16, 0))
+        ttk.Button(bar, text="+", width=3, command=lambda: self._zoom_by(1.5)).pack(side="left", padx=(4, 0))
+        ttk.Button(bar, text="Whole page", command=lambda: self._zoom_by(0), padding=(8, 2)).pack(side="left", padx=(4, 0))
+        self.lbl = ttk.Label(self, text="", padding=(16, 4, 16, 0), wraplength=720, justify="left")
+        self.lbl.pack(fill="x", side="bottom")
+        ttk.Label(self, foreground=MUTED, padding=(16, 10, 16, 6), wraplength=720, justify="left",
+                  text="This is the original scan. Drag a box round the typing: the letters found turn red. Wrong ones? Click on one of the letters to "
+                       "pick its colour. The wheel zooms, right-drag moves the picture. The page's own black lettering looks like typing too, so "
+                       "keep the box to what should go.").pack(fill="x", side="top")
+        self.view = tk.Canvas(self, width=640, height=640, bg="#1a1a1a", highlightthickness=0, cursor="crosshair")
+        self.view.pack(fill="both", expand=True, padx=16)
+        self.view.bind("<Configure>", lambda e: self._draw())
+        self.view.bind("<ButtonPress-1>", self._down)
+        self.view.bind("<B1-Motion>", self._move)
+        self.view.bind("<ButtonRelease-1>", self._up)
+        self.view.bind("<ButtonPress-3>", lambda e: setattr(self, "_pan", (e.x, e.y, self.cx, self.cy)))
+        self.view.bind("<B3-Motion>", self._panned)
+        self.view.bind("<MouseWheel>", lambda e: self._zoom_by(1.25 if e.delta > 0 else 0.8, e))
+        self.view.bind("<Button-4>", lambda e: self._zoom_by(1.25, e))
+        self.view.bind("<Button-5>", lambda e: self._zoom_by(0.8, e))
+        self.bind("<Escape>", lambda e: self.destroy())
+        for it in had:
+            if it != "ia":
+                self._find(it[1], it[2])
+        try:
+            h = min(int(self.winfo_screenheight() * 0.86), 1100)
+            self.geometry("%dx%d" % (min(780, int(self.winfo_screenwidth() * 0.9)), h))
+            self.minsize(560, 460)
+        except Exception:
+            pass
+        self._say()
+        self._draw()
+
+    # ---- the picture on screen
+    def _place(self):
+        """(scale, x, y): where the page's top left corner is on the canvas, and how big the page is shown."""
+        cw, ch = max(self.view.winfo_width(), 50), max(self.view.winfo_height(), 50)
+        H, W = self.orig.shape[:2]
+        s = min(cw / W, ch / H) * self.zoom
+        x = (cw - W * s) / 2.0 if W * s <= cw else min(0.0, max(cw - W * s, cw / 2.0 - self.cx * W * s))
+        y = (ch - H * s) / 2.0 if H * s <= ch else min(0.0, max(ch - H * s, ch / 2.0 - self.cy * H * s))
+        return s, x, y
+
+    def _frac(self, ex, ey):
+        s, x, y = self._place()
+        H, W = self.orig.shape[:2]
+        return min(max((ex - x) / (W * s), 0.0), 1.0), min(max((ey - y) / (H * s), 0.0), 1.0)
+
+    def _draw(self):
+        try:
+            s, x, y = self._place()
+            H, W = self.orig.shape[:2]
+            cw, ch = self.view.winfo_width(), self.view.winfo_height()
+            x0, y0 = max(0, int(-x / s)), max(0, int(-y / s))
+            x1, y1 = min(W, int(math.ceil((cw - x) / s)) + 1), min(H, int(math.ceil((ch - y) / s)) + 1)
+            part = self.orig[y0:y1, x0:x1].copy()
+            for b, _c, m, _i in self.boxes:
+                bx, by = int(b[0] * W), int(b[1] * H)
+                ax0, ay0, ax1, ay1 = max(x0, bx), max(y0, by), min(x1, bx + m.shape[1]), min(y1, by + m.shape[0])
+                if ax1 > ax0 and ay1 > ay0:
+                    part[ay0 - y0:ay1 - y0, ax0 - x0:ax1 - x0][m[ay0 - by:ay1 - by, ax0 - bx:ax1 - bx] > 0] = (255, 40, 40)
+            size = (max(1, int(round(part.shape[1] * s))), max(1, int(round(part.shape[0] * s))))
+            self._photo = ImageTk.PhotoImage(Image.fromarray(cv2.resize(part, size, interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)))
+            self.view.delete("all")
+            self.view.create_image(x + x0 * s, y + y0 * s, anchor="nw", image=self._photo)
+            for b, _c, _m, i in self.boxes:
+                self.view.create_rectangle(x + b[0] * W * s, y + b[1] * H * s, x + b[2] * W * s, y + b[3] * H * s, width=2,
+                                           outline="#30d158" if i["letters"] else "#ffd60a")
+            if self._drag and len(self._drag) == 4:
+                self.view.create_rectangle(*self._drag, outline="#4c9aff", width=2)
+        except Exception:
+            pass
+
+    def _zoom_by(self, f, e=None):
+        if f == 0:
+            self.zoom, self.cx, self.cy = 1.0, 0.5, 0.5
+        else:
+            at = self._frac(e.x, e.y) if e is not None else (self.cx, self.cy)
+            new = min(max(self.zoom * f, 1.0), 12.0)
+            k = self.zoom / new                                        # (the spot under the pointer stays where it is)
+            self.cx, self.cy, self.zoom = at[0] + (self.cx - at[0]) * k, at[1] + (self.cy - at[1]) * k, new
+        self._draw()
+
+    def _panned(self, e):
+        if self._pan is None:
+            return
+        px, py, cx, cy = self._pan
+        s, _x, _y = self._place()
+        H, W = self.orig.shape[:2]
+        self.cx, self.cy = min(max(cx - (e.x - px) / (W * s), 0.0), 1.0), min(max(cy - (e.y - py) / (H * s), 0.0), 1.0)
+        self._draw()
+
+    # ---- marking
+    def _down(self, e):
+        self._drag = (e.x, e.y)
+
+    def _move(self, e):
+        if self._drag:
+            self._drag = (self._drag[0], self._drag[1], e.x, e.y)
+            self._draw()
+
+    def _up(self, e):
+        d, self._drag = self._drag, None
+        if not d:
+            return
+        if abs(e.x - d[0]) <= 4 and abs(e.y - d[1]) <= 4:
+            self._pick(*self._frac(e.x, e.y))
+        else:
+            (ax, ay), (bx, by) = self._frac(d[0], d[1]), self._frac(e.x, e.y)
+            box = (min(ax, bx), min(ay, by), max(ax, bx), max(ay, by))
+            if box[2] - box[0] > 0.004 and box[3] - box[1] > 0.002:
+                self._find(box, None)
+        self._say()
+        self._draw()
+
+    def _find(self, box, colour, at=None):
+        box = tuple(round(float(v), 5) for v in box)                   # (as it is kept: what is shown is what is removed)
+        m, i = cc.find_typing(self.orig, box, colour)
+        H, W = m.shape
+        cut = m[int(box[1] * H):int(math.ceil(box[3] * H)), int(box[0] * W):int(math.ceil(box[2] * W))].copy()
+        row = [box, colour, cut, i]
+        if at is None:
+            self.boxes.append(row)
+        else:
+            self.boxes[at] = row
+
+    def _pick(self, fx, fy):
+        """A click in a box: the letters are of the colour under the pointer (the most even spot close to it)."""
+        for k in range(len(self.boxes) - 1, -1, -1):
+            b = self.boxes[k][0]
+            if b[0] <= fx <= b[2] and b[1] <= fy <= b[3]:
+                H, W = self.orig.shape[:2]
+                x, y = min(W - 1, int(fx * W)), min(H - 1, int(fy * H))
+                p = self.orig[max(0, y - 1):y + 2, max(0, x - 1):x + 2].reshape(-1, 3)
+                self._find(b, tuple(int(v) for v in np.median(p, axis=0)), k)
+                return
+
+    def _clear(self):
+        self.boxes = []
+        self._say()
+        self._draw()
+
+    def _say(self):
+        n = sum(r[3]["letters"] for r in self.boxes)
+        none = sum(1 for r in self.boxes if not r[3]["letters"])
+        if self.boxes:
+            t = "%d letter(s) found in %d box(es)." % (n, len(self.boxes))
+            if none:
+                t += "  No typing found in the yellow box: click on one of its letters, or draw the box closer."
+        else:
+            t = "Nothing is marked: the typing taken off before comes back." if self.had and not self.ia else "Drag a box round the typing."
+        self.lbl.configure(text=t)
+        back = self.had and not self.boxes and not self.ia
+        self.btn_go.configure(text="Put it back" if back else "Remove", state="normal" if n or back or (self.had and not self.boxes) else "disabled")
+
+    def spec(self):
+        return cc.format_untype((["ia"] if self.ia else []) + [("box", r[0], r[1]) for r in self.boxes if r[3]["letters"]])
+
+    def _apply(self):
+        if self.on_apply(self.job, self.spec()):
+            self.destroy()
 
 
 ENRICH_LEVELS = (("Off", 0.0), ("Gentle", 0.7), ("Medium", 1.0), ("Rich", 1.8))   # v0.37.27 ('I want the highest value to be a much deeper colour enrichment. I would place
@@ -6426,6 +6616,8 @@ class App(_TkBase):
         self._page_menu.add_command(label="Save a test sample...", command=lambda: self.open_test_sample())   # (entry 4)
         self._page_menu.add_command(label="Apply to similar pages...  (Shift+M)", command=lambda: self.apply_to_similar())   # (entry 5, v0.37.38)
         self._page_menu.add_command(label="Find damage...  (F)", command=lambda: self.find_damage())                         # (entry 6, v0.37.41)
+        self._page_menu.add_command(label="Remove Internet Archive text and logo", command=lambda: self.remove_ia())          # (entry 7, v0.37.47)
+        self._page_menu.add_command(label="Remove typing...", command=lambda: self.open_typing())                             # (entry 8, v0.37.47)
         self.btn_page.configure(menu=self._page_menu)
         self._page_menu.configure(postcommand=self._page_menu_states)     # v0.37.44: during a run only the test sample can be picked
         hover_text(self.btn_page, lambda s: self.status.configure(text=s), "Page: this page's type, Enrich colour, Match colour to another page, "
@@ -7093,6 +7285,7 @@ class App(_TkBase):
         Opening any page (a strip, Next / Back) brings it all back."""
         self._tools_off()
         self._finished = True
+        self._tools_lazy = False                                        # (v0.37.48: a click on a tool must not get the page that was here ready again)
         self._shown = None
         self._tok += 1                                                  # (a wait still running for the page would put it back on screen)
         self._sw_tok += 1
@@ -7109,6 +7302,7 @@ class App(_TkBase):
         self._place_acts()
         self._sync_view_box()
         self._page_card_shown(False)
+        self._set_fix_buttons()                                         # v0.37.48: no page open: the tools, Undo fix, Reset page and Push are greyed
         self.refresh_strip()
 
     def _sync_view_box(self):
@@ -7581,7 +7775,7 @@ class App(_TkBase):
 
     def _set_decision_buttons(self):
         """Enter never saves (v0.36.71: only Finalize does): it goes to the next page, and a flagged page counts as looked at."""
-        job = self._page()
+        job = None if getattr(self, "_finished", False) and not self.auto_accept else self._page()   # (v0.37.48: after the last page there is none to push)
         if self.review_only:
             text = "Looks good, next  (Enter)"
         elif job is not None and job.conv:
@@ -7699,7 +7893,7 @@ class App(_TkBase):
         self.btn_tools.configure(text="Fix tools" + ("  -  %s" % TOOL_LABEL.get(cur, cur) if cur else ""))
 
     def _set_fix_buttons(self):
-        job = self.jobs[self.idx] if 0 <= self.idx < len(self.jobs) else None
+        job = self.jobs[self.idx] if 0 <= self.idx < len(self.jobs) and (not getattr(self, "_finished", False) or self.auto_accept) else None   # (v0.37.48: no page open, no tools)
         self._set_decision_buttons()
         ready = bool(job and job.state == "saved" and job.clean is not None and job.error is None) and not job.conv
         tools = ready or (bool(job) and not job.conv and bool(getattr(self, "_tools_lazy", False)))     # (a processed page shown from its working copy: clicking a tool gets them ready)
@@ -8244,7 +8438,7 @@ class App(_TkBase):
         if self._nav_blocked() or not self.jobs or not (0 <= self.idx < len(self.jobs)):
             return
         order = self._completed_order()
-        if self.idx in order:                                # on a completed page: the one saved before it
+        if self.idx in order and not getattr(self, "_finished", False):         # on a completed page: the one saved before it
             pos = order.index(self.idx)
             k = order[pos + 1] if pos + 1 < len(order) else None
         else:
@@ -9030,6 +9224,10 @@ class App(_TkBase):
 
     # -- review tools: next flagged page, mark + fix a stain, undo, peek
     def _cur(self):
+        """The page on screen with its cleaned picture in memory, or None. v0.37.48: None too when the main window is empty (after the last page): Z, Reset
+        page and the tools worked on the page you could no longer see, so a page just saved was changed behind your back and 'not saved yet' at Quit."""
+        if getattr(self, "_finished", False) and not self.auto_accept:
+            return None
         if 0 <= self.idx < len(self.jobs) and self.jobs[self.idx].clean is not None:
             return self.jobs[self.idx]
         return None
@@ -9176,6 +9374,10 @@ class App(_TkBase):
 
     def pick_sub(self, tool):
         """A tool in the row under the toolbar."""
+        if tool == "typing":                                       # v0.37.47: its own window
+            self.var_sub.set(self._cur_tool() or "")
+            self.open_typing()
+            return
         if tool == "trim":
             self.open_trim_rotate()
             return
@@ -9251,7 +9453,7 @@ class App(_TkBase):
             self._sub_group = g
             self.lbl_group.configure(text=(dict((k, l) for k, l, _i in TOOL_GROUPS)[g]) if g else "")   # (v0.37.2: no colon)
             for t, lab, key in GROUP_TOOLS.get(g, ()):
-                rb = ttk.Radiobutton(self.sub_box, text="%s  (%s)" % (lab, key), value=t, variable=self.var_sub, style="Toolbutton",
+                rb = ttk.Radiobutton(self.sub_box, text="%s  (%s)" % (lab, key) if key else lab, value=t, variable=self.var_sub, style="Toolbutton",
                                      padding=(10, 3), command=lambda t=t: self.pick_sub(t))
                 self.sub_btns.append(rb)
             self._sub_layout()                                        # (v0.37.1: three to a line, or two in a narrow card)
@@ -10549,6 +10751,68 @@ class App(_TkBase):
         self.status.configure(text="Page %s. Z undoes." % "; ".join(texts))
         return True
 
+    # ---- v0.37.47: typing put over the scan
+    def _typing_job(self, what, fn):
+        """The page on screen, ready for `what` (its scan and cleaned page in memory), or None (the reason is in the status line, or `fn` runs when it is)."""
+        if self.auto_accept or self._convert_blocks():
+            return None
+        if self._when_tools_ready(fn):
+            return None
+        job = self._cur()
+        if job is None or job.orig is None or not job.done.is_set():
+            self.status.configure(text="%s: wait until the page has finished cleaning, then try again." % what)
+            return None
+        return job
+
+    def open_typing(self):
+        job = self._typing_job("Remove typing", self.open_typing)
+        if job is None:
+            return
+        for t in self.TOOL_HINTS:                                   # a tool left on would take the clicks meant for the window
+            setattr(self, t + "_mode", False)
+        self._sync_tools()
+        TypingDialog(self, job, self.apply_typing)
+
+    def remove_ia(self):
+        """Page > Remove Internet Archive text and logo: looked for first (a second or two); nothing is changed unless it is clearly there."""
+        job = self._typing_job("Remove Internet Archive text", self.remove_ia)
+        if job is None:
+            return
+        old = cc.parse_untype(job.overrides.get("untype", ""))
+        if "ia" in old:
+            self.status.configure(text="The Internet Archive's text is already taken off this page. Undo (Z) or Reset page brings it back.")
+            return
+        self.status.configure(text="Looking for the Internet Archive's text and logo...")
+        self.update_idletasks()
+        try:
+            _m, i, fit = cc.find_ia(job.orig)
+        except Exception:
+            log_error("Remove Internet Archive text: " + traceback.format_exc())
+            i, fit = {"letters": 0}, None
+        if not i["letters"] and fit is None:
+            self.status.configure(text="No Internet Archive text or logo was found on this page, so nothing was changed. For other typing: Repair > Typing.")
+            return
+        words = "%s%s" % ("%d letters" % i["letters"] if i["letters"] else "no letters", " and the logo" if fit is not None else
+                          " (the logo was not clearly found, so that part is left alone)")
+        self.apply_typing(job, cc.format_untype(["ia"] + old), "Internet Archive: " + words)
+
+    def apply_typing(self, job, spec, words=None):
+        """Take the typing `spec` names off this page (kept as a choice of this page) and clean it again from the scan. Z undoes. True when done."""
+        if job is not self._cur() or not job.done.is_set() or self.auto_accept:
+            self.status.configure(text="Remove typing: another page is on screen or being cleaned now. Go back to the page and try again.")
+            return False
+        if spec == job.overrides.get("untype", ""):
+            return True
+        before = self._step_snapshot(job)
+        self._set_override(job, "untype", spec or None)
+        if before is not None:
+            job.step_undo.append({"snap": before, "hist": len(job.history), "go": True})
+            del job.step_undo[:-40]
+        self.reprocess_current()
+        self.status.configure(text=((words + " taken off. ") if words else "Typing taken off. " if spec else "The typing is put back. ") +
+                              "The page is cleaned again from the scan (some seconds). Z undoes.")
+        return True
+
     def undo_fix(self):
         if self._convert_blocks():
             return
@@ -10561,6 +10825,9 @@ class App(_TkBase):
             b_e, b_o = self._edits_key(job), dict(job.overrides)
             self._step_restore(job, u["snap"])
             self._after_steps(job, b_e, b_o, "Last change to the steps undone.")
+            if u.get("go") and job.overrides != b_o:                 # v0.37.47: Remove typing cleaned the page at once, so taking it back does too
+                self.reprocess_current()
+                self.status.configure(text="The typing is back: the page is cleaned again from the scan as it was.")
             self._set_fix_buttons()
             return
         if not job.history:
@@ -10643,8 +10910,8 @@ class App(_TkBase):
         self.status.configure(text="Page %d: %s  [%s]%s" % (k + 1, j.rel.name, self.save_status(j), why))
 
     def _goto_page(self, k):
-        if 0 <= k < len(self.jobs) and k != self.idx and not self.auto_accept:
-            self._goto(k)
+        if 0 <= k < len(self.jobs) and (k != self.idx or getattr(self, "_finished", False)) and not self.auto_accept:   # (v0.37.48: after the last page nothing is on the
+            self._goto(k)                                 # picture: the page that was there last - the only one of a one-page folder - opens again too)
         elif k == self.idx:                               # a plain click on the page on screen: only that page is picked
             self._anchor = k
             self.clear_selection()
@@ -10775,7 +11042,7 @@ class App(_TkBase):
 
     def _page_menu_states(self):
         """v0.37.44: the Page menu is about to open: its entries as the page and the run allow."""
-        for i_ in (5, 6):
+        for i_ in (5, 6, 7, 8):
             self._page_menu.entryconfigure(i_, state="normal")
         self._set_fix_buttons()
 
@@ -10786,7 +11053,7 @@ class App(_TkBase):
             live = bool(self.auto_accept)
             self._page_menu.entryconfigure(4, label="Save a test sample...  (pauses the run)" if live else "Save a test sample...")
             if live:
-                for i_ in (0, 1, 2, 5, 6):
+                for i_ in (0, 1, 2, 5, 6, 7, 8):
                     self._page_menu.entryconfigure(i_, state="disabled")
                 view = getattr(self, "_run_view", None)
                 self._page_menu.entryconfigure(4, state="normal" if self._run_view_on() and not view.conv else "disabled")
@@ -11886,7 +12153,7 @@ class App(_TkBase):
         lost = self._unfinal()
         if (lost or self.auto_accept) and ask_choice(
                 self, APP_TITLE, ("Quit without saving?\n\n%d cleaned page(s) are not saved yet (page %s%s). They are lost if you quit now; hand fixes are remembered for the next time "
-                                  "you process these pages.\n\nTo keep them, go back and click %s (the ... menu on the TO DO belt)." % (
+                                  "you process these pages.\n\nTo keep them, go back and click More \u25be > %s (at the bottom, beside WHOLE BOOK)." % (
                                       len(lost), ", ".join(str(self.jobs.index(j) + 1) for j in lost[:8]), ", ..." if len(lost) > 8 else "", FINAL_TEXT)) if lost else
                 "Quit while pages are being processed?\n\nNothing has been saved yet.",
                 [("Quit anyway", "yes"), ("Keep working", "no")], default=1, cancel="no") != "yes":
@@ -12186,7 +12453,7 @@ class WindowCheck:
             app.var_mark.set("box")
             self.pump((lambda t: lambda: time.time() - t > 0.3)(time.time()))
             subs = [str(b.cget("text")) for b in app.sub_btns]
-            listed = any(t.startswith("Pen / pencil") and "(K)" in t for t in subs) and len(subs) == 3
+            listed = any(t.startswith("Pen / pencil") and "(K)" in t for t in subs) and "Typing..." in subs and len(subs) == 4
             app._set_box(x0 / W, y0 / H, x1 / W, y1 / H)
             reg = job.clean[y0:y1, x0:x1].astype(int)
             gone = int(np.abs(reg - np.array([200, 70, 50])).max(axis=2).max()) < 45
@@ -12201,6 +12468,55 @@ class WindowCheck:
             return listed and gone and rec and back, ("in Repair's row %s (%s), pen line gone %s, recorded %s, undone and off %s"
                                                       % (listed, ", ".join(subs), gone, rec, back))
         self.step("Repair > Pen / pencil (K): a box takes a pen line", pen_mark)
+
+        def typing():                                      # v0.37.47: Repair > Typing: a box in its window finds the letters, Remove cleans the page without them, Z brings them back
+            job = app._cur()
+            if job is None or job.orig is None:
+                return False, "no cleaned page on screen"
+            i0 = app.idx
+            H, W = job.orig.shape[:2]
+            keep_o, keep_f = job.orig, job._f
+            b = (0.1, 0.42, 0.95, 0.55)
+            page = job.orig.copy()
+            cv2.putText(page, "Scanned by A. Library", (int(W * 0.14), int(H * 0.5)), cv2.FONT_HERSHEY_SIMPLEX, W / 700.0, (125, 125, 125), max(2, int(W / 260)), cv2.LINE_AA)
+            job.orig, job._f = page, page.astype(np.float32) / 255.0
+            ready = lambda: app.idx == i0 and job.done.is_set() and job.done_sig == job.want_sig and app._cur() is job and app.pane_c.img is not None and not app.lbl_busy.winfo_ismapped()
+            try:
+                app.pick_sub("typing")
+                self.pump((lambda t: lambda: time.time() - t > 0.6)(time.time()))
+                d = next((w_ for w_ in app.winfo_children() if isinstance(w_, TypingDialog)), None)
+                if d is None:
+                    return False, "the window did not open"
+                off = str(d.btn_go.cget("state")) == "disabled"
+                s, x, y = d._place()
+                ev = lambda fx, fy: type("E", (), {"x": x + fx * W * s, "y": y + fy * H * s})()
+                d._down(ev(b[0], b[1])); d._move(ev(b[2], b[3])); d._up(ev(b[2], b[3]))
+                self.shot("Remove typing - the letters found are red", d)
+                n = sum(r_[3]["letters"] for r_ in d.boxes)
+                d.btn_go.invoke()
+                closed = not d.winfo_exists()
+                self.pump(ready, 120)
+                self.pump((lambda t: lambda: time.time() - t > 0.5)(time.time()))
+                rep = dict(job.report or {})
+                took = rep.get("typing_letters", 0) >= 14 and "untype" in job.overrides and "typing" in str(rep.get("notes", ""))
+                app.undo_fix()
+                self.pump((lambda t: lambda: time.time() - t > 0.3)(time.time()))
+                self.pump(ready, 120)
+                self.pump((lambda t: lambda: time.time() - t > 0.5)(time.time()))
+                back = "untype" not in job.overrides and not (job.report or {}).get("typing_letters")
+                app.remove_ia()                                   # not an Internet Archive page: nothing may change
+                none = "untype" not in job.overrides and "No Internet Archive" in str(app.status.cget("text"))
+            finally:
+                job.orig, job._f = keep_o, keep_f
+                job.done_sig = None                               # (same settings, another picture: without this it would not be cleaned again)
+                job.done.clear()
+                app.reprocess_current()
+                self.pump(ready, 120)
+                self.pump((lambda t: lambda: time.time() - t > 0.5)(time.time()))
+            return off and n >= 14 and closed and took and back and none, (
+                "Remove off with nothing marked %s, %d letters found, window closed %s, taken off and noted %s, Z brings them back %s, no Internet Archive page - nothing changed %s"
+                % (off, n, closed, took, back, none))
+        self.step("Repair > Typing: a box finds the letters, Remove takes them, Undo brings them back", typing)
 
         def damage():                                      # v0.37.41: Page > Find damage (F) finds a pen line on its own; Fix ticked takes it
             job = app._cur()
@@ -12768,10 +13084,10 @@ class WindowCheck:
                 edge = right                                                                     # (v0.37.5: under the picture, inside the window)
                 fits = all(w.winfo_rootx() + w.winfo_width() <= edge + 2 and w.winfo_width() >= w.winfo_reqwidth() - 2 for w in (app.lbl_run, app.btn_pause, app.btn_stop))
                 app._page_menu_states()                    # v0.37.44: Page is beside Stop; only the test sample can be picked, and it takes the
-                st_ = [str(app._page_menu.entrycget(i_, "state")) for i_ in (0, 1, 2, 4, 5, 6)]          # page in the picture
+                st_ = [str(app._page_menu.entrycget(i_, "state")) for i_ in (0, 1, 2, 4, 5, 6, 7, 8)]    # page in the picture
                 in_run = app.btn_page.winfo_ismapped() and app.btn_page.winfo_rootx() + app.btn_page.winfo_width() <= edge + 2 and \
                     app.btn_page.winfo_rooty() + app.btn_page.winfo_height() <= app.winfo_rooty() + app.winfo_height() and \
-                    st_ == ["disabled"] * 3 + ["normal"] + ["disabled"] * 2
+                    st_ == ["disabled"] * 3 + ["normal"] + ["disabled"] * 4
                 asked, real_dlg = [], globals()["TestSampleDialog"]
                 globals()["TestSampleDialog"] = lambda a_, cb_: asked.append(a_._cur())
                 want_ = app._run_view
@@ -12833,6 +13149,25 @@ class WindowCheck:
                         "says so %s; Push saved the page again and it is the last one saved %s; no second Push under the picture %s") % (
                 first, second, side, pulled, not_clean, pushed, in_row)
         self.step("page belt: Return to Queue / Push to Completed / a COMPLETED page comes back", belt)
+
+        def reopen():                                      # v0.37.48: after the last page the big picture is empty: that page opens again, and Z / the tools have nothing to work on
+            pause = lambda s_: self.pump((lambda t: lambda: time.time() - t > s_)(time.time()))
+            k = app._completed_order()[0]
+            job = app.jobs[k]
+            app._goto(k)
+            self.pump(lambda: app._cur() is job and job.done.is_set(), 60); pause(0.5)
+            app._end_view("All pages are done.")
+            pause(0.3)
+            sig, ver = app._edit_sig(job), job.stage_ver
+            greyed = all(str(b_.cget("state")) == "disabled" for b_ in (app.btn_undo, app.btn_full, app.btn_back))
+            self.shot("after the last page: no page open, tools greyed")
+            app.undo_fix(); app.full_reset()               # (the Z key)
+            pause(0.5)
+            same = app._edit_sig(job) == sig and job.stage_ver == ver and app._saved_now(job)
+            app._activate_page(k); pause(0.6)              # a click on it in COMPLETED
+            back = not app._finished and app.idx == k and app.pane_c.img is not None and str(app.btn_back.cget("state")) == "normal"
+            return greyed and same and back, "Undo, Reset page and Push greyed with no page open %s, Z changed nothing %s, a click in COMPLETED opened the page %s" % (greyed, same, back)
+        self.step("after the last page: it opens again from COMPLETED, Z does nothing until then", reopen)
         return self.finish()
 
     def finish(self):

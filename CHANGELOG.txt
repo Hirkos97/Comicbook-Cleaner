@@ -1,3 +1,62 @@
+0.37.49 FADED FIRST AND LAST LETTERS OF A COLUMN OF WORDS ARE KEPT.
+        1. WHAT WAS WRONG. On cag008_041 'go for' came out as 'g  f r' and 'other' as 'ther'; on cag006_020 'your' and 'for' at the right edge were
+           almost gone. Two steps did it. The margin step takes the art to begin at the first nearly black ink; where the page is browned the
+           letters are paler, so its box began 220 px inside the first column and the letters outside it were wiped as dirt. The edge step
+           (clean_edge_residue) looks at a blurred page, where small grey letters look like a stain, and bleached them.
+        2. THE FIX. comic_cleaner.py _lines_run_on: when at least 3 lines of clear letters reach over a side of that box, the rest of each line
+           out there is words too: the letters standing in its rows are kept, one word gap after the other, however pale. Both steps use it.
+        3. WHAT IS NOT CHANGED. A side with a frame line. One or two lines alone. Smudges and dots above, below and beside the lines.
+        4. LIMITS. Only left and right, and only straight lines. The letters are kept, not darkened: they stay a little paler and bluer than the
+           rest. A smudge that touches a letter in such a line stays with it. Pages already finished: clean them again from the original scan.
+        5. TESTS. edge_tools_tests.py v143_faded_letters_at_the_edge, on pages drawn by the test; mutants that fail: the letters wiped as margin
+           dirt, the letters bleached. All 80 golden pages were cleaned with 0.37.48 and 0.37.49: cag008_041, cag006_020 and cag008_021 change (all
+           looked at), one more by 16 dots, the other 76 are the same.
+
+0.37.48 A SAVED PAGE THAT 'IS NOT SAVED', AND PICTURES PRINTED TO THE EDGE OF THE PAGE.
+        1. WHAT WAS WRONG. (a) 'I cleaned a single issue and moved it to completed. Now when I try to close, I am told it is not save.' After the
+           last page the big picture is empty and says 'Open a page from COMPLETED', but a click on the page that was there last (the only one of a
+           one-page folder) did nothing: it still counted as the page on screen. Undo fix (Z), Reset page and the tools did still work on that
+           page: Z took the last fix off a page nobody could see, so it was no longer the one just saved, and Quit said so. The file on disk was
+           the good one. The warning also named a menu that has moved. (Which key was pressed is not known: this is the way it was reproduced.)
+           (b) The sides of a drawing printed to the page edge (page 2 of a 1916 book) were painted over as if damaged, its top was wiped as
+           margin dirt, and the page was then trimmed to centre it. On cag006_020 the first letters of the left column and the page number went.
+        2. THE FIX. (a) comic_cleaner_gui.py: _goto_page and pull_completed open that page again; _cur gives no page while none is open, so Z,
+           Reset page and the tools do nothing and are greyed, Push too; the warning names More > Save unsaved pages, beside WHOLE BOOK.
+           (b) comic_cleaner.py rebuild_sides: a strip is damage only when it ends where the paper begins. When at least 3 drawn marks, along 30%
+           of the side, run on past it (art_crosses), the side is left alone; on two sides or more, all four are, the page is not centred, its
+           margins are not cleaned of dirt and it is not taken for an almost empty page. A cut stops 4 px before printed words
+           (lettering_at_sides). The report says 'the picture is printed to the page edge'.
+        3. WHAT IS NOT CHANGED. A torn, stained or shaded strip on a page with a margin is taken as before. Saving, Enter, the order of pages.
+        4. LIMITS. On a picture printed to the edge on two sides a really torn edge now stays too: use Trim / rotate. A pale picture that
+           touches one side only can still lose its palest parts in the margins. Pages already finished keep what they have: clean them again
+           from the original scan.
+        5. TESTS. edge_tools_tests.py v141_picture_to_the_edge and v142_no_page_open, on pages drawn by the test; mutants that fail: not looking
+           whether the drawing goes on, the other sides painted over, the cut over the letters, the top wiped, the page not opening again, Z on a
+           page not on screen. Window check: new step 'after the last page'. Golden set on the PC: 77 of 80 pages pass as they were; cag006_020 and
+           cag008_041 (words at the edge are back) and valkyrie1_008 (the top strip of the art is back) were looked at and accepted, and the
+           size limits of cag006_020 (now 1920x2738) and cag008_041 (now 1906x2677) were raised to what they keep now, with the owner's OK. The
+           1916 page changes too.
+
+0.37.47 REMOVE TYPING: LETTERS PUT OVER A SCAN, AND THE INTERNET ARCHIVE'S TEXT AND BUILDING.
+        1. WHAT WAS ASKED. 'I would like a remove typing from image fix', with page 2 of a 1916 book from the Internet Archive ('Digitized by
+           the Internet Archive ...', a web address and a faint building over the whole page).
+        2. WHAT IT DOES. Repair > Typing... (also Page > Remove typing...) opens the ORIGINAL scan: drag a box, the letters found turn red (a
+           click on a letter picks the colour by hand), Remove. Page > Remove Internet Archive text and logo looks for that site's grey lines and
+           building and takes them off in one click; when they are not clearly there nothing is changed. Z undoes, Reset page too.
+           How (comic_cleaner.py): a choice of the page, Options.untype, used on the scan before anything is measured (untype_page).
+           find_typing: spots of one even colour, letter-sized, of one stroke thickness, standing on a line. ia_logo_fit: the building's outline
+           is laid over the page where all its sides show the same small step to grey; it is a 10% tint of grey 125, so it is computed off and the
+           print under it comes back. fill_from_near: the letters are solid, so they are filled from the outside in with the best matching small
+           pieces of the page round them (lines first). The last four pages' results are kept, so cleaning again does not repeat it.
+        3. WHAT IS NOT CHANGED. Pages without this choice are cleaned exactly as before (it is off by default). Only the letters' and the
+           building's pixels change. The original file is never touched.
+        4. LIMITS. What was printed under solid letters is gone; the fill is a guess and can break a fine line. Black typing over black line art
+           needs a close box. About 15 s on a 7-megapixel page the first time. The slider's ORIGINAL side shows the scan without the typing.
+           The Internet Archive's page was tried on one real book (and drawn ones at other sizes); a very dark page may hide the building from it.
+        5. TESTS. edge_tools_tests.py v140_remove_typing on pages drawn by the test: found, in place, the print under the building back to within
+           0.3 (was 9), no grey left, nothing else changed, an ordinary page left alone, damaged choices, tiny pages; mutants that fail: the
+           building left, the letters left. Window check: new step 'Repair > Typing' (box, Remove, Undo, no Internet Archive page).
+
 0.37.46 THE AUTOMATIC TESTS PASS ON GITHUB AGAIN.
         1. WHAT WAS WRONG. 7 checks of v125_golden_only_changed_code failed on GitHub, so nothing could be released. The golden check notes which
            functions a page used by the start of their file's name. GitHub's Windows computer opens them by a short folder name

@@ -7303,7 +7303,7 @@ def v106_saving_shown():
     check("quit while pages are written offers 'Wait, then quit' (and counts pages handed over, not only the saver's queue)",
           '("Wait, then quit", "wait")' in gui and "writing = sum(1 for j in self.jobs if self._saving(j))" in gui)
     check("Convert issue opens the save window", "self._save_progress_start(queued)" in gui)
-    check("the quit message says where 'Save unsaved pages' is", "(the ... menu on the TO DO belt)" in gui)
+    check("the quit message says where 'Save unsaved pages' is", "More \\u25be > %s (at the bottom, beside WHOLE BOOK)" in gui and "on the TO DO belt).\"" not in gui)
 
 
 def v105_webp_small():
@@ -10374,7 +10374,7 @@ def v137_page_menu_in_run():
 
     class M:
         def __init__(self):
-            self.st = {i: "normal" for i in (0, 1, 2, 4, 5, 6)}
+            self.st = {i: "normal" for i in (0, 1, 2, 4, 5, 6, 7, 8)}
 
         def entryconfigure(self, i, state=None, label=None):
             if state:
@@ -10391,7 +10391,7 @@ def v137_page_menu_in_run():
         a._place_acts()
         a._page_menu_live()
         return a
-    only = {0: "disabled", 1: "disabled", 2: "disabled", 4: "normal", 5: "disabled", 6: "disabled"}
+    only = {0: "disabled", 1: "disabled", 2: "disabled", 4: "normal", 5: "disabled", 6: "disabled", 7: "disabled", 8: "disabled"}
     go, held = app(g, True, False), app(g, False, True)
     check("v137 Page is beside Pause / Stop while a run goes and while it is paused",
           go._acts_want == held._acts_want == ["lbl_acts_run", "btn_page"], (go._acts_want, held._acts_want))
@@ -10399,7 +10399,7 @@ def v137_page_menu_in_run():
           and set(held._page_menu.st.values()) == {"normal"}, (go._page_menu.st, held._page_menu.st))
     m = app(gui_mutant(("want = [self.lbl_acts_run, self.btn_page]", "want = [self.lbl_acts_run]")), True, False)
     check("v137 (mutant): without Page in the row - noticed", "btn_page" not in m._acts_want)
-    m = app(gui_mutant(("            if live:\n                for i_ in (0, 1, 2, 5, 6):", "            if live:\n                for i_ in ():")), True, False)
+    m = app(gui_mutant(("            if live:\n                for i_ in (0, 1, 2, 5, 6, 7, 8):", "            if live:\n                for i_ in ():")), True, False)
     check("v137 (mutant): the choices that change a page left on - noticed", m._page_menu.st != only)
 
 
@@ -10457,11 +10457,282 @@ def v139_banner_bold_writing():
     check("v139 (mutant): the old 35% rule stops in the writing - noticed", m.find_footer_banner(page(0.30)) < 98)
     m2 = mutant(("BANNER_ROW_DARK = 0.20  ", "BANNER_ROW_DARK = 0.0  "))
     check("v139 (mutant): no limit at all goes past the white rows - noticed", m2.find_footer_banner(page(0.10, rows=8)) == 98)
+def v140_remove_typing():
+    """v0.37.47 ('I would like a remove typing from image fix', an Internet Archive page of a 1916 book): the letters put over a scan are found
+    and filled from the page round them, the Internet Archive's see-through building is taken off exactly, and nothing else on the page changes;
+    an ordinary page is left as it is. All pages here are drawn by the test (no scans)."""
+    H, W = 1573, 1097
+    rng = np.random.default_rng(5)
+    art = np.empty((H, W, 3), np.float32)
+    art[:] = (250, 234, 204)
+    art += rng.normal(0, 1.5, (H, W, 1))
+    art = np.clip(art, 0, 255).astype(np.uint8)
+    cv2.circle(art, (330, 760), 150, (110, 165, 195), -1, cv2.LINE_AA)                 # a blue area, lines and printing dots
+    for x in range(40, W, 90):
+        cv2.line(art, (x, 60), (W - x, H - 60), (120, 170, 195), 3, cv2.LINE_AA)
+    for yy in range(1000, 1300, 8):
+        for xx in range(60 + (yy // 8 % 2) * 4, 520, 8):
+            cv2.circle(art, (xx, yy), 2, (150, 185, 200), -1)
+    cov = cc.ia_logo_mask(art.shape, (0.5, W / 2.0, H / 2.0, 0.1))
+    q = (cov * 0.10)[..., None]
+    tint = np.round(art * (1 - q) + 125 * q).astype(np.uint8)
+    page, words = tint.copy(), np.zeros((H, W), np.uint8)
+    for k, t in enumerate(("Digitized by the Internet Archive", "in 2007 with funding from", "Microsoft Corporation")):
+        for im, col in ((page, (125, 125, 125)), (words, 255)):
+            cv2.putText(im, t, (260, 740 + 50 * k), cv2.FONT_HERSHEY_SIMPLEX, 1.0, col, 3, cv2.LINE_AA)
+    m, i, fit = cc.find_ia(page)
+    check("v140 the Internet Archive's lines are found (%d letters in %d lines)" % (i["letters"], i["rows"]), 60 <= i["letters"] <= 80 and i["rows"] == 3, i)
+    check("v140 ... every pixel of them (%.1f%% missed)" % (100.0 * float((m[words > 60] == 0).mean())), float((m[words > 60] == 0).mean()) < 0.01)
+    check("v140 its building is found in place (%s)" % (None if fit is None else [round(v, 3) for v in fit],), fit is not None and abs(fit[0] - 0.5) < 0.004
+          and abs(fit[1] - W / 2.0) < 2 and abs(fit[2] - H / 2.0) < 2 and abs(fit[3] - 0.1) < 0.015, fit)
+    info = {}
+    f = page.astype(np.float32) / 255.0
+    f0 = f.copy()
+    out = cc.untype_page(f, "ia", info)
+    o8 = cc.to_u8(out)
+    free = m == 0
+    inside = free & (cov > 0.99)
+    err, was = float(np.abs(o8[inside].astype(int) - art[inside]).mean()), float(np.abs(page[inside].astype(int) - art[inside]).mean())
+    check("v140 under the building the page is as it was printed (off by %.2f, was %.2f)" % (err, was), err < 1.2 and was > 6, (err, was))
+    away = free & (cov == 0) & (cv2.dilate((cov > 0).astype(np.uint8), np.ones((9, 9), np.uint8)) == 0)
+    check("v140 nothing else on the page changes, and the picture handed in is left alone", np.array_equal(out[away], f[away]) and np.array_equal(f, f0))
+    grey = lambda im: int(((np.abs(im.astype(int) - 125).max(axis=2) < 12) & (words > 60)).sum())
+    check("v140 no grey of the letters is left (%d px, was %d)" % (grey(o8), grey(page)), grey(o8) == 0 and grey(page) > 3000, (grey(o8), grey(page)))
+    hid = m > 0
+    e_fill = float(np.abs(o8[hid].astype(int) - art[hid]).mean())
+    check("v140 what is filled in is close to what was printed there (off by %.1f)" % e_fill, e_fill < 14, e_fill)
+    a2 = cc.fill_from_near(tint, m)
+    cc._UNTYPE_CACHE.clear()
+    check("v140 the same page always gives the same result", np.array_equal(a2, cc.fill_from_near(tint, m)) and np.array_equal(out, cc.untype_page(f, "ia")))
+    check("v140 an ordinary page: nothing found, the very same picture comes back", cc.untype_page(art, "ia", info) is art and not info["logo"] and not info["letters"], info)
+    # a box, the colour found by itself or picked
+    b = (0.2, 0.44, 0.95, 0.56)
+    m1, i1 = cc.find_typing(page, b)
+    check("v140 a box finds the typing by itself (%d letters, colour %s)" % (i1["letters"], i1["colour"]), i1["letters"] >= 55 and max(abs(v - 125) for v in i1["colour"]) < 8, i1)
+    check("v140 ... and marks nothing outside the box", not m1[:int(b[1] * H)].any() and not m1[int(math.ceil(b[3] * H)):].any() and not m1[:, :int(b[0] * W)].any())
+    red = art.copy()
+    cv2.putText(red, "SOLD BY J. SMITH 1947", (300, 420), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (190, 30, 40), 3, cv2.LINE_AA)
+    _m, i2 = cc.find_typing(red, (0.2, 0.22, 0.95, 0.3), (190, 30, 40))
+    check("v140 a picked colour (red stamp) is used (%d letters)" % i2["letters"], i2["letters"] >= 14, i2)
+    onred = art.copy()
+    onred[300:500, 200:1000] = (170, 60, 50)
+    cv2.putText(onred, "Scanned by A. Library", (300, 420), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (125, 125, 125), 3, cv2.LINE_AA)
+    _m, i4 = cc.find_typing(onred, (0.2, 0.2, 0.9, 0.31))
+    check("v140 grey typing on a darker red is found by itself (%d letters)" % i4["letters"], i4["letters"] >= 14, i4)
+    _m, i3 = cc.find_typing(art, (0.6, 0.62, 0.95, 0.8), (125, 125, 125))
+    check("v140 a box with no typing of that colour: nothing", i3["letters"] == 0 and not _m.any(), i3)
+    # what is kept for the page
+    sp = cc.format_untype(["ia", ("box", b, (125, 125, 125)), ("box", b, None)])
+    check("v140 the choice survives being written and read (%s)" % sp, cc.format_untype(cc.parse_untype(sp)) == sp and len(cc.parse_untype(sp)) == 3)
+    check("v140 a damaged choice does no harm", cc.parse_untype("box:a,b;box:.1,.2;box:0,0,nan,1;box:.5,.5,.1,.1;junk;;") == [] and cc.parse_untype(None) == [])
+    ok_ = True
+    for im in (np.zeros((40, 40, 3), np.uint8), np.full((700, 600, 3), 125, np.uint8), page[:500, :600].copy()):
+        try:
+            cc.untype_page(im, "ia;box:0,0,1,1")
+        except Exception:
+            ok_ = False
+    check("v140 tiny, plain grey and cut-off pages do not stop it", ok_)
+    # the cleaner
+    o, rep = cc.clean_array(f, cc.Options(untype="ia"))
+    check("v140 the cleaner takes it off first and says so", rep.get("typing_logo") and rep.get("typing_letters", 0) >= 60 and "typing over the scan removed" in rep.get("notes", ""), rep.get("notes"))
+    _o, rep0 = cc.clean_array(f, cc.Options())
+    check("v140 off by default", not rep0.get("typing_letters") and "typing" not in rep0.get("notes", ""))
+    # broken copies must fail
+    mt = mutant(("    fit = ia_logo_fit(rgb8)\n    m, i = find_typing", "    fit = None\n    m, i = find_typing"))
+    o_ = cc.to_u8(mt.untype_page(f, "ia"))
+    check("v140 (mutant): the building left - noticed", float(np.abs(o_[inside].astype(int) - art[inside]).mean()) > 6)
+    mt = mutant(("        b = fill_from_near(b, mask)\n", "        b = b\n"))
+    check("v140 (mutant): the letters left - noticed", grey(cc.to_u8(mt.untype_page(f, "ia"))) > 3000)
+    # the window's part
+    g = gui_mutant()
+    if g is None:
+        return
+    src = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("v140 Typing is in Repair, and both choices are in Page", ("typing", "Typing...", "") in g.GROUP_TOOLS["repair"]
+          and 'label="Remove Internet Archive text and logo"' in src and 'label="Remove typing..."' in src)
+
+
+def v141_picture_to_the_edge():
+    """v0.37.48 (the same 1916 page): a picture printed to the page edges is not damage - its sides are not painted over, the top of it is not wiped as
+    margin dirt - and a cut never goes over printed words. A strip that IS damage is still taken. All pages here are drawn by the test (no scans)."""
+    H, W = 1200, 840
+    rng = np.random.default_rng(3)
+    a = np.empty((H, W, 3), np.float32)
+    a[:] = (250, 234, 204)
+    a += rng.normal(0, 1.5, (H, W, 1))
+    a = np.clip(a, 0, 255).astype(np.uint8)
+    for y in range(40, H + 60, 62):                                                      # pale blue scallops over the whole page, off all four edges
+        for x in range(-20 + (y // 62 % 2) * 35, W + 60, 70):
+            cv2.ellipse(a, (x, y), (36, 30), 0, 180, 360, (120, 165, 195), 3, cv2.LINE_AA)
+    a[420:900, 200:640] = (90, 150, 190)
+    f = a.astype(np.float32) / 255.0
+    kept = []
+    out, _s, cuts = cc.rebuild_sides(f, kept_out=kept)
+    check("v141 a picture printed to the edge: no side is taken for damage (%s, art at %s)" % (cuts, kept), not cuts and len(kept) >= 2 and out is f, (cuts, kept))
+    mt = mutant(("        if k_ >= ART_CROSS_MIN and share_ >= ART_CROSS_SHARE:", "        if False:"))
+    _o, _s, c_ = mt.rebuild_sides(f)
+    check("v141 (mutant): not looking whether the drawing goes on - sides painted over, noticed (%s)" % c_, len(c_) >= 2, c_)
+    mt = mutant(("    if len(art_) >= 2:      ", "    if len(art_) >= 9:      "))
+    _o, _s, c_ = mt.rebuild_sides(f)
+    check("v141 (mutant): the other sides of such a page painted over - noticed (%s)" % c_, len(c_) >= 1, c_)
+    # a column of words close to a stained edge
+    t = np.empty((H, W, 3), np.float32)
+    t[:] = (246, 236, 214)
+    t += rng.normal(0, 1.2, (H, W, 1))
+    t[:, :40] -= (34, 40, 46)
+    t = np.clip(t, 0, 255).astype(np.uint8)
+    blank = t.astype(np.float32) / 255.0
+    for y in range(90, 1140, 70):
+        cv2.putText(t, "Hnd you might reply that", (30, y), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (25, 25, 28), 2, cv2.LINE_AA)
+    ft = t.astype(np.float32) / 255.0
+    ink = lambda im: int((im[:, 28:70].max(axis=2) < 0.35).sum())
+    out, _s, cuts = cc.rebuild_sides(ft)
+    check("v141 a stained edge beside words: the stain goes, no letter is touched (cut %s)" % cuts, 20 <= cuts.get("left", 0) <= 30 and ink(out) == ink(ft) > 500, (cuts, ink(out), ink(ft)))
+    mt = mutant(("        if room is not None and room - 4 < int(np.max(cutv)):", "        if False:"))
+    o_, _s, c_ = mt.rebuild_sides(ft)
+    check("v141 (mutant): the cut going over the first letters - noticed (%s)" % c_, ink(o_) < 0.9 * ink(ft), (c_, ink(o_), ink(ft)))
+    out, _s, cuts = cc.rebuild_sides(blank)
+    check("v141 the same stain with no words: taken whole, as before (%s)" % cuts, 38 <= cuts.get("left", 0) <= 50, cuts)
+    # the cleaner: a pale top above strong ink stays, and the page keeps its size
+    b = np.empty((H, W, 3), np.float32)
+    b[:] = (250, 234, 204)
+    b += rng.normal(0, 1.5, (H, W, 1))
+    b = np.clip(b, 0, 255).astype(np.uint8)
+    for y in range(330, H + 60, 62):
+        for x in range(-20 + (y // 62 % 2) * 35, W + 60, 70):
+            cv2.ellipse(b, (x, y), (36, 30), 0, 180, 360, (120, 165, 195), 3, cv2.LINE_AA)
+    b[420:900, 200:640] = (90, 150, 190)
+    cv2.ellipse(b, (560, 130), (120, 60), 0, 0, 360, (185, 203, 205), 2, cv2.LINE_AA)        # a cloud, the palest thing on the page
+    fb = b.astype(np.float32) / 255.0
+    lines = lambda im: float(cv2.cvtColor((im * 255).astype(np.uint8), cv2.COLOR_RGB2GRAY)[60:200, 420:700].std())
+    o, rep = cc.clean_array(fb, cc.Options())
+    check("v141 the cleaner: nothing cut or painted at the sides, and it says so (%s)" % rep.get("art_to_edge"), o.shape == fb.shape and not rep.get("side_rebuild")
+          and len(rep.get("art_to_edge") or ()) >= 2 and "printed to the page edge" in rep.get("notes", ""), (o.shape, rep.get("side_rebuild"), rep.get("art_to_edge")))
+    check("v141 ... the pale cloud at the top is still there (%.1f)" % lines(o), lines(o) > 2.0 and not rep["smudges"]["margin"], (lines(o), rep["smudges"]))
+    mt = mutant(("margins=not _to_edge, ", "margins=True, "))
+    o_, r_ = mt.clean_array(fb, mt.Options())
+    check("v141 (mutant): the top wiped as margin dirt - noticed (%.1f)" % lines(o_), r_["smudges"]["margin"] > 0 and lines(o_) < 0.6 * lines(o), (lines(o_), r_["smudges"]))
+
+
+def v142_no_page_open():
+    """v0.37.48 ('I cleaned a single issue and moved it to completed. Now when I try to close, I am told it is not save'): after the last page nothing is in
+    the big picture. The page that was there last opens again from COMPLETED, and Z / Reset page / the tools do nothing until a page is open."""
+    import types
+    g = gui_mutant()
+    if g is None:
+        return
+
+    def stub(G, finished, idx=0, n=1):
+        ns = types.SimpleNamespace(jobs=[types.SimpleNamespace(clean=1) for _ in range(n)], idx=idx, auto_accept=False, review_only=False, _finished=finished, went=[], cleared=[],
+                                   status=types.SimpleNamespace(configure=lambda **k: None), _nav_blocked=lambda: False, _completed_order=lambda: list(range(n))[::-1])
+        ns._goto = ns.went.append
+        ns.clear_selection = lambda: ns.cleared.append(1)
+        return ns
+    a = stub(g, True)
+    g.App._goto_page(a, 0)
+    check("v142 the only page, saved: a click in COMPLETED opens it", a.went == [0], a.went)
+    a = stub(g, False)
+    g.App._goto_page(a, 0)
+    check("v142 ... a click on the page already open still only clears the picked pages", a.went == [] and a.cleared == [1])
+    a = stub(g, True)
+    g.App.pull_completed(a)
+    b = stub(g, True, idx=1, n=3)
+    g.App.pull_completed(b)
+    c = stub(g, False, idx=1, n=3)
+    g.App.pull_completed(c)
+    check("v142 the Left key: after the last page the one saved last comes back; on an open page the one before it", a.went == [0] and b.went == [2] and c.went == [0], (a.went, b.went, c.went))
+    check("v142 no page open: none for Z, Reset page and the tools", g.App._cur(stub(g, True)) is None and g.App._cur(stub(g, False)) is not None)
+    r = stub(g, True)
+    r.auto_accept = True
+    check("v142 ... but a run still has its page", g.App._cur(r) is not None)
+    m = gui_mutant(("(k != self.idx or getattr(self, \"_finished\", False)) and not self.auto_accept:", "k != self.idx and not self.auto_accept:"))
+    a = stub(m, True)
+    m.App._goto_page(a, 0)
+    check("v142 (mutant): the last page not opening again - noticed", a.went == [])
+    m = gui_mutant(("        if getattr(self, \"_finished\", False) and not self.auto_accept:\n            return None", "        if False:\n            return None"))
+    check("v142 (mutant): Z working on a page you cannot see - noticed", m.App._cur(stub(m, True)) is not None)
+    src = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    q = src[src.index("    def _quit(self):"):]
+    q = q[:q.index("\n    def ", 10)]
+    check("v142 the warning at Quit says where the button is now", "More \\u25be > %s" in q and "TO DO belt" not in q)
+
+
+def v143_faded_letters_at_the_edge():
+    """v0.37.49 ('go for' came out as 'g  f r'): the pale first letters of a column of words are print, not dirt: neither the margin step nor the edge step takes
+    them. Dirt beside them, and pale dots that are no words, still go. Pages drawn by the test (no scans)."""
+    H, W = 1600, 1130
+    rng = np.random.default_rng(7)
+
+    def typed(im, text, x, y, col, thick):
+        """Letters one by one with a little room between them, as type is set."""
+        for ch in text:
+            cv2.putText(im, ch, (x, y), cv2.FONT_HERSHEY_COMPLEX, 0.8, col, thick, cv2.LINE_AA)
+            x += cv2.getTextSize(ch, cv2.FONT_HERSHEY_COMPLEX, 0.8, thick)[0][0] + 3
+        return x
+
+    def page(words=True, rows=26):
+        a = np.empty((H, W, 3), np.float32)
+        a[:] = (242, 235, 217)
+        a += rng.normal(0, 0.8, (H, W, 1))
+        a = np.clip(a, 0, 255).astype(np.uint8)
+        ink = np.zeros((H, W), np.uint8)
+        cv2.rectangle(a, (330, 110), (1040, 330), (15, 15, 18), -1)                          # a picture: where the program thinks the art is
+        for k in range(rows if words else 0):
+            y = 420 + 40 * k
+            x = typed(a, "go for your ", 18, y, (150, 150, 165), 2)                       # faded ...
+            typed(ink, "go for your ", 18, y, 255, 2)
+            typed(a, "mind as well as your skin and hair", x, y, (15, 15, 18), 2)
+        dirt = np.zeros((H, W), np.uint8)
+        cv2.ellipse(dirt, (120, 220), (60, 9), 20, 0, 360, 255, -1)                          # a grey smudge in the margin above the words
+        a[dirt > 0] = (205, 200, 190)
+        return a.astype(np.float32) / 255.0, ink > 128, dirt > 0
+
+    f, ink, dirt = page()
+    grey = lambda im: cv2.cvtColor(np.asarray(im, np.float32), cv2.COLOR_RGB2GRAY)
+    faded = lambda im, m: float((grey(im)[m] > 0.80).mean())                                    # the share of the letters' (or the smudge's) pixels that are paper now
+    o, i = cc.remove_smudges(f)
+    check("v143 margin step: the faded letters of a column of words stay (%.1f%% gone)" % (100 * faded(o, ink)), faded(o, ink) < 0.02, i)
+    check("v143 ... the smudge above them still goes (%.0f%%)" % (100 * faded(o, dirt)), faded(o, dirt) > 0.95 and faded(f, dirt) < 0.05)
+    mt = mutant(("        if len(kept) >= LINE_ON_MIN:\n", "        if False:\n"))
+    o_, _i = mt.remove_smudges(f)
+    check("v143 (mutant): the letters wiped as margin dirt - noticed (%.0f%%)" % (100 * faded(o_, ink)), faded(o_, ink) > 0.3)
+    # one or two such lines are not a column; pale dots in a row are not words
+    lab = cv2.cvtColor(f, cv2.COLOR_RGB2LAB)
+    de = np.linalg.norm(lab - cc._page_paper_lab(f)[None, None, :], axis=2)
+    keep = cc._lines_run_on(de, (230, 110, 1040, H), ("left", "right"))
+    check("v143 what is kept is the letters, not the paper or the smudge", keep[ink].mean() > 0.97 and not keep[dirt].any() and keep.mean() < 0.12, (keep[ink].mean(), keep.mean()))
+    check("v143 a side with a frame line is not looked at", not cc._lines_run_on(de, (230, 110, 1040, H), ("right",))[:, :230].any())
+    f2, ink2, _d = page(rows=2)
+    de2 = np.linalg.norm(cv2.cvtColor(f2, cv2.COLOR_RGB2LAB) - cc._page_paper_lab(f2)[None, None, :], axis=2)
+    check("v143 two lines are not a column of words: judged as before", not cc._lines_run_on(de2, (230, 110, 1040, H), ("left",)).any())
+    g, _n, _d = page(words=False)
+    for y in range(400, 1500, 14):
+        for x in range(30, 200, 14):
+            cv2.circle(g, (x, y), 3, (0.72, 0.71, 0.68), -1, cv2.LINE_AA)
+    dg = np.linalg.norm(cv2.cvtColor(g, cv2.COLOR_RGB2LAB) - cc._page_paper_lab(g)[None, None, :], axis=2)
+    check("v143 rows of pale dots are not words", not cc._lines_run_on(dg, (330, 110, 1040, H), ("left",)).any())
+    check("v143 blank, tiny and all-ink pages do no harm", not any(cc._lines_run_on(z, (10, 0, z.shape[1] - 10, z.shape[0]), ("left", "right")).any()
+          for z in (np.zeros((300, 300), np.float32), np.zeros((20, 30), np.float32), np.full((300, 300), 60, np.float32))))
+    # the edge step: warm grey letters within 5% of the page's edge
+    h, _n, _d = page(words=False)
+    h8 = (h * 255).astype(np.uint8)
+    ink3 = np.zeros((H, W), np.uint8)
+    for k in range(26):
+        y = 420 + 40 * k
+        for im, col in ((h8, (168, 160, 140)), (ink3, 255)):
+            x = typed(im, "go ", 12, y, col, 1)
+        typed(h8, "for your mind as well as your skin", x, y, (15, 15, 18), 2)
+    h, m3 = h8.astype(np.float32) / 255.0, ink3 > 128
+    dark = lambda im: float(grey(im)[m3].mean())
+    e1, _s = cc.clean_edge_residue(h)
+    e2, _s = mutant(("    if wk is not None and wk.any():\n", "    if False:\n")).clean_edge_residue(h)
+    check("v143 edge step: the first letters keep their ink (%.3f, was %.3f)" % (dark(e1), dark(h)), dark(e1) < dark(h) + 0.01)
+    check("v143 (mutant): they are bleached - noticed (%.3f)" % dark(e2), dark(e2) > dark(h) + 0.05, (dark(h), dark(e1), dark(e2)))
 
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
