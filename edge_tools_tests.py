@@ -5314,7 +5314,7 @@ def v129_page_belt_and_tools():
     # the rows under the picture and the menus
     check("rows: THIS PAGE / WHOLE BOOK labels; the page row has no second Push; Process remaining images first and blue, More last",
           "want = [w for w in [self.lbl_row_page, (self.btn_one if" in gui and "self.btn_conv, gap[1], self.btn_page] if w is not None]" in gui
-          and "[self.lbl_row_book, self.btn_all, self.btn_conv_all]" in gui and 'style="Book.TButton")   # v0.36.92' in gui)
+          and "([self.lbl_row_book, self.btn_all] + ([self.btn_clean_issue] if many else []) + [self.btn_conv_all] +" in gui and 'style="Book.TButton")   # v0.36.92' in gui)
     check("menus: Page has the page type, Enrich colour, Match colour and Save a test sample; More has Start over, in red; the top bar does not",
           'add_cascade(label="Page type: Automatic"' in gui and 'label="Enrich colour..."' in gui and 'label="Match colour to another page..."' in gui
           and 'label="Save a test sample..."' in gui and 'label="Start over...", command=lambda: self.start_over(), foreground="#ff8a80"' in gui
@@ -5717,7 +5717,7 @@ def v71_process_then_finalize():
         want = {"Saver", "needs_check", "drop_work", "clear_old_work"}
         app = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "App")
         keep = {"_final_key", "_due", "_unready", "_unfinal", "_mark", "_out", "_dst", "_prefetch", "_settled", "_saved_on_demand", "_saved_in_memory", "_changed_since_save", "_edit_sig",
-                "flagged_pending", "_submit_final", "_there_note"}
+                "flagged_pending", "_submit_final", "_there_note", "_in_run"}
         cls = ast.ClassDef(name="Rules", bases=[], keywords=[], body=[m for m in app.body if isinstance(m, ast.FunctionDef) and m.name in keep], decorator_list=[], type_params=[])
         mod = ast.Module([n for n in tree.body if getattr(n, "name", None) in want] + [cls], [])
         ast.fix_missing_locations(mod)
@@ -5754,7 +5754,7 @@ def v71_process_then_finalize():
         a, b, c, d = w.jobs
         w._prefetch(0, 4)
         check("flow: opening pages asks for no cleaning", not w.asked and {w._mark(j) for j in w.jobs} == {"Waiting"} and len(w._unready()) == 4, w.asked)
-        bad = ns_of(gui.replace("if j.conv or (j.state != \"saved\" and not j.resave and not (self.auto_accept and j.state == \"pending\")):", "if False:"))
+        bad = ns_of(gui.replace("if j.conv or (j.state != \"saved\" and not j.resave and not (self.auto_accept and j.state == \"pending\" and self._in_run(j))):", "if False:"))
         wb = window(bad, td / "b", ["p1.png"]); wb._prefetch(0, 1)
         check("flow (mutant): without that rule an opened page is cleaned - the check can fail", len(wb.asked) == 1)
         b.conv = True; w.auto_accept = True; w._prefetch(0, 4)
@@ -7298,7 +7298,7 @@ def v106_saving_shown():
     check("v0.37.12: the status line says they are saved, and where", "All 4 converted page(s) are saved as originals in" in r.status.opts.get("text", ""), r.status.opts)
     gui_ = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
     check("v0.37.12: a Convert all button beside Convert issue when 2 or more issues are open",
-          "[self.lbl_row_book, self.btn_all, self.btn_conv_all] + ([self.btn_conv_every] if self._many_issues() else []) +" in gui_   # (v0.37.36: labelled, More last)
+          "([self.btn_conv_every] if many else []) + [self.btn_more])" in gui_ and "many = self._many_issues()" in gui_   # (v0.37.36: labelled, More last)
           and "command=self.toggle_conv_every" in gui_)
     m = gui_mutant(("        done = sum(1 for j in live if self._saved_now(j) and not self._saving(j))\n        # v0.37.12",
                     "        done = sum(1 for j in live if self._saved_now(j) or self._saving(j))\n        # v0.37.12"))
@@ -7319,12 +7319,11 @@ def v106_saving_shown():
 def v105_webp_small():
     """v0.37.10 ('How come Webp Lossless and Webp small are almost identical in size or sometimes small is bigger? I want slight compression without
     losing image quality'): 'WebP (small files)' is never larger than lossless (flat art: the exact file is written when it is smaller), and fine
-    colour halftone no longer falls back to lossless (the colour-average limit 0.6 -> 1.0; lettering, line and brightness limits unchanged).
-    Broken copies must fail."""
+    colour halftone does not fall back to lossless.
+    v0.37.52 ('I think the webp compression could go lower without losing image quality. The files are pretty big still'): a cleaned page is saved at 85
+    and looked at, like a converted one; a noisy, dotted page that the old stricter search wrote lossless is small now. Broken copies must fail."""
     import tempfile, io
     from PIL import Image
-    check("webp small: the colour-average limit is 1.0; the lettering / line / brightness limits are as before",
-          cc.VL_DC_MEAN == 1.0 and cc.VL_SSIM_MEAN == 0.98 and cc.VL_SSIM_BLOCK == 0.95 and cc.VL_DL_P999 == 3.0 and cc.VL_DC_P999 == 4.0)
     # flat digital art: flat colours with soft (scaled-up) edges - lossy passes the visual test but lossless is far smaller
     import cv2
     rng = np.random.default_rng(5)
@@ -7334,7 +7333,7 @@ def v105_webp_small():
         y, x = int(rng.integers(0, 860)), int(rng.integers(0, 560))
         flat[y:y + int(rng.integers(6, 60)), x:x + int(rng.integers(20, 80))] = cols[k % len(cols)]
     flat = np.ascontiguousarray(cv2.resize(flat, (1280, 1800), interpolation=cv2.INTER_LINEAR))
-    d_, q_ = cc.encode_webp_visually_lossless(Image.fromarray(flat), {})
+    d_, q_ = cc.webp_small(Image.fromarray(flat), {}, 4)
     check("webp small: the test picture is one where lossy passes the visual test (q%s)" % q_, d_ is not None, q_)
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
@@ -7352,26 +7351,39 @@ def v105_webp_small():
     with tempfile.TemporaryDirectory() as td:
         what2 = m2.save_image(flat, Path(td) / "m2.webp", {}, 0)
     check("webp small (mutant): a fast check that never lets the lossless file be made writes the larger lossy file - noticed (%s)" % what2, "lossless" not in what2, what2)
-    # fine colour halftone: the real page that fell back to lossless (shadow1_022)
+    # a printed page: colour dots, paper grain, black letters
+    yy, xx = np.mgrid[0:900, 0:640].astype(np.float32)
+    dots = lambda ang, col: ((np.sin((xx * np.cos(ang) + yy * np.sin(ang)) * 1.6) * np.sin((yy * np.cos(ang) - xx * np.sin(ang)) * 1.6)) > 0.25)[..., None] * (np.array([250, 240, 215], np.float32) - col)
+    print_ = np.array([250, 240, 215], np.float32) - 0.8 * dots(0.3, np.array([215, 60, 110])) * (xx > 200)[..., None] - 0.7 * dots(1.1, np.array([90, 150, 210])) * (yy > 400)[..., None]
+    print_ = cv2.GaussianBlur(np.clip(print_ + rng.normal(0, 7, print_.shape), 0, 255).astype(np.uint8), (0, 0), 0.7)
+    for k in range(8):
+        cv2.putText(print_, "SMALL WORDS IN A BALLOON", (20, 60 + 100 * k), cv2.FONT_HERSHEY_DUPLEX, 0.8, (15, 15, 15), 2, cv2.LINE_AA)
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        b = io.BytesIO(); Image.fromarray(print_).save(b, "WEBP", lossless=True, quality=100, method=4, exact=True); ll = b.tell()
+        what = cc.save_image(print_, td / "p.webp", {}, 0)
+        size, seen = (td / "p.webp").stat().st_size, cc.quick_difference(print_, np.asarray(Image.open(td / "p.webp").convert("RGB")))
+        check("webp small: a cleaned page of dots and grain is saved lossy, under half the lossless size (%s, %d vs %d)" % (what, size, ll), what in ("webp q85", "webp q92", "webp q97") and size < 0.5 * ll, (what, size, ll))
+        check("webp small: ... and nothing on it differs more than the limits (%s)" % (seen,), cc._quick_same(seen), seen)
+        put = with_consts(cc, QUICK_QS=(15, 97))
+        try:
+            what = cc.save_image(print_, td / "q.webp", {}, 0)
+        finally:
+            put()
+        check("webp small: a save that looks worse is seen and made again, better (%s)" % what, what == "webp q97", what)
+        m = mutant(("    return d[0] <= QUICK_LIGHT and d[1] <= QUICK_BLOCK and d[2] <= QUICK_COLOUR\n", "    return True\n"))
+        m.QUICK_QS = (15, 97)
+        check("webp small (mutant): a poor save that nobody looks at - noticed", m.save_image(print_, td / "m.webp", {}, 0) == "webp q15")
+    # real pages of fine colour halftone, when they are here
     src = sorted((Path(__file__).resolve().parent / "golden" / "inputs" / "shadow1_022").glob("original.*"))
     if not src:
         print("  skipped (real page): golden/inputs/shadow1_022 is not here (ComicPageCleaner_test_pages_PRIVATE.zip)")
         return
     im = Image.open(src[0]).convert("RGB")
-    data, q = cc.encode_webp_visually_lossless(im, {})
+    data, q = cc.webp_small(im, {}, 4)
     ll = io.BytesIO(); im.save(ll, "WEBP", lossless=True, quality=100, method=4, exact=True)
-    check("webp small: shadow1_022 (fine colour halftone) now saves lossy (q%s, %s vs lossless %.2f MB)" % (q, "%.2f MB" % (len(data) / 1e6) if data else "-", ll.tell() / 1e6),
+    check("webp small: shadow1_022 (fine colour halftone) saves lossy (q%s, %s vs lossless %.2f MB)" % (q, "%.2f MB" % (len(data) / 1e6) if data else "-", ll.tell() / 1e6),
           data is not None and len(data) < 0.6 * ll.tell(), q)
-    if data is not None:
-        dv = cc.visual_difference(np.asarray(im), np.asarray(Image.open(io.BytesIO(data)).convert("RGB")))
-        check("webp small: ... and still passes the lettering, line and brightness tests (ssim %.3f, worst block %.3f, dL %.2f, colour %.2f)" % (
-              dv["ssim"], dv["ssim_block"], dv["dl_p999"], dv["dc_mean"]), dv["ssim"] >= 0.98 and dv["ssim_block"] >= 0.95 and dv["dl_p999"] <= 3.0 and dv["dc_mean"] <= 1.0, dv)
-    put = with_consts(cc, VL_DC_MEAN=0.6)
-    try:
-        d0, _q0 = cc.encode_webp_visually_lossless(im, {})
-    finally:
-        put()
-    check("webp small (mutant): with the old colour limit 0.6 the page falls back to lossless - noticed", d0 is None)
 
 
 def v104_clean_only_when_asked():
@@ -8102,7 +8114,7 @@ def v91_clean_all_direct():
         old = gui.replace("        self._stash(self._page())\n        self.walk = True\n",
                           "        if self._gate():\n            self._goto(self._gate()[0])\n            return\n        self._stash(self._page())\n        self.walk = True\n", 1)
         check("clean all: the old version could be put back from its text (no git history here)", old != gui)
-        old = old.replace("    def clean_all_remaining(self):", "    def _gate(self):\n        return [0, 1, 2, 5, 6, 7, 10, 11, 12]\n\n    def clean_all_remaining(self):", 1)
+        old = old.replace("    def clean_all_remaining(self, issue=None):", "    def _gate(self):\n        return [0, 1, 2, 5, 6, 7, 10, 11, 12]\n\n    def clean_all_remaining(self, issue=None):", 1)
     w, r_, b = run(old)
     check("clean all (mutant): the old version goes to a cover and waits - the check can fail", w and not r_)
     # v0.36.92: 'change the blue button in the lower right to "Finish remaining images" and then it would convert first (if needed) and clean second'
@@ -8114,8 +8126,8 @@ def v91_clean_all_direct():
         src = gui
         check("finish: it is the main button of WHOLE BOOK (v0.37.36: blue - only Push to Completed is green), and Start cleaning is not",
               'command=self.clean_all_remaining, style="Book.TButton")' in src and 'command=self.start_walk)\n' in src)
-    check("finish: it saves the Convert only pages before it cleans", run(gui)[1] == [False] and gui.index("self._save_converts()", gui.index("    def clean_all_remaining(self):")) <
-          gui.index("self.accept_all(ask=False)", gui.index("    def clean_all_remaining(self):")))
+    check("finish: it saves the Convert only pages before it cleans", run(gui)[1] == [False] and gui.index("self._save_converts()", gui.index("    def clean_all_remaining(self, issue=None):")) <
+          gui.index("self.accept_all(ask=False)", gui.index("    def clean_all_remaining(self, issue=None):")))
 
 
 def v90_quick_golden():
@@ -10843,8 +10855,8 @@ def v144_queue_while_converting():
 
 def v145_quick_convert():
     """v0.37.51 ('why does convert all take so long', 'Could it do one pass ... and if that creates issue than slightly bump it up and try again?',
-    1392 pages in over 3 hours): a JPG page that is only converted to WebP (small files) is saved once at quality 92 and looked at; once more at 97
-    only when it differs, lossless only when WebP cannot hold it. Many are written at once. Other pages are saved as before. Broken copies must fail."""
+    1392 pages in over 3 hours): a JPG page that is only converted to WebP (small files) is saved once (at quality 85 since v0.37.52) and looked at; once more
+    at 92 or 97 only when it differs, lossless only when WebP cannot hold it. Many are written at once. Other pages are saved as before. Broken copies must fail."""
     import io, tempfile, threading, types, time as _t
     from PIL import Image, ImageDraw
     rng = np.random.default_rng(5)
@@ -10864,18 +10876,19 @@ def v145_quick_convert():
         Image.fromarray(page).save(src, "JPEG", quality=92, subsampling=0, icc_profile=b"profile-bytes")
         out = td / "p.webp"
         m = cc.jpeg_to_webp(src, out)
-        got = Image.open(out)
-        check("v145 an ordinary JPG page: one save at quality 92 (%s)" % m, m == "webp q92" and got.format == "WEBP" and got.size == (600, 900), m)
+        with Image.open(out) as got:         # v0.37.52: closed again. Windows does not replace a file that is open, and the next checks save it again
+            got.load()
+        check("v145 an ordinary JPG page: one save at quality 85 (%s)" % m, m == "webp q85" and got.format == "WEBP" and got.size == (600, 900), m)
         check("v145 ... it looks the same, is smaller than the JPG and keeps its colour profile", cc._quick_same(cc.quick_difference(back(src), back(out)))
               and out.stat().st_size < src.stat().st_size and got.info.get("icc_profile") == b"profile-bytes", (out.stat().st_size, src.stat().st_size))
-        put = with_consts(cc, QUICK_Q=20)
+        put = with_consts(cc, QUICK_QS=(20, 97))
         try:
             m = cc.jpeg_to_webp(src, out)
         finally:
             put()
         check("v145 a first save that differs is seen and done again at 97 (%s)" % m, m == "webp q97", m)
         mt = mutant(("    return d[0] <= QUICK_LIGHT and d[1] <= QUICK_BLOCK and d[2] <= QUICK_COLOUR\n", "    return True\n"))
-        mt.QUICK_Q = 20
+        mt.QUICK_QS = (20, 97)
         check("v145 (mutant): a poor save that nobody looks at - noticed", mt.jpeg_to_webp(src, out) == "webp q20")
         rs = td / "red.jpg"
         red.save(rs, "JPEG", quality=95, subsampling=0)
@@ -10970,9 +10983,214 @@ def v145_quick_convert():
         check("v145 one to twelve writers, two cores left for the window", 1 <= cc.quick_workers() <= 12)
 
 
+def v146_clean_issue():
+    """v0.37.52: 'We have convert issue but not clean issue'. The program's own functions run on three issues of stand-in pages: which pages a Clean issue run
+    counts, cleans, saves and leaves alone; Pause and Resume; a page that cannot be cleaned; the look-ahead; the end. Each mutant breaks one of them."""
+    import types
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+
+    def world(mod, start=3, bad=(), conv=(), flagged=()):
+        """Issue A: pages 0-2, B: 3-5, C: 6-8. next_page 'cleans' at once, up to r.stop_at pages (then the run is where Pause finds it)."""
+        r = type("R", (), {})()
+        r.jobs = [types.SimpleNamespace(rel=Path("Issue " + "ABC"[k // 3]) / ("p%d.png" % k), state="pending", conv=k in conv, resave=False, held=False, clean=None, error=None,
+                                        review="look" if k in flagged else None, reviewed=False, written=False, generation=0, done_sig=None, want_sig=None,
+                                        done=types.SimpleNamespace(is_set=lambda: True)) for k in range(9)]
+        r.idx, r.auto_accept, r._finalizing, r.walk, r._batch_save, r._paused, r._run, r._run_issue = start, False, False, False, False, False, None, None
+        r._run_view, r._batch_failed, r._final_tok, r._shown, r.stop_at, r.cleaned, r.asked, r.went, r.packed, r.finalized, r.told = object(), [], 0, None, 99, [], [], [], [], [], []
+        r.review_only, r.out_dir = False, None
+        r.status = types.SimpleNamespace(text="", configure=lambda text="": setattr(r.status, "text", text), cget=lambda k: r.status.text)
+        r.saver = types.SimpleNamespace(pending=lambda: 0, n_workers=1)
+        r.cleaner = types.SimpleNamespace(cancel=lambda j: None, generation=0, request=lambda j, k: r.asked.append(r.jobs.index(j)))
+        r.lbl_busy = types.SimpleNamespace(place_forget=lambda: None)
+        r.var_auto = types.SimpleNamespace(get=lambda: False)
+        nothing = lambda *a, **k: None
+        for nm in ("_stash", "_tools_off", "_sync_counts", "_set_controls", "refresh_strip", "_show_converted", "_book_check", "_release", "exit_review"):
+            setattr(r, nm, nothing)
+        r._page = lambda: r.jobs[r.idx] if 0 <= r.idx < len(r.jobs) else None
+        r._set_batch = lambda on, message=None: setattr(r, "auto_accept", on)
+        r._due = lambda j: (j.conv or j.state == "saved") and not j.written
+        r._saved_now = lambda j: j.written
+        r._saving = r._saved_on_demand = r._saved_in_memory = lambda j: False
+        r._queue_save = lambda j, arr=None: setattr(j, "written", True)
+        r._stage_failures = lambda: []
+        r._goto = lambda k: (r.went.append(k), setattr(r, "idx", k))
+        r.finalize = lambda ask=True: r.finalized.append(ask)
+        r._pack_cbz_comics = lambda only=None: r.packed.append(only)
+        r._summary_dialog = lambda text, sections, *a, **k: r.told.append(sections)
+        r.after = lambda ms, fn=None: fn() if fn else None
+        def show(k):
+            if not r.auto_accept or len(r.cleaned) >= r.stop_at:
+                return
+            j = r.jobs[k]
+            r.cleaned.append(k)
+            r._prefetch(k + 1, 2)
+            if k in bad:
+                j.state, j.error = "skipped", "no result"
+                r._batch_failed.append("p%d" % k)
+            else:
+                j.state, j.written = "saved", True
+                r._run["done"] += 1
+            r.next_page()
+        r.show = show
+        for nm in ("clean_issue", "clean_all_remaining", "accept_all", "next_page", "finish", "_processed", "_issue_finished", "_issue_written", "_in_run", "_save_converts",
+                   "_issue_jobs", "_many_issues", "_issue_keys", "_goto_next_issue", "_busy_now", "_unready", "flagged_pending", "pause_run", "stop_run", "_prefetch"):
+            setattr(r, nm, types.MethodType(getattr(mod.App, nm), r))
+        r._issue_key = mod.App._issue_key
+        return r
+
+    def plain(mod):                                        # Clean issue on B, page 4 on screen, page 5 ticked Convert only, a ticked page in C too
+        r = world(mod, start=4, conv=(5, 8))
+        r.clean_issue()
+        return sorted(r.cleaned), [k for k, j in enumerate(r.jobs) if j.written], sorted(set(r.asked)), r.went, r.finalized, r.packed, r._run_issue, r.auto_accept
+    want = ([3, 4], [3, 4, 5], [4], [6], [], ["Issue B"], None, False)
+    got = plain(g)
+    check("v146 Clean issue: only that issue is cleaned, saved and looked ahead at; then the next issue; nothing is finalized (%s)" % (got,), got == want, (got, want))
+    r = world(g, start=4); r.clean_issue()
+    check("v146 the status says what was done and where you are (%r)" % r.status.text, r.status.text == "'Issue B': 3 page(s) cleaned and saved.  Now on 'Issue C'.", r.status.text)
+    r = world(g, start=0); r.stop_at = 1; r.clean_issue()
+    total = r._run["total"]
+    r.pause_run(); mid = (r._paused, r._run_issue, r.auto_accept)
+    r.clean_issue()                                        # (greyed or not: a click while paused does not start another run)
+    r.idx, r.stop_at = 7, 99                               # (looking at a page of Issue C meanwhile)
+    r.pause_run()
+    check("v146 Pause keeps the issue, Resume stays in it wherever you are looking (%s of %s)" % (r.cleaned, total), total == 3 and mid == (True, "Issue A", False) and sorted(set(r.cleaned)) == [0, 1, 2]
+          and r._run_issue is None and not r._paused, (r.cleaned, mid, r._run_issue))
+    r = world(g, start=0); r.stop_at = 1; r.clean_issue(); r.stop_run(); r.stop_at = 99; r.clean_all_remaining()
+    check("v146 after Stop, Process remaining images takes every issue again", sorted(set(r.cleaned)) == list(range(9)) and r.finalized == [False] and r._run_issue is None, (r.cleaned, r.finalized))
+
+    def failing(mod):                                      # page 4 cannot be cleaned: its original is saved, and only its
+        r = world(mod, start=3, bad=(4,)); r.clean_issue()
+        return [k for k, j in enumerate(r.jobs) if j.conv], [k for k, j in enumerate(r.jobs) if j.written], len(r.told)
+    check("v146 a page that cannot be cleaned is saved as the original and named; the waiting pages of the other issues are not converted", failing(g) == ([4], [3, 4, 5], 1), failing(g))
+    r = world(g, start=3, flagged=(5, 7)); r.clean_issue()
+    check("v146 a page to check of this issue comes up first; one of another issue does not", r.idx == 5 and r.went == [] and "1 to check" in r.status.text, (r.idx, r.went, r.status.text))
+    r = world(g, start=3); [setattr(j, "written", True) or setattr(j, "state", "saved") for j in r.jobs[3:6]]; r.clean_issue()
+    check("v146 an issue that is done: nothing runs, nothing is left behind", r.cleaned == [] and r._run is None and r._run_issue is None and not r.auto_accept, r.cleaned)
+
+    for what, old, new, broken in (
+            ("the run goes on into the next issues", "and not j.held and self._in_run(j)]", "and not j.held]", lambda m: plain(m) != want),
+            ("the look-ahead cleans pages of the next issue", 'j.state == "pending" and self._in_run(j))):', 'j.state == "pending")):', lambda m: plain(m) != want),
+            ("the Convert only pages of every issue are saved", "            self._save_converts(mine)\n        for j in mine:                 ", "            self._save_converts()\n        for j in mine:                 ", lambda m: plain(m) != want),
+            ("the ending of a whole run: every waiting page becomes Convert only", "            self._issue_finished(key, failed)\n            return\n", "", lambda m: plain(m) != want),
+            ("a page that failed takes the other issues with it", "        mine = [j for j in self.jobs if self._issue_key(j) == key]\n        for j in mine:\n            if not j.conv", "        mine = list(self.jobs)\n        for j in mine:\n            if not j.conv", lambda m: failing(m) != failing(g))):
+        try:
+            seen = broken(gui_mutant((old, new)))
+        except AssertionError:
+            raise
+        except Exception:
+            seen = True
+        check("v146 (mutant): %s - noticed" % what, seen)
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("v146 the button shows only with 2 or more issues open, before Convert issue", "([self.btn_clean_issue] if many else []) + [self.btn_conv_all]" in gui and g.CLEAN_ISSUE_TEXT == "Clean issue")
+
+
+def v147_from_the_current_page():
+    """v0.37.52: 'When I pull an image from completed for cleaning... it recleans the full image. Could it just activate the cleaning tools and start from the
+    current state of the image'. The real Cleaner on a made-up page: cleaned, a hand fix and a trim made, let go of, asked for again."""
+    import dataclasses, tempfile
+    from PIL import Image
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+    rng = np.random.default_rng(3)
+    im = np.clip(np.array([226, 205, 160], np.float32) + rng.normal(0, 4, (700, 500, 3)), 0, 255)
+    for k in range(4):
+        im[60 + k * 150:160 + k * 150, 60:430] = (70, 90, 150) if k % 2 else (170, 60, 50)
+        im[90 + k * 150:98 + k * 150, 90:400] = (20, 20, 20)
+    NAMES = ("clean", "base", "ref", "plain", "keepcol", "orig")
+    with tempfile.TemporaryDirectory() as td_:
+        td = Path(td_)
+        Image.fromarray(im.astype(np.uint8)).save(td / "p.png")
+
+        def cleaned(mod, name="a"):
+            c_ = mod.Cleaner()
+            c_.keep_path = lambda j: td / ("%s_%x.kept" % (name, id(j)))
+            j = mod.Job(td / "p.png", Path("B/p.png"))
+            c_._do_page(j)
+            assert not j.error, j.error
+            return c_, j
+
+        def let_go(mod, j):
+            j.state, j.resave = "saved", False
+            mod.App._release(None, j)
+
+        def again(mod, c_, j):
+            """(cleaned again?, what the page's pictures are now)"""
+            asked, real = [], mod.cc.clean_array
+            mod.cc.clean_array = lambda *a, **k: (asked.append(1), real(*a, **k))[1]
+            try:
+                j.done.clear()
+                c_._do_page(j)
+            finally:
+                mod.cc.clean_array = real
+            return bool(asked), {n: getattr(j, n) for n in NAMES}, j.done.is_set()
+
+        same = lambda a, b: all((a[n] is None) == (b[n] is None) and (a[n] is None or np.array_equal(a[n], b[n])) for n in NAMES)
+        c_, j = cleaned(g)
+        was = {n: getattr(j, n) for n in NAMES}
+        rep, tr = dict(j.report), len(j.trace)
+        check("v147 the page has every kind of picture to keep", all(was[n] is not None for n in NAMES), [n for n in NAMES if was[n] is None])
+        let_go(g, j)
+        check("v147 a page let go of holds no pictures", all(getattr(j, n) is None for n in NAMES))
+        c_.set_options(dataclasses.replace(c_.opts, vibrance=1.7))
+        did, now, done = again(g, c_, j)
+        check("v147 asked for again: nothing is cleaned, every picture is exactly as it was, also after a change of Settings", not did and done and same(was, now), (did, done))
+        check("v147 its notes and its log are back; it does not count as changed", j.report == rep and len(j.trace) == tr and j.stage_gen == j.generation == c_.generation and j.done_sig == j.want_sig)
+
+        # with a hand trim (the pictures move)
+        j.edits = [{"kind": "trim", "frac": [0.05, 0.04, 0.03, 0.02], "keep": False}]
+        c_._replay(j)
+        cut = {n: getattr(j, n) for n in NAMES}
+        let_go(g, j)
+        did, now, _d = again(g, c_, j)
+        moved = cut["clean"] is not None and cut["clean"].shape != was["clean"].shape
+        check("v147 a hand trim is put back too (%s -> %s)" % (was["clean"].shape[:2], cut["clean"].shape[:2]), moved and not did and same(cut, now) and len(j.edits) == 1, (moved, did, len(j.edits)))
+
+        # when it must be cleaned again
+        let_go(g, j); j.overrides = {"vibrance": 0.0}; j.want_sig = g.job_sig(j)
+        check("v147 its steps were changed: cleaned again", again(g, c_, j)[0])
+        let_go(g, j); j.resave = True
+        check("v147 Clean this page: cleaned again", again(g, c_, j)[0])
+        let_go(g, j); j.kept["path"].write_bytes(b"not a page")
+        did, now, done = again(g, c_, j)
+        check("v147 the kept file is damaged: cleaned again, no error", did and done and not j.error and now["clean"] is not None and j.kept is not None, (did, done, j.error))
+        let_go(g, j); j.kept["path"].unlink()
+        check("v147 the kept file is gone: cleaned again", again(g, c_, j)[0] and not j.error)
+
+        # room: the oldest go first; a full disk keeps nothing and says nothing
+        size = j.kept["path"].stat().st_size
+        put = with_consts(g, KEPT_GB=2.5 * size / 2 ** 30)
+        try:
+            js = []
+            for k in range(3):
+                x = g.Job(td / "p.png", Path("B/q%d.png" % k)); c_._do_page(x); js.append(x)
+        finally:
+            put()
+        left = [x.kept is not None and x.kept["path"].exists() for x in js]
+        check("v147 no more than KEPT_GB: the oldest page is let go of first (%s)" % left, left == [False, True, True] and len(list(td.glob("*.kept"))) == 2, left)
+        put = with_consts(g, KEPT_FREE_GB=1e9)
+        try:
+            c_._keep(js[2], js[2].want_sig)
+        finally:
+            put()
+        check("v147 the disk is nearly full: nothing is kept, the page is fine", js[2].kept is None and js[2].clean is not None)
+
+        m = gui_mutant(("            if self._from_kept(job, gen, want):\n", "            if False and self._from_kept(job, gen, want):\n"))
+        c2, j2 = cleaned(m, "m1"); let_go(m, j2)
+        check("v147 (mutant): the old way, clean it all again - noticed", again(m, c2, j2)[0])
+        m = gui_mutant(('out[n] = a + out["base"] if diff else a', "out[n] = a"))
+        c2, j2 = cleaned(m, "m2"); was2 = {n: getattr(j2, n) for n in NAMES}; let_go(m, j2)
+        check("v147 (mutant): the pictures come back wrong - noticed", not same(was2, again(m, c2, j2)[1]))
+        m = gui_mutant(('kept["sig"] != want or ', ""))
+        c2, j2 = cleaned(m, "m3"); let_go(m, j2); j2.overrides = {"vibrance": 0.0}; j2.want_sig = m.job_sig(j2)
+        check("v147 (mutant): a change of steps is ignored - noticed", not again(m, c2, j2)[0])
+
+
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

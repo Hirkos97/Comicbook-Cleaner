@@ -1,3 +1,38 @@
+0.37.52 CLEAN ISSUE; TOOLS START FROM THE FINISHED PAGE; SMALLER FILES; THE SAFETY CHECKS PASS ON WINDOWS AGAIN.
+        1. WHAT WAS WRONG. (a) 'We have convert issue but not clean issue': one issue could be converted by itself, but Process remaining images
+           always cleans every issue open. (b) 'When I pull an image from completed for cleaning... it recleans the full image. Could it just
+           activate the cleaning tools and start from the current state of the image': a finished page lets go of its pictures, and the first fix
+           tool cleaned it all over again to get them back - with the Settings of that moment, so the page could change too. (c) 'I think the webp
+           compression could go lower without losing image quality. The files are pretty big still': a cleaned page was saved by a search with
+           strict limits that about half of the owner's pages failed at every quality; those were written lossless, 4 to 11 MB a page. (d)
+           build_windows.bat stopped at 0.37.51 with 'FAIL v145_quick_convert ran without error: PermissionError(13, The process cannot access the
+           file because it is being used by another process)'. The check itself had a finished picture open and then asked the program to save that
+           picture again. Windows does not replace a file that is open; Linux, where the check was written, does.
+        2. THE FIX. (a) comic_cleaner_gui.py: Clean issue, between Process remaining images and Convert issue, when 2 or more issues are open. It is
+           the same run kept to the issue on screen (_run_issue, _in_run): its Convert only pages are saved, its other pages are cleaned and saved,
+           and the next issue with pages to do comes up - or the first page to check, when there is one. A comic opened as a .cbz is packed again,
+           that one only. A page that cannot be cleaned is saved as the original and named, as after a whole run. Pause, Resume and Stop as before;
+           Resume stays in the issue. Start over also ends a paused run. (b) Cleaner._keep puts the pictures the fix tools need in the temporary
+           folder when a page is cleaned; Cleaner._from_kept brings them back, with the hand fixes, when a tool asks for a finished page. Exact,
+           whatever the Settings say now. (c) comic_cleaner.py webp_small: WebP (small files) saves cleaned and converted pages at quality 85 and
+           looks at the result with the limits of 0.37.51; 92, then 97, then lossless only when it differs. The old search
+           (encode_webp_visually_lossless, VL_...) is gone. (d) edge_tools_tests.py v145_quick_convert closes the picture first.
+        3. WHAT IS NOT CHANGED. How a page is cleaned. Process remaining images, Convert issue, Convert all. WebP (lossless), PNG, JPG and
+           --quality. A page is still never written larger than its lossless WebP. Files saved before stay as they are. 'Clean this page' still
+           starts from the original scan; so does Reprocess after a change in the step list. Reset page takes the hand fixes off.
+        4. LIMITS. (a) The before / after sheet does not open by itself after one issue (key A opens it). (b) 6 to 20 MB a page in the temporary
+           folder, 4 GB at most and never the disk's last 5 GB: in a very long session the oldest pages are cleaned again as before. Only pages
+           cleaned since the folder was opened. (c) A small file is not exact: on 24 real pages the worst 0.1% of a page is up to 11 of 255 brighter
+           or darker. The worst spots of 4 pages were looked at 3 times enlarged: no difference seen at 85; at 75 the paper grain starts to go. (d)
+           was tried on Linux with Windows' rule imitated (a file the program has open is not replaced, renamed or deleted). Nothing here was run on
+           Windows.
+        5. TESTS. edge_tools_tests.py v146_clean_issue (5 mutants that fail) and v147_from_the_current_page (3); v105 has a page of dots and grain
+           and a mutant for the poor save nobody looks at. The window check has two new steps: a tool on a COMPLETED page with the Settings changed,
+           and three issues with Pause and Resume. Checks changed: v71, v91, v105, v106, v129, v145. Five real pages: 14 to 49 s to clean again, 0.2
+           to 1 s to bring back. File sizes, 24 real pages: 29% smaller at 85 than at 92; the cleaned pages that were lossless are a fifth of their
+           size (4.0 to 0.85 MB, 10.9 to 2.2 MB). With Windows' rule the old v145 fails with the same error and the new one passes; so do v142,
+           v143, v144, v146 and v147. The golden set was not run: no cleaning code changed.
+
 0.37.51 CONVERT ALL IS MANY TIMES FASTER, AND THE FILES ARE SMALLER.
         1. WHAT WAS WRONG. 'why does convert all take so long', 'I have 1392 pages being converted. It is on image 660 and has been running over an
            hour and a half'. (a) For every page the smallest WebP that passes a strict test was searched for: about 6 saves and 6 comparisons, 11 s of

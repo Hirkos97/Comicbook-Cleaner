@@ -17,6 +17,7 @@ import json
 import math
 import multiprocessing
 import os
+import pickle
 import sys
 import queue
 import shutil
@@ -128,12 +129,14 @@ def latest_release(current, token, opener=None):
         pass
     return None
 PROCESS_TEXT, STOP_BATCH_TEXT = "Process images", "Stop processing"
+KEPT_GB, KEPT_FREE_GB = 4.0, 5.0   # v0.37.52: the pictures the fix tools need, kept in the temporary folder: at most this much, and never the disk's last 5 GB
 CONV_AHEAD = 4                 # v0.37.13: converted pages handed to the saver at a time (the rest wait in the queue, so Pause / Stop can hold them)
 QUICK_AHEAD = 3                # v0.37.51: of the JPG pages that are saved quickly (cc.jpeg_to_webp): this many for each writer, so none runs dry
 FOLLOW_EVERY = 1.0             # v0.37.51: while converting, a new page comes into the big picture at most this often (seconds; pages come several a second),
 FOLLOW_SHARE = 0.15            # ... and showing them takes at most this share of the window's time
 CONV_ISSUE_TEXT, CONV_EVERY_TEXT = "Convert issue", "Convert all issues"   # v0.37.5 ('allow convert all for that issue (all images in that particular folder)')
 CONV_TEXT, CONV_ALL_TEXT = "Convert only", "Convert all"
+CLEAN_ISSUE_TEXT = "Clean issue"   # v0.37.52 ('We have convert issue but not clean issue')
 SLOT_W = 13          # v0.37.42 ('The THIS PAGE box changes the words inside so the approve button constantly shifts'): every button of THIS PAGE
 #                      is this wide (characters) and the row always has the same slots, so a button never moves when the words change   # (v0.36.99: the owner's words again - 'I am not seeing where to do a convert only'; 0.36.94-98 said "Keep original")
 FINAL_TEXT, FINAL_AUTO_TEXT = "Save unsaved pages", "Finalize when done"
@@ -3987,6 +3990,7 @@ class Job:
         self.want_sig = job_sig(self)
         self.done_sig = None          # want_sig of the last finished run
         self._slow_logged = False     # a very slow page has been written to error.log
+        self.kept = None              # v0.37.52: where the pictures of its last cleaning are put aside for the fix tools (Cleaner._keep)
         self.trace = None             # the debug log of the last cleaning: a small picture + numbers per step (goes into a test sample)
         self.profile_used = None      # the batch profile this page was matched to
         self.canvas_ref = None        # v0.36.44: what the saver was given for the 300 DPI canvas (its 'info' says what was done; None = canvas off)
@@ -4083,6 +4087,36 @@ class MemoryGate:
 MEMORY_GATE = MemoryGate()
 
 
+def pack_kept(job):
+    """v0.37.52 ('When I pull an image from completed for cleaning... it recleans the full image'): a page as the cleaning left it, before any hand fix, as
+    bytes: the pictures the fix tools work on (exact; the others as their difference from the first, which is smaller) and the log of its steps."""
+    base = job.base
+    def png(a):
+        ok, buf = cv2.imencode(".png", a, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+        if not ok:
+            raise ValueError("a picture could not be packed")
+        return buf.tobytes()
+    pics = {"base": (False, png(base))}
+    for n in ("ref", "keepcol", "plain"):
+        a = getattr(job, n)
+        if a is not None:
+            same = a.shape == base.shape
+            pics[n] = (same, png(a - base if same else a))      # (uint8: wraps round, and back again in unpack_kept)
+    return pickle.dumps({"pics": pics, "trace": job.trace}, protocol=4)
+
+
+def unpack_kept(data):
+    """The pictures and the log of pack_kept: ({"base", "ref", "keepcol", "plain"} - None where there was none, trace)."""
+    d = pickle.loads(data)                                      # (written by this window into its own temporary folder a moment ago)
+    out = {"ref": None, "keepcol": None, "plain": None}
+    for n, (diff, buf) in d["pics"].items():
+        a = cv2.imdecode(np.frombuffer(buf, np.uint8), cv2.IMREAD_COLOR)
+        if a is None:
+            raise ValueError("a kept picture could not be read")
+        out[n] = a + out["base"] if diff else a
+    return out, d["trace"]
+
+
 class Cleaner(threading.Thread):
     """Processes requested jobs in order. Re-queues work when settings change."""
 
@@ -4108,6 +4142,8 @@ class Cleaner(threading.Thread):
         self._plock = threading.Lock()   # one worker at a time measures the sample pages (the others wait and then use the result)
         self._deferred = []           # pages a second request for which arrived while another worker was cleaning them
         self.n_workers = default_workers()
+        self.keep_path = None         # v0.37.52: called (job): the file its pictures are kept in, or None (set by the window)
+        self._kept, self._klock = [], threading.Lock()   # the pages kept, oldest first: (job, file, bytes)
         self.on_flagged = None        # v0.36.42: called (job, options, profile) when a cleaned page is flagged for review (the window saves its test sample)
         self._extra = []              # the additional worker threads
         self._revived = 0
@@ -4338,11 +4374,62 @@ class Cleaner(threading.Thread):
         finally:
             MEMORY_GATE.give(need)
 
+    def _keep(self, job, want):
+        """v0.37.52: put the page's pictures aside, so a fix tool on the finished page starts from them. Never in the way: without room (KEPT_GB, KEPT_FREE_GB) or
+        on an error nothing is kept, and the page is cleaned again when a tool asks for it, as before."""
+        job.kept = None
+        try:
+            path = self.keep_path(job) if self.keep_path is not None else None
+            if path is None:
+                return
+            data = pack_kept(job)
+            with self._klock:
+                self._kept = [e for e in self._kept if e[0] is not job and e[1].parent == path.parent]
+                while self._kept and sum(e[2] for e in self._kept) + len(data) > KEPT_GB * 2 ** 30:       # the oldest go first
+                    old, p_, _n = self._kept.pop(0)
+                    old.kept = None
+                    p_.unlink(missing_ok=True)
+                if shutil.disk_usage(path.parent).free - len(data) < KEPT_FREE_GB * 2 ** 30:
+                    path.unlink(missing_ok=True)
+                    return
+                path.write_bytes(data)
+                self._kept.append((job, path, len(data)))
+            job.kept = {"path": path, "sig": want, "report": dict(job.base_report), "profile": job.profile_used}
+        except Exception:
+            log_error("Keeping a page's pictures: " + traceback.format_exc())
+
+    def _from_kept(self, job, gen, want):
+        """v0.37.52: a finished page whose pictures were let go of: the ones put aside when it was cleaned, with its hand fixes put back. Nothing is cleaned, so
+        the page is exactly as it was, whatever the Settings say now. False: not possible (its steps were changed, it is to be cleaned again, nothing kept)."""
+        kept = getattr(job, "kept", None)
+        if not kept or kept["sig"] != want or job.state != "saved" or job.resave or job.clean is not None:
+            return False
+        try:
+            rgb, meta = cc.load_rgb(job.path)
+            pics, trace = unpack_kept(kept["path"].read_bytes())
+        except Exception:
+            log_error("A page's kept pictures: " + traceback.format_exc())
+            job.kept = None
+            return False
+        job.orig, job.meta, job._f = cc.to_u8(rgb), meta, rgb
+        job.trace, job.profile_used = trace, kept["profile"]
+        job.ref, job.keepcol, job.plain, job.base = pics["ref"], pics["keepcol"], pics["plain"], pics["base"]
+        job.base_report, job.report, job.error = dict(kept["report"]), dict(kept["report"]), None
+        job.spot_box, job.spot_ref, job.peek, job.pre_geom = None, None, False, None
+        self._replay(job)
+        job.replay_msg = ""                                    # (nothing new: the page looks as it did)
+        job.generation = job.stage_gen = gen
+        job.done_sig = want
+        return True
+
     def _do_page(self, job):
         if True:
             gen = self.generation
             want = job.want_sig
             if job.generation == gen and job.clean is not None and job.done_sig == want:
+                job.done.set()
+                return
+            if self._from_kept(job, gen, want):
                 job.done.set()
                 return
             job.stages = []
@@ -4372,6 +4459,7 @@ class Cleaner(threading.Thread):
                 job.base_report = dict(rep)
                 job.review, job.history, job.spot_box, job.spot_ref, job.peek = rep.get("review"), [], None, None, False
                 job.pre_geom = None                            # the pictures above are fresh: no hand trim / rotate has been made on them
+                self._keep(job, want)
                 self._replay(job)
                 job.generation = gen
                 job.done_sig = want
@@ -5923,6 +6011,8 @@ class App(_TkBase):
         self.sampler.start()
         self._sample0 = 0
         self.cleaner.on_flagged = self._auto_sample_job
+        self.cleaner.keep_path = lambda job: self._work / ("%s_%x.kept" % (job.work, id(job))) if self._work is not None else None   # v0.37.52
+        #                        (id: a page of the folder open before, still being cleaned, must not write over a page of this one)
         self.opts = self.cleaner.opts
         try:                                   # the colour enrichment level chosen last time
             _cfg = cc.load_config()
@@ -5938,6 +6028,7 @@ class App(_TkBase):
         self.idx = -1
         self.auto_accept = False           # Process images is running
         self._paused = False               # v0.36.94: Finish remaining images was paused (Resume carries on, Stop ends it)
+        self._run_issue = None             # v0.37.52: Clean issue: the run stays in this issue (None: every issue)
         self._run = None                   # v0.36.94: the run's clock: {"t0", "times" (when each page was done), "done", "total"} for 'about N min left'
         self.walk = False                  # v0.36.84: Start cleaning is on (each page is cleaned when shown, Enter saves it)
         self._want_save, self._direct, self._direct_after = [], [], None    # v0.36.84: pages to save at once [(page, picture or None)], and the ones being written [(page, key, file)]
@@ -6679,6 +6770,7 @@ class App(_TkBase):
         zoom.pack(side="right", padx=(0, 12))                                  # not over the picture
         self.btn_all = ttk.Button(g_book, text=CLEAN_ALL_TEXT, command=self.clean_all_remaining, style="Book.TButton")   # v0.36.92: the main button
         #                                                                         (v0.37.36: blue - only Push to Completed is green)
+        self.btn_clean_issue = ttk.Button(g_book, text=CLEAN_ISSUE_TEXT, command=self.clean_issue)      # v0.37.52: shown when 2 or more issues are open
         self.btn_final = ttk.Button(self._spare, text=FINAL_TEXT, command=self.finalize)      # (v0.36.94: in the ... menu)
         self.var_auto = tk.BooleanVar(value=False)                               # off at every start
         self.btn_auto = ttk.Checkbutton(self._spare, text=FINAL_AUTO_TEXT, variable=self.var_auto)
@@ -6691,6 +6783,7 @@ class App(_TkBase):
         self._pack_book()
         for b_, t_ in ((self.btn_start, "Next unsaved: go to the next page not saved yet (it is cleaned for you to look at). Enter saves the page on screen and goes on."),
                        (self.btn_all, "Process remaining images: the Convert only pages are saved first, then every other page not saved yet is cleaned and saved, in every book open, without stopping (Stop processing stops it)."),
+                       (self.btn_clean_issue, "Clean issue: clean and save every page of the issue on screen that is not saved yet. The other issues wait."),
                        (self.btn_final, "Save unsaved pages: save every page that is cleaned (or ticked Convert only) but not in the output folder as it is now."),
                        (self.btn_auto, "Finalize when done: save by itself as soon as Process images has finished."),
                        (self.btn_conv_all, "Convert all: tick (or untick) Convert only on every loaded page."),
@@ -6816,6 +6909,9 @@ class App(_TkBase):
         self.var_conv_all.set(bool(issue) and all(j.conv for j in issue))
         self.var_conv_every.set(bool(n) and conv == n)
         self.btn_conv_every.configure(state="normal" if n and not self._busy_now() else "disabled")
+        mine = {id(j) for j in issue}
+        self.btn_clean_issue.configure(state="normal" if not self._busy_now() and (any(id(j) in mine for j in self._left_to_clean()) or any(
+            j.conv and self._due(j) and not self._saving(j) for j in issue)) else "disabled")
         self._pack_book()                                         # (v0.37.12: Convert all shows beside Convert issue when 2 or more issues are open)
         self.btn_conv_all.configure(text=CONV_ISSUE_TEXT if self._many_issues() else CONV_ALL_TEXT,   # (v0.37.5: one issue open - just 'Convert all')                 # (v0.37.2: no '(3 of 8)' - the ticked pages show on the belt)
                                     state="normal" if n and not self._busy_now() else "disabled")   # (v0.37.0: on the TO DO belt: short unless only some pages are ticked)
@@ -6858,11 +6954,12 @@ class App(_TkBase):
     def _pack_book(self):
         """v0.36.94: WHOLE BOOK shows ... and Process remaining images, or - while a run goes on or is paused - how far it is, Pause / Resume and Stop."""
         running = bool(self.auto_accept and self._batch_save) or self._paused
-        want = [] if running else ([self.lbl_row_book, self.btn_all, self.btn_conv_all] + ([self.btn_conv_every] if self._many_issues() else []) +
-                                   [self.btn_more])                       # (v0.37.36: labelled; the main button first, More last)
+        many = self._many_issues()
+        want = [] if running else ([self.lbl_row_book, self.btn_all] + ([self.btn_clean_issue] if many else []) + [self.btn_conv_all] +
+                                   ([self.btn_conv_every] if many else []) + [self.btn_more])                       # (v0.37.36: labelled; the main button first, More last)
         self._place_acts(running)
         self._book_want = want
-        self._wrap_into(self._todo_row, (self.lbl_row_book, self.btn_more, self.btn_conv_all, self.btn_conv_every, self.btn_all), want)   # (v0.37.23: under the picture)
+        self._wrap_into(self._todo_row, (self.lbl_row_book, self.btn_more, self.btn_clean_issue, self.btn_conv_all, self.btn_conv_every, self.btn_all), want)   # (v0.37.23: under the picture)
         # (v0.37.5: the run's progress, Pause and Stop are under the picture - lbl_acts_run, placed by _place_acts)
         if running:
             self.btn_pause.configure(text="Resume" if self._paused else "Pause")
@@ -6972,6 +7069,7 @@ class App(_TkBase):
         if was:
             self.accept_all()
         self._run = None
+        self._run_issue = None
         self._sync_counts()
         self.status.configure(text="Stopped. Pages already saved stay saved; Process remaining images carries on later.")
 
@@ -7084,6 +7182,53 @@ class App(_TkBase):
         what = ("'%s'" % self._issue_key(pages[0])) if many else "all"
         if self._set_conv(pages, what) and many:
             self._conv_next_issue = self._issue_key(pages[0])         # (v0.37.12: once its files are written - the pages come up one by one first)
+
+    def clean_issue(self):
+        """v0.37.52 ('We have convert issue but not clean issue'): Process remaining images for the issue on screen only: its Convert only pages are
+        saved, its other pages not saved yet are cleaned and saved. The other issues are not touched. Then the next issue with pages to do comes up."""
+        pages = self._issue_jobs()
+        if not pages or self._busy_now() or self._paused:
+            return
+        self.clean_all_remaining(issue=self._issue_key(pages[0]))
+
+    def _in_run(self, job):
+        """v0.37.52: this page belongs to the run that is going on (every page, except for Clean issue)."""
+        key = getattr(self, "_run_issue", None)
+        return key is None or self._issue_key(job) == key
+
+    def _issue_finished(self, key, failed):
+        """v0.37.52: Clean issue has been through its pages. As after a whole run, a page that could not be cleaned is saved as the original (it would
+        be missing otherwise) - of THIS issue: the pages of the others still wait to be cleaned."""
+        self._batch_save, self._run, self._paused, self._run_issue = False, None, False, None
+        mine = [j for j in self.jobs if self._issue_key(j) == key]
+        for j in mine:
+            if not j.conv and j.state != "saved" and not j.resave:
+                j.conv = True
+        self._save_converts(mine)
+        self._sync_counts()
+        self._issue_written(key, failed, self.idx)
+
+    def _issue_written(self, key, failed, at):
+        """Waits until the issue's files are written, then says how it went and goes on to the next issue (a page to check comes first)."""
+        mine = [j for j in self.jobs if self._issue_key(j) == key]
+        if not mine:                                               # (Start over)
+            return
+        if any(self._saving(j) or j.resave for j in mine):
+            self.after(200, lambda: self._issue_written(key, failed, at))
+            return
+        self._pack_cbz_comics(key)
+        saved = [j for j in mine if self._saved_now(j)]
+        check = [j for j in mine if needs_check(j)]
+        text = "'%s': %d page(s) cleaned and saved%s%s%s." % (key or "(loose pages)", sum(1 for j in saved if not j.conv), ", %d saved as the original" % sum(
+            1 for j in saved if j.conv) if any(j.conv for j in saved) else "", ", %d to check" % len(check) if check else "",
+            ", %d NOT saved" % (len(mine) - len(saved)) if len(saved) < len(mine) else "")
+        if not self._busy_now():
+            self.status.configure(text=text)
+            if not check and self.idx == at and not getattr(self, "_quit_when_saved", False):
+                self._goto_next_issue(key)
+        self.refresh_strip()
+        if failed:
+            self._summary_dialog(text, [("%d page(s) could not be cleaned; they were saved as the original:" % len(failed), failed)], None, warn=True)
 
     def toggle_conv_every(self):
         """'Convert all issues' (the ... menu): every page of every issue (v0.37.7: saved as originals at once; nothing is cleaned)."""
@@ -7254,9 +7399,9 @@ class App(_TkBase):
                 self._walk_clean(j, False)
             return
 
-    def _save_converts(self):
-        """Convert only pages are always saved first. Returns how many."""
-        js = [j for j in self.jobs if j.conv and self._due(j) and not self._saving(j)]
+    def _save_converts(self, pages=None):
+        """Convert only pages are always saved first (`pages`: only these, v0.37.52). Returns how many."""
+        js = [j for j in (self.jobs if pages is None else pages) if j.conv and self._due(j) and not self._saving(j)]
         for j in js:
             self._queue_save(j)
         return len(js)
@@ -7388,7 +7533,7 @@ class App(_TkBase):
                               ("Page %d: OK. Page %d needs review (%s) - fix it or press Enter." % (i + 1, k + 1, nxt.review)) if flagged_ else
                               "Page %d is being saved. Page %d: look it over, then Enter." % (i + 1, k + 1))
 
-    def clean_all_remaining(self):
+    def clean_all_remaining(self, issue=None):
         """Clean and save every page not saved yet, in every book open, without stopping (Stop processing stops it). v0.36.91: no pages to look
         at first any more ('The tool is cleaning the cover... then stopping. I click Clean all remaining and it jumps to the next cover?')."""
         if self.auto_accept:
@@ -7398,19 +7543,27 @@ class App(_TkBase):
             return
         self._stash(self._page())
         self.walk = True
-        convs = [j for j in self.jobs if j.conv and self._due(j) and not self._saving(j)]
-        self._save_converts()
-        for j in self.jobs:                                    # a page being cleaned ahead of time joins the run; one already cleaned (not saved) is saved now
+        if not (self._paused and self._run):                   # v0.37.52: Clean issue: this issue's pages only (Resume keeps it)
+            self._run_issue = issue
+        key = getattr(self, "_run_issue", None)
+        mine = [j for j in self.jobs if key is None or self._issue_key(j) == key]
+        convs = [j for j in mine if j.conv and self._due(j) and not self._saving(j)]
+        if key is None:
+            self._save_converts()
+        else:
+            self._save_converts(mine)
+        for j in mine:                                         # a page being cleaned ahead of time joins the run; one already cleaned (not saved) is saved now
             if not j.conv and (j.resave or (j.state == "saved" and self._due(j))) and not self._saving(j):
                 self._queue_save(j)
-        if not any(j.state == "pending" and not j.conv for j in self.jobs):
+        if not any(j.state == "pending" and not j.conv for j in mine):
+            self._run_issue = None
             self._sync_counts()
-            self.status.configure(text="Every page is cleaned; the last ones are being saved.")
+            self.status.configure(text="Every page%s is cleaned; the last ones are being saved." % ("" if key is None else " of this issue"))
             return
         self._batch_save = True
         if not (self._paused and self._run):                   # v0.36.94: a new run starts its clock; Resume keeps it
             self._run = {"t0": time.time(), "times": [], "done": 0,
-                         "total": sum(1 for j in self.jobs if not j.conv and j.state == "pending")}
+                         "total": sum(1 for j in mine if not j.conv and j.state == "pending")}
         self._paused = False
         self.accept_all(ask=False)
         if convs and self.auto_accept and getattr(self, "_run_view", None) is None:
@@ -8221,6 +8374,7 @@ class App(_TkBase):
 
     def _reset_everything(self):
         """The work of start_over (no question asked): back to the state of a freshly opened program, Settings and saved files untouched."""
+        self._paused, self._run, self._run_issue = False, None, None    # v0.37.52: (a paused run ends here: its pages are gone)
         self._set_batch(False)
         self._walk_off()
         self._tok += 1                                       # any wait-for-page loop that is running stops
@@ -8369,7 +8523,7 @@ class App(_TkBase):
             j = self.jobs[k]
             if self._saved_on_demand(j) or self._saved_in_memory(j):
                 continue
-            if j.conv or (j.state != "saved" and not j.resave and not (self.auto_accept and j.state == "pending")):
+            if j.conv or (j.state != "saved" and not j.resave and not (self.auto_accept and j.state == "pending" and self._in_run(j))):
                 continue                                                  # v0.36.71: a waiting page is cleaned only when Process asks for it
             if j.error and j.done.is_set() and j.generation == self.cleaner.generation and j.done_sig == j.want_sig:
                 continue                                                  # it could not be cleaned a moment ago: not again and again
@@ -8384,7 +8538,7 @@ class App(_TkBase):
             self.status.configure(text="Keeping the processed pages...")
             self.after(150, self.next_page)
             return
-        pending = [k for k, j in enumerate(self.jobs) if j.state == "pending" and not j.conv and not j.held]
+        pending = [k for k, j in enumerate(self.jobs) if j.state == "pending" and not j.conv and not j.held and self._in_run(j)]   # (v0.37.52)
         if not pending:
             self.finish()
             return
@@ -8969,7 +9123,7 @@ class App(_TkBase):
             return
         if self._tools_lazy:                            # a finished page, looked at: nothing is cleaned again until a fix tool is clicked
             self.lbl_busy.place_forget()
-            self.status.configure(text="The fix tools get ready when you click one (a few seconds).")
+            self.status.configure(text="Pick a fix tool: it carries on from the page as it is now.")
             self._set_fix_buttons()                     # the tool buttons can be clicked: that is what gets the tools ready
             self._refresh_changes(job, i)
             self._remember_page(i)
@@ -11518,7 +11672,7 @@ class App(_TkBase):
             self._centre.configure(width=w)
         for fr_, every_, want_ in ((self._acts, (self.btn_accept, self.btn_conv, self.btn_one, self.btn_approve, self.btn_reclean, self.btn_original,
                                                 self.lbl_acts_run), getattr(self, "_acts_want", None)),
-                                   (self._todo_row, (self.btn_more, self.btn_conv_all, self.btn_conv_every, self.btn_all), getattr(self, "_book_want", None))):
+                                   (self._todo_row, (self.btn_more, self.btn_clean_issue, self.btn_conv_all, self.btn_conv_every, self.btn_all), getattr(self, "_book_want", None))):
             if want_ is not None:
                 self._wrap_into(fr_, every_, want_, w + 40)            # (v0.37.23: the button rows wrap at the picture's width)
         vb_ = self._view_box.winfo_reqwidth() + 20 if self._view_box.winfo_manager() else 0   # v0.37.23: the name and the view buttons share the picture's width
@@ -11731,6 +11885,8 @@ class App(_TkBase):
         if self.auto_accept:
             self._set_batch(False, "Stopped. Pages already saved stay saved; the others wait." if self._batch_save else "Stopped. Pages already processed are kept; nothing is saved.")
             self._batch_save = False
+            if not self._paused:                               # v0.37.52: (Pause keeps the issue for Resume)
+                self._run_issue = None
             for j in self.jobs:
                 if j.state == "pending" and j is not self._page():
                     self.cleaner.cancel(j)
@@ -11755,7 +11911,7 @@ class App(_TkBase):
         enabled, and every path ends in next_page(), so the batch cannot stop in the middle."""
         if not self.auto_accept or not (0 <= self.idx < len(self.jobs)) or self.jobs[self.idx] is not job:
             return
-        left = sum(1 for j in self.jobs if j.state == "pending" and not j.conv)
+        left = sum(1 for j in self.jobs if j.state == "pending" and not j.conv and self._in_run(j))
         self.status.configure(text="Cleaning and saving: %d page(s) left." % left if self._batch_save else "Processing: %d page(s) left. Nothing is saved yet." % left)
         if job.state != "pending":                 # (processed meanwhile)
             self.next_page()
@@ -11842,11 +11998,15 @@ class App(_TkBase):
             self._book_check()
         except Exception:
             log_error("book check: " + traceback.format_exc())
-        flagged = self.flagged_pending()
+        key = getattr(self, "_run_issue", None)
+        flagged = [k for k in self.flagged_pending() if self._in_run(self.jobs[k])]
         n = sum(1 for j in self.jobs if j.state == "saved" and not j.conv)
-        self.idx = flagged[0] if flagged else 0
+        self.idx = flagged[0] if flagged else 0 if key is None else next((k for k, j in enumerate(self.jobs) if self._in_run(j)), 0)
         self._shown = None
         self.show(self.idx)
+        if key is not None:                                 # v0.37.52: Clean issue ends here: the ending below is about every page of every issue
+            self._issue_finished(key, failed)
+            return
         if self.var_auto.get() or self._batch_save:
             self._batch_save = False
             self._run = None
@@ -11872,15 +12032,15 @@ class App(_TkBase):
             self._summary_dialog(text, sections, None, warn=bool(failed))
             self.status.configure(text=text)
 
-    def _pack_cbz_comics(self):
+    def _pack_cbz_comics(self, only=None):
         """v0.37.39 ('Open and save CBZ in the window, keeping ComicInfo.xml'): after Finalize, each comic that was opened as a .cbz is packed
         from its saved pages into <output>/<comic>.cbz (never over the .cbz it came from), with its ComicInfo.xml put back unchanged.
-        Returns [(cbz path, pages)] made; a .cbz that could not be written is logged and left out."""
+        Returns [(cbz path, pages)] made; a .cbz that could not be written is logged and left out. `only`: just this comic (v0.37.52, Clean issue)."""
         made = []
         seen = {}
         for j in self.jobs:
             lab = j.rel.parts[0] if len(j.rel.parts) > 1 else None
-            if lab is None or lab in seen:
+            if lab is None or lab in seen or (only is not None and lab != only):
                 continue
             seen[lab] = j.path.parent
         for lab, src_dir in seen.items():
@@ -13238,6 +13398,90 @@ class WindowCheck:
             back = not app._finished and app.idx == k and app.pane_c.img is not None and str(app.btn_back.cget("state")) == "normal"
             return greyed and same and back, "Undo, Reset page and Push greyed with no page open %s, Z changed nothing %s, a click in COMPLETED opened the page %s" % (greyed, same, back)
         self.step("after the last page: it opens again from COMPLETED, Z does nothing until then", reopen)
+
+        def fromnow():                                     # v0.37.52: a tool on a COMPLETED page starts from the page as it is: nothing is cleaned again
+            pause = lambda s_: self.pump((lambda t: lambda: time.time() - t > s_)(time.time()))
+            k = app._completed_order()[0]
+            job = app.jobs[k]
+            if job.clean is not None:
+                app._release(job)                          # (as after a run, or a few pages further on)
+            app._goto(0 if k else 1); pause(0.3)
+            app._goto(k); pause(0.5)
+            lazy = app._tools_lazy and app._cur() is None
+            asked, real, opts_ = [], cc.clean_array, app.opts
+            cc.clean_array = lambda *a, **kw: (asked.append(app.cleaner.is_active(job)), real(*a, **kw))[1]     # (this page, not one still in line)
+            try:
+                app.opts = replace(app.opts, vibrance=1.6)
+                app.cleaner.set_options(app.opts)          # Settings changed since: the page must not change with them
+                t0 = time.time()
+                app.toggle_pencil_mode()
+                self.pump(lambda: app.pencil_mode and app._cur() is job, 120)
+                took = time.time() - t0
+                same = app._saved_now(job) and not app._changed_since_save(job)
+                n0 = len(job.edits)
+                app.var_tex.set(False)
+                app.pick_colour(0.5, 0.5)
+                app._brush_stroke([(0.45, 0.5), (0.55, 0.5)])
+                works = len(job.edits) == n0 + 1
+                app.undo_fix()
+                app._escape(); pause(0.4)
+                back = len(job.edits) == n0 and app._saved_now(job)
+                none = not any(asked)
+            finally:
+                cc.clean_array = real
+                app.opts = opts_
+                app.cleaner.set_options(opts_)
+            return lazy and none and same and works and back, "opened from its saved copy %s; the pencil was ready in %.1f s with no cleaning %s; still saved and unchanged %s; it paints %s, undone %s" % (
+                lazy, took, none, same, works, back)
+        self.step("a fix tool on a COMPLETED page carries on from the page as it is", fromnow)
+
+        def oneissue():                                    # v0.37.52: Clean issue - one of three issues open; Pause / Resume stay in it
+            pause = lambda s_: self.pump((lambda t: lambda: time.time() - t > s_)(time.time()))
+            box = messagebox.showinfo
+            messagebox.showinfo = lambda *a, **k: None
+            try:
+                app._reset_everything(); pause(0.5)
+                roots = [self.root / "pages" / n_ for n_ in ("Issue A", "Issue B", "Issue C")]
+                for r_ in roots:
+                    self.make_pages(r_, n=3, odd=99)
+                shown1 = app.btn_clean_issue.winfo_ismapped()          # (nothing open: no such button)
+                app._begin([str(r_) for r_ in roots]); pause(1.0)
+                key = app._issue_key
+                js = lambda n_: [j for j in app.jobs if key(j) == n_]
+                raw = lambda n_: all(j.state == "pending" and j.clean is None and not app._saved_now(j) for j in js(n_))
+                app._goto(app.jobs.index(js("Issue B")[1])); pause(0.6)
+                seen = [b_.winfo_ismapped() and b_.winfo_width() >= b_.winfo_reqwidth() - 2 for b_ in (app.btn_all, app.btn_clean_issue, app.btn_conv_all, app.btn_conv_every)]
+                self.shot("Clean issue beside Convert issue")
+                app.btn_clean_issue.invoke()
+                total = app._run["total"] if app._run else -1
+                self.pump(lambda: not app.auto_accept and all(app._saved_now(j) for j in js("Issue B")), 300)
+                self.pump(lambda: key(app.jobs[app.idx]) == "Issue C" or any(needs_check(j) for j in js("Issue B")), 20)
+                one = all(app._saved_now(j) and not j.conv for j in js("Issue B")) and raw("Issue A") and raw("Issue C")
+                went = key(app.jobs[app.idx]) == "Issue C" or any(needs_check(j) for j in js("Issue B"))
+                said = str(app.status.cget("text"))
+                self.shot("Clean issue done, on the next issue")
+                app._goto(app.jobs.index(js("Issue C")[0])); pause(0.5)
+                app.btn_clean_issue.invoke()
+                self.pump(lambda: app._run is not None and app._run.get("done", 0) >= 1, 300)
+                app.btn_pause.invoke()
+                self.pump(lambda: not app.auto_accept, 60)
+                held = app._paused and app._run_issue == "Issue C"
+                app._goto(app.jobs.index(js("Issue A")[0])); pause(0.5)
+                app.btn_pause.invoke()                                 # Resume, with a page of another issue on screen
+                self.pump(lambda: not app.auto_accept and all(app._saved_now(j) for j in js("Issue C")), 300); pause(1.0)
+                two = all(app._saved_now(j) for j in js("Issue C")) and raw("Issue A") and app._run_issue is None
+                app._goto(app.jobs.index(js("Issue C")[0])); pause(0.5)
+                grey = str(app.btn_clean_issue.cget("state")) == "disabled"
+                app.btn_all.invoke()                                   # the whole queue again: the issue left over
+                self.pump(lambda: not app.auto_accept and not app._finalizing and all(app._saved_now(j) for j in app.jobs), 300)
+                rest = all(app._saved_now(j) for j in app.jobs)
+            finally:
+                messagebox.showinfo = box
+            return not shown1 and all(seen) and total == 3 and one and went and held and two and grey and rest, (
+                "not shown with nothing open %s; the four buttons in full %s; 3 pages in the run %s; only that issue cleaned %s; next issue up %s (%r); paused in its "
+                "issue %s, Resume stayed in it %s; greyed when the issue is done %s; Process remaining images did the rest %s") % (
+                not shown1, seen, total, one, went, said, held, two, grey, rest)
+        self.step("Clean issue: one issue is cleaned and saved, the others wait", oneissue)
         return self.finish()
 
     def finish(self):
