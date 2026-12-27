@@ -1,3 +1,82 @@
+0.37.52 CLEAN ISSUE; TOOLS START FROM THE FINISHED PAGE; SMALLER FILES; THE SAFETY CHECKS PASS ON WINDOWS AGAIN.
+        1. WHAT WAS WRONG. (a) 'We have convert issue but not clean issue': one issue could be converted by itself, but Process remaining images
+           always cleans every issue open. (b) 'When I pull an image from completed for cleaning... it recleans the full image. Could it just
+           activate the cleaning tools and start from the current state of the image': a finished page lets go of its pictures, and the first fix
+           tool cleaned it all over again to get them back - with the Settings of that moment, so the page could change too. (c) 'I think the webp
+           compression could go lower without losing image quality. The files are pretty big still': a cleaned page was saved by a search with
+           strict limits that about half of the owner's pages failed at every quality; those were written lossless, 4 to 11 MB a page. (d)
+           build_windows.bat stopped at 0.37.51 with 'FAIL v145_quick_convert ran without error: PermissionError(13, The process cannot access the
+           file because it is being used by another process)'. The check itself had a finished picture open and then asked the program to save that
+           picture again. Windows does not replace a file that is open; Linux, where the check was written, does.
+        2. THE FIX. (a) comic_cleaner_gui.py: Clean issue, between Process remaining images and Convert issue, when 2 or more issues are open. It is
+           the same run kept to the issue on screen (_run_issue, _in_run): its Convert only pages are saved, its other pages are cleaned and saved,
+           and the next issue with pages to do comes up - or the first page to check, when there is one. A comic opened as a .cbz is packed again,
+           that one only. A page that cannot be cleaned is saved as the original and named, as after a whole run. Pause, Resume and Stop as before;
+           Resume stays in the issue. Start over also ends a paused run. (b) Cleaner._keep puts the pictures the fix tools need in the temporary
+           folder when a page is cleaned; Cleaner._from_kept brings them back, with the hand fixes, when a tool asks for a finished page. Exact,
+           whatever the Settings say now. (c) comic_cleaner.py webp_small: WebP (small files) saves cleaned and converted pages at quality 85 and
+           looks at the result with the limits of 0.37.51; 92, then 97, then lossless only when it differs. The old search
+           (encode_webp_visually_lossless, VL_...) is gone. (d) edge_tools_tests.py v145_quick_convert closes the picture first.
+        3. WHAT IS NOT CHANGED. How a page is cleaned. Process remaining images, Convert issue, Convert all. WebP (lossless), PNG, JPG and
+           --quality. A page is still never written larger than its lossless WebP. Files saved before stay as they are. 'Clean this page' still
+           starts from the original scan; so does Reprocess after a change in the step list. Reset page takes the hand fixes off.
+        4. LIMITS. (a) The before / after sheet does not open by itself after one issue (key A opens it). (b) 6 to 20 MB a page in the temporary
+           folder, 4 GB at most and never the disk's last 5 GB: in a very long session the oldest pages are cleaned again as before. Only pages
+           cleaned since the folder was opened. (c) A small file is not exact: on 24 real pages the worst 0.1% of a page is up to 11 of 255 brighter
+           or darker. The worst spots of 4 pages were looked at 3 times enlarged: no difference seen at 85; at 75 the paper grain starts to go. (d)
+           was tried on Linux with Windows' rule imitated (a file the program has open is not replaced, renamed or deleted). Nothing here was run on
+           Windows.
+        5. TESTS. edge_tools_tests.py v146_clean_issue (5 mutants that fail) and v147_from_the_current_page (3); v105 has a page of dots and grain
+           and a mutant for the poor save nobody looks at. The window check has two new steps: a tool on a COMPLETED page with the Settings changed,
+           and three issues with Pause and Resume. Checks changed: v71, v91, v105, v106, v129, v145. Five real pages: 14 to 49 s to clean again, 0.2
+           to 1 s to bring back. File sizes, 24 real pages: 29% smaller at 85 than at 92; the cleaned pages that were lossless are a fifth of their
+           size (4.0 to 0.85 MB, 10.9 to 2.2 MB). With Windows' rule the old v145 fails with the same error and the new one passes; so do v142,
+           v143, v144, v146 and v147. The golden set was not run: no cleaning code changed.
+
+0.37.51 CONVERT ALL IS MANY TIMES FASTER, AND THE FILES ARE SMALLER.
+        1. WHAT WAS WRONG. 'why does convert all take so long', 'I have 1392 pages being converted. It is on image 660 and has been running over an
+           hour and a half'. (a) For every page the smallest WebP that passes a strict test was searched for: about 6 saves and 6 comparisons, 11 s of
+           work. On 30 pages of 10 of the owner's books the answer was always q90-q95, and 11 pages failed at every quality: JPGs with full colour
+           detail, which WebP halves. Those were then written lossless, up to twice the size of the JPG. (b) Two pages were written at a time.
+           (c) With 1400 pages open the window was busy 80% of the time: every page's state was worked out by looking through all the others, the
+           big picture was drawn for every page, and the old strip of thumbnails, not on screen since 0.36.95, was still drawn each time (about
+           5 MB of memory each, never given back).
+        2. THE FIX. comic_cleaner.py jpeg_to_webp ('Could it do one pass ... and if that creates issue than slightly bump it up and try again?'): a
+           JPG page is saved once at q92 and looked at (quick_difference, under 0.1 s); once more at q97 only when it differs; lossless only when
+           that differs too. comic_cleaner_gui.py: these pages have writers of their own, one for every core but two (12 at most), and enough
+           pages are handed over to keep them busy. The window looks pages up instead of searching; the big picture follows about once a second;
+           the old strip is not drawn.
+        3. WHAT IS NOT CHANGED. Cleaned pages, and pages that are not JPG (PNG, TIFF ...), are saved with the search as before. WebP (lossless), PNG,
+           JPG and Same as original. Pause, Stop, QUEUE and COMPLETED. The command line.
+        4. LIMITS. A JPG converted this way is not the smallest file possible, and differs from the JPG by a little more than the old strict limits
+           allow, in the worst 0.1% of the page; the worst spots were looked at 3 times enlarged and no difference was seen. After Pause or Stop the
+           pages already handed over (up to 3 for each writer) still finish. Measured on Linux only.
+        5. TESTS. edge_tools_tests.py v145_quick_convert; mutant that fails: a poor save that nobody looks at. Checks changed: v106, v108, v111,
+           v144. 30 real pages: 10.9 s of work a page before, 0.6 s now; 2373 KB a page before, 1010 KB now, the JPGs 2060 KB. In the real window
+           with 1410 pages on two cores: 12 to 15 s a page before, 0.31 s now; all 1410 files were written and opened again without a fault. The
+           golden set was not run: no cleaning code changed.
+
+0.37.50 QUEUE COUNTS EVERY PAGE STILL TO CONVERT.
+        1. WHAT WAS WRONG. 'Why does the queue read as 3', with 62 of 136 pages converted: it should have said 74. Every page handed over by
+           Convert issue / Convert all counted as completed at once; only the 3 or 4 being written were put back in QUEUE. So page 136 stood in
+           COMPLETED before its file existed, '74 being saved...' counted the waiting pages too, and a paused convert read '0 to do'. After Stop,
+           and when a page could not be written, the unsaved pages went to NEEDS REVIEW, where there was nothing to review.
+        2. THE FIX. comic_cleaner_gui.py: _convert_waiting finds the pages of a convert whose file is not written; _line_parts keeps them in QUEUE,
+           after the ones being written ('Converting'), in page order. COMPLETED counts and shows written pages only, 'N being saved...' the
+           ones being written now. The same while paused, after Stop, after a page that failed, when Process remaining images saves the rest,
+           and with several issues open. QUEUE is drawn again when pages are handed over, not only when a file is done. While paused, the Left
+           arrow no longer takes a page out of COMPLETED that is not there yet. Found on the way: the page's own Convert only box could still be
+           unticked while a convert was going on (that page was then neither saved nor cleaned); it is refused now, as Convert issue was.
+        3. WHAT IS NOT CHANGED. How pages are converted, cleaned and saved, and how many at once (CONV_AHEAD). QUEUE while pages are cleaned. One
+           page ticked Convert only by hand.
+        4. LIMITS. '3 being saved...' are the pages handed to the writer (4 at most); it writes one or two of them at the same moment. Before a
+           convert, the page in the big picture is not in QUEUE's count, as always. Convert is not faster.
+        5. TESTS. edge_tools_tests.py v144_queue_while_converting; mutants that fail: the waiting pages not in QUEUE (reads '3 to do', as before),
+           waiting pages in COMPLETED, the pages being written not counted, stopped pages in NEEDS REVIEW, every page handed over said to be
+           written, a page unticked during a convert. The real window (Linux) converted 24 drawn pages of two issues, with Pause, Stop and a
+           page made to fail: QUEUE and COMPLETED matched the files on disk each time. Checks changed for this: v95, v106, v111 and v129. The
+           golden set was not run: no cleaning code changed.
+
 0.37.49 FADED FIRST AND LAST LETTERS OF A COLUMN OF WORDS ARE KEPT.
         1. WHAT WAS WRONG. On cag008_041 'go for' came out as 'g  f r' and 'other' as 'ther'; on cag006_020 'your' and 'for' at the right edge were
            almost gone. Two steps did it. The margin step takes the art to begin at the first nearly black ink; where the page is browned the

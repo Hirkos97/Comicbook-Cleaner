@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.49"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.52"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import collections
@@ -324,76 +324,9 @@ def load_rgb(path: Path):
 
 
 # --------------------------------------------------------------------------- #
-# Visually-lossless WebP: smallest file that is indistinguishable by eye
+# WebP (small files): one save, and a look at the result (webp_small)
 # --------------------------------------------------------------------------- #
-VL_SSIM_MEAN = 0.98       # luminance structure, whole page
-VL_SSIM_BLOCK = 0.95      # ...and in the worst 16px block (protects lettering / fine lines)
-VL_DL_P999 = 3.0          # brightness error (CIE L, 0-100) in the worst 0.1% of pixels
-VL_DC_MEAN = 1.0          # colour error, measured at the scale the eye resolves colour (v0.37.10: was 0.6 - lossy WebP halves the colour resolution, and on
-                          # fine colour halftone (shadow1_022: 0.62-0.66 at every quality) 0.6 sent the page to lossless; about 1 is where a colour difference
-                          # can first be seen. The lettering, line and brightness tests below are unchanged)
-VL_DC_P999 = 4.0          # ...and in the worst 0.1% of that
-VL_Q_MIN, VL_Q_MAX = 50, 99
 WEBP_LOSSLESS_CHECK = 1.5  # v0.37.10: the real lossless file is made (to keep the smaller) only when a fast lossless pass is within 1.5x of the lossy file
-
-
-def _ssim_map(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    c1, c2 = (0.01 * 255) ** 2, (0.03 * 255) ** 2
-    g = lambda x: cv2.GaussianBlur(x, (0, 0), 1.5)
-    ma, mb = g(a), g(b)
-    saa, sbb, sab = g(a * a) - ma * ma, g(b * b) - mb * mb, g(a * b) - ma * mb
-    return ((2 * ma * mb + c1) * (2 * sab + c2)) / ((ma * ma + mb * mb + c1) * (saa + sbb + c2))
-
-
-def visual_difference(ref_u8: np.ndarray, test_u8: np.ndarray) -> dict:
-    """Perceptual comparison of two same-size RGB uint8 images.
-    Brightness is judged per pixel (the eye is sharp for it); colour is judged after a
-    light blur (the eye is much less sharp for colour, and WebP stores colour at half
-    resolution, so single-pixel colour differences at edges are invisible)."""
-    ya = cv2.cvtColor(ref_u8, cv2.COLOR_RGB2GRAY).astype(np.float32)
-    yb = cv2.cvtColor(test_u8, cv2.COLOR_RGB2GRAY).astype(np.float32)
-    sm = _ssim_map(ya, yb)
-    blocks = cv2.resize(sm, (max(1, sm.shape[1] // 16), max(1, sm.shape[0] // 16)), interpolation=cv2.INTER_AREA)
-    la = cv2.cvtColor(ref_u8.astype(np.float32) / 255.0, cv2.COLOR_RGB2LAB)
-    lb = cv2.cvtColor(test_u8.astype(np.float32) / 255.0, cv2.COLOR_RGB2LAB)
-    dl = np.abs(la[..., 0] - lb[..., 0])
-    ab = lambda x: cv2.GaussianBlur(x[..., 1:], (0, 0), 1.5)
-    dc = np.sqrt(((ab(la) - ab(lb)) ** 2).sum(-1))
-    return dict(ssim=float(sm.mean()), ssim_block=float(blocks.min()),
-                dl_p999=float(np.percentile(dl, 99.9)),
-                dc_mean=float(dc.mean()), dc_p999=float(np.percentile(dc, 99.9)))
-
-
-def _visually_same(d: dict) -> bool:
-    return (d["ssim"] >= VL_SSIM_MEAN and d["ssim_block"] >= VL_SSIM_BLOCK
-            and d["dl_p999"] <= VL_DL_P999
-            and d["dc_mean"] <= VL_DC_MEAN and d["dc_p999"] <= VL_DC_P999)
-
-
-def _webp_bytes(im: Image.Image, q: int, kw: dict) -> bytes:
-    import io
-    buf = io.BytesIO()
-    im.save(buf, "WEBP", quality=q, method=4, **kw)
-    return buf.getvalue()
-
-
-def encode_webp_visually_lossless(im: Image.Image, kw: dict):
-    """Binary-search the lowest WebP quality whose decoded result still passes the
-    visual-difference test against the source. Returns (bytes, quality) or
-    (None, None) if even the top lossy quality is visibly different (caller then
-    falls back to lossless)."""
-    import io
-    ref = np.asarray(im.convert("RGB"))
-    lo, hi, best = VL_Q_MIN, VL_Q_MAX, None
-    while lo <= hi:
-        mid = (lo + hi) // 2
-        data = _webp_bytes(im, mid, kw)
-        dec = np.asarray(Image.open(io.BytesIO(data)).convert("RGB"))
-        if _visually_same(visual_difference(ref, dec)):
-            best, hi = (data, mid), mid - 1
-        else:
-            lo = mid + 1
-    return best if best else (None, None)
 
 
 def replace_file(tmp, dst, tries=40):
@@ -409,9 +342,99 @@ def replace_file(tmp, dst, tries=40):
             time.sleep(0.05)
 
 
+# v0.37.52 ('I think the webp compression could go lower without losing image quality. The files are pretty big still'): one save at 85; only when the
+# check below sees a difference, one more at 92, then 97; exact (lossless) when that differs too. Cleaned pages went through a search with stricter limits
+# (v0.37.10) that half of them failed at every quality: those were written lossless, 4 to 11 MB a page. 24 real pages: every one passes at 85, 14 at 80.
+QUICK_QS = (85, 92, 97)
+QUICK_LIGHT = 12                   # brightness (0-255) in the worst 0.1% of the page. 30 pages of 10 of the owner's books: 7 at most at q92, 11 at q85, 16 at q75
+QUICK_BLOCK = 5.0                  # ... on average in the worst 16 px block (4 at most at q92)
+QUICK_COLOUR = 20                  # colour, at the half resolution WebP keeps, in the worst 0.1% (10 at most; thin pure red letters on pure blue: 55)
+
+
+def is_jpeg(path) -> bool:
+    """A JPG by its content, whatever its name says."""
+    try:
+        with open(path, "rb") as f:
+            return f.read(3) == b"\xff\xd8\xff"
+    except OSError:
+        return False
+
+
+def quick_workers() -> int:
+    """How many JPG pages are converted at once: each takes one core and about 0.2 GB. Two are left for the window."""
+    n = max(1, min(12, (os.cpu_count() or 1) - 2))
+    ram = ram_gb()
+    return max(1, min(n, int(ram * 0.25 / 0.2))) if ram else min(n, 4)
+
+
+def quick_difference(a: np.ndarray, b: np.ndarray):
+    """(brightness, worst block, colour) between two RGB uint8 pictures of one size, in under 0.1 s: see QUICK_LIGHT, QUICK_BLOCK, QUICK_COLOUR."""
+    def worst(x):
+        h = cv2.calcHist([x], [0], None, [256], [0, 256]).ravel()[::-1]
+        return 255 - int(np.searchsorted(np.cumsum(h), 0.001 * x.size))
+    h, w = a.shape[:2]
+    d = cv2.absdiff(cv2.cvtColor(a, cv2.COLOR_RGB2GRAY), cv2.cvtColor(b, cv2.COLOR_RGB2GRAY))
+    block = float(cv2.resize(d, (max(1, w // 16), max(1, h // 16)), interpolation=cv2.INTER_AREA).max())
+    half = (max(1, w // 2), max(1, h // 2))
+    c = cv2.absdiff(*(cv2.cvtColor(cv2.resize(x, half, interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2LAB) for x in (a, b)))
+    return worst(d), block, worst(cv2.max(cv2.extractChannel(c, 1), cv2.extractChannel(c, 2)))
+
+
+def _quick_same(d) -> bool:
+    return d[0] <= QUICK_LIGHT and d[1] <= QUICK_BLOCK and d[2] <= QUICK_COLOUR
+
+
+def webp_small(im: Image.Image, kw: dict, method: int):
+    """v0.37.52: the page as a small WebP that looks like the original: (bytes, quality), or (None, None) when WebP cannot hold it (it halves the
+    colour detail: thin pure red on pure blue)."""
+    import io
+    ref = np.asarray(im.convert("RGB"))
+    for q in QUICK_QS:
+        buf = io.BytesIO()
+        im.save(buf, "WEBP", quality=q, method=method, **kw)
+        if _quick_same(quick_difference(ref, np.asarray(Image.open(io.BytesIO(buf.getvalue())).convert("RGB")))):
+            return buf.getvalue(), q
+    return None, None
+
+
+def jpeg_to_webp(src, dst) -> str:
+    """v0.37.51 ('It should be quicker'; 'Could it do one pass ... and if that creates issue than slightly bump it up and try again?'): a JPG page
+    saved as WebP without the search for the smallest file (save_image tried about 6 qualities, 11 s of work a page, and when none passed its
+    strict test wrote a lossless file, often bigger than the JPG). See webp_small; exact (lossless) when that finds no lossy one. Written like
+    save_image: the file gets its name when it is whole."""
+    import io
+    check_page_fits(src)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+        im0 = Image.open(src)
+    with im0 as im:
+        im.load()
+        kw = {"icc_profile": im.info["icc_profile"]} if im.mode in ("RGB", "L") and im.info.get("icc_profile") else {}
+        im = ImageOps.exif_transpose(im)
+        im = im if im.mode in ("RGB", "L") else im.convert("RGB")
+    data, q = webp_small(im, kw, 2)
+    msg = "webp q%s" % q
+    if data is None:
+        buf = io.BytesIO()
+        im.save(buf, "WEBP", lossless=True, quality=50, method=2, exact=True, **kw)
+        data, msg = buf.getvalue(), "webp lossless (lossy was visibly different)"
+    dst = Path(dst)
+    tmp = dst.with_name(dst.name + ".tmp")
+    try:
+        tmp.write_bytes(data)
+        replace_file(tmp, dst)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    return msg
+
+
 def save_image(rgb_u8: np.ndarray, dst: Path, meta: dict, quality: int) -> str:
-    """Write the image. For WebP: quality 0 = smallest file that looks identical
-    (searched per image), 100 = lossless, 1-99 = fixed lossy quality.
+    """Write the image. For WebP: quality 0 = a small file that looks the same
+    (see webp_small), 100 = lossless, 1-99 = fixed lossy quality.
     Returns a short description of what was written (e.g. 'webp q92').
     v0.37.35 (harden: 'never lose work'): written to <name>.tmp and only then given its name, so a crash, a power cut or a full disk while
     it is written never leaves a half file - and never spoils the earlier good one it replaces. The .tmp is removed when writing fails."""
@@ -462,8 +485,8 @@ def _save_image(rgb_u8: np.ndarray, dst: Path, meta: dict, quality: int, into: P
         if quality >= 100:                       # lossless: pixel-exact
             im.save(into, "WEBP", lossless=True, quality=100, method=4, exact=True, **kw)
             return "webp lossless"
-        if quality <= 0:                         # automatic: lowest quality that looks identical
-            data, q = encode_webp_visually_lossless(im, kw)
+        if quality <= 0:                         # automatic: small, and looks the same
+            data, q = webp_small(im, kw, 4)
             if data is None:                     # nothing lossy is good enough -> lossless
                 im.save(into, "WEBP", lossless=True, quality=100, method=4, exact=True, **kw)
                 return "webp lossless (lossy was visibly different)"
@@ -12876,7 +12899,7 @@ def build_parser():
     t.add_argument("--max-angle", type=float, metavar="DEG", help="largest rotation applied (default 3)")
     o = p.add_argument_group("output / workflow")
     o.add_argument("--format", choices=["webp", "webp-lossless", "png", "jpg", "same"], default="webp",
-                   help="webp = smallest WebP that looks identical (default); webp-lossless = exact; same = keep each file's format")
+                   help="webp = small WebP that looks the same (default); webp-lossless = exact; same = keep each file's format")
     o.add_argument("--convert-only", dest="convert_only", action="store_true",
                    help="pass through: clean nothing, only write each page as the --format file type (a page already of that type is copied byte for byte)")
     o.add_argument("--quality", type=int, default=None,
