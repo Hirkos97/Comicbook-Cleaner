@@ -3943,6 +3943,7 @@ class Job:
         self.generation = -1          # settings generation used for `clean`
         self.state = "pending"        # pending = waiting; saved = processed, its working copy is written (v0.36.71: NOT in the output folder yet); skipped = it could not be cleaned
         self.conv = False             # v0.36.71: 'Convert only' is ticked: Finalize saves the original in the chosen file type
+        self.conv_asked = False       # v0.37.50: ... by Convert issue / Convert all: the page stays in QUEUE until its file is written
         self.work = "page"            # the name of its working copy
         self.stage_ver = 0            # how many times its working copy has been written
         self.stage_gen = None         # the settings generation that copy was cleaned with
@@ -7018,11 +7019,16 @@ class App(_TkBase):
         if not ts or self._busy_now():
             self._sync_page(self._page())
             return
+        if getattr(self, "_conv_batch", None):                 # v0.37.50: nor while converted pages are being saved, paused too (as Convert issue: a
+            self.status.configure(text="Converted pages are being saved: Stop in the save window first.")   # page unticked then was never saved nor cleaned)
+            self._sync_page(self._page())
+            return
         self._stash(self._page())                              # your fixes first: they come back with the cleaned version
         self._tools_off()
         on = bool(self.var_conv.get())
         for j in ts:
             j.conv = on
+            j.conv_asked = False
         self.show(self.idx)
         self.refresh_strip()
         what = "Page %d" % (self.jobs.index(ts[0]) + 1) if len(ts) == 1 else "%d pages" % len(ts)
@@ -7131,7 +7137,7 @@ class App(_TkBase):
         self._stash(self._page())
         self._tools_off()
         for j in pages:
-            j.conv = on
+            j.conv = j.conv_asked = on
         saving = 0
         if on:                                                         # v0.37.7: saved as originals now - nothing is cleaned, no run starts
             queued = []
@@ -7456,7 +7462,7 @@ class App(_TkBase):
         self._direct_after = None
         if getattr(self, "_run_view", None) is not None:              # v0.37.6: the page in the big picture during a run shows 'being saved', then 'saved'
             self._sync_page_card()
-        keep = []
+        keep, handed = [], False
         for job, arr in self._want_save:
             if job not in self.jobs:
                 continue
@@ -7484,7 +7490,10 @@ class App(_TkBase):
                     continue
             self._direct.append((job, self._final_key(job), self._out(job)))
             self._submit_final(job, arr)
+            handed = handed or job.conv
         self._want_save = keep
+        if handed:                                             # v0.37.50: QUEUE says 'Converting' under the pages just handed over (it was drawn only
+            self.refresh_strip()                               # when a file was done, so it showed one page too few until the next one)
         left, changed = [], False
         for j, key, out in self._direct:
             if self.saver.busy_for(out):
@@ -8426,7 +8435,8 @@ class App(_TkBase):
     def _completed_order(self):
         """v0.37.36: the pages in COMPLETED, the last one saved first (pages saved before this session, which have no push number, come after,
         the latest page first)."""
-        ks = [k for k, j in enumerate(self.jobs) if self._saved_now(j) or self._saving(j)]
+        left = set(self._converting_now() + self._convert_waiting())   # (v0.37.50: a page to convert whose file is not written yet is in QUEUE)
+        ks = [k for k, j in enumerate(self.jobs) if (self._saved_now(j) or self._saving(j)) and k not in left]
         return sorted(ks, key=lambda k: (-int(getattr(self.jobs[k], "push_seq", 0) or 0), -k))
 
     def pull_completed(self):
@@ -10935,25 +10945,37 @@ class App(_TkBase):
 
     def _line_parts(self):
         """v0.36.95: (TO DO, CLEANED, completed) page numbers. Saved pages leave the line ('once the images are finalized or approved, they fall off the list
-        and are added to a total completed count'); a saved page that still needs a check stays on CLEANED. The page on screen is in the middle."""
+        and are added to a total completed count'); a saved page that still needs a check stays on CLEANED. The page on screen is in the middle.
+        v0.37.50 ('Why does the queue read as 3'): a page of Convert issue / Convert all stays on TO DO until its file is written - the ones being
+        written first, then the waiting ones in page order; only the 3 or 4 being written were there, the rest counted as completed."""
         idx = -1 if self._finished else self.idx
-        done_now = [k for k, j in enumerate(self.jobs) if (self._saved_now(j) or self._saving(j)) and not needs_check(j)]
+        conv_now, conv_wait = self._converting_now(), self._convert_waiting()
+        left = set(conv_now + conv_wait)
+        done_now = [k for k, j in enumerate(self.jobs) if (self._saved_now(j) or self._saving(j)) and not needs_check(j) and k not in left]
         gone = set(done_now)
         todo = belt_order([(k, k not in gone and j.mark in ("Waiting", "Processing")) for k, j in enumerate(self.jobs)], idx, True)
         if self._run_view_on() and 0 <= idx < len(self.jobs) and idx not in gone:
             todo = [idx] + [k for k in todo if k != idx]            # v0.37.5: the page being cleaned, next to the picture
-        conv_now = self._converting_now()                         # v0.37.18: converted pages being written stay first on TO DO, 'Converting'
-        if conv_now:
-            todo = conv_now + [k for k in todo if k not in conv_now]
-        cleaned = belt_order([(k, k not in gone and j.mark not in ("Waiting", "Processing")) for k, j in enumerate(self.jobs)], idx, False)
+        if left:                                                  # v0.37.18: converted pages being written are first on TO DO, 'Converting'
+            first = [idx] if self._run_view_on() and idx in todo[:1] and idx not in conv_now else []    # (a page being cleaned comes before the waiting ones)
+            todo = conv_now + first + [k for k in conv_wait if k not in first] + [k for k in todo if k not in left and k not in first]
+        cleaned = belt_order([(k, k not in gone and k not in left and j.mark not in ("Waiting", "Processing")) for k, j in enumerate(self.jobs)], idx, False)
         return todo, cleaned, done_now
 
     def _converting_now(self):
-        """v0.37.18: the converted pages whose files are being written now (handed to the saver), in page order."""
-        if not getattr(self, "_conv_batch", None):
-            return []
-        busy = [d for d, *_x in self._direct]
-        return [k for k, j in enumerate(self.jobs) if j.conv and any(j is b for b in busy) and self._in_conv_batch(j)]
+        """v0.37.18: the converted pages whose files are being written now (handed to the saver), in page order. v0.37.50: also after Stop, when
+        Process remaining images saves the rest: it hands them all over at once, and the first CONV_AHEAD of them are the ones being written."""
+        mine = [d for d, *_x in self._direct if d.conv and (getattr(d, "conv_asked", False) or self._in_conv_batch(d))]
+        busy = {id(d) for d in mine[:CONV_AHEAD]}
+        return [k for k, j in enumerate(self.jobs) if id(j) in busy]
+
+    def _convert_waiting(self):
+        """v0.37.50: the pages of Convert issue / Convert all that are not written and not being written now, in page order: waiting their turn,
+        held back by Pause or Stop, or not saved because writing failed."""
+        now = set(self._converting_now())
+        mine = {id(j) for j in (getattr(self, "_conv_batch", None) or [])}
+        return [k for k, j in enumerate(self.jobs) if j.conv and k not in now and (getattr(j, "conv_asked", False) or id(j) in mine)
+                and (self._saving(j) or not self._saved_now(j))]
 
     def _draw_line(self):
         todo, cleaned, done_now = self._line_parts()
@@ -10986,11 +11008,12 @@ class App(_TkBase):
                                STATE_COLOURS["saved"], "%d" % (k + 1), False) for k in sorted(done_now)])
         self._sync_view_box()
         # v0.37.10 ('the completed box is showing 34 pages saved so I exited. The images were still being written'): the count is the pages whose
-        # file is written; the pages handed to the saver but not written yet are shown under it
+        # file is written; the pages handed to the saver but not written yet are shown under it (v0.37.50: of a Convert only the ones being
+        # written now - the waiting ones are in QUEUE)
         written = sum(1 for k in done_now if self._saved_now(self.jobs[k]) and not self._saving(self.jobs[k]))
         self.lbl_comp.configure(text=str(written))
         self.lbl_comp_of.configure(text="of %d pages saved" % len(self.jobs) if self.jobs else "pages saved")
-        busy = len(done_now) - written
+        busy = len(done_now) - written + len(conv_set)
         self.lbl_comp_saving.configure(text=("%d being saved..." % busy) if busy else "")
 
     def open_contact_sheet(self, ask_done=False):
@@ -12638,7 +12661,7 @@ class WindowCheck:
             app.refresh_strip(); pause(0.6)
             todo, cleaned, done = app._line_parts()
             idx = app.idx
-            every = sorted(todo + cleaned + done + ([idx] if idx not in done else [])) == list(range(len(app.jobs)))
+            every = sorted(todo + cleaned + done + ([idx] if idx not in done + todo else [])) == list(range(len(app.jobs)))
             slots = review_order(cleaned, idx)[:REVIEW_SLOTS]     # v0.37.23: QUEUE shows the first screenful, NEEDS REVIEW 4 slots
             nrev = len(app.belt_done.shown)                       # (v0.37.28: under QUEUE, as many slots as the height holds)
             shown = (app.belt_todo.shown == todo[:len(app.belt_todo.shown)] and (len(app.belt_todo.shown) > 0) == bool(todo)

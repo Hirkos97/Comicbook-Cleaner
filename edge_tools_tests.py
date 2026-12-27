@@ -5213,6 +5213,7 @@ def v129_page_belt_and_tools():
         app._saving = lambda j: False
         app.status = type("S", (), {"configure": lambda self_, **k: setattr(app, "said", k.get("text"))})()
         app._completed_order = lambda: mod.App._completed_order(app)
+        app._converting_now = app._convert_waiting = lambda: []          # (v0.37.50: no conversion going on)
         return app
 
     # Return to Queue: the next page waiting (not the next page in the book), nothing saved
@@ -7006,7 +7007,7 @@ def v111_busy_words_red_tools():
     check("converting: the converted pages with the saver are the ones marked Converting (%s)" % got, got == [1, 3], got)
     r._conv_batch = []
     check("converting: none when no conversion is going on", g.App._converting_now(r) == [])
-    m = gui_mutant(("        return [k for k, j in enumerate(self.jobs) if j.conv and any(j is b for b in busy) and self._in_conv_batch(j)]",
+    m = gui_mutant(("        return [k for k, j in enumerate(self.jobs) if id(j) in busy]",
                     "        return []"))
     r._conv_batch = list(r.jobs)
     check("converting (mutant): no page marked - noticed", m.App._converting_now(r) == [])
@@ -7297,9 +7298,10 @@ def v106_saving_shown():
     check("save window (mutant): counting pages handed over as saved shows '4 of 4' too early - noticed (%r)" % rm._save_lbl.opts.get("text"),
           rm._save_lbl.opts.get("text") != "1 of 4 pages converted", rm._save_lbl.opts)
     gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
-    check("COMPLETED counts written files only, the rest as 'N being saved...'",
+    check("COMPLETED counts written files only, the ones being written as 'N being saved...' (v0.37.50: not the converted pages still waiting)",
           "written = sum(1 for k in done_now if self._saved_now(self.jobs[k]) and not self._saving(self.jobs[k]))" in gui
-          and "self.lbl_comp.configure(text=str(written))" in gui and '"%d being saved..." % busy' in gui)
+          and "self.lbl_comp.configure(text=str(written))" in gui and '"%d being saved..." % busy' in gui
+          and "busy = len(done_now) - written + len(conv_set)" in gui)
     check("quit while pages are written offers 'Wait, then quit' (and counts pages handed over, not only the saver's queue)",
           '("Wait, then quit", "wait")' in gui and "writing = sum(1 for j in self.jobs if self._saving(j))" in gui)
     check("Convert issue opens the save window", "self._save_progress_start(queued)" in gui)
@@ -7926,18 +7928,18 @@ def v95_construction_line():
                   J("Cleaned"), J("Waiting"), J("Processing"), J("Waiting"), J("Failed")]
         r.idx, r._finished = 5, False
         r._run_view_on = lambda: False                     # (v0.37.5: no run going on)
-        r._converting_now = lambda: []                     # (v0.37.18: no conversion going on)
+        r._converting_now = r._convert_waiting = lambda: []     # (v0.37.18 / 0.37.50: no conversion going on - that is v144)
         r._saved_now = lambda j: j.saved
         r._saving = lambda j: j.saving
         return r._line_parts()
     todo, cleaned, done = parts(gui)
     check("line: pages waiting or being cleaned are on TO DO, next first", todo == [6, 7, 8], todo)
     check("line: cleaned, kept-original and failed pages wait on CLEANED; a saved page that still needs a check stays there", cleaned == [3, 2, 1, 9], cleaned)
-    check("line: saved pages (and one being saved) leave the line for the COMPLETED count", done == [0, 4], done)
+    check("line: saved pages (and a cleaned one being saved) leave the line for the COMPLETED count", done == [0, 4], done)
     check("line: every page is in one place (the page on screen in the middle)", sorted(todo + cleaned + done + [5]) == list(range(10)))
-    bad = gui.replace("(self._saved_now(j) or self._saving(j)) and not needs_check(j)]", "(self._saved_now(j) or self._saving(j))]", 1)
+    bad = gui.replace("(self._saved_now(j) or self._saving(j)) and not needs_check(j) and k not in left]", "(self._saved_now(j) or self._saving(j))]", 1)
     check("line (mutant): a flagged saved page that falls off the line is noticed - the check can fail", 1 not in parts(bad)[1])
-    bad2 = gui.replace("done_now = [k for k, j in enumerate(self.jobs) if (self._saved_now(j) or self._saving(j)) and not needs_check(j)]",
+    bad2 = gui.replace("done_now = [k for k, j in enumerate(self.jobs) if (self._saved_now(j) or self._saving(j)) and not needs_check(j) and k not in left]",
                        "done_now = []", 1)
     check("line (mutant): saved pages that stay on CLEANED are noticed - the check can fail", parts(bad2)[1] != [3, 2, 1, 9])
     # (v0.37.0: left to right - TO DO | Next | the page | Back | CLEANED | COMPLETED; the tools under the belts)
@@ -10730,9 +10732,109 @@ def v143_faded_letters_at_the_edge():
     check("v143 (mutant): they are bleached - noticed (%.3f)" % dark(e2), dark(e2) > dark(h) + 0.05, (dark(h), dark(e1), dark(e2)))
 
 
+def v144_queue_while_converting():
+    """v0.37.50 ('Why does the queue read as 3' - with 62 of 136 pages converted): during Convert issue / Convert all QUEUE counts every page whose
+    file is not written (the ones being written first, then the waiting ones in page order), COMPLETED counts and shows written pages only, and
+    'N being saved...' the ones being written now; also paused, stopped, after a page that failed, and with a second issue open. The window's own
+    code draws into stand-ins. Broken copies must fail."""
+    import types
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+
+    class Strip:                                                  # QUEUE, NEEDS REVIEW, COMPLETED and their labels
+        def __init__(self): self.ks, self.words, self.sub, self.text = [], [], "", None
+        def redraw(self, items, sub=""): self.ks, self.words, self.sub = [i[0] for i in items], [i[3] for i in items], sub
+        def configure(self, text): self.text = text
+
+    def draw(mod, n=136, written=(), writing=(), waiting=(), batch=None, asked=None, idx=0, plain=(), finished=False):
+        """`n` pages of an issue being converted; `plain`: pages of another issue that wait to be cleaned (not converted). Returns what the window shows."""
+        r = type("R", (), {})()
+        r.jobs = [types.SimpleNamespace(n=k, conv=k not in plain, conv_asked=k not in plain if asked is None else k in asked, review=None, reviewed=False,
+                                        state="pending", path=k, thumb_clean=None) for k in range(n)]
+        J = lambda ks: [r.jobs[k] for k in ks]
+        r._direct, r._want_save = [(j, None, None) for j in J(writing)], [(j, None) for j in J(waiting)]
+        r._conv_batch = J(range(n)) if batch is None else J(batch)
+        r._conv_batch = [j for j in r._conv_batch if j.conv]
+        r.idx, r._finished, r.sel = idx, finished, set()
+        r.thumbs = types.SimpleNamespace(done={})
+        r._saved_now = lambda j: j.n in written
+        r._run_view_on, r._sync_view_box = lambda: False, lambda: None
+        for j in r.jobs:
+            j.mark = "Saved" if j.n in written else "Convert" if j.conv else "Waiting"
+        r.belt_todo, r.belt_done, r.comp_box, r.lbl_comp, r.lbl_comp_of, r.lbl_comp_saving = (Strip() for _ in range(6))
+        for name in ("_saving", "_in_conv_batch", "_line_parts", "_converting_now", "_convert_waiting", "_completed_order"):
+            if hasattr(mod.App, name):
+                setattr(r, name, types.MethodType(getattr(mod.App, name), r))
+        mod.App._draw_line(r)
+        return r
+
+    said = lambda r: (r.belt_todo.sub, r.lbl_comp.text, r.lbl_comp_saving.text)
+    # the owner's screen: 62 of 136 written, 3 being written, 71 waiting
+    shot = dict(written=range(62), writing=(62, 63, 64), waiting=range(65, 136), idx=61)
+    r = draw(g, **shot)
+    check("v144 the owner's screen reads '74 to do', 62 saved, '3 being saved...' (%r)" % (said(r),), said(r) == ("74 to do", "62", "3 being saved..."), said(r))
+    check("v144 QUEUE: the pages being written first, the waiting ones after them in page order", r.belt_todo.ks == list(range(62, 136)), r.belt_todo.ks)
+    check("v144 only the pages being written say Converting (%s)" % r.belt_todo.words[:4], ["Converting" in w for w in r.belt_todo.words] == [True] * 3 + [False] * 71)
+    check("v144 COMPLETED shows the written pages only (page 136 is not there)", r.comp_box.ks == list(range(62)), r.comp_box.ks[-3:])
+    check("v144 the Left arrow does not take a page still waiting out of COMPLETED", sorted(r._completed_order()) == list(range(62)))
+    r = draw(g, written=(), writing=(4, 5, 0, 1), waiting=(2, 3, 6, 7), n=8, idx=3)
+    check("v144 just started: all 8 to do, the page on screen counted too, waiting pages in page order (%s)" % r.belt_todo.ks,
+          said(r) == ("8 to do", "0", "4 being saved...") and r.belt_todo.ks == [0, 1, 4, 5, 2, 3, 6, 7], (said(r), r.belt_todo.ks))
+    r = draw(g, n=8, written=range(3), waiting=range(3, 8), idx=5)                     # Pause: nothing being written; the owner looks at page 6
+    check("v144 paused: 5 to do, nothing being saved", said(r) == ("5 to do", "3", "") and r.belt_todo.ks == [3, 4, 5, 6, 7], (said(r), r.belt_todo.ks))
+    r = draw(g, n=8, written=range(3), writing=(3, 4), batch=(3, 4), idx=2)            # Stop: two finish, three are not handed over
+    check("v144 stopped: the pages not saved are in QUEUE, not in NEEDS REVIEW (nothing to review)",
+          said(r) == ("5 to do", "3", "2 being saved...") and r.belt_todo.ks == [3, 4, 5, 6, 7] and r.belt_done.ks == [], (said(r), r.belt_todo.ks, r.belt_done.ks))
+    r = draw(g, n=8, written=range(5), batch=(), idx=4)
+    check("v144 stopped, and the last ones written: 3 to do", said(r) == ("3 to do", "5", "") and r.belt_done.ks == [], (said(r), r.belt_done.ks))
+    r = draw(g, n=8, written=range(2), writing=range(2, 8), batch=(), idx=1)           # Process remaining images saves the rest: all handed over at once
+    check("v144 saved later by Process remaining images: 6 to do, the first 4 are being written", said(r) == ("6 to do", "2", "4 being saved...")
+          and r.belt_todo.ks == list(range(2, 8)), (said(r), r.belt_todo.ks))
+    r = draw(g, n=8, written=(0, 2, 3), writing=(4, 5), waiting=(6, 7), idx=3)         # page 2 could not be written
+    check("v144 a page that failed to save is still to do, not lost and not completed", said(r) == ("5 to do", "3", "2 being saved...")
+          and 1 in r.belt_todo.ks and 1 not in r.comp_box.ks and r.belt_done.ks == [], (said(r), r.belt_todo.ks))
+    r = draw(g, n=10, written=(0, 1), writing=(2, 3), waiting=(4, 5), plain=(6, 7, 8, 9), idx=1)     # a second issue that waits to be cleaned
+    check("v144 a second issue's pages come after the ones to convert", said(r) == ("8 to do", "2", "2 being saved...") and r.belt_todo.ks == list(range(2, 10)), (said(r), r.belt_todo.ks))
+    r = draw(g, n=4, written=range(4), idx=3)
+    check("v144 all written: nothing to do", said(r) == ("0 to do", "4", "") and r.comp_box.ks == [0, 1, 2, 3], said(r))
+    # not touched: a page ticked by hand (not by Convert issue) and saved on its own, and cleaning
+    r = draw(g, n=4, written=(0,), writing=(1,), batch=(), asked=(), plain=(2, 3), idx=2)
+    check("v144 one page pushed as original leaves the line at once, as before", said(r) == ("1 to do", "1", "1 being saved...") and r.comp_box.ks == [0, 1], (said(r), r.comp_box.ks))
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("v144 pages handed over are drawn as Converting at once", "handed = handed or job.conv" in gui and "        if handed:" in gui)
+    check("v144 Convert issue marks its pages; a tick by hand does not", "j.conv = j.conv_asked = on" in gui and "j.conv = on\n            j.conv_asked = False" in gui)
+    def untick(mod):                                              # the page's own Convert only box, clicked while a convert is going on
+        r = type("R", (), {})()
+        r.jobs = [types.SimpleNamespace(conv=True, conv_asked=True, state="pending") for _ in range(3)]
+        r.idx, r._conv_batch, r.synced, r.said = 1, list(r.jobs), [], ""
+        r._targets, r._page, r._busy_now = lambda: [r.jobs[1]], lambda: r.jobs[1], lambda: False
+        r._sync_page, r._stash, r._tools_off, r.show, r.refresh_strip = r.synced.append, lambda j: None, lambda: None, lambda k: None, lambda: None
+        r.var_conv = types.SimpleNamespace(get=lambda: False)
+        r.status = types.SimpleNamespace(configure=lambda text: setattr(r, "said", text))
+        mod.App.toggle_conv(r)
+        return r
+    r = untick(g)
+    check("v144 a page's Convert only box cannot be unticked while a convert goes on; the tick comes back (%r)" % r.said,
+          all(j.conv and j.conv_asked for j in r.jobs) and r.synced == [r.jobs[1]] and "Stop in the save window first" in r.said, r.said)
+    m = gui_mutant(('        if getattr(self, "_conv_batch", None):                 # v0.37.50', '        if False:                 # v0.37.50'))
+    check("v144 (mutant): the box unticks a page that is being converted - noticed", not untick(m).jobs[1].conv)
+    m = gui_mutant(("        left = set(conv_now + conv_wait)\n", "        conv_wait = []; left = set(conv_now)\n"))
+    r = draw(m, **shot)
+    check("v144 (mutant): the waiting pages not in QUEUE, as before 0.37.50 - noticed (%r)" % (said(r),), r.belt_todo.sub == "3 to do" and r.comp_box.ks[-1] == 135, said(r))
+    m = gui_mutant((" and not needs_check(j) and k not in left]", " and not needs_check(j)]"))
+    check("v144 (mutant): waiting pages shown in COMPLETED - noticed", draw(m, **shot).comp_box.ks != list(range(62)))
+    m = gui_mutant(("        busy = len(done_now) - written + len(conv_set)", "        busy = len(done_now) - written"))
+    check("v144 (mutant): the pages being written not counted as being saved - noticed", said(draw(m, **shot))[2] != "3 being saved...")
+    m = gui_mutant(('(getattr(j, "conv_asked", False) or id(j) in mine)', "id(j) in mine"))
+    check("v144 (mutant): stopped pages in NEEDS REVIEW - noticed", draw(m, n=8, written=range(5), batch=(), idx=4).belt_done.ks != [])
+    m = gui_mutant(("for d in mine[:CONV_AHEAD]}", "for d in mine}"))
+    check("v144 (mutant): every page handed over said to be written now - noticed", said(draw(m, n=8, written=range(2), writing=range(2, 8), batch=(), idx=1))[2] != "4 being saved...")
+
+
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

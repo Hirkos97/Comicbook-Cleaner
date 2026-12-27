@@ -1,3 +1,24 @@
+0.37.50 QUEUE COUNTS EVERY PAGE STILL TO CONVERT.
+        1. WHAT WAS WRONG. 'Why does the queue read as 3', with 62 of 136 pages converted: it should have said 74. Every page handed over by
+           Convert issue / Convert all counted as completed at once; only the 3 or 4 being written were put back in QUEUE. So page 136 stood in
+           COMPLETED before its file existed, '74 being saved...' counted the waiting pages too, and a paused convert read '0 to do'. After Stop,
+           and when a page could not be written, the unsaved pages went to NEEDS REVIEW, where there was nothing to review.
+        2. THE FIX. comic_cleaner_gui.py: _convert_waiting finds the pages of a convert whose file is not written; _line_parts keeps them in QUEUE,
+           after the ones being written ('Converting'), in page order. COMPLETED counts and shows written pages only, 'N being saved...' the
+           ones being written now. The same while paused, after Stop, after a page that failed, when Process remaining images saves the rest,
+           and with several issues open. QUEUE is drawn again when pages are handed over, not only when a file is done. While paused, the Left
+           arrow no longer takes a page out of COMPLETED that is not there yet. Found on the way: the page's own Convert only box could still be
+           unticked while a convert was going on (that page was then neither saved nor cleaned); it is refused now, as Convert issue was.
+        3. WHAT IS NOT CHANGED. How pages are converted, cleaned and saved, and how many at once (CONV_AHEAD). QUEUE while pages are cleaned. One
+           page ticked Convert only by hand.
+        4. LIMITS. '3 being saved...' are the pages handed to the writer (4 at most); it writes one or two of them at the same moment. Before a
+           convert, the page in the big picture is not in QUEUE's count, as always. Convert is not faster.
+        5. TESTS. edge_tools_tests.py v144_queue_while_converting; mutants that fail: the waiting pages not in QUEUE (reads '3 to do', as before),
+           waiting pages in COMPLETED, the pages being written not counted, stopped pages in NEEDS REVIEW, every page handed over said to be
+           written, a page unticked during a convert. The real window (Linux) converted 24 drawn pages of two issues, with Pause, Stop and a
+           page made to fail: QUEUE and COMPLETED matched the files on disk each time. Checks changed for this: v95, v106, v111 and v129. The
+           golden set was not run: no cleaning code changed.
+
 0.37.49 FADED FIRST AND LAST LETTERS OF A COLUMN OF WORDS ARE KEPT.
         1. WHAT WAS WRONG. On cag008_041 'go for' came out as 'g  f r' and 'other' as 'ther'; on cag006_020 'your' and 'for' at the right edge were
            almost gone. Two steps did it. The margin step takes the art to begin at the first nearly black ink; where the page is browned the
