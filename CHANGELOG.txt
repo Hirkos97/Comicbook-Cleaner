@@ -18,8 +18,10 @@
            from the original scan.
         5. TESTS. edge_tools_tests.py v141_picture_to_the_edge and v142_no_page_open, on pages drawn by the test; mutants that fail: not looking
            whether the drawing goes on, the other sides painted over, the cut over the letters, the top wiped, the page not opening again, Z on a
-           page not on screen. Window check: new step 'after the last page'. Compared with 0.37.47 on 20 golden pages, Terry-Toons 16 page 6 and
-           the 1916 page: only cag006_020 and the 1916 page change (both looked at, both better).
+           page not on screen. Window check: new step 'after the last page'. Golden set on the PC: 77 of 80 pages pass as they were; cag006_020 and
+           cag008_041 (words at the edge are back) and valkyrie1_008 (the top strip of the art is back) were looked at and accepted, and the
+           size limits of cag006_020 (now 1920x2738) and cag008_041 (now 1906x2677) were raised to what they keep now, with the owner's OK. The
+           1916 page changes too.
 
 0.37.47 REMOVE TYPING: LETTERS PUT OVER A SCAN, AND THE INTERNET ARCHIVE'S TEXT AND BUILDING.
         1. WHAT WAS ASKED. 'I would like a remove typing from image fix', with page 2 of a 1916 book from the Internet Archive ('Digitized by
