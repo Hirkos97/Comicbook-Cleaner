@@ -7303,7 +7303,7 @@ def v106_saving_shown():
     check("quit while pages are written offers 'Wait, then quit' (and counts pages handed over, not only the saver's queue)",
           '("Wait, then quit", "wait")' in gui and "writing = sum(1 for j in self.jobs if self._saving(j))" in gui)
     check("Convert issue opens the save window", "self._save_progress_start(queued)" in gui)
-    check("the quit message says where 'Save unsaved pages' is", "(the ... menu on the TO DO belt)" in gui)
+    check("the quit message says where 'Save unsaved pages' is", "More \\u25be > %s (at the bottom, beside WHOLE BOOK)" in gui and "on the TO DO belt).\"" not in gui)
 
 
 def v105_webp_small():
@@ -10552,9 +10552,114 @@ def v140_remove_typing():
           and 'label="Remove Internet Archive text and logo"' in src and 'label="Remove typing..."' in src)
 
 
+def v141_picture_to_the_edge():
+    """v0.37.48 (the same 1916 page): a picture printed to the page edges is not damage - its sides are not painted over, the top of it is not wiped as
+    margin dirt - and a cut never goes over printed words. A strip that IS damage is still taken. All pages here are drawn by the test (no scans)."""
+    H, W = 1200, 840
+    rng = np.random.default_rng(3)
+    a = np.empty((H, W, 3), np.float32)
+    a[:] = (250, 234, 204)
+    a += rng.normal(0, 1.5, (H, W, 1))
+    a = np.clip(a, 0, 255).astype(np.uint8)
+    for y in range(40, H + 60, 62):                                                      # pale blue scallops over the whole page, off all four edges
+        for x in range(-20 + (y // 62 % 2) * 35, W + 60, 70):
+            cv2.ellipse(a, (x, y), (36, 30), 0, 180, 360, (120, 165, 195), 3, cv2.LINE_AA)
+    a[420:900, 200:640] = (90, 150, 190)
+    f = a.astype(np.float32) / 255.0
+    kept = []
+    out, _s, cuts = cc.rebuild_sides(f, kept_out=kept)
+    check("v141 a picture printed to the edge: no side is taken for damage (%s, art at %s)" % (cuts, kept), not cuts and len(kept) >= 2 and out is f, (cuts, kept))
+    mt = mutant(("        if k_ >= ART_CROSS_MIN and share_ >= ART_CROSS_SHARE:", "        if False:"))
+    _o, _s, c_ = mt.rebuild_sides(f)
+    check("v141 (mutant): not looking whether the drawing goes on - sides painted over, noticed (%s)" % c_, len(c_) >= 2, c_)
+    mt = mutant(("    if len(art_) >= 2:      ", "    if len(art_) >= 9:      "))
+    _o, _s, c_ = mt.rebuild_sides(f)
+    check("v141 (mutant): the other sides of such a page painted over - noticed (%s)" % c_, len(c_) >= 1, c_)
+    # a column of words close to a stained edge
+    t = np.empty((H, W, 3), np.float32)
+    t[:] = (246, 236, 214)
+    t += rng.normal(0, 1.2, (H, W, 1))
+    t[:, :40] -= (34, 40, 46)
+    t = np.clip(t, 0, 255).astype(np.uint8)
+    blank = t.astype(np.float32) / 255.0
+    for y in range(90, 1140, 70):
+        cv2.putText(t, "Hnd you might reply that", (30, y), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (25, 25, 28), 2, cv2.LINE_AA)
+    ft = t.astype(np.float32) / 255.0
+    ink = lambda im: int((im[:, 28:70].max(axis=2) < 0.35).sum())
+    out, _s, cuts = cc.rebuild_sides(ft)
+    check("v141 a stained edge beside words: the stain goes, no letter is touched (cut %s)" % cuts, 20 <= cuts.get("left", 0) <= 30 and ink(out) == ink(ft) > 500, (cuts, ink(out), ink(ft)))
+    mt = mutant(("        if room is not None and room - 4 < int(np.max(cutv)):", "        if False:"))
+    o_, _s, c_ = mt.rebuild_sides(ft)
+    check("v141 (mutant): the cut going over the first letters - noticed (%s)" % c_, ink(o_) < 0.9 * ink(ft), (c_, ink(o_), ink(ft)))
+    out, _s, cuts = cc.rebuild_sides(blank)
+    check("v141 the same stain with no words: taken whole, as before (%s)" % cuts, 38 <= cuts.get("left", 0) <= 50, cuts)
+    # the cleaner: a pale top above strong ink stays, and the page keeps its size
+    b = np.empty((H, W, 3), np.float32)
+    b[:] = (250, 234, 204)
+    b += rng.normal(0, 1.5, (H, W, 1))
+    b = np.clip(b, 0, 255).astype(np.uint8)
+    for y in range(330, H + 60, 62):
+        for x in range(-20 + (y // 62 % 2) * 35, W + 60, 70):
+            cv2.ellipse(b, (x, y), (36, 30), 0, 180, 360, (120, 165, 195), 3, cv2.LINE_AA)
+    b[420:900, 200:640] = (90, 150, 190)
+    cv2.ellipse(b, (560, 130), (120, 60), 0, 0, 360, (185, 203, 205), 2, cv2.LINE_AA)        # a cloud, the palest thing on the page
+    fb = b.astype(np.float32) / 255.0
+    lines = lambda im: float(cv2.cvtColor((im * 255).astype(np.uint8), cv2.COLOR_RGB2GRAY)[60:200, 420:700].std())
+    o, rep = cc.clean_array(fb, cc.Options())
+    check("v141 the cleaner: nothing cut or painted at the sides, and it says so (%s)" % rep.get("art_to_edge"), o.shape == fb.shape and not rep.get("side_rebuild")
+          and len(rep.get("art_to_edge") or ()) >= 2 and "printed to the page edge" in rep.get("notes", ""), (o.shape, rep.get("side_rebuild"), rep.get("art_to_edge")))
+    check("v141 ... the pale cloud at the top is still there (%.1f)" % lines(o), lines(o) > 2.0 and not rep["smudges"]["margin"], (lines(o), rep["smudges"]))
+    mt = mutant(("margins=not _to_edge, ", "margins=True, "))
+    o_, r_ = mt.clean_array(fb, mt.Options())
+    check("v141 (mutant): the top wiped as margin dirt - noticed (%.1f)" % lines(o_), r_["smudges"]["margin"] > 0 and lines(o_) < 0.6 * lines(o), (lines(o_), r_["smudges"]))
+
+
+def v142_no_page_open():
+    """v0.37.48 ('I cleaned a single issue and moved it to completed. Now when I try to close, I am told it is not save'): after the last page nothing is in
+    the big picture. The page that was there last opens again from COMPLETED, and Z / Reset page / the tools do nothing until a page is open."""
+    import types
+    g = gui_mutant()
+    if g is None:
+        return
+
+    def stub(G, finished, idx=0, n=1):
+        ns = types.SimpleNamespace(jobs=[types.SimpleNamespace(clean=1) for _ in range(n)], idx=idx, auto_accept=False, review_only=False, _finished=finished, went=[], cleared=[],
+                                   status=types.SimpleNamespace(configure=lambda **k: None), _nav_blocked=lambda: False, _completed_order=lambda: list(range(n))[::-1])
+        ns._goto = ns.went.append
+        ns.clear_selection = lambda: ns.cleared.append(1)
+        return ns
+    a = stub(g, True)
+    g.App._goto_page(a, 0)
+    check("v142 the only page, saved: a click in COMPLETED opens it", a.went == [0], a.went)
+    a = stub(g, False)
+    g.App._goto_page(a, 0)
+    check("v142 ... a click on the page already open still only clears the picked pages", a.went == [] and a.cleared == [1])
+    a = stub(g, True)
+    g.App.pull_completed(a)
+    b = stub(g, True, idx=1, n=3)
+    g.App.pull_completed(b)
+    c = stub(g, False, idx=1, n=3)
+    g.App.pull_completed(c)
+    check("v142 the Left key: after the last page the one saved last comes back; on an open page the one before it", a.went == [0] and b.went == [2] and c.went == [0], (a.went, b.went, c.went))
+    check("v142 no page open: none for Z, Reset page and the tools", g.App._cur(stub(g, True)) is None and g.App._cur(stub(g, False)) is not None)
+    r = stub(g, True)
+    r.auto_accept = True
+    check("v142 ... but a run still has its page", g.App._cur(r) is not None)
+    m = gui_mutant(("(k != self.idx or getattr(self, \"_finished\", False)) and not self.auto_accept:", "k != self.idx and not self.auto_accept:"))
+    a = stub(m, True)
+    m.App._goto_page(a, 0)
+    check("v142 (mutant): the last page not opening again - noticed", a.went == [])
+    m = gui_mutant(("        if getattr(self, \"_finished\", False) and not self.auto_accept:\n            return None", "        if False:\n            return None"))
+    check("v142 (mutant): Z working on a page you cannot see - noticed", m.App._cur(stub(m, True)) is not None)
+    src = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    q = src[src.index("    def _quit(self):"):]
+    q = q[:q.index("\n    def ", 10)]
+    check("v142 the warning at Quit says where the button is now", "More \\u25be > %s" in q and "TO DO belt" not in q)
+
+
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

@@ -1,3 +1,26 @@
+0.37.48 A SAVED PAGE THAT 'IS NOT SAVED', AND PICTURES PRINTED TO THE EDGE OF THE PAGE.
+        1. WHAT WAS WRONG. (a) 'I cleaned a single issue and moved it to completed. Now when I try to close, I am told it is not save.' After the
+           last page the big picture is empty and says 'Open a page from COMPLETED', but a click on the page that was there last (the only one of a
+           one-page folder) did nothing: it still counted as the page on screen. Undo fix (Z), Reset page and the tools did still work on that
+           page: Z took the last fix off a page nobody could see, so it was no longer the one just saved, and Quit said so. The file on disk was
+           the good one. The warning also named a menu that has moved. (Which key was pressed is not known: this is the way it was reproduced.)
+           (b) The sides of a drawing printed to the page edge (page 2 of a 1916 book) were painted over as if damaged, its top was wiped as
+           margin dirt, and the page was then trimmed to centre it. On cag006_020 the first letters of the left column and the page number went.
+        2. THE FIX. (a) comic_cleaner_gui.py: _goto_page and pull_completed open that page again; _cur gives no page while none is open, so Z,
+           Reset page and the tools do nothing and are greyed, Push too; the warning names More > Save unsaved pages, beside WHOLE BOOK.
+           (b) comic_cleaner.py rebuild_sides: a strip is damage only when it ends where the paper begins. When at least 3 drawn marks, along 30%
+           of the side, run on past it (art_crosses), the side is left alone; on two sides or more, all four are, the page is not centred, its
+           margins are not cleaned of dirt and it is not taken for an almost empty page. A cut stops 4 px before printed words
+           (lettering_at_sides). The report says 'the picture is printed to the page edge'.
+        3. WHAT IS NOT CHANGED. A torn, stained or shaded strip on a page with a margin is taken as before. Saving, Enter, the order of pages.
+        4. LIMITS. On a picture printed to the edge on two sides a really torn edge now stays too: use Trim / rotate. A pale picture that
+           touches one side only can still lose its palest parts in the margins. Pages already finished keep what they have: clean them again
+           from the original scan.
+        5. TESTS. edge_tools_tests.py v141_picture_to_the_edge and v142_no_page_open, on pages drawn by the test; mutants that fail: not looking
+           whether the drawing goes on, the other sides painted over, the cut over the letters, the top wiped, the page not opening again, Z on a
+           page not on screen. Window check: new step 'after the last page'. Compared with 0.37.47 on 20 golden pages, Terry-Toons 16 page 6 and
+           the 1916 page: only cag006_020 and the 1916 page change (both looked at, both better).
+
 0.37.47 REMOVE TYPING: LETTERS PUT OVER A SCAN, AND THE INTERNET ARCHIVE'S TEXT AND BUILDING.
         1. WHAT WAS ASKED. 'I would like a remove typing from image fix', with page 2 of a 1916 book from the Internet Archive ('Digitized by
            the Internet Archive ...', a web address and a faint building over the whole page).

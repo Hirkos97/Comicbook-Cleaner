@@ -7285,6 +7285,7 @@ class App(_TkBase):
         Opening any page (a strip, Next / Back) brings it all back."""
         self._tools_off()
         self._finished = True
+        self._tools_lazy = False                                        # (v0.37.48: a click on a tool must not get the page that was here ready again)
         self._shown = None
         self._tok += 1                                                  # (a wait still running for the page would put it back on screen)
         self._sw_tok += 1
@@ -7301,6 +7302,7 @@ class App(_TkBase):
         self._place_acts()
         self._sync_view_box()
         self._page_card_shown(False)
+        self._set_fix_buttons()                                         # v0.37.48: no page open: the tools, Undo fix, Reset page and Push are greyed
         self.refresh_strip()
 
     def _sync_view_box(self):
@@ -7773,7 +7775,7 @@ class App(_TkBase):
 
     def _set_decision_buttons(self):
         """Enter never saves (v0.36.71: only Finalize does): it goes to the next page, and a flagged page counts as looked at."""
-        job = self._page()
+        job = None if getattr(self, "_finished", False) and not self.auto_accept else self._page()   # (v0.37.48: after the last page there is none to push)
         if self.review_only:
             text = "Looks good, next  (Enter)"
         elif job is not None and job.conv:
@@ -7891,7 +7893,7 @@ class App(_TkBase):
         self.btn_tools.configure(text="Fix tools" + ("  -  %s" % TOOL_LABEL.get(cur, cur) if cur else ""))
 
     def _set_fix_buttons(self):
-        job = self.jobs[self.idx] if 0 <= self.idx < len(self.jobs) else None
+        job = self.jobs[self.idx] if 0 <= self.idx < len(self.jobs) and (not getattr(self, "_finished", False) or self.auto_accept) else None   # (v0.37.48: no page open, no tools)
         self._set_decision_buttons()
         ready = bool(job and job.state == "saved" and job.clean is not None and job.error is None) and not job.conv
         tools = ready or (bool(job) and not job.conv and bool(getattr(self, "_tools_lazy", False)))     # (a processed page shown from its working copy: clicking a tool gets them ready)
@@ -8436,7 +8438,7 @@ class App(_TkBase):
         if self._nav_blocked() or not self.jobs or not (0 <= self.idx < len(self.jobs)):
             return
         order = self._completed_order()
-        if self.idx in order:                                # on a completed page: the one saved before it
+        if self.idx in order and not getattr(self, "_finished", False):         # on a completed page: the one saved before it
             pos = order.index(self.idx)
             k = order[pos + 1] if pos + 1 < len(order) else None
         else:
@@ -9222,6 +9224,10 @@ class App(_TkBase):
 
     # -- review tools: next flagged page, mark + fix a stain, undo, peek
     def _cur(self):
+        """The page on screen with its cleaned picture in memory, or None. v0.37.48: None too when the main window is empty (after the last page): Z, Reset
+        page and the tools worked on the page you could no longer see, so a page just saved was changed behind your back and 'not saved yet' at Quit."""
+        if getattr(self, "_finished", False) and not self.auto_accept:
+            return None
         if 0 <= self.idx < len(self.jobs) and self.jobs[self.idx].clean is not None:
             return self.jobs[self.idx]
         return None
@@ -10904,8 +10910,8 @@ class App(_TkBase):
         self.status.configure(text="Page %d: %s  [%s]%s" % (k + 1, j.rel.name, self.save_status(j), why))
 
     def _goto_page(self, k):
-        if 0 <= k < len(self.jobs) and k != self.idx and not self.auto_accept:
-            self._goto(k)
+        if 0 <= k < len(self.jobs) and (k != self.idx or getattr(self, "_finished", False)) and not self.auto_accept:   # (v0.37.48: after the last page nothing is on the
+            self._goto(k)                                 # picture: the page that was there last - the only one of a one-page folder - opens again too)
         elif k == self.idx:                               # a plain click on the page on screen: only that page is picked
             self._anchor = k
             self.clear_selection()
@@ -12147,7 +12153,7 @@ class App(_TkBase):
         lost = self._unfinal()
         if (lost or self.auto_accept) and ask_choice(
                 self, APP_TITLE, ("Quit without saving?\n\n%d cleaned page(s) are not saved yet (page %s%s). They are lost if you quit now; hand fixes are remembered for the next time "
-                                  "you process these pages.\n\nTo keep them, go back and click %s (the ... menu on the TO DO belt)." % (
+                                  "you process these pages.\n\nTo keep them, go back and click More \u25be > %s (at the bottom, beside WHOLE BOOK)." % (
                                       len(lost), ", ".join(str(self.jobs.index(j) + 1) for j in lost[:8]), ", ..." if len(lost) > 8 else "", FINAL_TEXT)) if lost else
                 "Quit while pages are being processed?\n\nNothing has been saved yet.",
                 [("Quit anyway", "yes"), ("Keep working", "no")], default=1, cancel="no") != "yes":
@@ -13143,6 +13149,25 @@ class WindowCheck:
                         "says so %s; Push saved the page again and it is the last one saved %s; no second Push under the picture %s") % (
                 first, second, side, pulled, not_clean, pushed, in_row)
         self.step("page belt: Return to Queue / Push to Completed / a COMPLETED page comes back", belt)
+
+        def reopen():                                      # v0.37.48: after the last page the big picture is empty: that page opens again, and Z / the tools have nothing to work on
+            pause = lambda s_: self.pump((lambda t: lambda: time.time() - t > s_)(time.time()))
+            k = app._completed_order()[0]
+            job = app.jobs[k]
+            app._goto(k)
+            self.pump(lambda: app._cur() is job and job.done.is_set(), 60); pause(0.5)
+            app._end_view("All pages are done.")
+            pause(0.3)
+            sig, ver = app._edit_sig(job), job.stage_ver
+            greyed = all(str(b_.cget("state")) == "disabled" for b_ in (app.btn_undo, app.btn_full, app.btn_back))
+            self.shot("after the last page: no page open, tools greyed")
+            app.undo_fix(); app.full_reset()               # (the Z key)
+            pause(0.5)
+            same = app._edit_sig(job) == sig and job.stage_ver == ver and app._saved_now(job)
+            app._activate_page(k); pause(0.6)              # a click on it in COMPLETED
+            back = not app._finished and app.idx == k and app.pane_c.img is not None and str(app.btn_back.cget("state")) == "normal"
+            return greyed and same and back, "Undo, Reset page and Push greyed with no page open %s, Z changed nothing %s, a click in COMPLETED opened the page %s" % (greyed, same, back)
+        self.step("after the last page: it opens again from COMPLETED, Z does nothing until then", reopen)
         return self.finish()
 
     def finish(self):

@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.47"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.48"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import collections
@@ -9181,8 +9181,46 @@ def find_footer_banner(rgb: np.ndarray) -> int:
     return int(hb)
 
 
+ART_CROSS_MIN, ART_CROSS_SHARE = 3, 0.30     # v0.37.48: at least this many drawn marks, along this share of a side, run from its edge strip into the page: art printed to the edge
+
+
+def art_crosses(Lv: np.ndarray, cut: int):
+    """v0.37.48: (number, share of the side's 24 stretches) of drawn marks that run unbroken from inside the strip of `cut` pixels to well past it. A torn,
+    shaded or stained strip ends where the paper begins; a drawing goes on. `Lv` is the page in Lab with this side on top."""
+    d = max(10, cut // 2)
+    if cut < 3 or Lv.shape[0] < cut + d + 4:
+        return 0, 0.0
+    b = Lv[:cut + d]
+    g = cv2.GaussianBlur(b, (0, 0), 12)
+    m = ((b[..., 0] - g[..., 0] < -4) | (np.hypot(b[..., 1] - g[..., 1], b[..., 2] - g[..., 2]) > 5)).astype(np.uint8)[max(0, cut - d):]
+    n, l, st, _c = cv2.connectedComponentsWithStats(m, connectivity=8)
+    h, w = l.shape
+    k, hit = 0, np.zeros(24, bool)
+    for i in range(1, n):
+        x, y, ww, hh, _a = st[i]
+        if y == 0 and hh >= h:
+            k += 1
+            xs = np.nonzero((l[:, x:x + ww] == i).any(axis=0))[0] + x
+            hit[np.unique(xs * 24 // w)] = True
+    return k, float(hit.mean())
+
+
+def lettering_at_sides(lab: np.ndarray, depth: int) -> dict:
+    """v0.37.48: {side: pixels from that edge to the nearest printed lettering}, for the sides whose outer `depth` pixels hold any. Lettering = dark, even strokes standing on a line."""
+    H, W = lab.shape[:2]
+    near = ((lab[..., 0] < 45) & (np.hypot(lab[..., 1], lab[..., 2]) < 25)).astype(np.uint8)
+    _l, st, ids, _rows = _letters_of(near, max(7, int(0.004 * H)), max(12, int(0.05 * H)))
+    out = {}
+    for i in ids:
+        x, y, w, h = (int(v) for v in st[i][:4])
+        for side, a in (("left", x), ("top", y), ("right", W - x - w), ("bottom", H - y - h)):
+            if a < depth:
+                out[side] = min(a, out.get(side, depth))
+    return out
+
+
 def rebuild_sides(rgb: np.ndarray, fracs=(0.07, 0.05, 0.035, 0.025), max_px: int = 110, dL_tol: float = 6.0,
-                  dab_tol: float = 8.0, win: int = 31, dens_min: float = 0.4, cuts_in=None, angle=None, lines_out=None, lines_in=None):
+                  dab_tol: float = 8.0, win: int = 31, dens_min: float = 0.4, cuts_in=None, angle=None, lines_out=None, lines_in=None, kept_out=None):
     """Rebuild a damaged outer rim of the page as plain paper. Torn, shaded or hinge / staple strips, a dark edge line or
     a sliver of scanner bed along a side are not part of the printed page, and left in they turn into black or rust
     lines when the paper is whitened. For each side the strip along the page edge that differs from the blank paper just
@@ -9194,6 +9232,7 @@ def rebuild_sides(rgb: np.ndarray, fracs=(0.07, 0.05, 0.035, 0.025), max_px: int
     so the pictures kept beside the page (before enrichment, before deep black) get the same edge.
     v0.36.43: `angle` (degrees the page was straightened by) lets a SLANTED edge line be found and cut along its own track (`_slant_line`); the cut it made, one depth per position
     along the side, is put in `lines_out` ({side: array}) and handed back as `lines_in` for the pictures kept beside the page.
+    v0.37.48: a side where the drawing goes on past the strip is left alone (its name goes in the list `kept_out`), and a cut stops short of printed lettering.
     Returns (image, share of the page replaced, {side: cut pixels}); the pixels of a side with a slanted line are the deepest cut made on it."""
     f = np.ascontiguousarray(rgb, dtype=np.float32)
     H, W = f.shape[:2]
@@ -9300,17 +9339,45 @@ def rebuild_sides(rgb: np.ndarray, fracs=(0.07, 0.05, 0.035, 0.025), max_px: int
         tasks.append((side, Lv, Ov, cut))
     opp = {"left": "right", "right": "left", "top": "bottom", "bottom": "top"}
     tried = set()
+    words = {}
+    if tasks:
+        try:
+            words = lettering_at_sides(lab, max(t[3] for t in tasks) + 2 * max_px)
+        except Exception:
+            words = {}
     dark_ground = {sd for sd, v in ref_L.items() if v < max(ref_L.values()) - REBUILD_REF_MAX_DROP}     # not paper: a printed wall / floor (v0.36.47)
     tried |= dark_ground
+    todo, art_ = [], set()
     for side, Lv, Ov, cut in tasks:
         if side in dark_ground:
             continue
         if side in lines and opp[side] not in lines:      # a line on both opposite sides is a printed frame: kept
             cut = max(cut, lines[side])
+        k_, share_ = art_crosses(Lv, int(cut))
+        if k_ >= ART_CROSS_MIN and share_ >= ART_CROSS_SHARE:       # v0.37.48: not damage: the picture is printed to the edge here
+            art_.add(side)
+            continue
+        todo.append((side, Lv, Ov, cut))
+    if len(art_) >= 2:                                    # v0.37.48: ... on two sides or more: it is printed to the edge all round, so no side is taken for damage
+        todo = []
+        art_all = set(opp)
+    else:
+        art_all = art_
+    tried |= art_all
+    if kept_out is not None:
+        kept_out.extend(sorted(art_))
+    for side, Lv, Ov, cut in todo:
         cutv = cut
         if side in slants:                                # v0.36.43: ... and the slanted line of the page edge, cut where it is
             cutv = np.maximum(int(cut), slants[side][0])
         tried.add(side)
+        room = words.get(side)
+        if room is not None and room - 4 < int(np.max(cutv)):       # v0.37.48: never over printed words: the cut ends just before them
+            cutv = np.minimum(cutv, room - 4)
+            if np.ndim(cutv) == 0:
+                cutv = int(cutv)
+            if int(np.min(cutv)) < 3:
+                continue
         if not _paint_strip(Lv, Ov, cutv, along):
             continue
         cuts[side] = int(np.max(cutv))
@@ -10962,7 +11029,11 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
         # side (torn / hinge / shaded strip, a sliver of scanner bed) is rebuilt as paper on the finished page.
         _p("Page sides")
         _lines = {}
-        out, _sr, _sides = rebuild_sides(out, angle=(angle if do_rotate else None), lines_out=_lines)
+        _art_sides = []
+        out, _sr, _sides = rebuild_sides(out, angle=(angle if do_rotate else None), lines_out=_lines, kept_out=_art_sides)
+        if _art_sides:                                           # v0.37.48
+            rep["art_to_edge"] = list(_art_sides)
+            notes.append("the picture is printed to the page edge (%s): not taken for damage" % ", ".join(_art_sides))
         rep["side_rebuild"] = {k: int(v) for k, v in _sides.items()}
         if _lines:
             rep["side_lines"] = {k: {"rows": [int(np.nonzero(v > 0)[0][0]), int(np.nonzero(v > 0)[0][-1])], "depth": int(v.max())} for k, v in _lines.items()}
@@ -11174,7 +11245,8 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
                 _near_empty = page_line_share(rgb) < FIDELITY_EMPTY_LINES
             except Exception:
                 _near_empty = False
-            if _near_empty:
+            _to_edge = len(rep.get("art_to_edge") or ()) >= 2          # v0.37.48: a picture printed to the page edges: not an almost empty page, and no margin to clean dirt from
+            if _near_empty and not _to_edge:                          # (the top of a pale drawing, above its last strong ink, was wiped as margin dirt)
                 try:
                     out, _wr = darken_writing(out)
                 except Exception:
@@ -11183,7 +11255,7 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
                 if _wr > 0.0:
                     notes.append("almost empty page: handwriting / marks darkened (%.2f%% of the page)" % (100 * _wr))
             try:
-                out, _sm = remove_smudges(out, panel_edge=bool(rep.get("pale_margin_kept")))
+                out, _sm = remove_smudges(out, margins=not _to_edge, panel_edge=bool(rep.get("pale_margin_kept")))
             except Exception:
                 _sm = {"margin": 0.0, "balloon": 0.0}
             out = mix_back(_pre_sm, out, opts.smudge_mix)
@@ -11234,7 +11306,7 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
         # v0.36.41: on an older inside page the art is put in the middle of the page (equal empty paper left / right and top / bottom) by TRIMMING the wider margin: the page never gets larger
         # (0.36.40 shifted the art and padded the other side). Judged on the finished page, so the dirt that cleaning took out of the margins does not count as art. Vintage stock only.
         _pbv = _hex_to_rgb01(rep.get("paper_before"))
-        if _pbv is not None and (min(_pbv) < PAPER_MODERN_MIN or forced(opts, "centre_art")):
+        if _pbv is not None and (min(_pbv) < PAPER_MODERN_MIN or forced(opts, "centre_art")) and (len(rep.get("art_to_edge") or ()) < 2 or forced(opts, "centre_art")):   # (v0.37.48: a picture printed to the edges has no margin to centre)
             _p("Centre art")
             _cut, _add = (0, 0, 0, 0), (0, 0, 0, 0)
             try:
