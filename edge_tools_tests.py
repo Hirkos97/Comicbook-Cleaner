@@ -10657,9 +10657,82 @@ def v142_no_page_open():
     check("v142 the warning at Quit says where the button is now", "More \\u25be > %s" in q and "TO DO belt" not in q)
 
 
+def v143_faded_letters_at_the_edge():
+    """v0.37.49 ('go for' came out as 'g  f r'): the pale first letters of a column of words are print, not dirt: neither the margin step nor the edge step takes
+    them. Dirt beside them, and pale dots that are no words, still go. Pages drawn by the test (no scans)."""
+    H, W = 1600, 1130
+    rng = np.random.default_rng(7)
+
+    def typed(im, text, x, y, col, thick):
+        """Letters one by one with a little room between them, as type is set."""
+        for ch in text:
+            cv2.putText(im, ch, (x, y), cv2.FONT_HERSHEY_COMPLEX, 0.8, col, thick, cv2.LINE_AA)
+            x += cv2.getTextSize(ch, cv2.FONT_HERSHEY_COMPLEX, 0.8, thick)[0][0] + 3
+        return x
+
+    def page(words=True, rows=26):
+        a = np.empty((H, W, 3), np.float32)
+        a[:] = (242, 235, 217)
+        a += rng.normal(0, 0.8, (H, W, 1))
+        a = np.clip(a, 0, 255).astype(np.uint8)
+        ink = np.zeros((H, W), np.uint8)
+        cv2.rectangle(a, (330, 110), (1040, 330), (15, 15, 18), -1)                          # a picture: where the program thinks the art is
+        for k in range(rows if words else 0):
+            y = 420 + 40 * k
+            x = typed(a, "go for your ", 18, y, (150, 150, 165), 2)                       # faded ...
+            typed(ink, "go for your ", 18, y, 255, 2)
+            typed(a, "mind as well as your skin and hair", x, y, (15, 15, 18), 2)
+        dirt = np.zeros((H, W), np.uint8)
+        cv2.ellipse(dirt, (120, 220), (60, 9), 20, 0, 360, 255, -1)                          # a grey smudge in the margin above the words
+        a[dirt > 0] = (205, 200, 190)
+        return a.astype(np.float32) / 255.0, ink > 128, dirt > 0
+
+    f, ink, dirt = page()
+    grey = lambda im: cv2.cvtColor(np.asarray(im, np.float32), cv2.COLOR_RGB2GRAY)
+    faded = lambda im, m: float((grey(im)[m] > 0.80).mean())                                    # the share of the letters' (or the smudge's) pixels that are paper now
+    o, i = cc.remove_smudges(f)
+    check("v143 margin step: the faded letters of a column of words stay (%.1f%% gone)" % (100 * faded(o, ink)), faded(o, ink) < 0.02, i)
+    check("v143 ... the smudge above them still goes (%.0f%%)" % (100 * faded(o, dirt)), faded(o, dirt) > 0.95 and faded(f, dirt) < 0.05)
+    mt = mutant(("        if len(kept) >= LINE_ON_MIN:\n", "        if False:\n"))
+    o_, _i = mt.remove_smudges(f)
+    check("v143 (mutant): the letters wiped as margin dirt - noticed (%.0f%%)" % (100 * faded(o_, ink)), faded(o_, ink) > 0.3)
+    # one or two such lines are not a column; pale dots in a row are not words
+    lab = cv2.cvtColor(f, cv2.COLOR_RGB2LAB)
+    de = np.linalg.norm(lab - cc._page_paper_lab(f)[None, None, :], axis=2)
+    keep = cc._lines_run_on(de, (230, 110, 1040, H), ("left", "right"))
+    check("v143 what is kept is the letters, not the paper or the smudge", keep[ink].mean() > 0.97 and not keep[dirt].any() and keep.mean() < 0.12, (keep[ink].mean(), keep.mean()))
+    check("v143 a side with a frame line is not looked at", not cc._lines_run_on(de, (230, 110, 1040, H), ("right",))[:, :230].any())
+    f2, ink2, _d = page(rows=2)
+    de2 = np.linalg.norm(cv2.cvtColor(f2, cv2.COLOR_RGB2LAB) - cc._page_paper_lab(f2)[None, None, :], axis=2)
+    check("v143 two lines are not a column of words: judged as before", not cc._lines_run_on(de2, (230, 110, 1040, H), ("left",)).any())
+    g, _n, _d = page(words=False)
+    for y in range(400, 1500, 14):
+        for x in range(30, 200, 14):
+            cv2.circle(g, (x, y), 3, (0.72, 0.71, 0.68), -1, cv2.LINE_AA)
+    dg = np.linalg.norm(cv2.cvtColor(g, cv2.COLOR_RGB2LAB) - cc._page_paper_lab(g)[None, None, :], axis=2)
+    check("v143 rows of pale dots are not words", not cc._lines_run_on(dg, (330, 110, 1040, H), ("left",)).any())
+    check("v143 blank, tiny and all-ink pages do no harm", not any(cc._lines_run_on(z, (10, 0, z.shape[1] - 10, z.shape[0]), ("left", "right")).any()
+          for z in (np.zeros((300, 300), np.float32), np.zeros((20, 30), np.float32), np.full((300, 300), 60, np.float32))))
+    # the edge step: warm grey letters within 5% of the page's edge
+    h, _n, _d = page(words=False)
+    h8 = (h * 255).astype(np.uint8)
+    ink3 = np.zeros((H, W), np.uint8)
+    for k in range(26):
+        y = 420 + 40 * k
+        for im, col in ((h8, (168, 160, 140)), (ink3, 255)):
+            x = typed(im, "go ", 12, y, col, 1)
+        typed(h8, "for your mind as well as your skin", x, y, (15, 15, 18), 2)
+    h, m3 = h8.astype(np.float32) / 255.0, ink3 > 128
+    dark = lambda im: float(grey(im)[m3].mean())
+    e1, _s = cc.clean_edge_residue(h)
+    e2, _s = mutant(("    if wk is not None and wk.any():\n", "    if False:\n")).clean_edge_residue(h)
+    check("v143 edge step: the first letters keep their ink (%.3f, was %.3f)" % (dark(e1), dark(h)), dark(e1) < dark(h) + 0.01)
+    check("v143 (mutant): they are bleached - noticed (%.3f)" % dark(e2), dark(e2) > dark(h) + 0.05, (dark(h), dark(e1), dark(e2)))
+
+
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

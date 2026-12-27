@@ -1,3 +1,17 @@
+0.37.49 FADED FIRST AND LAST LETTERS OF A COLUMN OF WORDS ARE KEPT.
+        1. WHAT WAS WRONG. On cag008_041 'go for' came out as 'g  f r' and 'other' as 'ther'; on cag006_020 'your' and 'for' at the right edge were
+           almost gone. Two steps did it. The margin step takes the art to begin at the first nearly black ink; where the page is browned the
+           letters are paler, so its box began 220 px inside the first column and the letters outside it were wiped as dirt. The edge step
+           (clean_edge_residue) looks at a blurred page, where small grey letters look like a stain, and bleached them.
+        2. THE FIX. comic_cleaner.py _lines_run_on: when at least 3 lines of clear letters reach over a side of that box, the rest of each line
+           out there is words too: the letters standing in its rows are kept, one word gap after the other, however pale. Both steps use it.
+        3. WHAT IS NOT CHANGED. A side with a frame line. One or two lines alone. Smudges and dots above, below and beside the lines.
+        4. LIMITS. Only left and right, and only straight lines. The letters are kept, not darkened: they stay a little paler and bluer than the
+           rest. A smudge that touches a letter in such a line stays with it. Pages already finished: clean them again from the original scan.
+        5. TESTS. edge_tools_tests.py v143_faded_letters_at_the_edge, on pages drawn by the test; mutants that fail: the letters wiped as margin
+           dirt, the letters bleached. All 80 golden pages were cleaned with 0.37.48 and 0.37.49: cag008_041, cag006_020 and cag008_021 change (all
+           looked at), one more by 16 dots, the other 76 are the same.
+
 0.37.48 A SAVED PAGE THAT 'IS NOT SAVED', AND PICTURES PRINTED TO THE EDGE OF THE PAGE.
         1. WHAT WAS WRONG. (a) 'I cleaned a single issue and moved it to completed. Now when I try to close, I am told it is not save.' After the
            last page the big picture is empty and says 'Open a page from COMPLETED', but a click on the page that was there last (the only one of a

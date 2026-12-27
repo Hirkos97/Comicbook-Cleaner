@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.48"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.49"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import collections
@@ -1166,6 +1166,76 @@ def glyph_keep(lab: np.ndarray, P, alone: bool = False, near=None) -> np.ndarray
     return (cv2.dilate(core, np.ones((2 * g + 1, 2 * g + 1), np.uint8)) > 0) & (de > GLYPH_EDGE_DE)
 
 
+LINE_ON_DE, LINE_ON_MIN = 14.0, 3   # v0.37.49 lines of words that run on past the art box: their letters are this far (Lab) from the paper (pale ones too), and at least this many lines do it
+
+
+def _lines_run_on(de: np.ndarray, box, sides) -> np.ndarray:
+    """v0.37.49 ('go for' came out as 'g  f r'): the art box starts at nearly black ink, so on a page of words whose edge is faded it began 220 px inside the first column, and the pale letters
+    left of it were painted out as dirt. A line of clear letters (see _print_lines) that reaches over a side of the box goes on out there: the letters in its rows, one word gap after the
+    other, are kept, however pale. Only on `sides` with no frame line, and only when at least LINE_ON_MIN lines do it (a column of words). Returns the mask of what is kept."""
+    h, w = de.shape
+    sc = max(h, w) / 2048.0
+    keep = np.zeros((h, w), bool)
+    x0, _y0, x1, _y1 = box
+    n, lbl, st, _c = cv2.connectedComponentsWithStats((de > LINE_ON_DE).astype(np.uint8), connectivity=8)
+    if n < PRINT_MIN_COMPS + 1:
+        return keep
+    peak = np.zeros(n, np.float32)
+    on = lbl > 0
+    np.maximum.at(peak, lbl[on], de[on])
+    X, Y, bw, bh, ar = (st[:, k].astype(np.int64) for k in range(5))
+    letter = (np.maximum(bw, bh) <= PRINT_PIECE_MAX * sc) & (bh >= 9 * sc) & (bh >= 0.35 * bw) & (ar >= 12) & ((ar <= 0.88 * bw * bh) | (bw <= 0.5 * bh))      # (an i or an l is a plain stroke)
+    letter[0] = False
+    clear = letter & (peak >= PRINT_PEAK)
+    part = (np.maximum(bw, bh) <= 2.2 * PRINT_PIECE_MAX * sc) & (bh <= PRINT_PIECE_MAX * sc) & (ar >= 3) & (peak >= 1.5 * LINE_ON_DE)      # letters run together, dots, commas
+    part[0] = False
+    gap = 51 * sc
+    for side in sides:
+        if side not in ("left", "right"):
+            continue
+        edge = x0 if side == "left" else x1
+        out_ = (X + bw <= edge) if side == "left" else (X >= edge)
+        in_ = (X >= edge) & (X < edge + 0.3 * w) if side == "left" else (X + bw <= edge) & (X + bw > edge - 0.3 * w)
+        ks = np.nonzero(clear & in_)[0]
+        used = np.zeros(n, bool)
+        lines = []
+        for k in ks[np.argsort(X[ks] if side == "left" else -(X[ks] + bw[ks]))]:                # from the box's side inwards
+            if used[k]:
+                continue
+            hk = bh[k]
+            base = Y[k] + hk
+            row = clear & in_ & (np.abs(Y + bh - base) <= 0.35 * hk) & (bh >= 0.5 * hk) & (bh <= 2.0 * hk)      # letters standing on the same line
+            used |= row
+            idx = np.nonzero(row)[0]
+            if idx.size < PRINT_MIN_COMPS:
+                continue
+            idx = idx[np.argsort(X[idx])]
+            jump = X[idx][1:] - (X + bw)[idx][:-1]
+            near = idx[:PRINT_MIN_COMPS] if side == "left" else idx[-PRINT_MIN_COMPS:]
+            if np.max(jump[:PRINT_MIN_COMPS - 1] if side == "left" else jump[-(PRINT_MIN_COMPS - 1):]) > gap:
+                continue
+            tall = float(np.percentile(bh[idx], 80))
+            lines.append((base - 1.15 * tall, base + 0.45 * tall, float(X[near].min()) if side == "left" else float((X + bw)[near].max())))
+        kept = []
+        for ya, yb, at in lines:
+            inrow = part & (Y >= ya - 2) & (Y + bh <= yb + 2)
+            take = np.zeros(n, bool)
+            for _round in range(60):                                       # word by word outwards
+                new = inrow & ~take & ((X + bw >= at - gap) & (X < at) if side == "left" else (X <= at + gap) & (X + bw > at))
+                if not new.any():
+                    break
+                take |= new
+                at = float(X[new].min()) if side == "left" else float((X + bw)[new].max())
+            take &= out_ | ((X < edge) & (X + bw > edge))
+            if take.any():
+                kept.append(take)
+        if len(kept) >= LINE_ON_MIN:
+            keep |= np.any(kept, axis=0)[lbl]
+    if keep.any():
+        keep = (cv2.dilate(keep.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0) & (de > SMUDGE_MARGIN_DE)
+    return keep
+
+
 def _print_lines(de: np.ndarray, outside: np.ndarray):
     """v0.36.43: lines of small print outside the art are not dirt. The 0.36.40 / 0.36.41 smudge step painted out any grey mark in the margin, and thin print is grey, not black, once the page
     is whitened: the publisher's notice at the foot of a page came out as broken dashes ('US FIGHTING AIR FORCE, March 1953' lost most of its letters). A LINE of print is a row of at least
@@ -1390,6 +1460,15 @@ def margin_smudge_mask(img: np.ndarray, P=None, info=None, panel_edge: bool = Fa
     if gk is not None and gk.any():
         prot |= gk
         att_keep = gk if att_keep is None else (att_keep | gk)
+    try:                                                                                          # v0.37.49: a column of words that runs on past the box: its pale letters are print
+        lo = _lines_run_on(de, (x0, y0, x1, y1), [sd for sd in ("left", "right") if not fr[sd]]) & outside
+    except Exception:
+        lo = None
+    if lo is not None and lo.any():
+        prot |= lo
+        att_keep = lo if att_keep is None else (att_keep | lo)
+        if info is not None:
+            info["lines_run_on"] = True
     warm = (hue >= 40.0) & (hue <= 125.0) & (C < 45.0)                                        # the yellow / brown / olive specks of dirt on paper
     dirt = outside & (de > SMUDGE_MARGIN_DE) & ((C < SMUDGE_GREY_C) | warm) & ~prot
     # Black bits stuck to the OUTSIDE of a side frame (the dots of an offset streak that came out dark) are dirt too: small black pieces in a narrow band beyond the frame line.
@@ -5228,6 +5307,14 @@ def clean_edge_residue(img: np.ndarray, amount: float = 1.0):
         gk = None
     if gk is not None and gk.any():
         r = r * (1.0 - cv2.GaussianBlur(gk.astype(np.float32), (0, 0), 1.0))
+    try:                                                                        # v0.37.49: nor are the first / last letters of a column of words (blurred, small grey letters look like residue)
+        P_, e_ = _page_paper_lab(img), int(EDGE_RES_END * min(H, W))
+        wk = None if P_ is None else _lines_run_on(np.linalg.norm(lab - np.asarray(P_, np.float32)[None, None, :], axis=2), (e_, 0, W - e_, H), ("left", "right"))
+    except Exception:
+        wk = None
+    if wk is not None and wk.any():
+        wk = wk.astype(np.float32)
+        r = r * (1.0 - np.maximum(wk, cv2.GaussianBlur(wk, (0, 0), 1.0)))
     if float(r.max()) < 0.05:
         return img, 0.0
     new = lab.copy()
