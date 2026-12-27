@@ -1,3 +1,26 @@
+0.37.51 CONVERT ALL IS MANY TIMES FASTER, AND THE FILES ARE SMALLER.
+        1. WHAT WAS WRONG. 'why does convert all take so long', 'I have 1392 pages being converted. It is on image 660 and has been running over an
+           hour and a half'. (a) For every page the smallest WebP that passes a strict test was searched for: about 6 saves and 6 comparisons, 11 s of
+           work. On 30 pages of 10 of the owner's books the answer was always q90-q95, and 11 pages failed at every quality: JPGs with full colour
+           detail, which WebP halves. Those were then written lossless, up to twice the size of the JPG. (b) Two pages were written at a time.
+           (c) With 1400 pages open the window was busy 80% of the time: every page's state was worked out by looking through all the others, the
+           big picture was drawn for every page, and the old strip of thumbnails, not on screen since 0.36.95, was still drawn each time (about
+           5 MB of memory each, never given back).
+        2. THE FIX. comic_cleaner.py jpeg_to_webp ('Could it do one pass ... and if that creates issue than slightly bump it up and try again?'): a
+           JPG page is saved once at q92 and looked at (quick_difference, under 0.1 s); once more at q97 only when it differs; lossless only when
+           that differs too. comic_cleaner_gui.py: these pages have writers of their own, one for every core but two (12 at most), and enough
+           pages are handed over to keep them busy. The window looks pages up instead of searching; the big picture follows about once a second;
+           the old strip is not drawn.
+        3. WHAT IS NOT CHANGED. Cleaned pages, and pages that are not JPG (PNG, TIFF ...), are saved with the search as before. WebP (lossless), PNG,
+           JPG and Same as original. Pause, Stop, QUEUE and COMPLETED. The command line.
+        4. LIMITS. A JPG converted this way is not the smallest file possible, and differs from the JPG by a little more than the old strict limits
+           allow, in the worst 0.1% of the page; the worst spots were looked at 3 times enlarged and no difference was seen. After Pause or Stop the
+           pages already handed over (up to 3 for each writer) still finish. Measured on Linux only.
+        5. TESTS. edge_tools_tests.py v145_quick_convert; mutant that fails: a poor save that nobody looks at. Checks changed: v106, v108, v111,
+           v144. 30 real pages: 10.9 s of work a page before, 0.6 s now; 2373 KB a page before, 1010 KB now, the JPGs 2060 KB. In the real window
+           with 1410 pages on two cores: 12 to 15 s a page before, 0.31 s now; all 1410 files were written and opened again without a fault. The
+           golden set was not run: no cleaning code changed.
+
 0.37.50 QUEUE COUNTS EVERY PAGE STILL TO CONVERT.
         1. WHAT WAS WRONG. 'Why does the queue read as 3', with 62 of 136 pages converted: it should have said 74. Every page handed over by
            Convert issue / Convert all counted as completed at once; only the 3 or 4 being written were put back in QUEUE. So page 136 stood in

@@ -129,6 +129,9 @@ def latest_release(current, token, opener=None):
     return None
 PROCESS_TEXT, STOP_BATCH_TEXT = "Process images", "Stop processing"
 CONV_AHEAD = 4                 # v0.37.13: converted pages handed to the saver at a time (the rest wait in the queue, so Pause / Stop can hold them)
+QUICK_AHEAD = 3                # v0.37.51: of the JPG pages that are saved quickly (cc.jpeg_to_webp): this many for each writer, so none runs dry
+FOLLOW_EVERY = 1.0             # v0.37.51: while converting, a new page comes into the big picture at most this often (seconds; pages come several a second),
+FOLLOW_SHARE = 0.15            # ... and showing them takes at most this share of the window's time
 CONV_ISSUE_TEXT, CONV_EVERY_TEXT = "Convert issue", "Convert all issues"   # v0.37.5 ('allow convert all for that issue (all images in that particular folder)')
 CONV_TEXT, CONV_ALL_TEXT = "Convert only", "Convert all"
 SLOT_W = 13          # v0.37.42 ('The THIS PAGE box changes the words inside so the approve button constantly shifts'): every button of THIS PAGE
@@ -2207,6 +2210,8 @@ class ThumbStrip(tk.Frame):
 
     def redraw(self, jobs, idx, thumbs):
         self._jobs, self._idx, self._thumbs = jobs, idx, thumbs
+        if not self.winfo_ismapped():                    # v0.37.51: not on screen (since 0.36.95): drawing 1400 pages here several times a second took
+            return                                       # half the window's time and about 5 MB of memory each time, never given back
         c = self.canvas
         c.delete("all")
         x = 6
@@ -4457,6 +4462,8 @@ class Saver(threading.Thread):
         self.done, self.errors = [], []
         self.stage_errors = []       # v0.36.71: processed pages whose working copy could not be written
         self.n_workers = workers if workers is not None else (2 if (os.cpu_count() or 1) >= 4 else 1)
+        self.quick = queue.Queue()   # v0.37.51: JPG pages only converted to WebP (small files): one quick save each, on most of the cores
+        self.n_quick = workers if workers is not None else cc.quick_workers()
         self._lock = threading.Lock()
         self._seq = 0
         self.old_gone, self.old_left = [], []      # v0.36.70: older copies of another file type that were taken away / could not be
@@ -4492,7 +4499,8 @@ class Saver(threading.Thread):
             seq = self._seq
             self._latest[str(dst)] = self._page_latest[os.path.splitext(str(dst))[0]] = seq
             self._busy[str(dst)] = self._busy.get(str(dst), 0) + 1
-        self.q.put((dst, arr, meta, quality, label, seq, canvas, record, copy_from, src, stage, load))
+        fast = (load == "original" and copy_from is None and not canvas and quality <= 0 and str(dst).lower().endswith(".webp") and cc.is_jpeg(src))
+        (self.quick if fast else self.q).put((dst, arr, meta, quality, label, seq, canvas, record, copy_from, src, stage, load))
 
     def drop_old(self, src, dst):
         """Take away the page's older copies of another file type (v0.36.70), and keep count for the summary."""
@@ -4510,7 +4518,7 @@ class Saver(threading.Thread):
             pass
 
     def pending(self):
-        return self.q.unfinished_tasks
+        return self.q.unfinished_tasks + self.quick.unfinished_tasks
 
     def writing(self):
         """v0.36.77: the finished pages being written right now."""
@@ -4527,10 +4535,13 @@ class Saver(threading.Thread):
         super().start()
         for _i in range(max(0, self.n_workers - 1)):
             threading.Thread(target=self.run, daemon=True, name="saver-%d" % (_i + 2)).start()
+        for _i in range(self.n_quick):
+            threading.Thread(target=self.run, args=(self.quick,), daemon=True, name="quick-saver-%d" % (_i + 1)).start()
 
-    def run(self):
+    def run(self, line=None):
+        line = self.q if line is None else line
         while True:
-            dst, arr, meta, quality, label, seq, canvas, record, copy_from, src, stage, load = self.q.get()
+            dst, arr, meta, quality, label, seq, canvas, record, copy_from, src, stage, load = line.get()
             try:
                 with self._lock:
                     flock = self._file_locks.setdefault(os.path.splitext(str(dst))[0], threading.Lock())
@@ -4547,7 +4558,7 @@ class Saver(threading.Thread):
                         continue
                     with self._lock:
                         self.now[threading.get_ident()] = label
-                    if load is not None:
+                    if load is not None and line is not self.quick:
                         if load == "original" and copy_from is not None:
                             cc.readable_quick(copy_from)                   # v0.37.20: a page already of the wanted type is copied as it is - only a light check
                             arr = None                                     # that the file is whole first, no decoding of the picture
@@ -4566,7 +4577,8 @@ class Saver(threading.Thread):
                         if ci and not ci.get("skipped"):
                             meta = cc.canvas_meta(meta)
                             extra = ", %s canvas %dx%d" % (ci["era"], ci["canvas"][0], ci["canvas"][1])
-                    _msg = (cc.copy_page(copy_from, dst) if copy_from is not None else cc.save_image(arr, dst, meta or {}, quality)) + extra
+                    _msg = (cc.jpeg_to_webp(src, dst) if line is self.quick else
+                            cc.copy_page(copy_from, dst) if copy_from is not None else cc.save_image(arr, dst, meta or {}, quality)) + extra
                     self.done.append((label, _msg))
                     self._note(dst, "ok", _msg)
                     if src is not None and self._page_latest.get(os.path.splitext(str(dst))[0]) == seq:      # (an older request must not remove what a newer one wrote)
@@ -4595,7 +4607,7 @@ class Saver(threading.Thread):
                         self._busy[str(dst)] = n_
                     else:
                         self._busy.pop(str(dst), None)
-                self.q.task_done()
+                line.task_done()
 
 
 # --------------------------------------------------------------------------- #
@@ -5978,6 +5990,8 @@ class App(_TkBase):
         self.fmt.trace_add("write", lambda *a: cc.save_config({"format": self.fmt.get()}))
         self.fmt_label = tk.StringVar(value=FMT_LABELS.get(self.fmt.get(), FMT_LABELS["webp"]))     # what the list shows (see FMT_LABELS)
         self.fmt.trace_add("write", lambda *a: self.fmt_label.set(FMT_LABELS.get(self.fmt.get(), FMT_LABELS["webp"])))
+        self._fmt_now = self.fmt.get()                       # v0.37.51: read hundreds of thousands of times with 1400 pages open: not asked of the window each time
+        self.fmt.trace_add("write", lambda *a: setattr(self, "_fmt_now", self.fmt.get()))
         _mw = {"lasso": "fill"}.get(cfg.get("mark_with"), cfg.get("mark_with"))      # (v0.37.27: Free-form became Fill area)
         self.var_mark = tk.StringVar(value=_mw if _mw in ("brush", "box", "fill") else "box")   # (v0.36.83: + Free-form)    # v0.36.79: box tools: drag a box / paint
         self.var_mark.trace_add("write", lambda *a: (cc.save_config({"mark_with": self.var_mark.get()}), self._sync_tools()))
@@ -6728,16 +6742,21 @@ class App(_TkBase):
         return self._work / (job.work + ".png")
 
     def _out(self, job):
-        """The page's file in the output folder."""
-        return cc._out_path(job.rel, self.out_dir, self.fmt.get())
+        """The page's file in the output folder. (v0.37.51: worked out once per page, folder and file type.)"""
+        fmt = getattr(self, "_fmt_now", None) or self.fmt.get()
+        c = getattr(job, "_out_was", None)
+        if c is None or c[0] is not job.rel or c[1] is not self.out_dir or c[2] != fmt:
+            c = job._out_was = (job.rel, self.out_dir, fmt, cc._out_path(job.rel, self.out_dir, fmt))
+        return c[3]
 
     def _final_key(self, job):
         """What Finalize would write for this page now, or None when it is not ready (neither processed nor ticked). Compared with job.final it tells whether the saved file is up to date."""
+        fmt = getattr(self, "_fmt_now", None) or self.fmt.get()
         if job.conv:
-            return ("converted", str(self._out(job)), self.fmt.get())
+            return ("converted", str(self._out(job)), fmt)
         if job.state != "saved":
             return None
-        return ("cleaned", str(self._out(job)), self.fmt.get(), job.stage_ver, getattr(self, "canvas_era", "off"))
+        return ("cleaned", str(self._out(job)), fmt, job.stage_ver, getattr(self, "canvas_era", "off"))
 
     def _due(self, job):
         """Ready, and not in the output folder as it is now."""
@@ -7199,7 +7218,10 @@ class App(_TkBase):
         return self._final_key(job) is not None and not self._due(job)
 
     def _saving(self, job):
-        return any(j is job for j, _a in self._want_save) or any(j is job for j, _k, _o in self._direct)
+        w, c = self._want_save, getattr(self, "_want_ids", None)
+        if c is None or c[0] is not w or c[1] != len(w):               # (v0.37.51: with 1400 pages waiting, looking through them for every page
+            c = self._want_ids = (w, len(w), {id(j) for j, _a in w})   # froze the window)
+        return id(job) in c[2] or any(j is job for j, _k, _o in self._direct)
 
     def _left_to_clean(self):
         """Pages Clean all remaining would clean and save: not saved, not ticked Convert only, not failed, not being saved."""
@@ -7462,7 +7484,7 @@ class App(_TkBase):
         self._direct_after = None
         if getattr(self, "_run_view", None) is not None:              # v0.37.6: the page in the big picture during a run shows 'being saved', then 'saved'
             self._sync_page_card()
-        keep, handed = [], False
+        keep, handed, full = [], False, set()
         for job, arr in self._want_save:
             if job not in self.jobs:
                 continue
@@ -7475,7 +7497,12 @@ class App(_TkBase):
             if not self._due(job):
                 continue                                       # already in the output folder as it is
             if job.conv and self._in_conv_batch(job):          # v0.37.13: converted pages go to the saver a few at a time, so Pause can hold the rest
-                if getattr(self, "_conv_paused", False) or sum(1 for j_, _k, _o in self._direct if j_.conv) >= CONV_AHEAD:
+                quick = self._quick_page(job)                  # (v0.37.51: JPG pages are counted apart: many are written at once, each in about a second)
+                if quick in full:
+                    keep.append((job, arr))
+                    continue
+                if getattr(self, "_conv_paused", False) or sum(1 for j_, _k, _o in self._direct if j_.conv and self._quick_page(j_) == quick) >= self._conv_ahead(quick):
+                    full.add(quick)
                     keep.append((job, arr))
                     continue
             if arr is None and not job.conv:
@@ -7511,7 +7538,8 @@ class App(_TkBase):
         self._direct = left
         if changed:
             self.refresh_strip()
-            self._sync_counts()
+            if not getattr(self, "_conv_batch", None):                # (v0.37.51: while converting, refresh_strip does it, a few times a second)
+                self._sync_counts()
             if not self._finalizing and self._page() is not None and not self.auto_accept:
                 job = self._page()
                 self._set_page_label(job)   # (v0.37.2: no 'Page 7 of 108' - the belts show where you are)
@@ -10941,7 +10969,7 @@ class App(_TkBase):
             self._draw_line()
             if any(j.path not in self.thumbs.done for j in self.jobs):          # more thumbnails still coming
                 self._strip_after = self.after(700, lambda: (setattr(self, "_strip_after", None), self.refresh_strip()))
-        self._strip_after = self.after(60, go)
+        self._strip_after = self.after(400 if getattr(self, "_conv_batch", None) else 60, go)   # (v0.37.51: converted pages come several a second)
 
     def _line_parts(self):
         """v0.36.95: (TO DO, CLEANED, completed) page numbers. Saved pages leave the line ('once the images are finalized or approved, they fall off the list
@@ -10966,7 +10994,8 @@ class App(_TkBase):
         """v0.37.18: the converted pages whose files are being written now (handed to the saver), in page order. v0.37.50: also after Stop, when
         Process remaining images saves the rest: it hands them all over at once, and the first CONV_AHEAD of them are the ones being written."""
         mine = [d for d, *_x in self._direct if d.conv and (getattr(d, "conv_asked", False) or self._in_conv_batch(d))]
-        busy = {id(d) for d in mine[:CONV_AHEAD]}
+        quick = [d for d in mine if self._quick_page(d)]                                   # (v0.37.51: these are written many at once)
+        busy = {id(d) for d in [d for d in mine if not self._quick_page(d)][:CONV_AHEAD] + (quick[:self.saver.n_quick] if quick else [])}
         return [k for k, j in enumerate(self.jobs) if id(j) in busy]
 
     def _convert_waiting(self):
@@ -12061,8 +12090,19 @@ class App(_TkBase):
         self._save_progress_tick()
         self._set_nav()                                                # (v0.37.14: Next / Back greyed while converting)
 
+    def _quick_page(self, job):
+        """v0.37.51: a page the saver converts quickly (a JPG that becomes WebP, small files)."""
+        return job.conv and (getattr(self, "_fmt_now", None) or self.fmt.get()) == "webp" and str(job.path)[-5:].lower().endswith((".jpg", ".jpeg"))
+
+    def _conv_ahead(self, quick):
+        """How many converted pages are handed to the saver at a time."""
+        return max(CONV_AHEAD, QUICK_AHEAD * self.saver.n_quick) if quick else CONV_AHEAD
+
     def _in_conv_batch(self, job):
-        return any(j is job for j in (getattr(self, "_conv_batch", None) or []))
+        b, c = getattr(self, "_conv_batch", None) or [], getattr(self, "_batch_ids", None)
+        if c is None or c[0] is not b or c[1] != len(b):
+            c = self._batch_ids = (b, len(b), {id(j) for j in b})
+        return id(job) in c[2]
 
     def _conv_pause(self):
         """v0.37.13: Pause - the pages already with the saver finish; the rest wait. You can move to other pages. Resume carries on."""
@@ -12119,11 +12159,18 @@ class App(_TkBase):
         fresh = [j for j in live if id(j) not in seen and self._saved_now(j) and not self._saving(j)]
         for j in fresh:
             seen.add(id(j))
-        if fresh and not getattr(self, "_quit_when_saved", False) and not self.auto_accept and not self._busy_now():
+        if fresh:
+            self._conv_last = fresh[-1]
+        last = getattr(self, "_conv_last", None)               # v0.37.51: pages come several a second: the newest one, once every FOLLOW_EVERY seconds
+        if last is not None and not getattr(self, "_quit_when_saved", False) and not self.auto_accept and not self._busy_now() and (
+                done >= len(live) or time.monotonic() >= getattr(self, "_conv_show_at", 0.0)):
+            self._conv_last, t0 = None, time.monotonic()
             try:
-                self._goto(self.jobs.index(fresh[-1]), follow=True)
+                self._goto(self.jobs.index(last), follow=True)
             except ValueError:
                 pass
+            t1 = time.monotonic()
+            self._conv_show_at = t1 + max(FOLLOW_EVERY, (t1 - t0) / FOLLOW_SHARE)
         failed = sum(1 for j in live if not self._saving(j) and not self._saved_now(j))
         total = len(live)
         self._save_bar.configure(maximum=max(total, 1), value=done)

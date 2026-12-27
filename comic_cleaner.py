@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.50"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.51"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import collections
@@ -407,6 +407,88 @@ def replace_file(tmp, dst, tries=40):
             if not left:
                 raise
             time.sleep(0.05)
+
+
+# -- v0.37.51: a JPG page that is only converted to WebP (small files)
+QUICK_Q, QUICK_Q2 = 92, 97         # one save at 92; only when the check below sees a difference, one more at 97
+QUICK_LIGHT = 12                   # brightness (0-255) in the worst 0.1% of the page. 30 pages of 10 of the owner's books: 7 at most at q92, 16 at q75
+QUICK_BLOCK = 5.0                  # ... on average in the worst 16 px block (4 at most at q92)
+QUICK_COLOUR = 20                  # colour, at the half resolution WebP keeps, in the worst 0.1% (10 at most; thin pure red letters on pure blue: 55)
+
+
+def is_jpeg(path) -> bool:
+    """A JPG by its content, whatever its name says."""
+    try:
+        with open(path, "rb") as f:
+            return f.read(3) == b"\xff\xd8\xff"
+    except OSError:
+        return False
+
+
+def quick_workers() -> int:
+    """How many JPG pages are converted at once: each takes one core and about 0.2 GB. Two are left for the window."""
+    n = max(1, min(12, (os.cpu_count() or 1) - 2))
+    ram = ram_gb()
+    return max(1, min(n, int(ram * 0.25 / 0.2))) if ram else min(n, 4)
+
+
+def quick_difference(a: np.ndarray, b: np.ndarray):
+    """(brightness, worst block, colour) between two RGB uint8 pictures of one size, in under 0.1 s: see QUICK_LIGHT, QUICK_BLOCK, QUICK_COLOUR."""
+    def worst(x):
+        h = cv2.calcHist([x], [0], None, [256], [0, 256]).ravel()[::-1]
+        return 255 - int(np.searchsorted(np.cumsum(h), 0.001 * x.size))
+    h, w = a.shape[:2]
+    d = cv2.absdiff(cv2.cvtColor(a, cv2.COLOR_RGB2GRAY), cv2.cvtColor(b, cv2.COLOR_RGB2GRAY))
+    block = float(cv2.resize(d, (max(1, w // 16), max(1, h // 16)), interpolation=cv2.INTER_AREA).max())
+    half = (max(1, w // 2), max(1, h // 2))
+    c = cv2.absdiff(*(cv2.cvtColor(cv2.resize(x, half, interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2LAB) for x in (a, b)))
+    return worst(d), block, worst(cv2.max(cv2.extractChannel(c, 1), cv2.extractChannel(c, 2)))
+
+
+def _quick_same(d) -> bool:
+    return d[0] <= QUICK_LIGHT and d[1] <= QUICK_BLOCK and d[2] <= QUICK_COLOUR
+
+
+def jpeg_to_webp(src, dst) -> str:
+    """v0.37.51 ('It should be quicker'; 'Could it do one pass ... and if that creates issue than slightly bump it up and try again?'): a JPG page
+    saved as WebP without the search for the smallest file (save_image tried about 6 qualities, 11 s of work a page, and when none passed its
+    strict test wrote a lossless file, often bigger than the JPG). One save at QUICK_Q and a quick look; a page that differs too much is saved
+    once more at QUICK_Q2, and exact (lossless) only when that differs too (WebP halves the colour detail: thin pure red on pure blue). Written like
+    save_image: the file gets its name when it is whole."""
+    import io
+    check_page_fits(src)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+        im0 = Image.open(src)
+    with im0 as im:
+        im.load()
+        kw = {"icc_profile": im.info["icc_profile"]} if im.mode in ("RGB", "L") and im.info.get("icc_profile") else {}
+        im = ImageOps.exif_transpose(im)
+        im = im if im.mode in ("RGB", "L") else im.convert("RGB")
+        ref = np.asarray(im.convert("RGB"))
+    data, msg = None, ""
+    for q in (QUICK_Q, QUICK_Q2):
+        buf = io.BytesIO()
+        im.save(buf, "WEBP", quality=q, method=2, **kw)
+        if _quick_same(quick_difference(ref, np.asarray(Image.open(io.BytesIO(buf.getvalue())).convert("RGB")))):
+            data, msg = buf.getvalue(), "webp q%d" % q
+            break
+    if data is None:
+        buf = io.BytesIO()
+        im.save(buf, "WEBP", lossless=True, quality=50, method=2, exact=True, **kw)
+        data, msg = buf.getvalue(), "webp lossless (lossy was visibly different)"
+    dst = Path(dst)
+    tmp = dst.with_name(dst.name + ".tmp")
+    try:
+        tmp.write_bytes(data)
+        replace_file(tmp, dst)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    return msg
 
 
 def save_image(rgb_u8: np.ndarray, dst: Path, meta: dict, quality: int) -> str:

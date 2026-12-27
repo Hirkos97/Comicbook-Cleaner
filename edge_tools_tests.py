@@ -7003,6 +7003,7 @@ def v111_busy_words_red_tools():
     r._conv_batch = list(r.jobs)
     r._direct = [(r.jobs[1], None, None), (r.jobs[2], None, None), (r.jobs[3], None, None)]
     r._in_conv_batch = lambda j: any(j is b for b in r._conv_batch)
+    r._quick_page = lambda j: False                       # (v0.37.51: that is v145)
     got = g.App._converting_now(r)
     check("converting: the converted pages with the saver are the ones marked Converting (%s)" % got, got == [1, 3], got)
     r._conv_batch = []
@@ -7187,8 +7188,9 @@ def v108_convert_pause_stop():
     check("a second Convert click while saving is refused (nothing unticked) (%r)" % r3.status.cget("text"),
           all(j.conv for j in r3.jobs) and "Stop in the save window first" in r3.status.cget("text"), r3.status.opts)
     gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
-    check("converted pages go to the saver CONV_AHEAD (4) at a time, none while paused",
-          "CONV_AHEAD = 4" in gui and 'if getattr(self, "_conv_paused", False) or sum(1 for j_, _k, _o in self._direct if j_.conv) >= CONV_AHEAD:' in gui)
+    check("converted pages go to the saver CONV_AHEAD (4) at a time (v0.37.51: more of the quick JPG pages, see v145), none while paused",
+          "CONV_AHEAD = 4" in gui and 'if getattr(self, "_conv_paused", False) or sum(1 for j_, _k, _o in self._direct if j_.conv and self._quick_page(j_) == quick) '
+          '>= self._conv_ahead(quick):' in gui)
     check("v0.37.14: Next and Back are greyed while converting (back when paused, stopped or done)",
           'b.configure(state="normal" if on and not locked else "disabled")' in gui and "locked = self._conv_locked()" in gui
           and gui.count("self._set_nav()") >= 6)
@@ -7282,8 +7284,14 @@ def v106_saving_shown():
     check("save window: the bar is at 1 of 4", r._save_bar.opts.get("value") == 1 and r._save_bar.opts.get("maximum") == 4, r._save_bar.opts)
     check("save window: it names the file being written (%r)" % r._save_sub.opts.get("text"), "p1.png" in r._save_sub.opts.get("text", ""), r._save_sub.opts)
     check("v0.37.12: the page whose file was just written comes up in the big picture (%s)" % r.went, r.went == [0], r.went)
-    m2 = gui_mutant(("                self._goto(self.jobs.index(fresh[-1]), follow=True)", "                pass"))
+    m2 = gui_mutant(("                self._goto(self.jobs.index(last), follow=True)", "                pass"))
     check("v0.37.12 (mutant): pages that never come up - noticed", fake(m2, written={0}, writing={1, 2, 3}).went == [])
+    g.App._save_progress_tick(r)                                  # (v0.37.51: many pages a second - the picture does not follow every one ...)
+    r._saved_now, r._saving = (lambda j: j.n in (0, 1)), (lambda j: j.n in (2, 3))
+    g.App._save_progress_tick(r); early = list(r.went)
+    r._saved_now, r._saving = (lambda j: j.n < 4), (lambda j: False)
+    g.App._save_progress_tick(r)
+    check("v0.37.51: a page written right after one that was shown waits its turn; the last page always comes up (%s, %s)" % (early, r.went), early == [0] and r.went == [0, 3], (early, r.went))
     r = fake(g, written={0, 1, 2, 3}, writing=set())
     check("save window: all written - 'All 4 converted page(s) are saved', the batch ends (%r)" % r._save_lbl.opts.get("text"),
           r._save_lbl.opts.get("text") == "All 4 converted page(s) are saved" and r._conv_batch == [], r._save_lbl.opts)
@@ -10760,6 +10768,7 @@ def v144_queue_while_converting():
         r.thumbs = types.SimpleNamespace(done={})
         r._saved_now = lambda j: j.n in written
         r._run_view_on, r._sync_view_box = lambda: False, lambda: None
+        r._quick_page = lambda j: False                                    # (v0.37.51: JPG pages are v145)
         for j in r.jobs:
             j.mark = "Saved" if j.n in written else "Convert" if j.conv else "Waiting"
         r.belt_todo, r.belt_done, r.comp_box, r.lbl_comp, r.lbl_comp_of, r.lbl_comp_saving = (Strip() for _ in range(6))
@@ -10828,13 +10837,142 @@ def v144_queue_while_converting():
     check("v144 (mutant): the pages being written not counted as being saved - noticed", said(draw(m, **shot))[2] != "3 being saved...")
     m = gui_mutant(('(getattr(j, "conv_asked", False) or id(j) in mine)', "id(j) in mine"))
     check("v144 (mutant): stopped pages in NEEDS REVIEW - noticed", draw(m, n=8, written=range(5), batch=(), idx=4).belt_done.ks != [])
-    m = gui_mutant(("for d in mine[:CONV_AHEAD]}", "for d in mine}"))
+    m = gui_mutant(("if not self._quick_page(d)][:CONV_AHEAD]", "if not self._quick_page(d)]"))
     check("v144 (mutant): every page handed over said to be written now - noticed", said(draw(m, n=8, written=range(2), writing=range(2, 8), batch=(), idx=1))[2] != "4 being saved...")
+
+
+def v145_quick_convert():
+    """v0.37.51 ('why does convert all take so long', 'Could it do one pass ... and if that creates issue than slightly bump it up and try again?',
+    1392 pages in over 3 hours): a JPG page that is only converted to WebP (small files) is saved once at quality 92 and looked at; once more at 97
+    only when it differs, lossless only when WebP cannot hold it. Many are written at once. Other pages are saved as before. Broken copies must fail."""
+    import io, tempfile, threading, types, time as _t
+    from PIL import Image, ImageDraw
+    rng = np.random.default_rng(5)
+    page = np.full((900, 600, 3), 248, np.uint8)
+    for k in range(6):
+        x, y = 30 + 280 * (k % 2), 30 + 290 * (k // 2)
+        page[y:y + 260, x:x + 260] = np.linspace(rng.integers(60, 220, 3), rng.integers(60, 220, 3), 260).astype(np.uint8)[:, None, :]
+        cv2.rectangle(page, (x, y), (x + 260, y + 260), (12, 12, 12), 4)
+        cv2.putText(page, "SMALL WORDS", (x + 12, y + 60), cv2.FONT_HERSHEY_DUPLEX, 0.9, (10, 10, 10), 2, cv2.LINE_AA)
+    red = Image.new("RGB", (600, 900), (20, 20, 200)); d_ = ImageDraw.Draw(red)
+    for y in range(10, 890, 14):
+        d_.text((6, y), "THIN RED LETTERS ON BLUE " * 5, fill=(255, 20, 20))
+    back = lambda p: np.asarray(Image.open(p).convert("RGB"))
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        src = td / "p.jpg"
+        Image.fromarray(page).save(src, "JPEG", quality=92, subsampling=0, icc_profile=b"profile-bytes")
+        out = td / "p.webp"
+        m = cc.jpeg_to_webp(src, out)
+        got = Image.open(out)
+        check("v145 an ordinary JPG page: one save at quality 92 (%s)" % m, m == "webp q92" and got.format == "WEBP" and got.size == (600, 900), m)
+        check("v145 ... it looks the same, is smaller than the JPG and keeps its colour profile", cc._quick_same(cc.quick_difference(back(src), back(out)))
+              and out.stat().st_size < src.stat().st_size and got.info.get("icc_profile") == b"profile-bytes", (out.stat().st_size, src.stat().st_size))
+        put = with_consts(cc, QUICK_Q=20)
+        try:
+            m = cc.jpeg_to_webp(src, out)
+        finally:
+            put()
+        check("v145 a first save that differs is seen and done again at 97 (%s)" % m, m == "webp q97", m)
+        mt = mutant(("    return d[0] <= QUICK_LIGHT and d[1] <= QUICK_BLOCK and d[2] <= QUICK_COLOUR\n", "    return True\n"))
+        mt.QUICK_Q = 20
+        check("v145 (mutant): a poor save that nobody looks at - noticed", mt.jpeg_to_webp(src, out) == "webp q20")
+        rs = td / "red.jpg"
+        red.save(rs, "JPEG", quality=95, subsampling=0)
+        m = cc.jpeg_to_webp(rs, out)
+        check("v145 thin red letters on blue, which WebP would smear: kept exactly (%s)" % m, m.startswith("webp lossless") and np.array_equal(back(rs), back(out)), m)
+        g_ = td / "grey.jpg"
+        Image.fromarray(page).convert("L").save(g_, "JPEG", quality=92)
+        cc.jpeg_to_webp(g_, out)
+        o_ = back(out).astype(int)
+        check("v145 a grey page stays grey", abs(o_[..., 0] - o_[..., 2]).max() <= 2 and cc._quick_same(cc.quick_difference(back(g_), back(out))))
+        ex = Image.Exif(); ex[274] = 6
+        Image.fromarray(page).save(td / "turned.jpg", "JPEG", exif=ex.tobytes())
+        cc.jpeg_to_webp(td / "turned.jpg", out)
+        check("v145 a page the camera marked as turned is turned, as before", Image.open(out).size == (900, 600), Image.open(out).size)
+        cut, keep = td / "cut.jpg", td / "keep.webp"
+        cut.write_bytes(src.read_bytes()[:src.stat().st_size // 2]); keep.write_bytes(b"the earlier good file")
+        try:
+            cc.jpeg_to_webp(cut, keep); bad = False
+        except Exception:
+            bad = True
+        check("v145 a JPG cut short is refused; the earlier file stays and nothing half written is left", bad and keep.read_bytes() == b"the earlier good file" and not list(td.glob("*.tmp")))
+        # which pages go the quick way, and how many at once
+        g = gui_mutant()
+        if g is None:
+            print("  skipped: tkinter is not installed"); return
+        png = td / "q.png"; Image.fromarray(page).save(png)
+        lie = td / "lie.jpg"; lie.write_bytes(png.read_bytes())                                  # a PNG named .jpg
+        seen, now, most, lock = [], [0], [0], threading.Lock()
+        real, real_s = g.cc.jpeg_to_webp, g.cc.save_image
+
+        def quick(s, d):
+            with lock:
+                seen.append(("quick", Path(d).name)); now[0] += 1; most[0] = max(most[0], now[0])
+            try:
+                _t.sleep(0.15)
+                return real(s, d)
+            finally:
+                with lock:
+                    now[0] -= 1
+
+        def slow(arr, d, meta, q):
+            with lock:
+                seen.append(("slow", Path(d).name))
+            return real_s(arr, d, meta, 80)
+        g.cc.jpeg_to_webp, g.cc.save_image = quick, slow
+        try:
+            sv = g.Saver(workers=3); sv.start()
+            o = td / "out"
+            jobs = [(src, o / ("a%d.webp" % k), 0) for k in range(9)] + [(png, o / "png.webp", 0), (lie, o / "lie.webp", 0), (src, o / "exact.webp", 100), (src, o / "to.png", 95)]
+            for s, d, q in jobs:
+                sv.submit(d, None, {}, q, d.name, src=s, load="original")
+            waiting = sv.pending()
+            t0 = _t.time()
+            while sv.pending() and _t.time() - t0 < 60:
+                _t.sleep(0.02)
+        finally:
+            g.cc.jpeg_to_webp, g.cc.save_image = real, real_s
+        check("v145 every page is written, none fails", all(d.is_file() for _s, d, _q in jobs) and not sv.errors and not sv.pending() and not any(sv.busy_for(d) for _s, d, _q in jobs), sv.errors)
+        check("v145 the JPG pages went the quick way; a PNG, a PNG named .jpg, WebP lossless and PNG output as before", sorted(n for w, n in seen if w == "slow") ==
+              ["exact.webp", "lie.webp", "png.webp", "to.png"] and sum(w == "quick" for w, _n in seen) == 9, seen)
+        check("v145 several are written at once (%d of 3), and the waiting ones are counted (%d)" % (most[0], waiting), most[0] == 3 and waiting >= 10, (most, waiting))
+        # handing over: enough JPG pages for every writer, the slow ones 4 at a time as before; Pause holds both
+        def poll(paused, ext, n=60, fmt="webp"):
+            r = type("R", (), {})()
+            r.jobs = [types.SimpleNamespace(conv=True, conv_asked=True, resave=False, state="pending", path=td / ("x%d.%s" % (k, ext)), rel=Path("B") / ("x%d.%s" % (k, ext))) for k in range(n)]
+            r._want_save, r._direct, r._direct_after, r._conv_batch, r._conv_paused = [(j, None) for j in r.jobs], [], None, list(r.jobs), paused
+            r.fmt = types.SimpleNamespace(get=lambda: fmt)
+            r.saver = types.SimpleNamespace(n_quick=12, busy_for=lambda out: True)
+            r._due, r._final_key, r._out, r._submit_final = lambda j: True, lambda j: "k", lambda j: j.path, lambda j, a: None
+            r._direct_poll = None
+            r.after, r.refresh_strip, r._save_progress_tick = lambda ms, fn: "x", lambda: None, lambda: None
+            for nm in ("_quick_page", "_conv_ahead", "_in_conv_batch"):
+                setattr(r, nm, types.MethodType(getattr(g.App, nm), r))
+            g.App._direct_poll(r)
+            return len(r._direct), len(r._want_save)
+        check("v145 JPG pages: 3 for each of 12 writers are handed over, the rest wait (%s)" % (poll(False, "jpg"),), poll(False, "jpg") == (36, 24))
+        check("v145 PNG pages, or JPG to PNG: 4 at a time as before", poll(False, "png") == (4, 56) and poll(False, "jpg", fmt="png") == (4, 56), (poll(False, "png"), poll(False, "jpg", fmt="png")))
+        check("v145 paused: none", poll(True, "jpg") == (0, 60), poll(True, "jpg"))
+        # the lists of waiting pages are looked up, not read through for every page: the answer follows every change
+        r = types.SimpleNamespace(_want_save=[], _direct=[], _conv_batch=[])
+        a, b = object(), object()
+        sav = lambda j: g.App._saving(r, j)
+        s1 = sav(a); r._want_save.append((a, None)); s2 = sav(a), sav(b); r._want_save = [(b, None)]; s3 = sav(a), sav(b); r._direct = [(a, 0, 0)]; s4 = sav(a)
+        check("v145 'being saved' follows pages added, replaced and handed over", (s1, s2, s3, s4) == (False, (True, False), (False, True), True), (s1, s2, s3, s4))
+        q = types.SimpleNamespace(out_dir=td, fmt=types.SimpleNamespace(get=lambda: q_fmt[0])); q_fmt = ["webp"]
+        j = types.SimpleNamespace(rel=Path("B/p.jpg"))
+        n1 = g.App._out(q, j).name; q_fmt[0] = "png"; n2 = g.App._out(q, j).name; q.out_dir = td / "other"; n3 = g.App._out(q, j).parent
+        check("v145 a page's file follows a change of file type and of folder", (n1, n2, n3) == ("p.webp", "p.png", td / "other" / "B"), (n1, n2, n3))
+        hid = types.SimpleNamespace(winfo_ismapped=lambda: False)                                 # (no canvas: drawing would fail)
+        g.ThumbStrip.redraw(hid, [1, 2], 0, {})
+        check("v145 the old strip, which is not on screen, is not drawn", hid._jobs == [1, 2])
+        check("v145 one to twelve writers, two cores left for the window", 1 <= cc.quick_workers() <= 12)
 
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
