@@ -1,3 +1,23 @@
+0.37.47 REMOVE TYPING: LETTERS PUT OVER A SCAN, AND THE INTERNET ARCHIVE'S TEXT AND BUILDING.
+        1. WHAT WAS ASKED. 'I would like a remove typing from image fix', with page 2 of a 1916 book from the Internet Archive ('Digitized by
+           the Internet Archive ...', a web address and a faint building over the whole page).
+        2. WHAT IT DOES. Repair > Typing... (also Page > Remove typing...) opens the ORIGINAL scan: drag a box, the letters found turn red (a
+           click on a letter picks the colour by hand), Remove. Page > Remove Internet Archive text and logo looks for that site's grey lines and
+           building and takes them off in one click; when they are not clearly there nothing is changed. Z undoes, Reset page too.
+           How (comic_cleaner.py): a choice of the page, Options.untype, used on the scan before anything is measured (untype_page).
+           find_typing: spots of one even colour, letter-sized, of one stroke thickness, standing on a line. ia_logo_fit: the building's outline
+           is laid over the page where all its sides show the same small step to grey; it is a 10% tint of grey 125, so it is computed off and the
+           print under it comes back. fill_from_near: the letters are solid, so they are filled from the outside in with the best matching small
+           pieces of the page round them (lines first). The last four pages' results are kept, so cleaning again does not repeat it.
+        3. WHAT IS NOT CHANGED. Pages without this choice are cleaned exactly as before (it is off by default). Only the letters' and the
+           building's pixels change. The original file is never touched.
+        4. LIMITS. What was printed under solid letters is gone; the fill is a guess and can break a fine line. Black typing over black line art
+           needs a close box. About 15 s on a 7-megapixel page the first time. The slider's ORIGINAL side shows the scan without the typing.
+           The Internet Archive's page was tried on one real book (and drawn ones at other sizes); a very dark page may hide the building from it.
+        5. TESTS. edge_tools_tests.py v140_remove_typing on pages drawn by the test: found, in place, the print under the building back to within
+           0.3 (was 9), no grey left, nothing else changed, an ordinary page left alone, damaged choices, tiny pages; mutants that fail: the
+           building left, the letters left. Window check: new step 'Repair > Typing' (box, Remove, Undo, no Internet Archive page).
+
 0.37.46 THE AUTOMATIC TESTS PASS ON GITHUB AGAIN.
         1. WHAT WAS WRONG. 7 checks of v125_golden_only_changed_code failed on GitHub, so nothing could be released. The golden check notes which
            functions a page used by the start of their file's name. GitHub's Windows computer opens them by a short folder name
