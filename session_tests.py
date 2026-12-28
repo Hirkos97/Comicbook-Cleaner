@@ -57,7 +57,7 @@ def suite(m):
     R["table: ranks and default % are the ones asked for"] = ([m.SLOT[t].order_rank for t in m.MAIN_IDS] == [0, 10, 20, 40, 45, 50, 52, 54, 56, 60]
         and [m.SLOT[t].default_pct for t in m.MAIN_IDS[1:]] == [50, 40, 50, 20, 50, 40, 40, 50, 45])
     R["table: no stub rows for Bleed Suppression / Surface Specks"] = "page_3" not in m.SLOT and "page_4" not in m.SLOT
-    R["table: the 17 hand tools are known, 7 have no row (v0.36.74: + Pencil, Eraser; v0.36.83: + Contrast / light; v0.37.37: + Pen / pencil)"] = (len(m.TOOL_KINDS) == 17 and sorted(t for t in m.TOOL_KINDS if t not in m.TOOL_ROW) == ["eraser", "keep", "pen", "pencil", "repair", "specks", "tone"])
+    R["table: the 18 hand tools are known, 8 have no row (v0.36.74: + Pencil, Eraser; v0.36.83: + Contrast / light; v0.37.37: + Pen / pencil; v0.37.60: + Remove tint)"] = (len(m.TOOL_KINDS) == 18 and sorted(t for t in m.TOOL_KINDS if t not in m.TOOL_ROW) == ["eraser", "keep", "pen", "pencil", "repair", "specks", "tint", "tone"])
     R["table: automatic steps are the 20 + 4 optional"] = len(m.AUTO_STEPS) == 20 and len(m.OPTIONAL_STEPS) == 4
     # ---- curves: 0 = off, default = the stored value itself, 100 = top
     ok0 = okd = okt = True

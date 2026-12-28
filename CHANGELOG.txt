@@ -1,3 +1,22 @@
+0.37.60 NEW TOOL IN THE CLEAN GROUP: REMOVE TINT (R).
+        1. WHAT WAS ASKED. 'Would we benefit from a color removal option? For example, something like removal of yellow tint would further remove some staining.'
+           and: 'I would prefer a picker box like we use for color.'
+        2. THE CHANGE.
+           a) Remove tint has a colour box like Add colour's: a swatch, Pick (or Alt + click on the page) and a Hex box. Nothing is guessed: without a colour it
+              asks for one. Mark where with Brush, Box or Fill area, or press Apply to whole page.
+           b) comic_cleaner.py remove_tint: each marked place loses the part of its colour that has the picked hue, and the little darkness that came with it.
+              Other hues, white and black ink stay. Strength (10 - 100) sets how much goes.
+           c) 'Keep strong colour' (on): colour clearly stronger than the picked one, such as a yellow title when pale yellow was picked, is print and stays.
+              Off: all of that colour goes.
+           d) Take out / Put back: Put back returns the marked place to the page as it was before the first Remove tint, printing dots and all.
+           e) Works on cleaned and converted pages; saved, listed, undone (Z) and put on again after a re-clean like every other fix.
+        3. WHAT IS NOT CHANGED. The automatic cleaning, and every other tool. R was free: Revert, which once used it, left the toolbar in 0.37.25.
+        4. LIMITS. Pick the tint where it is strongest: places with clearly more of it than the picked spot count as print. Print as pale as the tint and of
+           the same hue (skin next to cream paper) loses some colour too: use Put back there, or mark smaller areas. It takes a colour out; it does not even
+           out light and dark, so the grey edge of a stain can stay. On a page saved without its tint and opened again later, Put back gives the colour of the
+           original scan.
+        5. TESTS. edge_tools_tests.py v154_remove_tint, with broken copies that must fail; the owner's text page and cover in the real window.
+
 0.37.59 THE FIX TOOLS ARE A SEPARATE STEP: THEY WORK ON CONVERTED PAGES TOO, AND DO WHAT YOU POINT THEM AT.
         1. WHAT WAS ASKED. 'Think about auto cleaning or converting as a separate process from the fix tools. They should behave unique from each other. The fix
            tools are used to further enhance the image. The auto tools are to try to get the best image possible on the first pass.'

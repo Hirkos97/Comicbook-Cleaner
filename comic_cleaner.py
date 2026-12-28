@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.59"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.60"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import collections
@@ -3942,6 +3942,53 @@ def seen(before: np.ndarray, after, area=None, share: float = 0.0) -> bool:
         moved &= area > 0
         return int(moved.sum()) >= max(8, share * int((area > 0).sum()))
     return int(moved.sum()) >= 8
+
+
+TINT_NEUTRAL = 4.0            # Remove tint: a picked colour with less colour in it than this (Lab chroma) has no tint to take out
+
+
+def remove_tint(f, rgb, box=None, amount=1.0, keep_strong=True):
+    """v0.37.60 ('would we benefit from a color removal option? For example, something like removal of yellow tint'): the colour the person picked (`rgb`, 0..255) is
+    taken out inside `box` (page fractions; None = the whole page): each place loses the part of its colour that has the picked hue, `amount` (0..1) of it, and the
+    little darkness that came with it. Other hues, black ink and white are left. `keep_strong`: colour clearly stronger than the picked one (the ink of a yellow
+    title, when a pale yellow was picked) is print and stays. Returns (image float32, share of the marked place that changed, why nothing did)."""
+    f = np.ascontiguousarray(_as_float(f)[0], np.float32)
+    H, W = f.shape[:2]
+    c = cv2.cvtColor((np.array([[rgb[:3]]], np.float32) / 255.0), cv2.COLOR_RGB2LAB)[0, 0]
+    ct = float(np.hypot(c[1], c[2]))
+    if ct < TINT_NEUTRAL:
+        return f, 0.0, "That colour is grey, black or white: there is no tint in it. Pick a spot where the tint shows."
+    x0, y0, x1, y1 = (0, 0, W, H) if box is None else (_box_px(box, H, W) or (0, 0, 0, 0))
+    if x1 - x0 < 3 or y1 - y0 < 3:
+        return f, 0.0, "Mark a little more than that."
+    pad = int(max(8, 0.01 * W))
+    X0, Y0, X1, Y1 = max(0, x0 - pad), max(0, y0 - pad), min(W, x1 + pad), min(H, y1 + pad)
+    lab = cv2.cvtColor(np.ascontiguousarray(f[Y0:Y1, X0:X1, :3]), cv2.COLOR_RGB2LAB)
+    u = np.array([c[1], c[2]], np.float32) / ct
+    along = np.maximum(lab[..., 1] * u[0] + lab[..., 2] * u[1], 0.0)
+    even = cv2.GaussianBlur(lab, (0, 0), max(0.8, 1.2 * max(H, W) / 1800.0))         # (the hue of a single grainy pixel says little)
+    ea = np.maximum(even[..., 1] * u[0] + even[..., 2] * u[1], 0.0)
+    ec = np.hypot(even[..., 1], even[..., 2])
+    same = np.clip((ea / np.maximum(ec, 1e-3) - 0.60) / 0.30, 0, 1)
+    w = same * np.clip((even[..., 0] - 10.0) / 14.0, 0, 1)                                   # black ink stays as it is
+    if keep_strong:
+        lo = 1.15 * ct + 3.0
+        w = w * np.clip(1.0 - (ea - lo) / (0.25 * ct + 4.0), 0, 1)
+    w = w * float(np.clip(amount, 0.0, 1.0))
+    if box is not None:                                                                      # a soft edge, never past the box
+        m = np.zeros(w.shape, np.float32)
+        m[y0 - Y0:y1 - Y0, x0 - X0:x1 - X0] = 1.0
+        w = w * cv2.GaussianBlur(m, (0, 0), 1.5) * m
+    lab[..., 1] -= along * w * u[0]
+    lab[..., 2] -= along * w * u[1]
+    lab[..., 0] = np.minimum(100.0, lab[..., 0] + 0.10 * along * w)
+    new = np.clip(cv2.cvtColor(lab, cv2.COLOR_LAB2RGB), 0, 1)
+    res = f.copy()
+    part = res[Y0:Y1, X0:X1]
+    part[..., :3] = np.where((along * w > 0.3)[..., None], new, part[..., :3])
+    moved = np.abs(res[y0:y1, x0:x1, :3] - f[y0:y1, x0:x1, :3]).max(-1) > 3.0 / 255.0
+    share = float(moved.mean())
+    return res, share, "" if share > 0 else ("There is none of that colour there" + (", or it is much stronger than the picked one: untick 'Keep strong colour'." if keep_strong else "."))
 
 
 def _soft_box(H, W, box, soft=4.0):

@@ -162,7 +162,7 @@ TOOL_ROW = {"fix": "page_2", "tape": "page_2", "text": "lettering_1", "redraw": 
 TOOL_KINDS = {"fix": ("fix",), "tape": ("tape",), "text": ("text",), "redraw": ("redraw",), "colour": ("colour",), "recover": ("recover",),
               "keepcol": ("keepcol",), "black": ("setblack",), "dots": ("whitedots",), "trim": ("trim",), "specks": ("specks", "spots"),
               "repair": ("repair",), "keep": ("keep",), "pencil": ("pencil",), "eraser": ("eraser",), "tone": ("tone",),
-              "pen": ("pen",)}
+              "pen": ("pen",), "tint": ("untint",)}
 KIND_TO_ROW = {}
 for _t, _ks in TOOL_KINDS.items():
     for _k in _ks:

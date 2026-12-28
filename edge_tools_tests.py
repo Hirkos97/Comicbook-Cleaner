@@ -7732,7 +7732,7 @@ def v98_white_gap():
     check("spots (mutant): Spots that only removes specks is noticed - the check can fail", m.spots_fix(sp, box)[0][410, 311].min() > 0.95)
     gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
     check("spots: the Clean group is Stain, Spots, Eraser; D opens Spots (v0.37.29: H is Move)",
-          [t for t, _l, _k in g.GROUP_TOOLS["clean"]] == ["fix", "specks", "eraser"] and g.TOOL_LABEL["specks"] == "Spots"
+          [t for t, _l, _k in g.GROUP_TOOLS["clean"]] == ["fix", "specks", "eraser", "tint"] and g.TOOL_LABEL["specks"] == "Spots"
           and '("h", self.toggle_move)' in gui and '("d", self.toggle_specks_mode)' in gui)
 
 
@@ -10081,7 +10081,7 @@ def v117_bold_text_and_layout():
           and "self.bold_marked((x0, y0, x1, y1))" in gui and g.STRENGTH_UI.get("bold") == (30, 170, "strength") and g.PAINTABLE.get("bold") == "bold")
     check("bold: it is an edit like the others (Z undoes it, Reset page takes it off)", 'self._commit_edit(out, "bold_boxes"' in gui)
     # Revert gone
-    check("revert: no Revert group, no R / K key", all(gk != "revert" for gk, _l, _i in g.TOOL_GROUPS) and "revert" not in g.GROUP_TOOLS
+    check("revert: no Revert group, no key for it (R is Remove tint since v0.37.60)", all(gk != "revert" for gk, _l, _i in g.TOOL_GROUPS) and "revert" not in g.GROUP_TOOLS
           and '("r", self.toggle_keep_mode)' not in gui and '("k", self.toggle_keep_mode)' not in gui)
     check("revert: an old Revert edit on a saved page still replays (kind 'keep')", 'if k == "keep":' in gui)
     # layout
@@ -11718,7 +11718,7 @@ def v151_queue_and_wrong_colour():
     def alt(mod):
         got, seen = [], []
         job = types.SimpleNamespace(clean=np.zeros((9, 9, 3), np.uint8), spot_box=(0, 0, 1, 1), spot_ref=None, last_fix=None, last_paint={"poly": [1]}, edits=[], history=[], report={})
-        w = types.SimpleNamespace(fix_mode=True, black_mode=False, pencil_mode=False, _paint=None, _cur=lambda: job, _other_tool=lambda: False, _toggle_tool=got.append, _show_pencil=lambda: None,
+        w = types.SimpleNamespace(fix_mode=True, tint_mode=False, black_mode=False, pencil_mode=False, _paint=None, _cur=lambda: job, _other_tool=lambda: False, _toggle_tool=got.append, _show_pencil=lambda: None,
                                   _pencil_hex=lambda: "", var_tex=types.SimpleNamespace(get=lambda: False), status=types.SimpleNamespace(configure=lambda **k: None),
                                   pane_c=types.SimpleNamespace(pick_next=False, set_marks=lambda *a: None))
         w._set_ref = lambda x, y: mod.App._set_ref(w, x, y)
@@ -11963,9 +11963,121 @@ def v153_fix_tools_apart_from_cleaning():
     check("v153 (mutant): it says something and does nothing - noticed", not strengthen(m)[0].edits)
 
 
+def v154_remove_tint():
+    """v0.37.60 ('would we benefit from a color removal option? For example, something like removal of yellow tint'; 'I would prefer a picker box like we use for
+    color'): the colour the person picked is taken out where they mark; nothing is guessed."""
+    import json, types
+    rng = np.random.default_rng(4)
+    rgbs = lambda l: np.clip(cv2.cvtColor(l.astype(np.float32), cv2.COLOR_Lab2RGB), 0, 1)
+    pg = np.empty((900, 700, 3), np.float32); pg[:] = (92, 1, 20)                    # yellowed paper
+    pg[60:260, 60:330] = (82, 0, 66)                                                 # a printed yellow title
+    pg[60:260, 370:640] = (52, 64, 46)                                               # red
+    pg[320:520, 60:330] = (45, 4, -38)                                               # blue
+    pg[320:520, 370:640] = (95, 0, 0)                                                # white already
+    for y in range(600, 840, 24):
+        pg[y:y + 9, 80:620] = (6, 1, 2)                                              # black lettering
+    f = np.clip(rgbs(pg) + rng.normal(0, .004, (900, 700, 1)).astype(np.float32), 0, 1)
+    at = dict(paper=(560, 590, 80, 600), title=(90, 230, 90, 300), red=(90, 230, 400, 610), blue=(350, 490, 90, 300), white=(350, 490, 400, 610))
+    med = lambda im, n: np.median(to_lab(im)[at[n][0]:at[n][1], at[n][2]:at[n][3]].reshape(-1, 3), axis=0)
+    ch = lambda c: float(np.hypot(c[1], c[2]))
+    pick = cc.pick_colour(f, (0.5, 0.64))
+    o, share, why = cc.remove_tint(f, pick)
+    check("v154 the picked yellow goes out of the paper (colour %.0f -> %.1f), and it gets no darker" % (ch(med(f, "paper")), ch(med(o, "paper"))), ch(med(o, "paper")) < 2 and med(o, "paper")[0] >= med(f, "paper")[0] and not why, why)
+    moved = {n: float(np.abs(med(o, n) - med(f, n)).max()) for n in ("title", "red", "blue", "white")}
+    check("v154 ... a printed yellow title, red, blue and white stay as they are", max(moved.values()) < 1.5, moved)
+    ink = np.s_[600:609, 100:600]
+    check("v154 ... black lettering stays black", float(np.abs(o[ink] - f[ink]).max()) < 0.02)
+    o2, _s, _w = cc.remove_tint(f, pick, None, 1.0, False)
+    check("v154 'Keep strong colour' off: the yellow title loses its yellow too (%.0f -> %.0f); blue still stays" % (ch(med(f, "title")), ch(med(o2, "title"))), ch(med(o2, "title")) < 6 and np.abs(med(o2, "blue") - med(f, "blue")).max() < 1.5)
+    o3, _s, _w = cc.remove_tint(f, pick, None, 0.5)
+    check("v154 Strength 50 takes about half of it (%.0f -> %.0f)" % (ch(med(f, "paper")), ch(med(o3, "paper"))), 0.4 < ch(med(o3, "paper")) / ch(med(f, "paper")) < 0.6)
+    b = (0.1, 0.61, 0.5, 0.66)
+    o4, _s, _w = cc.remove_tint(f, pick, b)
+    out = np.abs(o4 - f).max(-1); out[int(.61 * 900):int(np.ceil(.66 * 900)) + 1, 70:351] = 0
+    check("v154 a box: nothing outside it changes, inside the tint goes", float(out.max()) == 0 and ch(np.median(to_lab(o4)[560:585, 100:320].reshape(-1, 3), axis=0)) < 3)
+    for c, n in (((128, 128, 128), "grey"), ((250, 250, 250), "white"), ((3, 3, 4), "black")):
+        o5, s5, w5 = cc.remove_tint(f, c)
+        check("v154 %s picked: nothing changes and it says there is no tint in that colour" % n, s5 == 0 and np.array_equal(o5, f) and "no tint" in w5, w5)
+    _o, s6, w6 = cc.remove_tint(f, pick, (at["blue"][2] / 700., at["blue"][0] / 900., at["blue"][3] / 700., at["blue"][1] / 900.))
+    check("v154 marked where none of that colour is: it says so", s6 == 0 and "none of that colour" in w6, w6)
+    m = mutant(("        w = w * np.clip(1.0 - (ea - lo) / (0.25 * ct + 4.0), 0, 1)\n", ""))
+    check("v154 (mutant): strong colour not kept - noticed", np.abs(med(m.remove_tint(f, pick)[0], "title") - med(f, "title")).max() > 20)
+    faded = f.copy(); faded[60:260, 60:330] = rgbs(np.full((200, 270, 3), (78, -3, 47), np.float32))          # (the title of the owner's cover: faded print, only twice the tint)
+    keep_ = lambda mod: ch(np.median(to_lab(mod.remove_tint(faded, (194, 164, 130))[0])[90:230, 90:300].reshape(-1, 3), axis=0))
+    check("v154 a faded printed yellow, a little over twice the picked tint, stays whole (47 -> %.0f)" % keep_(cc), keep_(cc) > 46)
+    m = mutant(("        lo = 1.15 * ct + 3.0\n", "        lo = 1.35 * ct + 4.0\n"), ("(0.25 * ct + 4.0), 0, 1)\n", "(0.5 * ct + 8.0), 0, 1)\n"))
+    check("v154 (mutant): the first draft's limit takes a third of it - noticed", keep_(m) < 42)
+    m = mutant(("    w = same * np.clip((even[..., 0] - 10.0) / 14.0, 0, 1) ", "    w = np.ones_like(same) "))
+    check("v154 (mutant): every hue loses some of it - noticed", np.abs(med(m.remove_tint(f, pick)[0], "red") - med(f, "red")).max() > 1.5 or np.abs(m.remove_tint(f, pick, None, 1.0, False)[0][ink] - f[ink]).max() > 0.004)
+
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+    # the panel
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("v154 Remove tint (R) is in the Clean group, with Brush, Box and Fill area and a Strength", ("tint", "Remove tint", "R") in g.GROUP_TOOLS["clean"] and g.TOOL_MODES["tint"] == g.TOOL_MODES["fix"]
+          and g.STRENGTH_UI["tint"] == (10, 100, "strength") and g.PAINTABLE["tint"] == "untint" and '("r", self.toggle_tint_mode)' in gui)
+
+    # the window's tool: what it does is remembered, put back the same, and Put back brings the page back as it was
+    u8 = cc.to_u8(f)
+
+    def win(mod):
+        job = types.SimpleNamespace(clean=u8, ref=None, base=u8, base_report={}, plain=None, keepcol=None, pre_tint=None, edits=[], baked=[], history=[], report={}, last_fix=None)
+        w = types.SimpleNamespace(said=[], _paint=None, _cur=lambda: job, tint_rgb=None, back=False, strong=True, pct=100, update_idletasks=lambda: None, BROAD=mod.App.BROAD, _cur_tool=lambda: "tint")
+        w.var_tint_back = types.SimpleNamespace(get=lambda: w.back); w.var_tint_strong = types.SimpleNamespace(get=lambda: w.strong)
+        w.status = types.SimpleNamespace(configure=lambda **k: w.said.append(k["text"]))
+        w._pct_of = lambda n: w.pct
+        def commit(new, key, msg, edit, **k):
+            job.clean = cc.to_u8(new); job.edits.append(edit); w.said.append(msg)
+        w._commit_edit = commit
+        for n in ("_shows", "_tint_hex"):
+            setattr(w, n, types.MethodType(getattr(mod.App, n), w))
+        fn = getattr(mod.App.tint_marked, "__wrapped__", mod.App.tint_marked)
+        w.mark = lambda box=None: fn(w, box)
+        return w, job
+    w, job = win(g)
+    w.mark(None)
+    check("v154 no colour chosen: it asks for one and guesses nothing", not job.edits and "Pick the colour" in w.said[-1], w.said)
+    w.back = True; w.mark((.1, .1, .5, .5))
+    check("v154 Put back before anything was taken out: says so", not job.edits and "no tint has been taken out" in w.said[-1], w.said)
+    w.back = False; w.tint_rgb = pick; w.mark(None)
+    taken = job.clean
+    check("v154 Apply to whole page: one fix, with the picked colour in it", len(job.edits) == 1 and job.edits[0].get("whole") is True and tuple(job.edits[0]["rgb"]) == tuple(pick) and job.pre_tint is u8, job.edits)
+    w.back = True; bx = (0.2, 0.62, 0.6, 0.66); w.mark(bx)
+    inner = np.s_[565:588, 160:400]
+    check("v154 Put back: the marked place is as it was, the rest stays without the tint", len(job.edits) == 2 and np.array_equal(job.clean[inner], u8[inner]) and np.array_equal(job.clean[:500], taken[:500]), job.edits)
+    live = job.clean.copy()
+
+    def again(mod, edits):
+        j = mod.Job(Path("p.png"), Path("p.png")); j.base = j.clean = u8.copy(); j.base_report = {}; j.report = {}
+        j.edits = json.loads(json.dumps(edits)); mod.Cleaner._replay(j)
+        return j.clean
+    check("v154 saved and put on again: the same picture", np.array_equal(again(g, job.edits), live))
+    check("v154 a Put back whose 'take out' has been removed from the list changes nothing", np.array_equal(again(g, job.edits[1:]), u8))
+    m = gui_mutant(("                        job.pre_tint = job.clean\n", "                        pass\n"))
+    check("v154 (mutant): the page before it is not kept on a re-clean - noticed", not np.array_equal(again(m, job.edits), live))
+    names = [g.edit_label(e) for e in job.edits]
+    check("v154 the list of fixes names them", "taken out" in names[0] and "#" in names[0] and "put back" in names[1].lower(), names)
+    check("v154 turning or trimming the page keeps Put back lined up", "pre_tint" in g.ALIGNED)
+
+    # Alt + click with Remove tint on fills ITS colour box, and leaves Add colour's alone
+    def alt(mod):
+        w = types.SimpleNamespace(tint_mode=True, fix_mode=False, tint_rgb=None, pencil_rgb=(1, 2, 3), said=[], _cur=lambda: types.SimpleNamespace(clean=u8), var_tint_back=types.SimpleNamespace(set=lambda v: None), toggled=[])
+        w._show_tint = lambda: None; w._show_pencil = lambda: None; w.pencil_mode = True; w._tint_hex = types.MethodType(mod.App._tint_hex, w)
+        w.toggle_pencil_mode = lambda: w.toggled.append(1); w.after_idle = lambda *a: None; w._sync_tools = lambda: None
+        w.status = types.SimpleNamespace(configure=lambda **k: w.said.append(k["text"]))
+        w._pencil_hex, w.var_tex = (lambda: "#000000"), types.SimpleNamespace(get=lambda: False)
+        getattr(mod.App.pick_colour, "__wrapped__", mod.App.pick_colour)(w, 0.5, 0.64)
+        return w
+    w = alt(g)
+    check("v154 Alt + click fills Remove tint's colour box, not Add colour's", w.tint_rgb == tuple(pick) and w.pencil_rgb == (1, 2, 3) and not w.toggled, (w.tint_rgb, w.pencil_rgb))
+    m = gui_mutant(("        if self.tint_mode:                                             # v0.37.60\n", "        if False:\n"))
+    check("v154 (mutant): it goes to Add colour - noticed", alt(m).tint_rgb is None)
+
+
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v153_fix_tools_apart_from_cleaning, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v153_fix_tools_apart_from_cleaning, v154_remove_tint, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
