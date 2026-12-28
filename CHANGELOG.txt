@@ -1,3 +1,21 @@
+0.37.58 WHITE LETTERS AND BALLOONS ON OLD COVERS; STAIN WHITENS YELLOWED PAPER.
+        1. WHAT WAS WRONG (Crime Must Pay the Penalty 040, the cover: 'The tool is not doing anything at all when I use it on the True Cases... True cases should
+           be white as should the word balloon').
+           a) Stain looks for a stain beside a clean spot of the same colour. All bare paper of this cover has yellowed, so there was no clean spot: it changed
+              0.03% of the page and still said 'Stain fixed'.
+           b) The automatic cleaning had made it worse: no paper was found on this cover, so the colour steps took the bare paper for pale print and
+              strengthened it to three times its yellow.
+        2. THE FIX. comic_cleaner.py bare_paper / whiten_bare_paper: bare paper is read in the ORIGINAL scan, where it is far paler than any printed yellow.
+           a) New step 'Cover paper': on an aged cover the bare paper (white letters, balloons, highlights) comes out white.
+           b) Stain on yellowed bare paper makes the letters or balloon it touches white, whole. Brush and Fill area: only what is painted or clicked. On a page
+              whose other bare paper is already lighter it takes that colour.
+           c) A change nobody can see is no longer called a fix: Stain says it found nothing.
+        3. WHAT IS NOT CHANGED. Inside pages (their paper tone is a step of its own), covers with a real white on them, the worn rim of the page.
+        4. LIMITS. Highlights left unprinted (shine on glass) turn white too. A printed colour as pale as the old paper cannot be told from it. A cover that is
+           mostly bare paper (over 30%) is left alone. A page already saved is only changed by Stain or Re-clean.
+        5. TESTS. edge_tools_tests.py v152_white_letters_on_covers, with broken copies that must fail; the owner's cover, his own box, in the real window. The
+           golden set was NOT run here: 2 a) changes the automatic cleaning of old covers, so please run it on the PC.
+
 0.37.57 RETURN TO QUEUE PUTS THE PAGE IN QUEUE; STAIN TAKES THE COLOUR YOU CLICK; HALF-YELLOW TEXT PAGES AND BLUE LETTERS.
         1. WHAT WAS WRONG.
            a) 'I moved an image from completed to the picture... then I hit return to queue. It went to pending review. I did this again for a second page

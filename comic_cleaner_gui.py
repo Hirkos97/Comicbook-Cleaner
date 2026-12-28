@@ -1220,7 +1220,7 @@ def _apply_edit_box(clean, ref, base, e, aux=None):
     f = clean.astype(np.float32) / 255.0
     k = e["kind"]
     if k == "fix":
-        out, st = cc.fix_spot(f, e["box"], e.get("ref"))
+        out, st = cc.fix_spot(f, e["box"], e.get("ref"), orig=ref.astype(np.float32) / 255.0 if ref is not None and ref.shape == clean.shape else None)
         return (cc.to_u8(out), {"fixes": 1}) if st.get("fixed_area") else None
     if k == "text":
         info = {}
@@ -11134,7 +11134,12 @@ class App(_TkBase):
         self.status.configure(text="Fixing the stain...")
         self.update_idletasks()
         try:
-            out, st = cc.fix_spot(job.clean.astype(np.float32) / 255.0, job.spot_box, job.spot_ref)
+            orig = job.ref
+            if orig is None:                                    # (a page opened from its saved copy: the original kept for the slider)
+                pic = self._aligned()
+                orig = np.asarray(pic.convert("RGB")) if pic is not None else None
+            orig = orig.astype(np.float32) / 255.0 if orig is not None and orig.shape == job.clean.shape else None
+            out, st = cc.fix_spot(job.clean.astype(np.float32) / 255.0, job.spot_box, job.spot_ref, orig=orig)
         except Exception as e:
             traceback.print_exc()
             messagebox.showerror(APP_TITLE, "Could not fix that spot: %s" % e)
@@ -11168,7 +11173,8 @@ class App(_TkBase):
         self._set_info(self._describe(job.report))
         self._refresh_changes(job, self.idx)
         self._set_fix_buttons()
-        self.status.configure(text=(
+        self.status.configure(text="Yellowed paper made white. Want another colour? %s a spot that has it. Z undoes, V compares." % (
+            "Hold Alt and click" if pt_ else "Click") if st.get("white") else (
             "Stain fixed with a clean colour found next to it. Wrong colour? %s a spot that has the correct one. "
             "Z undoes, V compares." % ("Hold Alt and click" if pt_ else "Click") if auto else "Stain fixed with the colour you clicked. Z undoes, V compares."))
 

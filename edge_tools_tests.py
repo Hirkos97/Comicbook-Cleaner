@@ -11772,9 +11772,68 @@ def v151_queue_and_wrong_colour():
     check("v151 (mutant): the page is in no strip at all - noticed", bad[1][0] == [], bad)
 
 
+def v152_white_letters_on_covers():
+    """v0.37.58 (Crime Must Pay the Penalty 040, the cover): 'The tool is not doing anything at all when I use it on the True Cases... True cases should be white as
+    should the word balloon.' The bare paper of an aged cover comes out white by itself, and Stain makes it white when marked."""
+    H, W = 1200, 850
+    rng = np.random.default_rng(9)
+    def cover(paper, red, yellow, black, blue):
+        lab = np.empty((H, W, 3), np.float32); lab[:] = red
+        lab[60:300, 60:790] = yellow                                                                          # yellow title block
+        for k in range(8):                                                                                    # white letters on the red
+            lab[340:400, 80 + 90 * k:140 + 90 * k] = paper
+        lab[450:1150, 30:820] = blue
+        cv2.ellipse(lab, (560, 600), (190, 100), 0, 0, 360, tuple(float(v) for v in black), -1)
+        cv2.ellipse(lab, (560, 600), (182, 92), 0, 0, 360, tuple(float(v) for v in paper), -1)
+        for y in (565, 595, 625):                                                                             # lettering in the balloon
+            for x in range(450, 670, 18):
+                lab[y:y + 14, x:x + 5] = black
+        lab[500:900, 0:9] = paper                                                                             # the worn rim of the page
+        rgb = np.clip(cv2.cvtColor(lab, cv2.COLOR_LAB2RGB), 0, 1)
+        return np.clip(cv2.GaussianBlur(rgb, (0, 0), 0.7) + rng.normal(0, .006, rgb.shape).astype(np.float32), 0, 1)
+    scan = cover((75, 3, 12), (50, 50, 40), (74, -2, 50), (22, 1, -6), (52, -4, -18))
+    clean = cover((72, 9, 37), (40, 62, 52), (71, 2, 67), (3, 0, 0), (32, 2, -30))                             # as 0.37.57 left it: the paper three times as yellow
+    med = lambda im, y0, y1, x0, x1: np.median(to_lab(im)[y0:y1, x0:x1].reshape(-1, 3), axis=0)
+    spots = lambda im: [med(im, 345, 395, 85, 135), med(im, 535, 555, 500, 620), med(im, 100, 250, 100, 700), med(im, 1000, 1100, 100, 700), med(im, 550, 850, 2, 6), med(im, 566, 578, 451, 454)]
+    white = lambda c: c[0] > 92 and np.hypot(c[1], c[2]) < 5
+    same = lambda a, b: float(np.abs(a - b).max()) < 1.0
+    o, share = cc.whiten_bare_paper(clean, scan)
+    a, b = spots(clean), spots(o)
+    check("v152 cover: letters and balloon are white (%s, %s)" % tuple(np.round(v).tolist() for v in b[:2]), white(b[0]) and white(b[1]) and share > 0.01, (b[:2], share))
+    check("v152 ... yellow title, blue sky, the worn rim of the page and black lettering stay", all(same(a[k], b[k]) for k in (2, 3, 4)) and b[5][0] < 12, (a[2:], b[2:]))
+    gap = o[595:609, 455:670].reshape(-1, 3); q = cv2.cvtColor(gap[None].astype(np.float32), cv2.COLOR_RGB2LAB)[0]
+    check("v152 ... and no tan stays between the letters", float((np.hypot(q[:, 1], q[:, 2]) > 14).mean()) < 0.02, float((np.hypot(q[:, 1], q[:, 2]) > 14).mean()))
+    modern = scan.copy(); modern[100:120, 60:790] = 0.99
+    lid = scan.copy(); lid[:, -20:] = 0.99
+    check("v152 ... a white strip of scanner lid at the side does not count as that", cc.bare_paper(lid)[0] is not None)
+    check("v152 ... a page with a real white on it keeps its printed cream", cc.bare_paper(modern)[0] is None)
+    m = mutant(("    if col[0] > BARE_AGED_L or float(((L > col[0] + 4.0) & (C < 6.0))[my:-my, mx:-mx].mean()) > 0.003:", "    if False:"))
+    check("v152 (mutant): the printed cream is whitened - noticed", m.bare_paper(modern)[0] is not None)
+
+    mark = (0.10, 370 / 1200.0, 0.40, 385 / 1200.0)                                                           # a thin box along the middle of the first letters, as the owner drew it
+    o, st = cc.fix_spot(clean, mark, None, orig=scan)
+    check("v152 Stain on the letters: they come out white, whole, also where the box only crosses them", st.get("white") and white(med(o, 343, 350, 85, 135)) and white(med(o, 390, 397, 85, 135)), (st, med(o, 343, 350, 85, 135)))
+    check("v152 ... the letters and the balloon not marked stay as they were", same(med(o, 345, 395, 625, 680), med(clean, 345, 395, 625, 680)) and same(spots(o)[1], a[1]))
+    done = cc.whiten_bare_paper(clean, scan)[0]
+    check("v152 ... on white letters there is nothing more to do", not cc.fix_spot(done, mark, None, orig=scan)[1].get("white"))
+    m = mutant(("        found = _whiten_marked(rgb, orig, box)\n", "        found = None\n"))
+    check("v152 (mutant): 0.37.57's tool does nothing there - noticed", not white(med(m.fix_spot(clean, mark, None, orig=scan)[0], 345, 395, 85, 135)))
+    real = cc._fix_stain
+    try:
+        cc._fix_stain = lambda rgb, *k: (rgb + 0.004, 0.3)
+        check("v152 a change nobody can see is not called a fix", cc.fix_spot(np.full((400, 400, 3), 0.5, np.float32), (.2, .2, .6, .6))[1]["fixed_area"] == 0)
+    finally:
+        cc._fix_stain = real
+    src = Path(cc.__file__).read_text(encoding="utf-8")
+    k = src.index("out, bf = whiten_bare_paper(out, _refb)")
+    check("v152 the automatic step is for covers only", "if opts.cover and opts.color and not analyze_only" in src[k - 1400:k])
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("v152 the window gives Stain the original scan, when it is marked and when the page is cleaned again", gui.count("cc.fix_spot(") == 2 and gui.count(", orig=") == 2)
+
+
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
