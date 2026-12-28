@@ -3571,90 +3571,154 @@ def edge_started_only(before: np.ndarray, after: np.ndarray, zone_px: float):
     return res.astype(after.dtype), float((keep > 0.5).mean())
 
 
-def fix_spot(rgb: np.ndarray, box, ref_xy=None, width: int = 900, feather: float = 10.0, _loose: bool = False):
-    """Remove a stain the person has pointed out: `box` = (x0, y0, x1, y1) as fractions of the page. `ref_xy` =
-    (x, y) fractions of a spot with the CORRECT colour of the same ink; when it is None the clean sample is found
-    automatically: spots around the box are tried, and the one that explains most of the box as a darkened / browned
-    version of itself wins. Inside the box, every pixel whose colour looks like a stained version of that ink is
-    pulled toward it with a smooth gain; other colours (figures, other inks) and black linework are left alone.
-    Only colour changes. Returns (rgb, stats); stats['fixed_area'] is 0 when nothing could be fixed."""
-    H, W = rgb.shape[:2]
-    layer, lab, _flat, paperlike = _ink_layer(rgb, width)
-    h, w = layer.shape[:2]
-    x0, y0, x1, y1 = [float(v) for v in box]
-    x0, x1, y0, y1 = max(0.0, min(x0, x1)), min(1.0, max(x0, x1)), max(0.0, min(y0, y1)), min(1.0, max(y0, y1))
-    bm = np.zeros((h, w), np.float32)
-    bm[int(y0 * h):int(y1 * h) + 1, int(x0 * w):int(x1 * w) + 1] = 1.0
-    d = DEFAULT_STAIN_DIR / np.linalg.norm(DEFAULT_STAIN_DIR)
-    r = max(6, int(0.02 * w))
+STAIN_TOOL = dict(
+    tints=((0.14, 0.38, 0.91), (0.22, 0.48, 0.85), (0.38, 0.55, 0.74)),   # how a stain darkens red / green / blue: yellow, brown, nearly grey (the best fit is used)
+    step=0.06, most=1.2,      # the strengths tried (logarithm of the darkening): 0, 0.06 ... 1.2
+    work=420, blur=1.3,       # the area is judged at most this many px across, its printing dots averaged (sigma, px on a 900 px wide page)
+    inks=10, share=0.012,     # colours read from the ring round the box: at most this many, each at least this share of it
+    page_inks=14, page_cost=0.35,   # ... and the page's other colours, a little less likely
+    noise=0.05, fit=0.07,     # how well a colour must fit (logarithm); a dark ink is noisier
+    worst=6.0,                # a pixel nothing explains counts at most this much
+    other=0.9, other_loose=2.0,   # ... and as 'just another colour, not stained' at most this much (loose: only when nothing was found otherwise)
+    calm=3.0, prior=0.10,     # the strength changes smoothly (sigma, px); no stain is the first guess
+    reach=14,                 # the stain found for certain is followed this far (px) to its faint edge
+)
 
-    # With a sample the person picked, the usual tolerances apply. With the automatic sample the match must be a
-    # true stain (yellow-brown tint, blue absorbed most), not plain shading of the same ink, which is artwork.
-    manual = ref_xy is not None
-    fam = FIX_FAMILY_DE if manual else FIX_FAMILY_DE + 12.0                 # a stained pixel sits further from the clean ink
-    pmin, rbase, rslope = (0.03, 0.10, 0.55) if (manual or _loose) else (0.08, 0.04, 0.30)
-    ys, xs = slice(int(y0 * h), int(y1 * h) + 1), slice(int(x0 * w), int(x1 * w) + 1)
 
-    def explain(ref, crop=False):
-        """Mask of pixels in the box that look like a stained version of `ref`, and the per-pixel gain to ref.
-        crop=True looks only at the box (fast, for comparing candidate samples)."""
-        lay, lb, pl, bmk = (layer[ys, xs], lab[ys, xs], paperlike[ys, xs], bm[ys, xs]) if crop else (layer, lab, paperlike, bm)
-        g = ref[None, None, :] / np.maximum(lay, 0.02)
-        v = np.log(np.maximum(g, 1e-3))
-        proj = v @ d
-        resid = np.linalg.norm(v - proj[..., None] * d, axis=-1)
-        ref_lab = cv2.cvtColor(ref.reshape(1, 1, 3).astype(np.float32), cv2.COLOR_RGB2LAB)[0, 0]
-        near = np.linalg.norm(lb - ref_lab, axis=-1) <= fam                 # same ink family only: never figures / other inks
-        ok = ((proj >= pmin) & (resid <= rbase + rslope * proj) & (_cmax(g) <= 2.4) & (bmk > 0) & near & ~pl)
-        return ok.astype(np.float32), g
-
-    def sample(fx, fy):
-        rx, ry = int(np.clip(fx, 0, 1) * (w - 1)), int(np.clip(fy, 0, 1) * (h - 1))
-        return layer[max(0, ry - r):ry + r + 1, max(0, rx - r):rx + r + 1].reshape(-1, 3)
-
-    if ref_xy is not None:
-        ref = np.median(sample(*ref_xy), axis=0)
-    else:
-        cx, cy, hw, hh = (x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2
-        found = []
-        for dist in (1.3, 2.0, 3.2):                       # nearest first: ties go to the closest clean spot
-            for k in range(16):
-                ang = 2 * math.pi * k / 16
-                fx, fy = cx + math.cos(ang) * (hw * dist + 0.03), cy + math.sin(ang) * (hh * dist + 0.03)
-                if not (0.01 < fx < 0.99 and 0.01 < fy < 0.99):
-                    continue
-                win = sample(fx, fy)
-                wy = win @ LUMA
-                if float(np.std(wy)) > 0.08 or float(np.median(wy)) < 0.25:
-                    continue                               # an edge, or black linework
-                cand = np.median(win, axis=0)
-                ok_c, g_c = explain(cand, crop=True)
-                n_ok = float(ok_c.sum())
-                if n_ok > 0:
-                    push = float((np.log(np.maximum(g_c, 1.0)).mean(-1) * ok_c).sum() / n_ok)    # how hard it would pull
-                    found.append((n_ok, push, cand))
-        if not found:
-            if not _loose:
-                return fix_spot(rgb, box, None, width, feather, _loose=True)
-            return rgb, {"fixed_area": 0.0, "auto": True}
-        top = max(s for s, _p, _c in found)
-        ref = min((p, i, cand) for i, (s, p, cand) in enumerate(found) if s >= 0.9 * top)[2]   # gentlest pull that explains nearly as much
-    ok, g = explain(ref)
-    if float(ok.sum()) < 0.0005 * h * w:
-        if not manual and not _loose:                      # nothing matched a true stain: allow the wider tolerances
-            return fix_spot(rgb, box, None, width, feather, _loose=True)
-        return rgb, {"fixed_area": 0.0, "auto": not manual}
-    num = cv2.GaussianBlur(np.log(np.maximum(g, 1.0)) * ok[..., None], (0, 0), 3.0)
-    den = cv2.GaussianBlur(ok, (0, 0), 3.0)
-    Fl = num / np.maximum(den[..., None], 1e-3)
-    cover = cv2.GaussianBlur(ok, (0, 0), feather * w / 900.0)
-    cover = np.clip(cover / max(float(cover.max()), 1e-3) * 1.6, 0, 1) * (den > 0.02)
-    Fl = np.clip(Fl * cover[..., None], 0, np.log(INK_MAX_GAIN * 1.3))
-    Gf = np.exp(cv2.resize(Fl.astype(np.float32), (W, H), interpolation=cv2.INTER_CUBIC))
+def _stain_line_mask(rgb: np.ndarray, page_w: int) -> np.ndarray:
+    """Black linework for the Stain tool: nearly black, or a THIN dark stroke. (Dark blue, purple or red print is colour: _ink_layer, made for the automatic
+    step, leaves out everything darker than a mid grey, so the tool could not see a stain on those inks at all.)"""
     Y = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-    wgt = np.clip((Y - 0.12) / 0.30, 0.0, 1.0)[..., None]
-    out = np.clip(rgb * (1.0 + (Gf - 1.0) * wgt), 0, 1)
-    return out, {"fixed_area": round(float((_cmax(Fl) > 0.03).mean()), 3), "auto": ref_xy is None}
+    k = max(5, int(round(0.006 * page_w)) | 1)
+    thin = cv2.morphologyEx(Y, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))) - Y
+    return ((Y < 0.09) | ((Y < 0.45) & (thin > 0.10))).astype(np.uint8)
+
+
+def _ink_medians(rgb_pts: np.ndarray, lab_pts: np.ndarray, k: int, least: float):
+    """The typical colours among some pixels (k-means in Lab, the median of each group); groups under `least` of them are left out."""
+    k = int(min(k, max(1, len(lab_pts) // 40)))
+    _c, lb, _cen = cv2.kmeans(lab_pts.astype(np.float32), k, None, (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_COUNT, 25, 0.5), 2, cv2.KMEANS_PP_CENTERS)
+    lb = lb.ravel()
+    return [np.median(rgb_pts[lb == i], axis=0) for i in range(k) if (lb == i).mean() >= least]
+
+
+def fix_spot(rgb: np.ndarray, box, ref_xy=None):
+    """Remove a stain the person has pointed out: `box` = (x0, y0, x1, y1) as fractions of the page. `ref_xy` = (x, y) fractions of a spot with the CORRECT
+    colour of the stained ink (then that colour is preferred). Returns (rgb, stats); stats['fixed_area'] is 0 when nothing could be fixed.
+    v0.37.54: made anew. Before, ONE clean colour was picked and everything in the box that could be a browned version of it was pulled to it: a wall
+    of tan bricks went white with the paper, and nothing was found on dark blue, purple or red. Now the inks round the box (and the page's others) are
+    read first, and at each place the tool asks which of them, darkened by how strong a stain, looks like what is there. The strength may only change
+    smoothly, so a stain that crosses several colours is lifted off all of them, and a colour that is simply another ink stays as it is."""
+    found = _fix_stain(rgb, box, ref_xy, STAIN_TOOL["other"])
+    if found is None and ref_xy is None:
+        found = _fix_stain(rgb, box, None, STAIN_TOOL["other_loose"])
+    if found is None:
+        return rgb, {"fixed_area": 0.0, "auto": ref_xy is None}
+    return found[0], {"fixed_area": found[1], "auto": ref_xy is None}
+
+
+def _fix_stain(rgb, box, ref_xy, other):
+    """fix_spot's work: (picture, share of the box that was stained), or None when no stain is found."""
+    P = STAIN_TOOL
+    H, W = rgb.shape[:2]
+    b = [min(max(float(v), 0.0), 1.0) for v in box]
+    X0, X1 = int(min(b[0], b[2]) * W), min(W, int(max(b[0], b[2]) * W) + 1)
+    Y0, Y1 = int(min(b[1], b[3]) * H), min(H, int(max(b[1], b[3]) * H) + 1)
+    if X1 - X0 < 3 or Y1 - Y0 < 3:
+        return None
+    pad = int(max(0.45 * max(X1 - X0, Y1 - Y0), 0.02 * W, 8))
+    cx0, cy0, cx1, cy1 = max(0, X0 - pad), max(0, Y0 - pad), min(W, X1 + pad), min(H, Y1 + pad)
+    crop = np.ascontiguousarray(rgb[cy0:cy1, cx0:cx1, :3], np.float32)
+    k = min(1.0, 900.0 / W, P["work"] / float(max(crop.shape[:2])))
+    h, w = max(8, int(round(crop.shape[0] * k))), max(8, int(round(crop.shape[1] * k)))
+    paper = 1.0 - cv2.dilate(_stain_line_mask(crop, W), np.ones((3, 3), np.uint8)).astype(np.float32)
+    s = max(1.0, P["blur"] * k * W / 900.0)
+    den = cv2.GaussianBlur(cv2.resize(paper, (w, h), interpolation=cv2.INTER_AREA), (0, 0), s)
+    num = cv2.GaussianBlur(cv2.resize(crop * paper[..., None], (w, h), interpolation=cv2.INTER_AREA), (0, 0), s)
+    lay = np.clip(num / np.maximum(den, 1e-3)[..., None], 0.004, 1.0).astype(np.float32)          # the colours, linework left out
+    seen = den > 0.15
+    sl = (slice(int((Y0 - cy0) * k), max(int((Y0 - cy0) * k) + 2, min(h, int(math.ceil((Y1 - cy0) * k))))),
+          slice(int((X0 - cx0) * k), max(int((X0 - cx0) * k) + 2, min(w, int(math.ceil((X1 - cx0) * k))))))
+    inbox = np.zeros((h, w), bool)
+    inbox[sl] = True
+    ring = seen & ~inbox
+    if int(ring.sum()) < 30 or not seen[sl].any():
+        return None
+    cv2.setRNGSeed(7)                                                      # (the same box gives the same result, now and when the page is cleaned again)
+    rgb_pts, lab_pts = lay[ring], cv2.cvtColor(lay, cv2.COLOR_RGB2LAB)[ring]
+    if len(rgb_pts) > 12000:
+        q = np.random.default_rng(1).choice(len(rgb_pts), 12000, replace=False)
+        rgb_pts, lab_pts = rgb_pts[q], lab_pts[q]
+    inks = [(c, 0.0) for c in _ink_medians(rgb_pts, lab_pts, P["inks"], P["share"])]
+    kk = 260.0 / max(H, W)
+    small = cv2.resize(rgb[..., :3], (max(8, int(W * kk)), max(8, int(H * kk))), interpolation=cv2.INTER_AREA).astype(np.float32)
+    rest = np.ones(small.shape[:2], bool)
+    rest[int(Y0 * kk):int(Y1 * kk) + 1, int(X0 * kk):int(X1 * kk) + 1] = False
+    if int(rest.sum()) > 200:
+        pp = np.maximum(small[rest], 0.004)
+        inks += [(c, P["page_cost"]) for c in _ink_medians(pp, cv2.cvtColor(pp.reshape(1, -1, 3), cv2.COLOR_RGB2LAB)[0], P["page_inks"], 20.0 / len(pp))]
+    if ref_xy is not None:                                                 # the colour the person clicked goes before all the others
+        rx, ry, r = int(ref_xy[0] * W), int(ref_xy[1] * H), max(4, int(0.006 * W))
+        patch = rgb[max(0, ry - r):ry + r + 1, max(0, rx - r):rx + r + 1, :3].reshape(-1, 3)
+        if len(patch):
+            inks = [(c, cost + 2.0) for c, cost in inks] + [(np.median(patch, axis=0), 0.0)]
+    v, ok = np.log(lay[sl]), seen[sl].astype(np.float32)
+    levels = np.arange(0.0, P["most"] + 1e-6, P["step"], dtype=np.float32)
+    noise = P["noise"] + 0.012 / np.maximum(lay[sl] @ LUMA, 0.03)
+    wsum = cv2.GaussianBlur(ok, (0, 0), P["calm"]) + 1e-3
+
+    def calm(cost):
+        a = np.stack([cv2.GaussianBlur(cost[..., q] * ok, (0, 0), P["calm"]) for q in range(len(levels))], -1) / wsum[..., None]
+        return a + P["prior"] * (levels > 0) + 0.25 * P["prior"] * levels
+
+    def strength(a):                                                       # the cheapest strength, read between two levels
+        q = a.argmin(-1)
+        qi = np.clip(q, 1, len(levels) - 2)
+        yy, xx = np.indices(q.shape)
+        lo, mid, hi = a[yy, xx, qi - 1], a[yy, xx, qi], a[yy, xx, qi + 1]
+        bend = lo - 2 * mid + hi
+        off = np.clip(0.5 * (lo - hi) / np.maximum(bend, 1e-6), -0.5, 0.5) * P["step"]
+        return cv2.GaussianBlur(np.where((q > 0) & (q < len(levels) - 1) & (bend > 1e-6), levels[q] + off, levels[q]).astype(np.float32), (0, 0), 1.2)
+
+    best = None
+    for t in P["tints"]:
+        d = np.array(t, np.float32)
+        d /= np.linalg.norm(d)
+        cost = np.full(v.shape[:2] + (len(levels),), P["worst"], np.float32)
+        for ink, extra in inks:
+            g = np.log(np.maximum(np.asarray(ink, np.float32), 0.004)) - v
+            p = g @ d
+            miss = ((g - p[..., None] * d) ** 2).sum(-1) / noise ** 2 + extra
+            cost = np.minimum(cost, miss[..., None] + ((p[..., None] - levels) / (P["fit"] + noise - P["noise"])[..., None]) ** 2)
+        free = calm(cost)
+        if ref_xy is None:
+            cost[..., 0] = np.minimum(cost[..., 0], other)
+        sure = calm(cost)
+        total = float((sure.min(-1) * ok).sum())
+        if best is None or total < 0.97 * best[0]:
+            best = (total, d, free, sure)
+    _total, d, free, sure = best
+    seed, S = strength(sure) > 0.05, strength(free)                        # where a stain is certain; how strong it is (also at its faint edge)
+    near = cv2.dilate(seed.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * P["reach"] + 1,) * 2)) > 0
+    _n, lbl = cv2.connectedComponents(((S > 0.04) & near).astype(np.uint8), connectivity=4)
+    S = S * np.clip(cv2.GaussianBlur((np.isin(lbl, np.unique(lbl[seed & (lbl > 0)])) & (lbl > 0)).astype(np.float32), (0, 0), 1.5) * 1.6, 0, 1)
+    n, lbl, st, _c = cv2.connectedComponentsWithStats((S > 0.05).astype(np.uint8), connectivity=8)
+    for i in range(1, n):                                                  # (a crumb is not a stain)
+        if st[i, cv2.CC_STAT_AREA] < 0.004 * S.size:
+            S[lbl == i] = 0
+    share = float((S > 0.05).mean())
+    if share < 0.004:
+        return None
+    full = np.zeros((h, w), np.float32)
+    full[sl] = S
+    dist = cv2.distanceTransform(np.pad(inbox.astype(np.uint8), 1), cv2.DIST_L2, 3)[1:-1, 1:-1]          # it fades out at the box, never past it
+    full *= np.clip(dist / max(2.0, 0.035 * min(S.shape)), 0, 1)
+    G = cv2.resize(full, (crop.shape[1], crop.shape[0]), interpolation=cv2.INTER_LINEAR)
+    G = G * np.clip((cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY) - 0.03) / 0.09, 0, 1)                          # black ink stays black
+    res = np.clip(crop * np.exp(np.minimum(G, 1.1)[..., None] * d), 0, 1)
+    out = rgb.copy()
+    out[cy0:cy1, cx0:cx1, :3] = np.where((G > 0)[..., None], res, crop)
+    return out, round(max(share, 0.001), 3)
 
 
 def review_reason(rep: dict, out: np.ndarray):
@@ -4857,7 +4921,8 @@ def adjust_tone(out: np.ndarray, contrast: float = 0.0, light: float = 0.0, area
     lab2 = lab.copy()
     lab2[..., 0] = newL
     res = f.copy()
-    res[..., :3] = np.clip(cv2.cvtColor(lab2, cv2.COLOR_LAB2RGB), 0, 1)
+    moved = newL != L                                                # v0.37.54: a pixel that keeps its lightness keeps its exact colour (the way there and back moved
+    res[..., :3] = np.where(moved[..., None], np.clip(cv2.cvtColor(lab2, cv2.COLOR_LAB2RGB), 0, 1), res[..., :3])   # some by 1 of 255, also outside the area)
     return res.astype(np.float32), float((np.abs(newL - L) > 0.5).mean())
 
 
@@ -6117,19 +6182,20 @@ def colour_retention(ref: np.ndarray, out: np.ndarray):
     return float(np.clip(np.median(kept), 0.0, 1.2))
 
 
-def restore_colour(ref: np.ndarray, out: np.ndarray, strength: float = 1.0, box=None, reach: float = 1.0, headroom: float = None):
+def restore_colour(ref: np.ndarray, out: np.ndarray, strength: float = 1.0, box=None, reach: float = 1.0, headroom: float = None, paper=None, page_px: int = None):
     """Cleaning removes the paper's tint, and with it some of the colour printed on that paper. For every
     printed-colour pixel compare the colour that stands out from the local paper in the ORIGINAL (a, b minus
     the paper's own a, b) with what is left in the cleaned page. Where the cleaned colour is weaker, add the
     difference back in the original's hue. Lightness is never changed, paper and black linework are untouched,
     and a colour is never pushed beyond what the original showed. Returns (image, fraction of page strengthened).
     With `box` (fractions x0,y0,x1,y1 of the page) only that area is worked on, and fainter colours count: this is
-    the manual 'Strengthen colour' tool (pale flesh, sky) - still never past what the original showed."""
+    the manual 'Strengthen colour' tool (pale flesh, sky) - still never past what the original showed.
+    v0.37.54: `paper` (the two _paper_ab maps) and `page_px` (the page's size): `ref` and `out` are only the part of the page round the box."""
     if strength <= 0 or ref.shape != out.shape:
         return out, 0.0
     if box is not None:
         cv2.setRNGSeed(0)                                # v0.36.51: the hand tool (Strengthen colour in a box) is repeatable too
-    po, pc = _paper_ab(ref), _paper_ab(out)
+    po, pc = paper if paper is not None else (_paper_ab(ref), _paper_ab(out))
     if po is None or pc is None:
         return out, 0.0
     lo = cv2.cvtColor(ref.astype(np.float32), cv2.COLOR_RGB2LAB)
@@ -6159,7 +6225,7 @@ def restore_colour(ref: np.ndarray, out: np.ndarray, strength: float = 1.0, box=
         bm[max(int(box[1] * H), 0):int(round(box[3] * H)), max(int(box[0] * W), 0):int(round(box[2] * W))] = 1.0
         w = w * cv2.GaussianBlur(bm, (0, 0), 4.0)
     shift = np.minimum(deficit, 26.0)[..., None] * unit * w[..., None]
-    if float((w > 0.2).mean()) < (0.001 if box is None else 0.0001):
+    if float((w > 0.2).sum()) / (page_px or w.size) < (0.001 if box is None else 0.0001):
         return out, 0.0
     shift = cv2.GaussianBlur(shift.astype(np.float32), (0, 0), 2.0)
     ab0 = lc[..., 1:3].copy()
@@ -6562,6 +6628,9 @@ def recover_faded_colour(ref: np.ndarray, out: np.ndarray, box, strength: float 
 STRENGTHEN_STEP = 0.40     # chroma added per 1.0 of strength by the manual 'Strengthen colour' tool (strength 1.5 = +60 %)
 
 
+TOOL_PAD = 0.03            # v0.37.54: the part of the page a colour tool works on is the box widened by this share of the page (at least 48 px)
+
+
 def strengthen_colour(ref, out: np.ndarray, box, strength: float = 1.0):
     """Manual 'Strengthen colour' (a drag box, fractions x0,y0,x1,y1 of the page): the printed colour inside the box is made
     clearly stronger. Two parts, both colour only (lightness never changes):
@@ -6586,18 +6655,27 @@ def strengthen_colour(ref, out: np.ndarray, box, strength: float = 1.0):
     x0, y0, x1, y1 = bx
     if x1 - x0 < 6 or y1 - y0 < 6 or H < 96 or W < 96:
         return out0, 0.0
-    cur = out
     if ref is not None:
         ref, _b = _as_float(ref)
-    if ref is not None and ref.shape == out.shape:
+    # v0.37.54 (a small box took as long as the whole page: several seconds): only the paper's own colour is read off the page; the rest is done on the part
+    # round the box (TOOL_PAD of the page: wider than every blur below)
+    pc = _paper_ab(out)
+    pad = max(48, int(TOOL_PAD * max(H, W)))
+    qx0, qy0, qx1, qy1 = max(0, x0 - pad), max(0, y0 - pad), min(W, x1 + pad), min(H, y1 + pad)
+    part = (slice(qy0, qy1), slice(qx0, qx1))
+    page, out = out, np.ascontiguousarray(out[part])
+    cur = out
+    if ref is not None and ref.shape == page.shape and pc is not None:
         try:
-            cur, _f = restore_colour(ref, out, 1.0, box=box)
+            hq, wq = out.shape[:2]
+            cur, _f = restore_colour(np.ascontiguousarray(ref[part]), out, 1.0, box=((x0 - qx0) / wq, (y0 - qy0) / hq, (x1 - qx0) / wq, (y1 - qy0) / hq),
+                                     paper=(_paper_ab(ref)[part], pc[part]), page_px=H * W)
         except Exception:
             cur = out
     f = np.ascontiguousarray(cur, dtype=np.float32)
     lc = cv2.cvtColor(f, cv2.COLOR_RGB2LAB)
-    pc = _paper_ab(cur)
-    pc = np.zeros((H, W, 2), np.float32) if pc is None else pc
+    pc = np.zeros(out.shape[:2] + (2,), np.float32) if pc is None else pc[part]
+    x0, y0, x1, y1 = x0 - qx0, y0 - qy0, x1 - qx0, y1 - qy0
     sg = max(2.5, 3.5 * max(H, W) / 1800.0)                            # halftone: measure on the dots' average
     sm = lambda a: cv2.GaussianBlur(a, (0, 0), sg)
     dab = sm(lc[..., 1:3]) - pc
@@ -6605,7 +6683,7 @@ def strengthen_colour(ref, out: np.ndarray, box, strength: float = 1.0):
     Ls = sm(lc[..., 0])
     gx, gy = cv2.Sobel(Ls, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(Ls, cv2.CV_32F, 0, 1, ksize=3)
     flat = np.clip(1.0 - (np.hypot(gx, gy) / 8.0) / 3.0, 0, 1)
-    bm = np.zeros((H, W), np.float32)
+    bm = np.zeros(out.shape[:2], np.float32)
     bm[y0:y1, x0:x1] = 1.0
     w = (cv2.GaussianBlur(bm, (0, 0), 4.0) * np.clip((C - 5.0) / 6.0, 0, 1) * np.clip((97.0 - Ls) / 5.0, 0, 1)
          * np.clip((Ls - 28.0) / 12.0, 0, 1) * flat)
@@ -6615,7 +6693,9 @@ def strengthen_colour(ref, out: np.ndarray, box, strength: float = 1.0):
     share = float(((k - 1.0) > 0.02).mean())
     if share < RECOVER_MIN_SHARE and cur is out:
         return out0, 0.0
-    return back(res), max(share, RECOVER_MIN_SHARE)
+    done = page.astype(np.float32, copy=True)
+    done[part] = res
+    return back(done), max(share, RECOVER_MIN_SHARE)
 
 
 # --------------------------------------------------------------------------- #
