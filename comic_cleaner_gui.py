@@ -206,7 +206,7 @@ PAINT_RING = "#5ac8fa"              # the brush circle while a box tool is paint
 
 
 PAINT_BANNER = "paint over the area (Tab: next way to select)"
-TOOL_BANNER = {"pencil": "Alt + click to pick a colour, then paint", "eraser": "rub over smudges on the paper", "fix": "drag a box round the stain (click a clean spot to pick the colour)",
+TOOL_BANNER = {"pencil": "Alt + click to pick a colour, then paint", "eraser": "rub over smudges on the paper", "fix": "mark the stain (Alt + click a clean spot to pick the colour)",
                "text": "drag a box round the caption", "keep": "drag a box to undo a hand fix / show the original",
                "colour": "drag a box round pale colour", "recover": "drag a box round the washed-out area", "keepcol": "drag a box round the dark colour that turned black", "specks": "drag a box round the dust and white dots",
                "repair": "paint along the tear or crease", "redraw": "drag a box round the caption, then type its words",
@@ -266,7 +266,7 @@ def mark_choices_for(cur):
 
 
 BLEND_KINDS = {"fix": "fix", "keepcol": "keepcol", "setblack": "black", "text": "text"}   # edit kind -> the tool whose Strength keeps that share of its result
-SUB_HINT = {"fix": "the stain is replaced with the clean colour of the same ink found next to it; lines stay. Click a clean spot to choose the colour.",
+SUB_HINT = {"fix": "the stain is replaced with the clean colour of the same ink found next to it; lines stay. Wrong colour, or a patch that is too pale: Alt + click a clean spot.",
             "specks": "dust specks (dark or light) are filled in from around them, and white dots or gaps inside coloured print take that colour - a white gap "
                       "between a black line and its colour too. Lettering, eye whites inside their outline, linework and halftone stay.",
             "dots": "tiny white dots inside coloured print are filled with the colour around them.",
@@ -323,7 +323,7 @@ REDRAW_HINT = ("Redraw lettering: drag a box round the caption, then type its wo
 KEEP_HINT = ("Revert: drag a box. Where you made a hand fix it goes back to the automatic cleaning; where you did not, "
              "the ORIGINAL scan shows again (for art that cleaning lightened or changed). Z undoes. Right-drag pans.")
 FIX_HINT = ("Fix a stain: drag a box round the stain - the clean colour is found automatically. "
-            "If it is wrong, click a spot that has the correct colour. Right-drag pans.")
+            "If it is wrong, click (brush or Fill area: Alt + click) a spot that has the correct colour. Right-drag pans.")
 MAX_PREVIEW_ZOOM = 8.0
 ZOOM_HINT = ("Click the picture to zoom in on that spot, right-click to zoom out (F shows the whole page). "
              "Scroll wheel zooms too, drag pans (both views stay in sync).")
@@ -4088,6 +4088,7 @@ class Job:
         self.stage_gen = None         # the settings generation that copy was cleaned with
         self.final = None             # what Finalize last wrote for this page (App._final_key), None = nothing yet
         self.mark = "Waiting"         # the word under its thumbnail (App._mark)
+        self.requeued = False         # v0.37.57: put back with Return to Queue: it stays in QUEUE until it is pushed to COMPLETED or Clean all takes it
         self.review = None            # why this page deserves a second look (from the cleaner), or None
         self.plain = None             # the cleaned page before colour enrichment (only kept while enrichment is on)
         self.keepcol = None           # the page as it would be without Deep black ink (for the Keep colour tool)
@@ -6662,7 +6663,7 @@ class App(_TkBase):
         self.lbl_page.pack(side="top", anchor="w")                          # (v0.37.36: the view buttons go on the line under it)
         # v0.37.23 #11 ('Move Side by side next to the Slider toggle ... right next to the active image, and only appear when an image is loaded')
         self._view_box = ttk.Frame(info)                                     # (packed by _sync_view_box)
-        self.btn_view_slider = ttk.Button(self._view_box, text="\u25d0 Slider", command=lambda: self.set_view("slider"), padding=(6, 1))
+        self.btn_view_slider = ttk.Button(self._view_box, text="\u25d0 Slider", command=self.show_slider, padding=(6, 1))
         self.btn_view_side = ttk.Button(self._view_box, text="Side by side", command=lambda: self.set_view("side"), padding=(6, 1))
         self.btn_view_slider.pack(side="left")
         self.btn_view_side.pack(side="left", padx=(4, 0))
@@ -7003,7 +7004,7 @@ class App(_TkBase):
         hover_text(self.btn_last, lambda s: self.status.configure(text=s), "Last page  (End)", tip=True)
         hover_text(self.btn_back, lambda s: self.status.configure(text=s), "Push to Completed  (Enter): save this page as you see it and bring in the next "
                    "page waiting. On a page in NEEDS REVIEW it is your OK. To edit a saved page again, click it in COMPLETED (the Left arrow key brings back the last one saved).", tip=True)
-        hover_text(self.btn_next, lambda s: self.status.configure(text=s), "Return to Queue  (Right arrow key): this page goes back to the queue, not saved, "
+        hover_text(self.btn_next, lambda s: self.status.configure(text=s), "Return to Queue  (Right arrow key): this page goes to QUEUE with everything done to it, "
                    "and the next page waiting comes in. Push to Completed (Enter) saves it instead. A click on a page in QUEUE brings that page in.", tip=True)
         self.btn_start = ttk.Button(g_move, text=START_TEXT, command=self.start_walk)
         self.review_var = tk.BooleanVar(value=False)
@@ -7258,7 +7259,7 @@ class App(_TkBase):
 
     def _counts(self):
         """v0.36.94: (saved, waiting, flagged) for the progress line."""
-        saved = sum(1 for j in self.jobs if self._saved_now(j))
+        saved = sum(1 for j in self.jobs if self._saved_now(j) and not getattr(j, "requeued", False))
         return saved, len(self.jobs) - saved, len(self.flagged_pending())
 
     def _draw_progress(self):
@@ -7708,15 +7709,17 @@ class App(_TkBase):
         return id(job) in c[2] or any(j is job for j, _k, _o in self._direct)
 
     def _left_to_clean(self):
-        """Pages Clean all remaining would clean and save: not saved, not ticked Convert only, not failed, not being saved."""
-        return [j for j in self.jobs if not j.conv and j.state != "skipped" and not self._saved_now(j) and not self._saving(j)]
+        """Pages Clean all remaining would clean and save: not saved, not ticked Convert only, not failed, not being saved; and the pages put back in QUEUE."""
+        return [j for j in self.jobs if getattr(j, "requeued", False) or not j.conv and j.state != "skipped" and not self._saved_now(j) and not self._saving(j)]
 
-    def _next_unsaved(self, after, review=True):
+    def _next_unsaved(self, after, review=True, back=True):
         """The next page to look at (wrapping round to the start), or None when every page is saved or being saved.
         v0.37.21 (the owner's recording: Save & next on a flagged page after a run said 'That was the last page not saved' with 20 pages still in
-        NEEDS REVIEW and stayed on the page): with `review`, a saved page that still waits for your OK (flagged, not looked at) counts too."""
-        ks = [k for k, j in enumerate(self.jobs) if not j.conv and j.state != "skipped" and
-              ((not self._saved_now(j) and not self._saving(j)) or (review and needs_check(j)))]
+        NEEDS REVIEW and stayed on the page): with `review`, a saved page that still waits for your OK (flagged, not looked at) counts too.
+        v0.37.57: the pages you put back in QUEUE come after all the others (`back` False: not at all)."""
+        own = {k for k, j in enumerate(self.jobs) if getattr(j, "requeued", False)}
+        ks = [k for k, j in enumerate(self.jobs) if k not in own and not j.conv and j.state != "skipped" and
+              ((not self._saved_now(j) and not self._saving(j)) or (review and needs_check(j)))] or (sorted(own) if back else [])
         return next((k for k in ks if k > after), ks[0] if ks else None)
 
     def _walk_clean(self, job, on_screen):
@@ -7887,8 +7890,8 @@ class App(_TkBase):
         else:
             self._save_converts(mine)
         for j in mine:                                         # a page being cleaned ahead of time joins the run; one already cleaned (not saved) is saved now
-            if not j.conv and (j.resave or (j.state == "saved" and self._due(j))) and not self._saving(j):
-                self._queue_save(j)
+            if getattr(j, "requeued", False) or (not j.conv and (j.resave or (j.state == "saved" and self._due(j))) and not self._saving(j)):
+                self._queue_save(j)                            # (v0.37.57: a page put back in QUEUE and not changed since goes to COMPLETED as it is)
         if not any(j.state == "pending" and not j.conv for j in mine):
             self._run_issue = None
             self._sync_counts()
@@ -7932,6 +7935,7 @@ class App(_TkBase):
         """Save this page to the output folder as soon as it is ready (still being cleaned, or its working copy still being written). `arr`: its cleaned picture."""
         self._push_n = int(getattr(self, "_push_n", 0)) + 1            # v0.37.36: Pull from Completed brings back the last page saved first
         job.push_seq = self._push_n
+        job.requeued = False                                           # (v0.37.57: it leaves QUEUE)
         for k, (j, a) in enumerate(self._want_save):
             if j is job:
                 if arr is not None:
@@ -8470,8 +8474,10 @@ class App(_TkBase):
         has_prev = bool(n) and any(k < self.idx for k in pool)
         has_next = bool(n) and any(k > self.idx for k in pool)
         locked = self._conv_locked()                           # v0.37.14 ('Next and Back to the sides of the big picture are still accessible'): greyed
-        k_ = self._next_unsaved(self.idx) if n and 0 <= self.idx < n and not self.review_only else None
+        k_ = self._next_unsaved(self.idx, back=False) if n and 0 <= self.idx < n and not self.review_only else None
         pull_ = has_next if self.review_only else (k_ is not None and k_ != self.idx)   # v0.37.36: Return to Queue has a page to bring in
+        if not self.review_only and n and 0 <= self.idx < n and not getattr(self, "_finished", False):   # v0.37.57: ... or this page to put back
+            pull_ = pull_ or self._can_requeue(self.jobs[self.idx]) or getattr(self.jobs[self.idx], "requeued", False)
         for b, on in ((self.btn_first, has_prev), (self.btn_next, pull_), (self.btn_last, has_next)):   # while converting
             b.configure(state="normal" if on and not locked else "disabled")
         self._set_decision_buttons()                           # (v0.37.36: Push to Completed, beside the picture)
@@ -9012,24 +9018,41 @@ class App(_TkBase):
     def pull_queue(self):
         """v0.37.36 (the page belt): Return to Queue - the page on screen goes back to the queue (not saved; it keeps its changes and waits) and
         the next page that waits (not saved, or waiting for your OK) comes onto the picture. While only the flagged pages are shown, it goes to
-        the next flagged page as before."""
+        the next flagged page as before.
+        v0.37.57 ('I hit return to queue. It went to pending review. I did this again for a second page and both disappeared'): it only moved on to
+        another page; the page itself stayed in COMPLETED, or went to NEEDS REVIEW when it had been changed. Now a cleaned page goes to QUEUE and
+        stays there; the pages you put back are not brought in by themselves, so with nothing else waiting the picture is empty."""
         if self.review_only:
             self.go(1)
             return
         if self._nav_blocked() or not self.jobs or not (0 <= self.idx < len(self.jobs)):
             return
-        k = self._next_unsaved(self.idx)
-        if k is None or k == self.idx:
+        i, job, here = self.idx, self.jobs[self.idx], not getattr(self, "_finished", False)
+        if here and self._can_requeue(job):
+            self._stash(job)                                   # a change made on the page is kept first
+            job.requeued = True
+        own = here and getattr(job, "requeued", False)
+        k = self._next_unsaved(i, back=False)
+        if own and k is None:
+            self._end_view("Page %d is in QUEUE.\nClick a page in QUEUE to work on it." % (i + 1))
+            self._sync_counts()
+        elif k is not None and k != i:
+            self._goto(k)
+        if own:
+            self.status.configure(text="Page %d is back in QUEUE, with its changes. Click it there to work on it again." % (i + 1))
+        elif k is None or k == i:
             self.status.configure(text="Nothing else waits in the queue." if k is None else
                                   "This is the only page that waits. Push to Completed (Enter) saves it.")
-            return
-        self._goto(k)
+
+    def _can_requeue(self, job):
+        """v0.37.57: a page that is cleaned (or converted) can be put back in QUEUE; one not cleaned yet is there already."""
+        return not self.auto_accept and (job.state == "saved" or bool(job.conv)) and not getattr(job, "requeued", False)
 
     def _completed_order(self):
         """v0.37.36: the pages in COMPLETED, the last one saved first (pages saved before this session, which have no push number, come after,
         the latest page first)."""
         left = set(self._converting_now() + self._convert_waiting())   # (v0.37.50: a page to convert whose file is not written yet is in QUEUE)
-        ks = [k for k, j in enumerate(self.jobs) if (self._saved_now(j) or self._saving(j)) and k not in left]
+        ks = [k for k, j in enumerate(self.jobs) if (self._saved_now(j) or self._saving(j)) and k not in left and not getattr(j, "requeued", False)]
         return sorted(ks, key=lambda k: (-int(getattr(self.jobs[k], "push_seq", 0) or 0), -k))
 
     def pull_completed(self):
@@ -10812,6 +10835,9 @@ class App(_TkBase):
         if job is None or job.clean is None:
             self.status.configure(text="Pick colour: wait until the page is ready for hand fixes (or switch on the Pencil first).")
             return
+        if self.fix_mode and not self.pane_c.pick_next:                # v0.37.57: with Stain on, Alt + click is its clean colour (it switched to the Pencil);
+            self._set_ref(x, y)                                        # with the brush or Fill area a plain click marks another spot, so there was no way to choose it
+            return
         self.pencil_rgb = cc.pick_colour(job.clean, (x, y))
         self.pencil_src = (min(max(x, 0.0), 1.0), min(max(y, 0.0), 1.0))
         if not self.pencil_mode:
@@ -11074,13 +11100,15 @@ class App(_TkBase):
         if job is None or self._other_tool():
             return
         paint = first = None
-        if job.spot_box is None and job.last_fix is not None:        # redo the automatic fix with the chosen colour
+        if job.spot_box is not None:                                 # v0.37.57: nothing was found under a brush stroke / in a filled area: now with this colour,
+            paint = getattr(job, "last_paint", None)                 # still only there
+        elif job.last_fix is not None:                               # redo the automatic fix with the chosen colour
             box, paint = job.last_fix, getattr(job, "last_paint", None)
             first = (job.clean, dict(job.report), list(job.edits), list(job.history), box, paint)
             self.undo_fix()
             job.spot_box = box
         if job.spot_box is None:
-            self.status.configure(text="First drag a box round the stain, then click a spot with the correct colour if needed.")
+            self.status.configure(text="First mark the stain, then click a spot with the correct colour if needed.")
             return
         job.spot_ref = (x, y)
         self.pane_c.set_marks(job.spot_box, job.spot_ref)
@@ -11112,11 +11140,11 @@ class App(_TkBase):
             messagebox.showerror(APP_TITLE, "Could not fix that spot: %s" % e)
             return
         if not st.get("fixed_area"):
+            job.last_paint = self._paint                            # (v0.37.57: a click for the colour works in this area or under this stroke)
             self.status.configure(text=(
-                "Could not find a clean spot of the same colour next to that box. Click a spot with the correct colour, "
-                "or drag a different box." if auto else
-                "Nothing in the box looked like a stained version of that colour. Click a spot of the same ink, "
-                "or drag a box closer round the stain."))
+                ("No stain found there. If the colour is just wrong, %s a spot with the correct colour." % (
+                    "hold Alt and click" if self._paint else "click")) if auto else
+                "Nothing there is close enough to that colour. Pick a spot of the same ink, or mark closer round the stain."))
             self._set_fix_buttons()
             return
         out, edit = self._painted(job.clean, out, {"kind": "fix", "box": tuple(job.spot_box), "ref": (tuple(job.spot_ref) if job.spot_ref else None)})
@@ -11131,7 +11159,7 @@ class App(_TkBase):
         job.clean = cc.to_u8(out)
         job.report = dict(job.report, fixes=int(job.report.get("fixes", 0)) + 1)
         job.last_fix = job.spot_box if auto else None
-        job.last_paint = self._paint if auto else None          # v0.36.79: a click for the colour redoes the painted fix with the same stroke
+        job.last_paint = pt_ = self._paint if auto else None    # v0.36.79: a click for the colour redoes the painted fix with the same stroke
         job.spot_box = job.spot_ref = None
         job.peek = False
         self.pane_c.title = "CLEANED"
@@ -11141,8 +11169,8 @@ class App(_TkBase):
         self._refresh_changes(job, self.idx)
         self._set_fix_buttons()
         self.status.configure(text=(
-            "Stain fixed with a clean colour found next to it. Wrong colour? Click a spot that has the correct one. "
-            "Z undoes, V compares." if auto else "Stain fixed with the colour you clicked. Z undoes, V compares."))
+            "Stain fixed with a clean colour found next to it. Wrong colour? %s a spot that has the correct one. "
+            "Z undoes, V compares." % ("Hold Alt and click" if pt_ else "Click") if auto else "Stain fixed with the colour you clicked. Z undoes, V compares."))
 
     def _show_state(self, job, text):
         """Show the page's current picture and notes after a reset / undo."""
@@ -11612,15 +11640,16 @@ class App(_TkBase):
         idx = -1 if self._finished else self.idx
         conv_now, conv_wait = self._converting_now(), self._convert_waiting()
         left = set(conv_now + conv_wait)
-        done_now = [k for k, j in enumerate(self.jobs) if (self._saved_now(j) or self._saving(j)) and not needs_check(j) and k not in left]
+        own = {k for k, j in enumerate(self.jobs) if getattr(j, "requeued", False) and k not in left}   # v0.37.57: put back by hand: in QUEUE, whatever their state
+        done_now = [k for k, j in enumerate(self.jobs) if (self._saved_now(j) or self._saving(j)) and not needs_check(j) and k not in left and k not in own]
         gone = set(done_now)
-        todo = belt_order([(k, k not in gone and j.mark in ("Waiting", "Processing")) for k, j in enumerate(self.jobs)], idx, True)
+        todo = belt_order([(k, k in own or (k not in gone and j.mark in ("Waiting", "Processing"))) for k, j in enumerate(self.jobs)], idx, True)
         if self._run_view_on() and 0 <= idx < len(self.jobs) and idx not in gone:
             todo = [idx] + [k for k in todo if k != idx]            # v0.37.5: the page being cleaned, next to the picture
         if left:                                                  # v0.37.18: converted pages being written are first on TO DO, 'Converting'
             first = [idx] if self._run_view_on() and idx in todo[:1] and idx not in conv_now else []    # (a page being cleaned comes before the waiting ones)
             todo = conv_now + first + [k for k in conv_wait if k not in first] + [k for k in todo if k not in left and k not in first]
-        cleaned = belt_order([(k, k not in gone and k not in left and j.mark not in ("Waiting", "Processing")) for k, j in enumerate(self.jobs)], idx, False)
+        cleaned = belt_order([(k, k not in gone and k not in left and k not in own and j.mark not in ("Waiting", "Processing")) for k, j in enumerate(self.jobs)], idx, False)
         return todo, cleaned, done_now
 
     def _converting_now(self):
@@ -11648,7 +11677,7 @@ class App(_TkBase):
             j = self.jobs[k]
             chk = needs_check(j)
             img = j.thumb_clean if (not j.conv and j.state == "saved" and j.thumb_clean is not None) else th.get(j.path)
-            word = "Check" if chk else ("Original" if j.conv else j.mark)
+            word = "Check" if chk else ("Original" if j.conv else "Cleaned" if j.mark == "Saved" else j.mark)   # (v0.37.57: a saved page put back in QUEUE)
             if self._run_view_on() and k == self.idx:                # v0.37.18 ('the image being worked on should say either clean or converting')
                 return (k, img, MARK_COLOURS["Processing"], "%d  \u00b7  %s" % (k + 1, "Converting" if j.conv else "Cleaning"), False)
             if k in conv_set:
@@ -12073,6 +12102,32 @@ class App(_TkBase):
         self.apply_view()
         self.status.configure(text="Slider view: drag the yellow handle to compare. S switches to side by side." if mode == "slider" else
                               "Side by side: the original on the left, the cleaned page on the right. S switches to the slider.")
+
+    def show_slider(self):
+        """v0.37.57 ('when I am on an image and click slider it does not appear'): the Slider button always brings the slider up. While a fix tool was on the
+        divider stood aside, and as the view was 'slider' already a click did nothing and said nothing. The tool goes off; where there is nothing to compare
+        it says why."""
+        if self._cur_tool() is not None or self.why_mode:
+            self._tools_off()
+        self.set_view("slider")
+        pc = self.pane_c
+        if pc.split is not None and not 0.06 <= pc.split <= 0.94:      # pushed against the edge of the picture: it could hardly be seen
+            pc.split = None
+            self._split_pos = 0.5
+        self._slider_place()
+        pc.redraw()
+        job = self._page()
+        if pc._split_drawn:
+            text = "Slider: drag the yellow handle to compare. Pick a fix tool to go on with the page."
+        elif job is None or getattr(self, "_finished", False):
+            text = "Slider: open a page first."
+        elif job.conv:
+            text = "Slider: this page is converted, not cleaned - there is nothing to compare."
+        elif job.state == "pending":
+            text = "Slider: this page is not cleaned yet. It compares the original with the cleaned page."
+        else:
+            text = "Slider: one moment, the page is still being read."
+        self.status.configure(text=text)
 
     def apply_view(self):
         """Lay the pictures and the middle panel out for the present view."""
@@ -13847,7 +13902,7 @@ class WindowCheck:
                     and all(b_.winfo_height() >= b_.winfo_reqheight() - 2 for b_ in (app.btn_next, app.btn_back)))
             here = app.idx
             app.btn_next.invoke(); pause(0.4)              # Return to Queue: the next page waiting, nothing saved
-            pulled = app.idx == app._next_unsaved(here) and app._saved_now(app.jobs[here])
+            pulled = app.idx == app._next_unsaved(here) and app._saved_now(app.jobs[here]) and here in app._line_parts()[0]    # (v0.37.57: ... and it is in QUEUE)
             not_clean = str(app.btn_back.cget("text")) == "Next page (waiting)" and str(app.btn_back.cget("style")) == "TButton"
             app._goto(order0[1]); pause(0.4)
             seq0 = int(getattr(app.jobs[order0[1]], "push_seq", 0))

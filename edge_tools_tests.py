@@ -5206,7 +5206,10 @@ def v129_page_belt_and_tools():
         app = type("R", (), {})()
         app.jobs, app.idx, app.review_only, app.went = jobs, idx, False, []
         app._nav_blocked = lambda: False
-        app._next_unsaved = lambda after, review=True: nxt
+        app._next_unsaved = lambda after, review=True, back=True: nxt
+        app.auto_accept, app._stash, app.ended = False, lambda j: None, []
+        app._can_requeue = lambda j: mod.App._can_requeue(app, j)
+        app._end_view, app._sync_counts = app.ended.append, lambda: None
         app._goto = lambda k: (app.went.append(k), setattr(app, "idx", k))
         app.go = lambda d: app.went.append(("go", d))
         app._saved_now = lambda j: j.saved
@@ -5221,14 +5224,14 @@ def v129_page_belt_and_tools():
     a = stand_in(gm, jobs, 1, nxt=4)
     gm.App.pull_queue(a)
     check("belt: Return to Queue brings the next page waiting (page 5, not page 3 next in the book)", a.went == [4], a.went)
-    a = stand_in(gm, jobs, 1, nxt=None)
+    a = stand_in(gm, [J(saved=True), J(state="pending")], 1, nxt=None)
     gm.App.pull_queue(a)
-    check("belt: with nothing waiting it stays and says so", a.went == [] and "Nothing else waits" in (a.said or ""), a.said)
+    check("belt: with nothing waiting a page not cleaned stays and says so", a.went == [] and "Nothing else waits" in (a.said or ""), a.said)
     a = stand_in(gm, jobs, 1, nxt=4); a.review_only = True
     gm.App.pull_queue(a)
     check("belt: while only the flagged pages are shown it goes to the next flagged page as before", a.went == [("go", 1)], a.went)
-    m = gui_mutant(("        k = self._next_unsaved(self.idx)\n        if k is None or k == self.idx:\n            self.status.configure(text=\"Nothing else waits",
-                    "        k = self.idx + 1\n        if k is None or k == self.idx:\n            self.status.configure(text=\"Nothing else waits"))
+    jobs = [J(saved=True), J(saved=True), J(), J(saved=True), J(), J()]
+    m = gui_mutant(("        k = self._next_unsaved(i, back=False)\n", "        k = self.idx + 1\n"))
     a = stand_in(m, jobs, 1, nxt=4)
     m.App.pull_queue(a)
     check("belt (mutant): the next page in the book instead of the queue - noticed", a.went != [4], a.went)
@@ -6934,7 +6937,7 @@ def v113_next_flagged():
     r.jobs[3].reviewed = True
     check("nothing left to look at: None", g.App._next_unsaved(r, 1) is None)
     r.jobs[3].reviewed = False
-    m = gui_mutant(("    def _next_unsaved(self, after, review=True):", "    def _next_unsaved(self, after, review=False):"))
+    m = gui_mutant(("    def _next_unsaved(self, after, review=True, back=True):", "    def _next_unsaved(self, after, review=False, back=True):"))
     check("mutant: flagged saved pages not counted - Save & next stays put - noticed", m.App._next_unsaved(r, 1) is None)
     gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
     check("the summary check passes review=False", "self._next_unsaved(-1, review=False) is None" in gui)
@@ -7961,9 +7964,9 @@ def v95_construction_line():
     check("line: cleaned, kept-original and failed pages wait on CLEANED; a saved page that still needs a check stays there", cleaned == [3, 2, 1, 9], cleaned)
     check("line: saved pages (and a cleaned one being saved) leave the line for the COMPLETED count", done == [0, 4], done)
     check("line: every page is in one place (the page on screen in the middle)", sorted(todo + cleaned + done + [5]) == list(range(10)))
-    bad = gui.replace("(self._saved_now(j) or self._saving(j)) and not needs_check(j) and k not in left]", "(self._saved_now(j) or self._saving(j))]", 1)
+    bad = gui.replace("(self._saved_now(j) or self._saving(j)) and not needs_check(j) and k not in left and k not in own]", "(self._saved_now(j) or self._saving(j))]", 1)
     check("line (mutant): a flagged saved page that falls off the line is noticed - the check can fail", 1 not in parts(bad)[1])
-    bad2 = gui.replace("done_now = [k for k, j in enumerate(self.jobs) if (self._saved_now(j) or self._saving(j)) and not needs_check(j) and k not in left]",
+    bad2 = gui.replace("done_now = [k for k, j in enumerate(self.jobs) if (self._saved_now(j) or self._saving(j)) and not needs_check(j) and k not in left and k not in own]",
                        "done_now = []", 1)
     check("line (mutant): saved pages that stay on CLEANED are noticed - the check can fail", parts(bad2)[1] != [3, 2, 1, 9])
     # (v0.37.0: left to right - TO DO | Next | the page | Back | CLEANED | COMPLETED; the tools under the belts)
@@ -10852,7 +10855,7 @@ def v144_queue_while_converting():
     m = gui_mutant(("        left = set(conv_now + conv_wait)\n", "        conv_wait = []; left = set(conv_now)\n"))
     r = draw(m, **shot)
     check("v144 (mutant): the waiting pages not in QUEUE, as before 0.37.50 - noticed (%r)" % (said(r),), r.belt_todo.sub == "3 to do" and r.comp_box.ks[-1] == 135, said(r))
-    m = gui_mutant((" and not needs_check(j) and k not in left]", " and not needs_check(j)]"))
+    m = gui_mutant((" and not needs_check(j) and k not in left and k not in own]", " and not needs_check(j) and k not in own]"))
     check("v144 (mutant): waiting pages shown in COMPLETED - noticed", draw(m, **shot).comp_box.ks != list(range(62)))
     m = gui_mutant(("        busy = len(done_now) - written + len(conv_set)", "        busy = len(done_now) - written"))
     check("v144 (mutant): the pages being written not counted as being saved - noticed", said(draw(m, **shot))[2] != "3 being saved...")
@@ -11379,7 +11382,7 @@ def v149_tools_and_flows():
     m = mutant(("    return ((Y < 0.09) | ((Y < 0.45) & (thin > 0.10))).astype(np.uint8)", "    return (Y < 0.42).astype(np.uint8)"))
     check("v149 (mutant): dark print taken for black lines, as before - noticed", stain(m, blue)[0] < 0.2, stain(m, blue)[0])
     m = mutant(('        found = _fix_stain(rgb, box, None, STAIN_TOOL["other_loose"])', '        found = _fix_stain(rgb, box, None, 99.0)'), ('    found = _fix_stain(rgb, box, ref_xy, STAIN_TOOL["other"])', "    found = None"))
-    odd = blue.copy(); odd[332:372, 258:300] = (190, 150, 90)                                                   # an ink that is nowhere else on the page, and a stain beside it
+    odd = blue.copy(); odd[332:372, 258:300] = (215, 190, 150)                                                 # an ink that is nowhere else on the page, and a stain beside it
     keep = lambda mod: float(np.abs(mod.to_u8(mod.fix_spot(u8((odd + grain) * (1 - spot)).astype(np.float32) / 255.0, box)[0]).astype(int) - u8(odd + grain).astype(int))[335:365, 262:285].mean())
     check("v149 Stain: a colour found nowhere else on the page is another ink, not a stain (moved %.1f; without that rule %.1f)" % (keep(cc), keep(m)), keep(cc) < 2 < keep(m), (keep(cc), keep(m)))
 
@@ -11592,9 +11595,186 @@ def v150_one_ok_button():
     check("v150 (mutant): the page stays in NEEDS REVIEW - noticed", push(m)[0] is True)
 
 
+def v151_queue_and_wrong_colour():
+    """v0.37.57: 'I hit return to queue. It went to pending review. I did this again for a second page and both disappeared'; and the text page whose yellow was
+    half gone and whose black letters were blue ('I don't think the cleaning buttons are working properly')."""
+    import types
+    rng = np.random.default_rng(5)
+    rgbs = lambda l: np.clip(cv2.cvtColor(l.astype(np.float32), cv2.COLOR_Lab2RGB), 0, 1)
+
+    # 1. a printed yellow block whose tint is weaker in one corner (ageing round it): the whole block is evened, not only its strong part
+    W = H = 1000
+    yy, xx = np.mgrid[0:H, 0:W]
+    block, weak = (xx >= 100) & (xx < 900) & (yy >= 100) & (yy < 900), (xx >= 480) & (yy < 480)
+    def page(paper, strong, pale, noise):
+        lab = np.empty((H, W, 3), np.float32); lab[:] = paper
+        lab[block], lab[block & weak] = strong, pale
+        return rgbs(lab + rng.normal(0, noise, lab.shape))
+    orig, clean = page((82, 12, 20), (83, 11, 29), (83, 11, 25), 0.8), page((94, 0, 8), (94, -1, 22), (94, 0, 9), 0.3)
+    def gap(mod):
+        b = to_lab(mod.even_tint_block(clean, orig, 1.0)[0])[..., 2]
+        return abs(float(b[200:400, 600:800].mean()) - float(b[600:800, 200:400].mean())), abs(float(b[:60].mean()) - 8)
+    g = gap(cc)
+    check("v151 a printed yellow block with a weak corner comes out one yellow (13 apart -> %.1f), the margin stays (%.1f)" % g, g[0] < 3 and g[1] < 1, g)
+    m = mutant(("TINT_RAGGED = 0.85", "TINT_RAGGED = 0.0"))
+    check("v151 (mutant): only the strong part counts - noticed", gap(m)[0] > 8, gap(m))
+    yy2 = np.hypot(yy - 500, xx - 500)
+    blob = np.where((yy2 < 330) & ~(weak & (yy2 > 150)), 1, 0).astype(np.uint8)
+    check("v151 ... a shape that is no rectangle is not made one", cc._whole_tint_block(blob, yy2 < 380, 0.5) is blob)
+    m = mutant(("for xs_ in (slice(x0, x0 + cw), slice(x1 - cw, x1)))[1] < 0.5:", "for xs_ in (slice(x0, x0 + cw), slice(x1 - cw, x1)))[1] < -1:"))
+    check("v151 (mutant): corners not looked at, the round shape is made square - noticed", m._whole_tint_block(blob, yy2 < 380, 0.5) is not blob)
+
+    # 2. black ink on deep orange paper that came out navy: black again, also its soft edge; a printed blue stays
+    ref, out = np.empty((400, 600, 3), np.float32), np.empty((400, 600, 3), np.float32)
+    ref[:], out[:] = (80, 12, 28), (95, 0, 8)
+    for sl, a_, b_ in (((slice(40, 140), slice(40, 240)), (30, 7, 1), (14, 8, -30)), ((slice(140, 141), slice(40, 240)), (52, 9, 13), (45, 3, -16)),
+                       ((slice(40, 140), slice(340, 540)), (34, 2, -22), (24, 6, -40))):
+        ref[sl], out[sl] = a_, b_
+    ref, out = rgbs(ref + rng.normal(0, .3, ref.shape)), rgbs(out + rng.normal(0, .3, out.shape))
+    ref, out = (cv2.resize(v, (1800, 1200), interpolation=cv2.INTER_NEAREST) for v in (ref, out))       # (the letter's edge: 3 px)
+    def darks(mod, chroma):
+        d = to_lab(mod.neutralise_darks(out.copy(), ref, 1.0, paper_chroma=chroma)[0])
+        return [float(np.hypot(*d[y0:y1, x0:x0 + 300, 1:].reshape(-1, 2).mean(0))) for y0, y1, x0 in ((180, 360, 240), (420, 423, 240), (180, 360, 1140))]
+    k = darks(cc, 30.0)
+    check("v151 deep orange paper: black ink that came out navy is black (%.1f), the edge of a letter too (%.1f), printed blue stays (%.1f)" % tuple(k), k[0] < 3 and k[1] < 7 and k[2] > 30, k)
+    check("v151 ... on ordinary aged paper nothing new happens", darks(cc, 18.0)[0] > 25, darks(cc, 18.0))
+    pale, pr = out.copy(), ref.copy()
+    pale[960:1140, 1020:1620], pr[960:1140, 1020:1620] = rgbs(np.full((1, 1, 3), (86, -3, -8), np.float32)), rgbs(np.full((1, 1, 3), (74, 8, 23), np.float32))
+    d = np.abs(cc.neutralise_darks(pale, pr, 1.0, paper_chroma=30.0)[0] - pale)[990:1110, 1050:1590].max()
+    check("v151 ... a pale blue tint on that paper stays pale blue (%.3f)" % d, d < 0.004, d)
+    navy = ref.copy(); navy[120:900, 120:720] = ref[120:420, 1020:1620].mean((0, 1))
+    d = np.abs(cc.neutralise_darks(out.copy(), navy, 1.0, paper_chroma=30.0)[0] - out)[180:360, 240:600].max()
+    check("v151 ... a page printed in dark blue ink stays blue (%.3f)" % d, d < 0.004, d)
+    m = mutant(("conf = np.maximum(conf, deep * own * mix *", "_c = np.maximum(conf, deep * own * mix *"))
+    check("v151 (mutant): the ink's own colour is not looked at - noticed", darks(m, 30.0)[0] > 25, darks(m, 30.0))
+
+    # 3. Stain with a clicked colour: a patch that is PALER than the page round it (a stain only darkens, so nothing was found)
+    pg = np.empty((900, 700, 3), np.float32); pg[:] = (93, 0, 22)
+    pg[100:400, 300:650] = (92, 0, 8)
+    pg[180:240, 380:440] = (60, 45, 30)                                                                    # a red print in the patch
+    for y in range(110, 390, 30):
+        pg[y:y + 5, 320:370] = (12, 0, 0)
+    pic = rgbs(pg + rng.normal(0, .4, pg.shape))
+    box, spot = (0.40, 0.09, 0.96, 0.47), (0.2, 0.7)
+    def stain(mod, ref_):
+        o, st = mod.fix_spot(pic, box, ref_)
+        l, l0 = to_lab(o), to_lab(pic)
+        far = np.abs(o - pic).max(-1); far[80:425, 278:675] = 0
+        return st["fixed_area"], float(l[300:360, 480:600, 2].mean()), float(np.abs(l - l0)[185:235, 385:435].mean()), float(l[111:114, 325:365, 0].mean()), float(far.max())
+    q = stain(cc, spot)
+    check("v151 Stain: a cream patch in a yellow page takes the clicked yellow (b* 8 -> %.1f)" % q[1], q[0] > 0.3 and abs(q[1] - 22) < 2, q)
+    check("v151 ... a red print in it stays (%.2f), letters stay black (L %.0f), nothing outside the box moves" % q[2:4], q[2] < 1.5 and q[3] < 20 and q[4] == 0, q)
+    check("v151 ... without a clicked colour nothing is guessed", stain(cc, None)[0] == 0)
+    blue = pic.copy(); blue[600:700, 50:200] = rgbs(np.full((1, 1, 3), (45, 10, -45), np.float32))[0, 0]
+    check("v151 ... and a colour far from everything in the box changes nothing", cc.fix_spot(blue, box, (0.17, 0.72))[1]["fixed_area"] == 0)
+    m = mutant(("        found = _match_ground(rgb, found, box, ref_xy)\n", "        pass\n"))
+    check("v151 (mutant): only a darker stain is looked for - noticed", stain(m, spot)[0] == 0 or stain(m, spot)[1] < 15, stain(m, spot))
+
+    # 3b. Stain with the mark ON the stain ('The stain remover is barely working': 0.37.54 read the stain beside the mark as clean ink)
+    pg = np.empty((1200, 900, 3), np.float32); pg[:] = (240, 228, 200)
+    for y in range(40, 1160, 40):
+        pg[y:y + 6, 60:840] = np.where((np.arange(780) // 9 % 2 == 0)[None, :, None], (25, 24, 22), pg[y:y + 6, 60:840])
+    pg += rng.normal(0, 1.5, (1200, 900, 1))
+    yy3, xx3 = np.mgrid[0:1200, 0:900]
+    b = np.clip((1 - np.hypot(yy3 - 600, xx3 - 450) / 150) * 2.0, 0, 1)[..., None]
+    good = np.clip(pg + .5, 0, 255).astype(np.uint8)
+    def lifted(mod, half, k):
+        dirty = np.clip(pg * (1 - b * k * np.array([.10, .24, .45])) + .5, 0, 255).astype(np.uint8)
+        o = mod.to_u8(mod.fix_spot(dirty.astype(np.float32) / 255.0, ((450 - half) / 900, (600 - half) / 1200, (450 + half) / 900, (600 + half) / 1200))[0]).astype(int)
+        z = (slice(600 - int(half * .7), 600 + int(half * .7)), slice(450 - int(half * .7), 450 + int(half * .7)))
+        ch = b[z][..., 0] > .3
+        return 1 - np.abs(o - good)[z][ch].mean() / np.abs(dirty.astype(int) - good)[z][ch].mean()
+    q = [lifted(cc, h_, k_) for h_ in (55, 100, 190) for k_ in (1.0, .45)]
+    check("v151 Stain: marked on it, on most of it or round it, strong or faint, a stain on paper goes (%s)" % ", ".join("%.0f%%" % (100 * v) for v in q), min(q) > 0.75, q)
+    m = mutant(("    inks = _drop_stained_inks(inks, small, (X0 * kk, Y0 * kk, X1 * kk, Y1 * kk))\n", ""), ("        found = _lift_paper(rgb, found, box)\n", "        pass\n"))
+    check("v151 (mutant): 0.37.54's tool, marked on the stain - noticed (%.0f%%)" % (100 * lifted(m, 55, 1.0)), lifted(m, 55, 1.0) < 0.5)
+
+    gg = gui_mutant()
+    if gg is None:
+        print("  skipped: tkinter is not installed"); return
+
+    # 3c. the Slider button while a fix tool is on
+    def slider(mod, view="slider", split=None):
+        w = types.SimpleNamespace(view_mode=view, why_mode=False, tool="fix", _split_pos=0.5, auto_accept=False, _finished=False, said="", _page=lambda: types.SimpleNamespace(conv=False, state="saved"))
+        w.pane_c = types.SimpleNamespace(split=split, _split_drawn=False)
+        w.pane_c.redraw = lambda: setattr(w.pane_c, "_split_drawn", w.pane_c.split is not None)
+        w._cur_tool, w._other_tool = lambda: w.tool, lambda: w.tool is not None
+        w._tools_off = lambda: setattr(w, "tool", None)
+        w.set_view = lambda v: setattr(w, "view_mode", v)
+        w.status = types.SimpleNamespace(configure=lambda **k: setattr(w, "said", k["text"]))
+        w._slider_place = lambda *a: mod.App._slider_place(w, *a)
+        mod.App.show_slider(w)
+        return w.pane_c._split_drawn, w.pane_c.split, w.tool, "drag the yellow handle" in w.said
+    check("v151 Slider clicked while a fix tool is on: the tool goes off and the slider is there", slider(gg) == (True, 0.5, None, True) == slider(gg, "side"), slider(gg))
+    check("v151 ... a handle left at the edge comes back to the middle", slider(gg, split=0.02)[1] == 0.5, slider(gg, split=0.02))
+    check("v151 ... the button does that", "command=self.show_slider," in (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8"))
+    m = gui_mutant(("        if self._cur_tool() is not None or self.why_mode:\n            self._tools_off()\n", ""))
+    check("v151 (mutant): the tool stays on and nothing shows - noticed", slider(m)[0] is False, slider(m))
+
+    # 4. Alt + click with Stain on: its clean colour, for the same area (it switched to the Pencil)
+    def alt(mod):
+        got, seen = [], []
+        job = types.SimpleNamespace(clean=np.zeros((9, 9, 3), np.uint8), spot_box=(0, 0, 1, 1), spot_ref=None, last_fix=None, last_paint={"poly": [1]}, edits=[], history=[], report={})
+        w = types.SimpleNamespace(fix_mode=True, black_mode=False, pencil_mode=False, _paint=None, _cur=lambda: job, _other_tool=lambda: False, _toggle_tool=got.append, _show_pencil=lambda: None,
+                                  _pencil_hex=lambda: "", var_tex=types.SimpleNamespace(get=lambda: False), status=types.SimpleNamespace(configure=lambda **k: None),
+                                  pane_c=types.SimpleNamespace(pick_next=False, set_marks=lambda *a: None))
+        w._set_ref = lambda x, y: mod.App._set_ref(w, x, y)
+        w.fix_marked = lambda: seen.append((job.spot_ref, w._paint))
+        mod.App.pick_colour(w, .5, .5)
+        return got, seen
+    check("v151 Alt + click with Stain on is its clean colour, in the area just marked", alt(gg) == ([], [((.5, .5), {"poly": [1]})]), alt(gg))
+    m = gui_mutant(("        if self.fix_mode and not self.pane_c.pick_next: ", "        if False: "))
+    check("v151 (mutant): it switches to the Pencil - noticed", alt(m)[0] == ["pencil"], alt(m))
+
+    # 5. Return to Queue: the page goes to QUEUE and stays there
+    def world(mod, states):
+        js = []
+        for k, st in enumerate(states):
+            j = mod.Job(Path("%d.png" % k), Path("%d.png" % k))
+            j.state, j.kept = ("pending" if st == "wait" else "saved"), st == "done"
+            j.mark = "Waiting" if st == "wait" else "Saved" if st == "done" else "Cleaned"
+            js.append(j)
+        w = types.SimpleNamespace(jobs=js, idx=0, auto_accept=False, _finished=False, review_only=False, _want_save=[], _direct=[], _direct_after=1, said=[], stashed=[], _nav_blocked=lambda: False,
+                                  _saved_now=lambda j: j.kept, _saving=lambda j: False, _converting_now=lambda: [], _convert_waiting=lambda: [], _run_view_on=lambda: False, _sync_counts=lambda: None)
+        w.status = types.SimpleNamespace(configure=lambda **k: w.said.append(k.get("text")))
+        w._stash = w.stashed.append
+        w._end_view = lambda t: setattr(w, "_finished", True)
+        w._goto = lambda k: (setattr(w, "idx", k), setattr(w, "_finished", False))
+        for n in ("_next_unsaved", "_can_requeue", "pull_queue", "_line_parts", "_completed_order", "_left_to_clean", "_queue_save"):
+            setattr(w, n, types.MethodType(getattr(mod.App, n), w))
+        return w
+    def back(mod, states=("done", "done", "done", "done")):
+        w, got = world(mod, states), []
+        for k in (1, 2):
+            w._goto(k)
+            if k == 2:
+                w.jobs[k].kept, w.jobs[k].mark = False, "Cleaned"                                       # (changed since it was saved: this one went to NEEDS REVIEW)
+            w.pull_queue()
+            got.append([sorted(x) for x in w._line_parts()])
+        return w, got
+    w, got = back(gg)
+    check("v151 Return to Queue: the page is in QUEUE, not in COMPLETED", got[0] == [[1], [], [0, 2, 3]], got)
+    check("v151 ... a second one (changed) too, not in NEEDS REVIEW, and the first is still there", got[1] == [[1, 2], [], [0, 3]], got)
+    check("v151 ... its change is kept first; with nothing else waiting the picture is empty, and it says where the page is",
+          w.stashed == [w.jobs[1], w.jobs[2]] and w._finished and "Page 3 is back in QUEUE" in w.said[-1], (w._finished, w.said))
+    check("v151 ... Clean all has them, and Pull from Completed does not", w._left_to_clean() == [w.jobs[1], w.jobs[2]] and sorted(w._completed_order()) == [0, 3])
+    w.pull_queue()
+    check("v151 ... pressed again on the empty picture nothing moves", w._finished and [sorted(x) for x in w._line_parts()] == got[1])
+    w._queue_save(w.jobs[1])
+    check("v151 ... pushed to COMPLETED it leaves QUEUE", [sorted(x) for x in w._line_parts()] == [[2], [], [0, 1, 3]], w._line_parts())
+    w, got = back(gg, ("done", "done", "done", "wait"))
+    check("v151 ... a page that waits to be cleaned comes in, not one you put back", w.idx == 3 and not w._finished and w._next_unsaved(3, back=False) == 3, w.idx)
+    w.jobs[3].kept, w.jobs[3].state = True, "saved"
+    check("v151 ... after the last waiting page, Push goes on with the pages you put back", w._next_unsaved(3) == 1, w._next_unsaved(3))
+    _w, bad = back(gui_mutant(("            job.requeued = True\n", "            pass\n")))
+    check("v151 (mutant): it only moves on to another page - noticed", bad[0][0] == [] and bad[1][0] == [], bad)
+    _w, bad = back(gui_mutant(("k in own or (k not in gone and j.mark in", "(k not in gone and j.mark in")))
+    check("v151 (mutant): the page is in no strip at all - noticed", bad[1][0] == [], bad)
+
+
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

@@ -1,3 +1,40 @@
+0.37.57 RETURN TO QUEUE PUTS THE PAGE IN QUEUE; STAIN TAKES THE COLOUR YOU CLICK; HALF-YELLOW TEXT PAGES AND BLUE LETTERS.
+        1. WHAT WAS WRONG.
+           a) 'I moved an image from completed to the picture... then I hit return to queue. It went to pending review. I did this again for a second page
+              and both disappeared'. The button only moved on to another page: the page itself stayed in COMPLETED, or went to NEEDS REVIEW when something
+              had been changed on it, and with nothing else waiting it did nothing at all.
+           b) 'I don't think the cleaning buttons are working properly' (Crime Must Pay the Penalty 040, page 26). Stain only looked for something DARKER
+              than the clean colour, also when the clean colour was clicked, so a pale or wrongly tinted patch stayed as it was. With the brush or Fill
+              area the colour could not be chosen at all: the click it asked for marked another spot, and Alt + click switched to the Pencil.
+           c) The same page came out half yellow, half cream: of its printed yellow block only the most strongly tinted part was counted as the block.
+           d) ... and its black letters had navy blotches: dividing out deep orange paper leaves a blue cast as strong as a printed blue, which was kept.
+           e) 'Something definitely broke in 0.37.54. The stain remover is barely working'. True: the Stain tool made anew in 0.37.54 read the colours round
+              the mark as clean ink. With a mark drawn round a stain that is right; painted or clicked ON the stain, the stain itself was beside the mark and
+              was taken for clean. On plain paper 13% of a strong stain went, 78% in 0.37.53. It had been measured only with marks drawn round stains.
+           f) 'when I am on an image and click slider it does not appear': while a fix tool is on the divider stands aside, and a click on Slider did
+              nothing and said nothing (so in 0.37.53 too).
+        2. THE FIX.
+           a) comic_cleaner_gui.py: Return to Queue (or the Right arrow) puts a cleaned page in QUEUE with its changes, and it stays there until Push to
+              Completed or Clean all. A page still to be cleaned comes in next; pages you put back do not come in by themselves, so with nothing else
+              waiting the picture is empty. Opened from QUEUE it is the cleaned page with the tools ready; it is not cleaned again.
+           b) comic_cleaner.py _match_ground: when Stain finds no real stain, the paper or flat colour in the marked area takes the clicked colour, paler or
+              not. Ink and clearly different colours stay. Box: click the colour. Brush and Fill area: Alt + click it. The messages say so.
+           c) even_tint_block / _whole_tint_block: a ragged block that is really a rectangle is evened as a whole.
+           d) neutralise_darks: on deep orange or tan paper, what scanned as the page's black ink (or its soft edge into the paper) has no blue left in it.
+           e) _drop_stained_inks: a colour found beside the mark and hardly anywhere else on the page, that is a more common colour darkened as a stain does it,
+              is the stain. _lift_paper: on the page's plain paper what is left of the stain is lifted to the paper colour. Made-up stains, removed on
+              average (marked on it / on most of it / round it / far round it), 0.37.53 -> 0.37.54 -> now:
+                paper, strong   78 89 82 74 -> 13 35 87 87 -> 95 95 94 92 %
+                paper, faint    75 81 68 48 -> 18 38 84 85 -> 88 81 91 90 %
+                art, strong     29 43 37 37 -> 22 48 56 48 -> 49 62 55 47 %
+           f) show_slider: a click on Slider puts the tool off and shows the slider; with nothing to compare it says why.
+        3. WHAT IS NOT CHANGED. A file saved before stays in the output folder while its page is in QUEUE. Pages without such a yellow block, and ordinary aged paper, clean as before.
+        4. LIMITS. A stain over printed art is only about half lifted, over coarse printing dots about a quarter (more than before, not all). QUEUE forgets which pages you put back when the program is closed (unchanged ones are then in COMPLETED). Stain does not guess on a pale
+           patch: click the right colour. Whether a page like this should be yellow or cream is read from the original; if you want the other, use Stain with
+           Fill area and Alt + click the margin.
+        5. TESTS. edge_tools_tests.py v151_queue_and_wrong_colour, each part with a broken copy that must fail. The golden set was NOT run here:
+           2 c) and d) change the automatic cleaning, so please run it on the PC.
+
 0.37.56 PROCESS REMAINING IMAGES IS NOW CLEAN ALL.
         1. WHAT WAS ASKED. 'Change Process remaining images to "Clean all" so that it matches "Convert All"'.
         2. THE CHANGE. comic_cleaner_gui.py: the button, its hover text and every message that names it say Clean all.
