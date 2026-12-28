@@ -14,7 +14,7 @@
            (14) The computer could go to sleep in the middle of a run. (15) A book recipe's settings and file type stayed for every book after it.
            (16) What a crash left in the temporary folder (up to several GB) stayed for a day.
            DEBUGGING: a robot that presses buttons at random in the real window found one more: a page let go of (Start over) while it was got ready
-           for cleaning gave an error in error.log; so did one that was finished after another folder had been opened. 1400 presses since: no error, nothing stuck.
+           for cleaning gave an error in error.log; so did one that was finished after another folder had been opened. 900 presses since: no error, nothing stuck.
         2. THE FIX. comic_cleaner.py: fix_spot / _fix_stain (STAIN_TOOL): the inks round the box and on the page are read, and at each place the tool
            asks which of them, darkened by how strong a stain, looks like what is there; the strength may only change smoothly. remove_tape_smudge
            uses it where the ground is not even (one_share). strengthen_colour works on the part round the box (TOOL_PAD). comic_cleaner_gui.py:
