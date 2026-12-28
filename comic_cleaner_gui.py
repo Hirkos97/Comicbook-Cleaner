@@ -145,7 +145,7 @@ FINAL_TEXT, FINAL_AUTO_TEXT = "Save unsaved pages", "Finalize when done"
 CLEAN_ON_OPEN = False      # v0.37.5 ('Images are cleaned before I can tell it to clean or convert ... only clean when a clean remaining is selected' - the owner chose
                            # 'Only Finish remaining'): opening a page shows its original; nothing is cleaned on opening it or ahead of it; Enter on such a page moves on.
                            # A cleaned page is still cleaned again when one of its steps is changed (else the change could not be seen). True = the 0.36.84-0.37.4 way.
-START_TEXT, CLEAN_ALL_TEXT, SAVE_NEXT_TEXT = "Next unsaved", "Process remaining images", "Push to Completed  (Enter)"   # (v0.36.92: was "Clean all remaining";
+START_TEXT, CLEAN_ALL_TEXT, SAVE_NEXT_TEXT = "Next unsaved", "Clean all", "Push to Completed  (Enter)"   # (v0.37.56: beside "Convert all"; was "Process remaining images"; v0.36.92: was "Clean all remaining";
 #  v0.37.36: Save & next is Push to Completed - the page belt: Return to Queue (left), Push to Completed (right); only Push saves)
 PULL_QUEUE_TEXT, PUSH_DONE_TEXT = "Return to Queue", "Push to Completed"   # v0.37.36: the buttons beside the picture (were Next / Back); the owner:
 # 'when I click an image from the completed, it moves back into the large picture ... the button on the right should be move to completed so that
@@ -365,7 +365,7 @@ def apply_dark_theme(root):
     # selected or on (Sel: the view in use; Toolbutton when selected), red = Stop and flagged pages
     st.configure("Main.TButton", background="#2f7d52", foreground=FG, bordercolor="#2f7d52", padding=(10, 4))     # the main go button (v0.36.71; green 0.37.2)
     st.map("Main.TButton", background=[("disabled", PANEL), ("pressed", "#25643f"), ("active", "#3a9563")])
-    st.configure("Book.TButton", background="#10203c", foreground="#dfe9ff", bordercolor="#2f6fe8", padding=(10, 4))   # v0.37.36: Process remaining images
+    st.configure("Book.TButton", background="#10203c", foreground="#dfe9ff", bordercolor="#2f6fe8", padding=(10, 4))   # v0.37.36: Clean all
     st.map("Book.TButton", background=[("disabled", PANEL), ("pressed", "#0c1830"), ("active", "#1a2f55")])          # (blue: only Push to Completed is green)
     st.configure("Sel.TButton", background=SELECT, foreground=FG, bordercolor=SELECT, padding=(10, 4))             # v0.37.2: a choice that is on (View)
     st.map("Sel.TButton", background=[("disabled", PANEL), ("pressed", BTN_HOT), ("active", ACCENT)])
@@ -7063,7 +7063,7 @@ class App(_TkBase):
         self.btn_pause.pack(side="left")
         self.btn_stop.pack(side="left", padx=(8, 0))
         self.lbl_run.configure(font=("Segoe UI", 10))
-        self.lbl_run.bind("<Enter>", lambda e: self.status.configure(text="Process remaining images: " + (getattr(self, "_run_rate", "") or "the time left shows after the first page is done")))
+        self.lbl_run.bind("<Enter>", lambda e: self.status.configure(text="Clean all: " + (getattr(self, "_run_rate", "") or "the time left shows after the first page is done")))
         self.lbl_run.bind("<Leave>", lambda e: self.status.configure(text=""))
         zoom = tk.Frame(about, bg=BG)                                            # v0.36.95: Page type on the summary line
         hover_text(self.btn_conv, lambda s: self.status.configure(text=s), "Convert only: this page is saved as its original (in the \"Save as\" file type), not cleaned. A cleaned version is kept in case you untick it.", tip=True)
@@ -7092,14 +7092,14 @@ class App(_TkBase):
                    "Convert all: every page of every issue open is saved as the original (only the file type changes); nothing is cleaned.", tip=True)
         self._pack_book()
         for b_, t_ in ((self.btn_start, "Next unsaved: go to the next page not saved yet (it is cleaned for you to look at). Enter saves the page on screen and goes on."),
-                       (self.btn_all, "Process remaining images: the Convert only pages are saved first, then every other page not saved yet is cleaned and saved, in every book open, without stopping (Stop processing stops it)."),
+                       (self.btn_all, "Clean all: the Convert only pages are saved first, then every other page not saved yet is cleaned and saved, in every book open, without stopping (Stop processing stops it)."),
                        (self.btn_clean_issue, "Clean issue: clean and save every page of the issue on screen that is not saved yet. The other issues wait."),
                        (self.btn_final, "Save unsaved pages: save every page that is cleaned (or ticked Convert only) but not in the output folder as it is now."),
                        (self.btn_auto, "Finalize when done: save by itself as soon as Process images has finished."),
                        (self.btn_conv_all, "Convert all: tick (or untick) Convert only on every loaded page."),
                        (self.btn_more, "More: before / after sheet of all pages (A), keep all as originals, save unsaved pages, start over."),
                        (self.btn_pause, "Pause: stop after the page being cleaned. Resume carries on where it stopped."),
-                       (self.btn_stop, "Stop: end the run. Pages already saved stay saved; Process remaining images carries on later.")):
+                       (self.btn_stop, "Stop: end the run. Pages already saved stay saved; Clean all carries on later.")):
             hover_text(b_, lambda s: self.status.configure(text=s), t_, tip=True)
         self.btn_sheet = ttk.Button(self._spare, text=SHEET_BUTTON_TEXT, command=self.open_contact_sheet)       # (v0.36.94: in the ... menu, key A)
         hover_text(self.btn_sheet, lambda s: self.status.configure(text=s), SHEET_BUTTON_TIP, tip=True)
@@ -7281,7 +7281,7 @@ class App(_TkBase):
         self.lbl_counts.configure(text="Saved %d   \u00b7   Waiting %d%s" % (saved, waiting, ("   \u00b7   Flagged %d" % flagged) if flagged else ""))
 
     def _pack_book(self):
-        """v0.36.94: WHOLE BOOK shows ... and Process remaining images, or - while a run goes on or is paused - how far it is, Pause / Resume and Stop."""
+        """v0.36.94: WHOLE BOOK shows ... and Clean all, or - while a run goes on or is paused - how far it is, Pause / Resume and Stop."""
         running = bool(self.auto_accept and self._batch_save) or self._paused
         many = self._many_issues()
         want = [] if running else ([self.lbl_row_book, self.btn_all] + ([self.btn_clean_issue] if many else []) + [self.btn_conv_all] +
@@ -7296,7 +7296,7 @@ class App(_TkBase):
 
     def _place_acts(self, running=None):
         """v0.36.95 / 0.36.99: the page's buttons under the picture: Save & next, Convert only, and Clean again / Clean selected (only when it differs
-        from what Enter does); during Process remaining images a note instead."""
+        from what Enter does); during Clean all a note instead."""
         if running is None:
             running = bool(self.auto_accept and self._batch_save) or self._paused
         jobs_, idx_ = getattr(self, "jobs", []), getattr(self, "idx", -1)
@@ -7405,7 +7405,7 @@ class App(_TkBase):
         self._run = None
         self._run_issue = None
         self._sync_counts()
-        self.status.configure(text="Stopped. Pages already saved stay saved; Process remaining images carries on later.")
+        self.status.configure(text="Stopped. Pages already saved stay saved; Clean all carries on later.")
 
     def _targets(self):
         """The pages the row under the pictures acts on: the pages picked in the strip, or the page on screen."""
@@ -7519,7 +7519,7 @@ class App(_TkBase):
             self._conv_next_issue = self._issue_key(pages[0])         # (v0.37.12: once its files are written - the pages come up one by one first)
 
     def clean_issue(self):
-        """v0.37.52 ('We have convert issue but not clean issue'): Process remaining images for the issue on screen only: its Convert only pages are
+        """v0.37.52 ('We have convert issue but not clean issue'): Clean all for the issue on screen only: its Convert only pages are
         saved, its other pages not saved yet are cleaned and saved. The other issues are not touched. Then the next issue with pages to do comes up."""
         pages = self._issue_jobs()
         if not pages or self._busy_now() or self._paused:
@@ -11625,7 +11625,7 @@ class App(_TkBase):
 
     def _converting_now(self):
         """v0.37.18: the converted pages whose files are being written now (handed to the saver), in page order. v0.37.50: also after Stop, when
-        Process remaining images saves the rest: it hands them all over at once, and the first CONV_AHEAD of them are the ones being written."""
+        Clean all saves the rest: it hands them all over at once, and the first CONV_AHEAD of them are the ones being written."""
         mine = [d for d, *_x in self._direct if d.conv and (getattr(d, "conv_asked", False) or self._in_conv_batch(d))]
         quick = [d for d in mine if self._quick_page(d)]                                   # (v0.37.51: these are written many at once)
         busy = {id(d) for d in [d for d in mine if not self._quick_page(d)][:CONV_AHEAD] + (quick[:self.saver.n_quick] if quick else [])}
@@ -12419,7 +12419,7 @@ class App(_TkBase):
         return False
 
     def _run_view_on(self):
-        """v0.37.5: a Process remaining images run is going on and a page has been cleaned in it: that page stays in the big picture."""
+        """v0.37.5: a Clean all run is going on and a page has been cleaned in it: that page stays in the big picture."""
         return bool(self.auto_accept and getattr(self, "_batch_save", False) and getattr(self, "_run_view", None) is not None)
 
     def _refresh_belts_soon(self):
@@ -12814,7 +12814,7 @@ class App(_TkBase):
         if done + failed >= total and stopped is not None:     # (v0.37.13: after Stop - say so, not 'All ... saved')
             self._conv_stopped = None
             self._save_lbl.configure(text="Stopped: %d more page(s) saved, %d not saved" % (done, stopped))
-            self.status.configure(text="Converting stopped: %d page(s) not saved - still ticked Convert only (Convert or Process remaining images "
+            self.status.configure(text="Converting stopped: %d page(s) not saved - still ticked Convert only (Convert or Clean all "
                                        "saves them later)." % stopped)
             self._save_sub.configure(text="")
             self._save_pause.pack_forget()
@@ -13768,7 +13768,7 @@ class WindowCheck:
                     and not kept and set(words()) == {"Saved"},
                     "button %r (expected %d), main button first in WHOLE BOOK %s, page 2 not saved before %s, ran at once %s, converted page first %s, %d files (%s), working copies left: %s" % (
                         label, left, main, waiting, ran, conv_first, len(got), sorted({p.suffix for p in got}), kept[:4]))
-        self.step("Process remaining images: one click saves the converted pages and cleans and saves every other page", cleanall)
+        self.step("Clean all: one click saves the converted pages and cleans and saves every other page", cleanall)
 
         def pausestop():                                   # v0.36.94: the running row - how far, about N min left, Pause / Resume, Stop
             box = messagebox.showinfo
@@ -13828,7 +13828,7 @@ class WindowCheck:
                         "running row under the picture shown %s and fits %s (%r); last cleaned page in the picture, the page being cleaned first on TO DO %s; "
                         "Pause went back to the page being cleaned %s; paused %s, resumed with the same count %s, stopped %s, some pages saved and some waiting %s") % (
                 shown, fits, run_txt, view, opened, paused, resumed, stopped, some)
-        self.step("Process remaining images: how far, time left, Pause / Resume and Stop", pausestop)
+        self.step("Clean all: how far, time left, Pause / Resume and Stop", pausestop)
 
         def belt():                                        # v0.37.36: the page belt - Return to Queue (left), Push to Completed (right, green)
             pause = lambda s_: self.pump((lambda t: lambda: time.time() - t > s_)(time.time()))
@@ -13964,7 +13964,7 @@ class WindowCheck:
                 messagebox.showinfo = box
             return not shown1 and all(seen) and total == 3 and one and went and held and two and grey and rest, (
                 "not shown with nothing open %s; the four buttons in full %s; 3 pages in the run %s; only that issue cleaned %s; next issue up %s (%r); paused in its "
-                "issue %s, Resume stayed in it %s; greyed when the issue is done %s; Process remaining images did the rest %s") % (
+                "issue %s, Resume stayed in it %s; greyed when the issue is done %s; Clean all did the rest %s") % (
                 not shown1, seen, total, one, went, said, held, two, grey, rest)
         self.step("Clean issue: one issue is cleaned and saved, the others wait", oneissue)
         return self.finish()

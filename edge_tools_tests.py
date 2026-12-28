@@ -5312,7 +5312,7 @@ def v129_page_belt_and_tools():
           "self.sub_box = ttk.Frame(card)" in gui and "ttk.Button(self._view_box, text=\"Before\"" in gui and "ttk.Checkbutton(self._view_box, text=\"Why?\"" in gui)
 
     # the rows under the picture and the menus
-    check("rows: THIS PAGE / WHOLE BOOK labels; the page row has no second Push; Process remaining images first and blue, More last",
+    check("rows: THIS PAGE / WHOLE BOOK labels; the page row has no second Push; Clean all first and blue, More last",
           "want = [w for w in [self.lbl_row_page, (self.btn_one if" in gui and "self.btn_conv] if w is not None]" in gui
           and "([self.lbl_row_book, self.btn_all] + ([self.btn_clean_issue] if many else []) + [self.btn_conv_all] +" in gui and 'style="Book.TButton")   # v0.36.92' in gui)
     check("menus: the page's choices are in FIX TOOLS (v0.37.53: buttons, see v148); More has Start over, in red; the top bar does not",
@@ -8017,7 +8017,7 @@ def v94_bottom_row():
         app = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "App")
         cls = ast.ClassDef(name="R", bases=[], keywords=[], body=[x for x in app.body if isinstance(x, ast.FunctionDef) and x.name in names],
                            decorator_list=[], type_params=[])
-        ns = {"time": _t, "CLEAN_ALL_TEXT": "Process remaining images"}
+        ns = {"time": _t, "CLEAN_ALL_TEXT": "Clean all"}
         mod = ast.Module([cls], []); ast.fix_missing_locations(mod); exec(compile(mod, "row", "exec"), ns)
         return ns["R"]()
 
@@ -8065,7 +8065,7 @@ def v94_bottom_row():
     check("Save & next (mutant): the old Enter that only went to the next page is noticed - the check can fail", did2 == ["next"], did2)
 
     check("names: Push to Completed (v0.37.36: was Save & next), Convert only (v0.36.99: the owner's word again), Next unsaved, Finish remaining images",
-          g.SAVE_NEXT_TEXT.startswith("Push to Completed") and g.CONV_TEXT == "Convert only" and g.START_TEXT == "Next unsaved" and g.CLEAN_ALL_TEXT == "Process remaining images")
+          g.SAVE_NEXT_TEXT.startswith("Push to Completed") and g.CONV_TEXT == "Convert only" and g.START_TEXT == "Next unsaved" and g.CLEAN_ALL_TEXT == "Clean all")
     check("names (mutant): the 0.36.94-98 name Keep original is noticed - the check can fail",
           gui_mutant(('CONV_TEXT, CONV_ALL_TEXT = "Convert only"', 'CONV_TEXT, CONV_ALL_TEXT = "Keep original"')).CONV_TEXT != "Convert only")
     # (v0.36.95: the groups moved onto the construction line: this page's buttons under the picture, the whole book's on the TO DO belt)
@@ -8124,9 +8124,11 @@ def v91_clean_all_direct():
     # v0.36.92: 'change the blue button in the lower right to "Finish remaining images" and then it would convert first (if needed) and clean second'
     g = gui_mutant()
     if g is not None:
-        named = lambda m: m.CLEAN_ALL_TEXT == "Process remaining images"
-        check("finish: the button is called Process remaining images (v0.37.27; was Finish remaining images)", named(g))
-        check("finish (mutant): the old name is noticed - the check can fail", not named(gui_mutant(('"Process remaining images", "Push to Completed', '"Finish remaining images", "Push to Completed'))))
+        named = lambda m: m.CLEAN_ALL_TEXT == "Clean all"
+        check("finish: the button is called Clean all, like Convert all beside it (v0.37.56; was Process remaining images)", named(g))
+        src_ = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+        check("finish: no message or hover text says the old name (v0.37.56)", src_.count("Process remaining images") == 1 and 'was "Process remaining images"' in src_ and g.CONV_ALL_TEXT == "Convert all")
+        check("finish (mutant): the old name is noticed - the check can fail", not named(gui_mutant(('"Clean all", "Push to Completed', '"Process remaining images", "Push to Completed'))))
         src = gui
         check("finish: it is the main button of WHOLE BOOK (v0.37.36: blue - only Push to Completed is green), and Start cleaning is not",
               'command=self.clean_all_remaining, style="Book.TButton")' in src and 'command=self.start_walk)\n' in src)
@@ -8268,7 +8270,7 @@ def v88_next_unsaved():
         app = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "App")
         cls = ast.ClassDef(name="R", bases=[], keywords=[], body=[m for m in app.body if isinstance(m, ast.FunctionDef) and m.name in ("start_walk", "_next_unsaved")],
                            decorator_list=[], type_params=[])
-        ns = {"CLEAN_ON_OPEN": False, "CLEAN_ALL_TEXT": "Process remaining images",   # (v0.37.5)
+        ns = {"CLEAN_ON_OPEN": False, "CLEAN_ALL_TEXT": "Clean all",   # (v0.37.5)
               "needs_check": lambda j: bool(getattr(j, "review", None) and not getattr(j, "reviewed", False) and not getattr(j, "conv", False))}   # (v0.37.21)
         mod = ast.Module([cls], []); ast.fix_missing_locations(mod); exec(compile(mod, "walk", "exec"), ns)
         r = ns["R"]()
@@ -8592,7 +8594,7 @@ def v118_banner_edge_and_tall_tools():
 def v119_fill_area_slider_enrich():
     """v0.37.27: Fill area replaces Free-form ('perform the cleaning item within the section that is contained by black ink or is all the same contiguous
     color set'); a page processed in a run keeps its lined-up original for the slider ('When I pause and select an already processed image, I should see
-    the slider'); Process remaining images; Enrich levels with a much deeper Rich. Broken copies must fail."""
+    the slider'); Clean all; Enrich levels with a much deeper Rich. Broken copies must fail."""
     import cv2
     import numpy as np
     import comic_cleaner as cc
@@ -8674,7 +8676,7 @@ def v119_fill_area_slider_enrich():
     check("slider (mutant): none during a run (0.37.26) - noticed", "00001_o.png" not in fake.saver.paths)
     check("slider: the cleanup after saving keeps the slider's original (only a Convert only page loses it)",
           "for p in (self._dst(job),) if not job.conv else (self._dst(job), self._dst_o(job)):" in gui)
-    check("name: Process remaining images", g.CLEAN_ALL_TEXT == "Process remaining images")
+    check("name: Clean all", g.CLEAN_ALL_TEXT == "Clean all")
     # Enrich
     check("enrich: Gentle is the default every page gets, Medium the old Rich, Rich much deeper",
           dict(g.ENRICH_LEVELS) == {"Off": 0.0, "Gentle": 0.7, "Medium": 1.0, "Rich": 1.8} and cc.Options().vibrance == 0.7)
@@ -10816,8 +10818,8 @@ def v144_queue_while_converting():
           said(r) == ("5 to do", "3", "2 being saved...") and r.belt_todo.ks == [3, 4, 5, 6, 7] and r.belt_done.ks == [], (said(r), r.belt_todo.ks, r.belt_done.ks))
     r = draw(g, n=8, written=range(5), batch=(), idx=4)
     check("v144 stopped, and the last ones written: 3 to do", said(r) == ("3 to do", "5", "") and r.belt_done.ks == [], (said(r), r.belt_done.ks))
-    r = draw(g, n=8, written=range(2), writing=range(2, 8), batch=(), idx=1)           # Process remaining images saves the rest: all handed over at once
-    check("v144 saved later by Process remaining images: 6 to do, the first 4 are being written", said(r) == ("6 to do", "2", "4 being saved...")
+    r = draw(g, n=8, written=range(2), writing=range(2, 8), batch=(), idx=1)           # Clean all saves the rest: all handed over at once
+    check("v144 saved later by Clean all: 6 to do, the first 4 are being written", said(r) == ("6 to do", "2", "4 being saved...")
           and r.belt_todo.ks == list(range(2, 8)), (said(r), r.belt_todo.ks))
     r = draw(g, n=8, written=(0, 2, 3), writing=(4, 5), waiting=(6, 7), idx=3)         # page 2 could not be written
     check("v144 a page that failed to save is still to do, not lost and not completed", said(r) == ("5 to do", "3", "2 being saved...")
@@ -11065,7 +11067,7 @@ def v146_clean_issue():
     check("v146 Pause keeps the issue, Resume stays in it wherever you are looking (%s of %s)" % (r.cleaned, total), total == 3 and mid == (True, "Issue A", False) and sorted(set(r.cleaned)) == [0, 1, 2]
           and r._run_issue is None and not r._paused, (r.cleaned, mid, r._run_issue))
     r = world(g, start=0); r.stop_at = 1; r.clean_issue(); r.stop_run(); r.stop_at = 99; r.clean_all_remaining()
-    check("v146 after Stop, Process remaining images takes every issue again", sorted(set(r.cleaned)) == list(range(9)) and r.finalized == [False] and r._run_issue is None, (r.cleaned, r.finalized))
+    check("v146 after Stop, Clean all takes every issue again", sorted(set(r.cleaned)) == list(range(9)) and r.finalized == [False] and r._run_issue is None, (r.cleaned, r.finalized))
 
     def failing(mod):                                      # page 4 cannot be cleaned: its original is saved, and only its
         r = world(mod, start=3, bad=(4,)); r.clean_issue()

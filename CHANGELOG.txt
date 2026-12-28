@@ -1,3 +1,10 @@
+0.37.56 PROCESS REMAINING IMAGES IS NOW CLEAN ALL.
+        1. WHAT WAS ASKED. 'Change Process remaining images to "Clean all" so that it matches "Convert All"'.
+        2. THE CHANGE. comic_cleaner_gui.py: the button, its hover text and every message that names it say Clean all.
+        3. WHAT IS NOT CHANGED. What the button does: the Convert only pages are saved first, then every other page not saved yet is cleaned and saved.
+        4. LIMITS. Older notes in this file and in README.txt keep the old name.
+        5. TESTS. edge_tools_tests.py: the name (mutant: the old one), and that no text says the old name.
+
 0.37.55 ONE OK BUTTON: APPROVE IS GONE, PUSH TO COMPLETED DOES IT.
         1. WHAT WAS WRONG. 'What is the difference between approve and push to completed?' None: a page in NEEDS REVIEW showed two buttons that did the
            same thing (Approve only called what Push to Completed calls).
