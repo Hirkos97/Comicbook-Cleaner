@@ -1,3 +1,27 @@
+0.37.59 THE FIX TOOLS ARE A SEPARATE STEP: THEY WORK ON CONVERTED PAGES TOO, AND DO WHAT YOU POINT THEM AT.
+        1. WHAT WAS ASKED. 'Think about auto cleaning or converting as a separate process from the fix tools. They should behave unique from each other. The fix
+           tools are used to further enhance the image. The auto tools are to try to get the best image possible on the first pass.'
+        2. WHAT WAS IN THE WAY. On a converted page every fix tool was switched off. And the tools judged for themselves whether something needed doing: 'already
+           at its strongest', 'nothing to clean there', 'no stain found' - or they changed a handful of pixels and called it done.
+        3. THE CHANGE.
+           a) Converted pages (comic_cleaner_gui.py Job.raw, _fix_converted): click any fix tool and the page opens for it. Its picture is the original, pixel for
+              pixel; nothing automatic runs. Your fixes are saved with it, undone with Z, and remembered. Left without a fix it is a converted page as before.
+              Re-clean runs the automatic cleaning on it (Undo brings your version back). The automatic settings stay off such a page.
+           b) Every tool first works with the care it had. When that changes nothing you can see where you marked, it now does the plain version of its job there
+              (comic_cleaner.py insist): Strengthen and Recover raise a colour that is rich already; Stain and Tape bring the marked colour to the one round it, or
+              pale paper to white; Bold text and Clean text also work on coloured or dark ground; Pen fills in what you painted over; Spots and Tear / crease
+              look for fainter ones by themselves; Keep colour takes the scan's colour; True black blackens the patch you click; Eraser takes printed
+              colour off too; Contrast / light also moves paper and black. Strength sets how much, Undo takes it back.
+           c) It says 'nothing' only when the place is like that already, and why.
+           d) Fill area: on printed dots it took one dot, on solid black it refused. Now: the dotted area, the black shape.
+           e) Convert all / Convert issue leave pages with your fixes alone and say how many (the tick on the page itself still converts it).
+           f) Pencil and Eraser take areas up to 90% of the page (a bigger one than a quarter did nothing).
+        4. WHAT IS NOT CHANGED. The automatic cleaning: every page comes out as in 0.37.58. 'Leave black lines alone' still keeps black lines.
+        5. LIMITS. A page that has a cleaned version WITH fixes and is then ticked Convert only: untick it to go on with that version. Brush repairs still stop at 8%
+           of the page. A plain version is blunter than the careful one: on shaded art use a lower Strength.
+        6. TESTS. edge_tools_tests.py v153_fix_tools_apart_from_cleaning, with broken copies that must fail; every tool, with box, brush and Fill area, on the
+           owner's cover (converted) and text page (cleaned) in the real window.
+
 0.37.58 WHITE LETTERS AND BALLOONS ON OLD COVERS; STAIN WHITENS YELLOWED PAPER.
         1. WHAT WAS WRONG (Crime Must Pay the Penalty 040, the cover: 'The tool is not doing anything at all when I use it on the True Cases... True cases should
            be white as should the word balloon').

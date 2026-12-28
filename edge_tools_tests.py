@@ -1351,7 +1351,7 @@ def tools_on_demand():
     check("tools on demand: clicking a tool gets them ready first and switches that tool on afterwards", "_prepare_tools(name)" in tog and "cleaner.request" in prep and "_pending_tool" in wait and "_toggle_tool(want)" in wait, None)
     fixb = seg("_set_fix_buttons")
     check("tools on demand: Test sample, Trim / rotate and Match colour stay clickable on a saved copy and run once the page is ready",
-          all('self.btn_%s.configure(state="normal" if tools else "disabled")' % b in fixb for b in ("sample", "trim", "match"))
+          all('self.btn_%s.configure(state="normal" if %s else "disabled")' % b in fixb for b in (("sample", "tools and not job.conv"), ("trim", "tools"), ("match", "auto_")))
           and all("_when_tools_ready" in seg(f) for f in ("open_test_sample", "open_trim_rotate", "open_colour_match")) and "callable(want)" in wait, None)
 
 
@@ -7040,6 +7040,7 @@ def v110_reprocess_when_asked():
         job.conv, job.error, job.state, job.clean = False, None, "saved", None
         job.done = threading.Event(); job.done.set()
         r.jobs, r.idx, r._tools_lazy, r.prepared = [job], 0, True, []
+        r._raw_blocks = lambda *a: False
         r._convert_blocks = lambda *a: False
         r._cur = lambda: None
         r._lazy_step_job = lambda: mod.App._lazy_step_job(r)
@@ -7402,6 +7403,7 @@ def v104_clean_only_when_asked():
     class J:
         def __init__(self, rel, state="pending"):
             self.rel, self.state, self.conv, self.resave, self.mark = PP(rel), state, False, False, "Waiting"
+            self.edits, self.baked = [], []
 
     class St:
         def __init__(self): self.text = ""
@@ -7417,6 +7419,7 @@ def v104_clean_only_when_asked():
         r.show = lambda i: r.log.append(("show", i))
         r._busy_now = lambda: False
         r._sync_counts = r._tools_off = r.refresh_strip = lambda *a: None
+        r._unraw = lambda j: None
         r._stash = lambda j: None
         r._page = lambda: jobs[r.idx]
         r._due = lambda j: True                                         # (v0.37.7-10: Convert issue saves the ticked pages at once)
@@ -9202,7 +9205,7 @@ def v130_pen_marks():
         rbox = gm._apply_edit_box(d8, None, None, {"kind": "pen", "box": fb(190, 220, 296, 440)})
         rpaint = gm._apply_edit_box(d8, None, None, {"kind": "pen", "box": fb(190, 220, 296, 440), "pts": [(0.4, 0.4)], "width": 0.02})
         check("pen tool: a saved edit replays (box strict, painted not)", rb is not None and rbox is None and rpaint is not None)
-        gm2 = gui_mutant(('strict=not e.get("pts"))', 'strict=True)'))
+        gm2 = gui_mutant(('strict=not (e.get("pts") or e.get("poly")))', 'strict=True)'))
         bad = gm2._apply_edit_box(d8, None, None, {"kind": "pen", "box": fb(190, 220, 296, 440), "pts": [(0.4, 0.4)], "width": 0.02})
         check("pen tool mutant (replay always strict) fails", bad is None)
 
@@ -11831,9 +11834,138 @@ def v152_white_letters_on_covers():
     check("v152 the window gives Stain the original scan, when it is marked and when the page is cleaned again", gui.count("cc.fix_spot(") == 2 and gui.count(", orig=") == 2)
 
 
+def v153_fix_tools_apart_from_cleaning():
+    """v0.37.59 ('Think about auto cleaning or converting as a separate process from the fix tools. ... The fix tools are used to further enhance the image'): the
+    tools work on a converted page as on a cleaned one, and do what they are pointed at."""
+    import json, tempfile, types
+    from PIL import Image
+    rng = np.random.default_rng(12)
+    rgbs = lambda l: np.clip(cv2.cvtColor(l.astype(np.float32), cv2.COLOR_Lab2RGB), 0, 1)
+
+    # 1. the plain version of each tool (cc.insist) where the careful one sees nothing to do
+    pg = np.empty((900, 700, 3), np.float32); pg[:] = (92, 0, 8)
+    pg[100:400, 60:340] = (55, 62, 45)                                                                        # rich red
+    pg[100:400, 380:640] = (70, 0, 0)                                                                         # grey
+    pg[500:800, 60:340] = (86, 2, 20)                                                                         # a pale tan patch
+    pg[500:800, 380:640] = (35, 10, -40)                                                                      # dark blue with white letters
+    for x in range(400, 620, 24):
+        pg[600:640, x:x + 7] = (95, 0, 0)
+    f = np.clip(rgbs(pg) + rng.normal(0, .004, (900, 700, 1)).astype(np.float32), 0, 1)
+    fr = lambda y0, y1, x0, x1: (x0 / 700.0, y0 / 900.0, x1 / 700.0, y1 / 900.0)
+    red, grey, tan, blue = fr(150, 350, 100, 300), fr(150, 350, 420, 600), fr(540, 760, 100, 300), fr(580, 660, 390, 630)
+    med = lambda im, b: np.median(to_lab(im)[int(b[1] * 900):int(b[3] * 900), int(b[0] * 700):int(b[2] * 700)].reshape(-1, 3), axis=0)
+    ch = lambda c: float(np.hypot(c[1], c[2]))
+    o, say = cc.insist("colour", f, red)
+    check("v153 Strengthen on a colour that is rich already makes it stronger (%.0f -> %.0f)" % (ch(med(f, red)), ch(med(o, red))), ch(med(o, red)) > ch(med(f, red)) + 3, say)
+    o, say = cc.insist("colour", f, grey)
+    check("v153 ... on grey there is no colour to strengthen, and it says so", o is None and "no colour" in say, say)
+    o, say = cc.insist("fix", f, tan)
+    check("v153 Stain on a patch that is only a little darker brings it to the colour round it or white", o is not None and med(o, tan)[0] > 89 and ch(med(o, tan)) < 12, (say, None if o is None else med(o, tan)))
+    out = np.abs(o - f).max(-1); out[530:770, 90:310] = 0
+    check("v153 ... and nothing outside the mark", float(out.max()) == 0)
+    o, say = cc.insist("setblack", f, None, pt=((red[0] + red[2]) / 2, (red[1] + red[3]) / 2))
+    check("v153 True black on a red patch turns that patch black, only that one", med(o, red)[0] < 5 and abs(med(o, blue)[0] - med(f, blue)[0]) < 1, med(o, red))
+    m_ = np.zeros((900, 700), np.uint8); m_[150:350, 100:300] = 255
+    o, say = cc.insist("eraser", f, mask=m_)
+    check("v153 Eraser on printed colour erases it", o is not None and ch(med(o, red)) < 14, say)
+    o, say = cc.insist("bold", f, blue)
+    check("v153 Bold text on white letters on blue: they grow", o is not None and float((to_lab(o)[600:640, 400:616, 0] > 60).mean()) > 1.15 * float((to_lab(f)[600:640, 400:616, 0] > 60).mean()), say)
+    check("v153 a change of a few pixels does not count as one", not cc.seen(f, f + 0.001) and not cc.seen(f, np.where((np.arange(700) < 3)[None, :, None], f + 0.1, f), np.ones((900, 700), np.uint8), 0.03))
+
+    # 2. Fill area on printed dots, on solid black
+    dots = np.full((600, 600, 3), 0.9, np.float32)
+    yy, xx = np.mgrid[0:600, 0:600]
+    dots[(yy > 60) & (yy < 540) & (xx > 60) & (xx < 540) & (np.hypot(yy % 16 - 8, xx % 16 - 8) < 6.0)] = (0.3, 0.5, 0.8)
+    dots[250:350, 300:420] = 0.05
+    u = cc.to_u8(dots)
+    area = lambda fn, x, y: 0.0 if fn(u, x, y) is None else float((fn(u, x, y) > 0).mean())
+    any_ = lambda u_, x, y: cc.fill_area_any(u_, x, y, 12.0)
+    old = lambda u_, x, y: cc.fill_area(u_, x, y, tol=12.0)
+    check("v153 Fill area on printed dots takes the dotted area, not one dot (%.2f%% -> %.0f%% of the page)" % (100 * area(old, .2, .2), 100 * area(any_, .2, .2)), area(old, .2, .2) < 0.01 and area(any_, .2, .2) > 0.3)
+    check("v153 ... on solid black it takes the black shape (%.1f%%)" % (100 * area(any_, .6, .5)), area(old, .6, .5) == 0 and 0.028 < area(any_, .6, .5) < 0.04, (area(old, .6, .5), area(any_, .6, .5)))
+
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+
+    # 3. a converted page opened for the tools: the original, pixel for pixel, no cleaning
+    def convert(mod):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "p1.png"
+            Image.fromarray(cc.to_u8(f)).save(p)
+            j = mod.Job(p, Path("p1.png"))
+            j.raw, j.state, j.edits = True, "saved", [{"kind": "colour", "box": red, "anyway": 1, "strength": 1.0}]
+            j.want_sig = mod.job_sig(j)
+            c = types.SimpleNamespace(generation=3, opts=cc.Options(), _from_kept=lambda *a: False, _unbake=lambda j: None, _replay=mod.Cleaner._replay, cleaned=[], _group={}, profile=None,
+                                      _ensure_profile=lambda *a: None, _profile_note=lambda *a: None, _keep=lambda *a: None, on_flagged=None)
+            c._do_raw = lambda *a: mod.Cleaner._do_raw(c, *a)
+            mod.Cleaner._do_page(c, j)
+            return j, bool(np.array_equal(j.base, cc.to_u8(f))), float(np.abs(j.clean.astype(int) - j.base).max())
+    j, same, moved = convert(g)
+    check("v153 a converted page under a fix tool: its picture is the original, exactly; the fixes are on it", same and moved > 5 and len(j.edits) == 1 and not j.error and j.done.is_set(), (same, moved, j.error))
+    m = gui_mutant(('            if getattr(job, "raw", False):\n                self._do_raw(job, gen, want)\n                return\n', ""))
+    check("v153 (mutant): the automatic cleaning runs on it - noticed", convert(m)[1] is False)
+    a = g.Job(Path("a.png"), Path("a.png")); s0 = g.job_sig(a); a.raw = True
+    check("v153 a cleaned picture is never taken for the converted one", s0 != g.job_sig(a))
+
+    def app(mod, **kw):
+        js = [mod.Job(Path("%d.png" % k), Path("%d.png" % k)) for k in range(3)]
+        for j_ in js:
+            j_.conv = True
+        w = types.SimpleNamespace(jobs=js, idx=0, auto_accept=False, _finished=False, _conv_batch=None, said=[], opened=[], queued=[], _edits_db={}, fmt=types.SimpleNamespace(get=lambda: "webp"),
+                                  _conv_locked=lambda: False, _saving=lambda j_: False, _tools_off=lambda: None, _sync_counts=lambda: None, _out=lambda j_: Path("out") / j_.rel, _busy_now=lambda: False,
+                                  _stash=lambda j_: None, refresh_strip=lambda: None, show=lambda k: None, canvas_era="off", _save_progress_start=lambda q: None, fmt_label=types.SimpleNamespace(get=lambda: "WebP"))
+        w.status = types.SimpleNamespace(configure=lambda **k: w.said.append(k.get("text")), cget=lambda n: (w.said or [""])[-1])
+        w._prepare_tools = w.opened.append
+        w._queue_save = w.queued.append
+        w._edit_sig, w._persist_edits = mod.App._edit_sig, lambda j_: None
+        for n in ("_page", "_fix_converted", "_unraw", "_final_key", "_due", "_changed_since_save", "_convert_blocks", "_raw_blocks", "_set_conv"):
+            setattr(w, n, types.MethodType(getattr(mod.App, n), w))
+        return w
+    w = app(g)
+    j = w.jobs[0]; j.final = w._final_key(j)
+    ok = w._fix_converted("fix")
+    check("v153 Stain clicked on a converted page opens it for the tool; it still counts as converted and saved", ok and w.opened == ["fix"] and j.raw and not j.conv and not w._due(j), (w.opened, j.raw, w._due(j)))
+    check("v153 ... the automatic settings stay off it", w._raw_blocks() and "converted, not cleaned" in w.said[-1])
+    w._unraw(j)
+    check("v153 ... left without a fix it is a converted page again", j.conv and not j.raw and not w._due(j))
+    w._fix_converted("fix"); j.edits = [{"kind": "fix", "box": (0, 0, 1, 1)}]; w._unraw(j)
+    check("v153 ... with a fix it stays, and is to be saved", j.raw and not j.conv and w._due(j))
+    w._set_conv(list(w.jobs), "all") if not all(k.conv for k in w.jobs) else None
+    check("v153 Convert all does not write over the page with your fixes", j.raw and not j.conv and j not in w.queued and len(j.edits) == 1 and "left as they are" in w.said[-1], w.said[-1])
+    m = gui_mutant(("        pages = [j for j in pages if not any(j is k for k in kept_)]\n", ""))
+    w = app(m); j = w.jobs[0]; w._fix_converted("fix"); j.edits = [{"kind": "fix", "box": (0, 0, 1, 1)}]; w._set_conv(list(w.jobs), "all")
+    check("v153 (mutant): it does - noticed", j.conv)
+
+    # 4. in the window's tools: nothing to see from the careful tool, so the plain one works, is noted as such, and gives the same again on a re-clean
+    def strengthen(mod):
+        u8 = cc.to_u8(f)
+        job = types.SimpleNamespace(clean=u8, ref=None, base=u8, keepcol=None, edits=[], history=[], report={}, last_fix=None)
+        w = types.SimpleNamespace(_paint=None, said=[], _cur=lambda: job, _strength=lambda: 1.0, _cur_tool=lambda: "colour", update_idletasks=lambda: None, BROAD=mod.App.BROAD)
+        w.status = types.SimpleNamespace(configure=lambda **k: w.said.append(k["text"]))
+        def commit(new, key, msg, edit, **k):
+            job.clean = cc.to_u8(new); job.edits.append(edit); w.said.append(msg)
+        w._commit_edit = commit
+        w._insist = types.MethodType(mod.App._insist, w) if hasattr(mod.App, "_insist") else None
+        w._shows = types.MethodType(mod.App._shows, w)
+        real = cc.strengthen_colour
+        try:
+            cc.strengthen_colour = lambda ref_, cur, box, s: (cur + 0.0005, 0.5)                              # ('already at its strongest')
+            mod.App.colour_marked.__wrapped__(w, red) if hasattr(mod.App.colour_marked, "__wrapped__") else mod.App.colour_marked(w, red)
+        finally:
+            cc.strengthen_colour = real
+        return job, u8
+    job, u8 = strengthen(g)
+    check("v153 the window: a tool that would change nothing you can see does it anyway", len(job.edits) == 1 and job.edits[0].get("anyway") and cc.seen(u8.astype(np.float32) / 255, job.clean.astype(np.float32) / 255), job.edits)
+    r_ = g.apply_edit(u8, None, u8, json.loads(json.dumps(job.edits[0])))
+    check("v153 ... and the remembered fix gives the same picture when it is put back", r_ is not None and np.array_equal(r_[0], job.clean))
+    m = gui_mutant(('            self._insist("colour", box, strength)\n', '            pass\n'))
+    check("v153 (mutant): it says something and does nothing - noticed", not strengthen(m)[0].edits)
+
+
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v153_fix_tools_apart_from_cleaning, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

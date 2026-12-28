@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.58"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.59"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import collections
@@ -3930,6 +3930,252 @@ def _fix_stain(rgb, box, ref_xy, other):
     return out, round(max(share, 0.001), 3)
 
 
+# --------------------------------------------------------------------------- #
+# v0.37.59: a fix tool does what it was pointed at
+# --------------------------------------------------------------------------- #
+def seen(before: np.ndarray, after, area=None, share: float = 0.0) -> bool:
+    """A change that can be seen: some pixels moved by more than 3 of 255; with `area` (what was marked, a mask) at least `share` of it."""
+    if after is None or after.shape != before.shape:
+        return False
+    moved = np.abs(np.asarray(after[..., :3], np.float32) - np.asarray(before[..., :3], np.float32)).max(-1) > 3.0 / 255.0
+    if area is not None:
+        moved &= area > 0
+        return int(moved.sum()) >= max(8, share * int((area > 0).sum()))
+    return int(moved.sum()) >= 8
+
+
+def _soft_box(H, W, box, soft=4.0):
+    bx = _box_px(box, H, W)
+    if bx is None:
+        return None, None
+    x0, y0, x1, y1 = bx
+    m = np.zeros((H, W), np.float32)
+    m[y0:y1, x0:x1] = 1.0
+    return cv2.GaussianBlur(m, (0, 0), soft) * m, bx                       # (never past the box)
+
+
+def _grounds(pic, W, groups=5):
+    """The flat colours of a piece of a page, linework and lettering left out: (Lab colours, their shares largest first, the smoothed colours, how sure)."""
+    k = min(1.0, 420.0 / max(pic.shape[:2]))
+    h, w = max(8, int(round(pic.shape[0] * k))), max(8, int(round(pic.shape[1] * k)))
+    free = 1.0 - cv2.dilate(_stain_line_mask(pic, W), np.ones((3, 3), np.uint8)).astype(np.float32)
+    sg = max(1.2, 0.004 * W * k)
+    den = cv2.GaussianBlur(cv2.resize(free, (w, h), interpolation=cv2.INTER_AREA), (0, 0), sg)
+    num = cv2.GaussianBlur(cv2.resize(pic * free[..., None], (w, h), interpolation=cv2.INTER_AREA), (0, 0), sg)
+    field = np.clip(num / np.maximum(den, 1e-3)[..., None], 0.004, 1.0).astype(np.float32)
+    return field, den > 0.12, groups
+
+
+def _group(lab, groups):
+    cv2.setRNGSeed(7)
+    k = int(min(groups, max(1, len(lab) // 30)))
+    _c, lb, _cen = cv2.kmeans(lab.astype(np.float32), k, None, (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_COUNT, 25, 0.5), 2, cv2.KMEANS_PP_CENTERS)
+    lb = lb.ravel()
+    got = sorted(((float((lb == i).mean()), np.median(lab[lb == i], axis=0)) for i in range(k) if (lb == i).any()), key=lambda v: -v[0])
+    return got
+
+
+def _insist_ground(f, box):
+    """The main flat colour of the mark is brought to the colour round it; where that is the same already, pale paper goes to the page's paper or white."""
+    H, W = f.shape[:2]
+    bx = _box_px(box, H, W)
+    if bx is None or bx[2] - bx[0] < 6 or bx[3] - bx[1] < 6:
+        return None, "Mark a little more than that."
+    x0, y0, x1, y1 = bx
+    pad = int(max(0.4 * max(x1 - x0, y1 - y0), 0.02 * W, 10))
+    X0, Y0, X1, Y1 = max(0, x0 - pad), max(0, y0 - pad), min(W, x1 + pad), min(H, y1 + pad)
+    pic = np.ascontiguousarray(f[Y0:Y1, X0:X1, :3], np.float32)
+    field, ok, _n = _grounds(pic, W)
+    h, w = field.shape[:2]
+    sy, sx = h / float(pic.shape[0]), w / float(pic.shape[1])
+    inbox = np.zeros((h, w), bool)
+    inbox[int((y0 - Y0) * sy):int(math.ceil((y1 - Y0) * sy)), int((x0 - X0) * sx):int(math.ceil((x1 - X0) * sx))] = True
+    lab = cv2.cvtColor(field, cv2.COLOR_RGB2LAB)
+    if int((ok & inbox).sum()) < 30:
+        return None, "There are only black lines there."
+    have = _group(lab[ok & inbox], 5)[0][1]
+    near = [(sh, c) for sh, c in (_group(lab[ok & ~inbox], 6) if int((ok & ~inbox).sum()) >= 60 else [])
+            if sh >= 0.12 and np.linalg.norm(c - have) >= 3.0 and np.hypot(*(c - have)[1:]) <= 32.0 and -4.0 <= c[0] - have[0] <= 30.0]
+    want, how = (max(near, key=lambda v: v[0])[1], "the colour round it") if near else (None, "")
+    if want is None and have[0] >= 58.0 and np.hypot(have[1], have[2]) <= 48.0:
+        want, how = np.array(BARE_WHITE, np.float32), "white"
+        if np.linalg.norm(want - have) < 3.0:
+            want = None
+    if want is None:
+        return None, "That is the same colour as everything round it."
+    rgb1 = lambda c: cv2.cvtColor(np.asarray(c, np.float32).reshape(1, 1, 3), cv2.COLOR_LAB2RGB)[0, 0]
+    d = lab - have
+    ease = lambda v, lim: np.clip((lim[1] - v) / (lim[1] - lim[0]), 0, 1)
+    m = (ease(np.hypot(d[..., 1], d[..., 2]), (12.0, 18.0)) * ease(np.abs(d[..., 0]), (13.0, 19.0)) * ok * inbox).astype(np.float32)
+    edge = cv2.distanceTransform(np.pad(inbox.astype(np.uint8), 1), cv2.DIST_L2, 3)[1:-1, 1:-1]
+    m = cv2.GaussianBlur(m, (0, 0), 1.0) * np.clip(edge / max(1.5, 0.02 * min(h, w)), 0, 1)
+    gain = np.exp(m[..., None] * np.log(np.maximum(rgb1(want), 0.02) / np.maximum(field, 0.02))).astype(np.float32)
+    gain = cv2.resize(gain, (pic.shape[1], pic.shape[0]), interpolation=cv2.INTER_LINEAR)
+    res = f.copy()
+    sl = (slice(y0, y1), slice(x0, x1))
+    inner = (slice(y0 - Y0, y1 - Y0), slice(x0 - X0, x1 - X0))
+    dark = np.clip((pic[inner] @ LUMA - 0.06) / 0.12, 0, 1)[..., None]     # black ink stays black
+    res[sl][..., :3] = np.clip(pic[inner] * (1.0 + (gain[inner] - 1.0) * dark), 0, 1)
+    return res, "Nothing there looked like a stain, so the marked colour was brought to %s." % how
+
+
+def _on_any_ground(fn, f, box):
+    """`fn` (a lettering tool made for a light box) on lettering that stands on a mid or dark ground: the ground is made light for it, and back after."""
+    H, W = f.shape[:2]
+    bx = _box_px(box, H, W)
+    if bx is None:
+        return None
+    x0, y0, x1, y1 = bx
+    part = np.ascontiguousarray(f[y0:y1, x0:x1, :3], np.float32)
+    ground = np.maximum(np.percentile(part.reshape(-1, 3), 75, axis=0), 0.02).astype(np.float32)
+    mid = float(np.median(part @ LUMA))
+    tries = []
+    if mid > 0.12:                                                        # dark letters on a colour
+        tries.append((lambda v: np.clip(v / ground * 0.96, 0, 1), lambda v: np.clip(v / 0.96 * ground, 0, 1)))
+    if mid < 0.6:                                                         # light letters on a dark colour: as its negative
+        lo = np.percentile(part.reshape(-1, 3), 25, axis=0).astype(np.float32)
+        tries.append((lambda v: np.clip(1 - (v - lo) / np.maximum(1 - lo, 0.05), 0, 1), lambda v: np.clip((1 - v) * np.maximum(1 - lo, 0.05) + lo, 0, 1)))
+    if mid < 0.35:
+        tries.reverse()
+    for to, back in tries:
+        g = f.copy()
+        g[..., :3] = 0.96
+        g[y0:y1, x0:x1, :3] = to(part)
+        out, n = fn(g)
+        if n and seen(g, out):
+            res = f.copy()
+            moved = np.abs(out[y0:y1, x0:x1, :3] - g[y0:y1, x0:x1, :3]).max(-1) > 0.002
+            res[y0:y1, x0:x1, :3] = np.where(moved[..., None], back(np.asarray(out[y0:y1, x0:x1, :3], np.float32)), part)
+            if seen(f, res):
+                return res
+    return None
+
+
+def _bolder(f, box, s):
+    """Every stroke in the box that stands out from the ground round it, dark on light or light on dark, made stronger and a little thicker."""
+    m, bx = _soft_box(f.shape[0], f.shape[1], box, 1.5)
+    if m is None:
+        return None
+    y, x = slice(bx[1], bx[3]), slice(bx[0], bx[2])
+    part = np.ascontiguousarray(f[y, x, :3])
+    Y = part @ LUMA
+    k = max(15, int(0.05 * f.shape[1])) | 1
+    k = min(k, max(3, (min(Y.shape) - 1) | 1))
+    ground = cv2.medianBlur(to_u8(Y), min(k, 255)).astype(np.float32) / 255.0
+    dark, light = np.clip((ground - Y - 0.12) / 0.15, 0, 1), np.clip((Y - ground - 0.12) / 0.15, 0, 1)
+    if max(float((dark > 0.5).mean()), float((light > 0.5).mean())) < 0.004:
+        return None
+    up = float((light > 0.5).mean()) > float((dark > 0.5).mean())
+    k3 = np.ones((3, 3), np.uint8)
+    w = cv2.GaussianBlur(cv2.dilate(light if up else dark, k3), (0, 0), 0.6)[..., None] * m[y, x][..., None] * min(1.0, 0.75 * s)
+    grown = np.stack([(cv2.dilate if up else cv2.erode)(part[..., c], k3) for c in range(3)], -1)
+    goal = grown + (1.0 - grown) * 0.35 if up else grown * 0.55
+    res = f.copy()
+    res[y, x, :3] = np.clip(part * (1 - w) + goal * w, 0, 1)
+    return res if seen(f, res) else None
+
+
+def insist(kind, f, box=None, ref=None, strength=1.0, pt=None, mask=None, tone=(0, 0), paper=None):
+    """v0.37.59 ('The fix tools are used to further enhance the image'): each fix tool first works with the care it always had. When that changes nothing one can
+    see, the person has still pointed at something: this does the plain version of what the tool is for, there. The care (is it really a stain, is the colour rich
+    enough already) belongs to the automatic cleaning. `mask`: the brush stroke or area marked. Returns (image float32, what was done) or (None, why not)."""
+    f, _b = _as_float(f)
+    if f is None:
+        return None, "There is no picture."
+    f = np.ascontiguousarray(f, np.float32)
+    H, W = f.shape[:2]
+    s = float(np.clip(strength, 0.1, 3.0))
+    if kind in ("fix", "tape"):
+        if kind == "tape":
+            out, st = fix_spot(f, box, None, orig=ref)
+            if st.get("fixed_area") and seen(f, out):
+                return out, "No tape line found there, so its brown colour was lifted as a stain."
+        return _insist_ground(f, box)
+    if kind in ("colour", "recover"):
+        m, bx = _soft_box(H, W, box)
+        if m is None:
+            return None, "Mark a little more than that."
+        y, x = slice(bx[1], bx[3]), slice(bx[0], bx[2])
+        lab = cv2.cvtColor(np.ascontiguousarray(f[y, x, :3]), cv2.COLOR_RGB2LAB)
+        ab = cv2.GaussianBlur(lab[..., 1:3], (0, 0), max(1.0, 1.5 * max(H, W) / 1800.0))
+        C = np.hypot(ab[..., 0], ab[..., 1])
+        if float((C > 4.0).mean()) < 0.01:
+            return None, "There is only black, white or grey there, so there is no colour to strengthen. Add colour paints one in."
+        up = np.maximum(0.30 * s * C, np.minimum(4.0 * s, C)) * np.clip((C - 3.0) / 3.0, 0, 1)
+        g = (1.0 + up / np.maximum(C, 1.0) * m[y, x])[..., None]
+        lab2 = lab.copy()
+        lab2[..., 1:3] = lab[..., 1:3] * g
+        res = f.copy()
+        res[y, x, :3] = np.clip(cv2.cvtColor(lab2, cv2.COLOR_LAB2RGB), 0, 1)
+        return (res, "The colour there was rich already; it was made stronger still.") if seen(f, res) else (None, "The colour there cannot get any stronger.")
+    if kind == "pen":
+        for k in (1.7, 2.6):
+            out, n = remove_pen_marks(f, box, s * k, strict=False)
+            if n and seen(f, out):
+                return out, "A faint mark was found there and filled in from round it."
+        if mask is not None and 0 < int((mask > 0).sum()) <= 0.08 * H * W:
+            res8 = cv2.inpaint(to_u8(f), (mask > 0).astype(np.uint8), 3, cv2.INPAINT_TELEA)
+            return res8.astype(np.float32) / 255.0, "What you painted over was filled in from round it."
+        return None, "There is no line there that stands out. Paint over the mark itself with the brush."
+    if kind in ("spots", "whitedots"):
+        for k in (1.7, 3.0):
+            out, n = (f, 0) if kind == "whitedots" else remove_specks(f, box, min(3.0, s * k))
+            out, n2 = fill_white_dots(out, box, {"max_diam": WHITE_DOT_PARAMS["max_diam"] * s * k})
+            if (n or n2) and seen(f, out):
+                return out, "%d fainter or bigger spot(s) taken out." % (int(n) + int(n2))
+        return None, "Nothing there stands out as a spot."
+    if kind in ("bold", "text"):
+        fn = (lambda g: strengthen_lettering(g, box, max(s, 0.6))) if kind == "bold" else (lambda g: clean_text_box(g, box))
+        out = _on_any_ground(fn, f, box)
+        if out is None and kind == "bold":
+            out = _bolder(f, box, s)
+        return (out, "Lettering made bolder, whatever its size or ground." if kind == "bold" else "Lettering on a coloured ground cleaned; the ground kept its colour.") if out is not None else (
+            None, "No lettering found there. Mark whole lines of words.")
+    if kind == "keepcol":
+        if ref is None or ref.shape != f.shape:
+            return None, "The original scan of this page is not at hand."
+        out, n = keep_region(_as_float(ref)[0], f, box)
+        return (out, "The colour of the original scan was put back there.") if n and seen(f, out) else (None, "It has the colour of the original scan already.")
+    if kind == "setblack":
+        lab = cv2.cvtColor(np.ascontiguousarray(cv2.GaussianBlur(f[..., :3], (0, 0), 1.0)), cv2.COLOR_RGB2LAB)
+        if box is not None:
+            pt = ((box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0)
+        cx, cy = int(np.clip(pt[0], 0, 1) * (W - 1)), int(np.clip(pt[1], 0, 1) * (H - 1))
+        c = np.median(lab[max(0, cy - 3):cy + 4, max(0, cx - 3):cx + 4].reshape(-1, 3), axis=0)
+        if c[0] < 5.0:
+            return None, "That spot is black already."
+        d = np.linalg.norm((lab - c) * (0.7, 1.0, 1.0), axis=-1)
+        like = (d < 15.0).astype(np.uint8)
+        like[max(0, cy - 3):cy + 4, max(0, cx - 3):cx + 4] = 1
+        _n, lbl = cv2.connectedComponents(like, connectivity=4)
+        m = cv2.GaussianBlur(cv2.dilate((lbl == lbl[cy, cx]).astype(np.uint8), np.ones((3, 3), np.uint8)).astype(np.float32), (0, 0), 0.8)[..., None]
+        res = f.copy()
+        res[..., :3] = f[..., :3] * (1.0 - 0.97 * m)
+        return res, "That spot was not dark; the whole patch of that colour was turned black."
+    if kind == "tone":
+        c, l = float(tone[0]) / 100.0, float(tone[1]) / 100.0
+        lab = cv2.cvtColor(np.ascontiguousarray(f[..., :3]), cv2.COLOR_RGB2LAB)
+        L = lab[..., 0]
+        want = np.clip(L + 60.0 * l + 1.6 * c * (L - 50.0), 0, 100)
+        w = 1.0 if mask is None else cv2.GaussianBlur((mask > 0).astype(np.float32), (0, 0), 1.5)
+        lab[..., 0] = L + (want - L) * w
+        res = f.copy()
+        res[..., :3] = np.clip(cv2.cvtColor(lab, cv2.COLOR_LAB2RGB), 0, 1)
+        res = np.where(np.abs(lab[..., 0:1] - L[..., None]) > 1e-3, res, f) if f.shape[2] == 3 else res
+        return (res, "There is only paper or black there; it was changed too.") if seen(f, res) else (None, "It is as light or dark as it can get.")
+    if kind == "eraser":
+        out, n, _p = erase_strokes(f, [], 0.0, paper=paper, guard=False, mask=mask)
+        if n:
+            w = ink_weight(f)[..., None]
+            out = out * (1 - w) + f * w
+        return (out, "Printed colour erased to the paper colour; the black lines stay.") if n and seen(f, out) else (
+            None, "There are only black lines there. Untick 'Leave black lines alone' to erase them too." if n and seen(f, erase_strokes(
+                f, [], 0.0, paper=paper, guard=False, mask=mask)[0]) else "That is the paper colour already.")
+    if kind == "repair":
+        return None, "No crease or tear line there. Switch to Brush and paint over it."
+    return None, ""
+
+
 def review_reason(rep: dict, out: np.ndarray):
     """Why a page deserves a second look (or None). Flags use evidence that is reliable - how heavy the staining
     was, whether the paper is still uneven, whether colour had to be matched - NOT a guess about artwork."""
@@ -4723,6 +4969,58 @@ FILL_SPECK = 40        # a hole in the area with at most this many dark pixels (
 FILL_TOL = 12.0        # how far (Lab units) a colour may be from the clicked one and still count as the same area (the Colour match slider)
 
 
+def fill_area_any(rgb, x: float, y: float, tol: float):
+    """v0.37.59: Fill area as a person means it. On printed dots the one dot (or the gap between dots) under the click was the whole area; on solid black, or a
+    hair beside the area on its outline, there was none. Dots are looked at as the colour they make; a solid black shape is an area; a click on a thin line
+    takes the area next to it. Returns fill_area's mask, or None."""
+    m = fill_area(rgb, x, y, tol=tol)
+    H, W = rgb.shape[:2]
+    small = max(150, int(0.0004 * H * W))
+    if m is not None and int((m > 0).sum()) >= small:
+        return m
+    f = np.asarray(rgb[..., :3], np.float32) / (255.0 if rgb.dtype == np.uint8 else 1.0)
+    cx, cy = int(np.clip(x, 0, 1) * (W - 1)), int(np.clip(y, 0, 1) * (H - 1))
+    u8 = np.ascontiguousarray(to_u8(f))
+    g, lab8 = cv2.cvtColor(u8, cv2.COLOR_RGB2GRAY), cv2.cvtColor(u8, cv2.COLOR_RGB2LAB).astype(np.int16)
+    dark = (((g < FILL_INK) & (np.hypot(lab8[..., 1] - 128, lab8[..., 2] - 128) < FILL_INK_CHROMA)) | (g < FILL_BLACK)).astype(np.uint8)       # (black ink as fill_area sees it)
+    if dark[cy, cx]:
+        thick = max(6.0, 0.006 * W)
+        solid = (cv2.distanceTransform(np.pad(dark, 1), cv2.DIST_L2, 3)[1:-1, 1:-1] >= thick).astype(np.uint8)
+        r = int(2 * thick)
+        if solid[max(0, cy - r):cy + r + 1, max(0, cx - r):cx + r + 1].any():      # a black shape, not a line
+            k = 2 * int(thick) + 1
+            shape = cv2.dilate(solid, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))) & dark
+            _n, lbl = cv2.connectedComponents(shape, connectivity=4)
+            near = lbl[max(0, cy - r):cy + r + 1, max(0, cx - r):cx + r + 1]
+            if near.any():
+                return (lbl == np.bincount(near[near > 0]).argmax()).astype(np.uint8) * 255
+        r = max(3, int(0.012 * W))                                         # a thin line: the open spot nearest to the click
+        win = dark[max(0, cy - r):cy + r + 1, max(0, cx - r):cx + r + 1]
+        ys, xs = np.nonzero(win == 0)
+        if not len(ys):
+            return m
+        i = int(np.argmin((ys + max(0, cy - r) - cy) ** 2 + (xs + max(0, cx - r) - cx) ** 2))
+        cy, cx = int(ys[i]) + max(0, cy - r), int(xs[i]) + max(0, cx - r)
+        m2 = fill_area(rgb, cx / float(W - 1), cy / float(H - 1), tol=tol)
+        if m2 is not None and (m is None or int((m2 > 0).sum()) > int((m > 0).sum())):
+            m = m2
+        if m is not None and int((m > 0).sum()) >= small:
+            return m
+    line = _stain_line_mask(f, W) > 0
+    line &= cv2.morphologyEx(line.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
+    free = (~line).astype(np.float32)
+    sg = max(2.0, 0.0035 * max(H, W))
+    for k in (1.0, 2.0, 3.5):                                              # (coarse dots need more)
+        even = cv2.GaussianBlur(f * free[..., None], (0, 0), sg * k) / np.maximum(cv2.GaussianBlur(free, (0, 0), sg * k), 1e-3)[..., None]
+        even[line] = f[line]
+        m2 = fill_area(to_u8(even), cx / float(W - 1), cy / float(H - 1), tol=tol)
+        if m2 is not None and (m is None or int((m2 > 0).sum()) > int((m > 0).sum())):
+            m = m2
+        if m is not None and int((m > 0).sum()) >= small:
+            break
+    return m
+
+
 def fill_area(rgb, x: float, y: float, tol: float = FILL_TOL, gap: int = FILL_GAP, not_ink=None):
     """v0.37.27 ('perform the cleaning item within the section that is contained by black ink or is all the same contiguous color set'): the area
     round the clicked point (`x`, `y`: page fractions) like a colouring book's - it stops at black ink (with small gaps in the ink closed) and
@@ -5136,7 +5434,7 @@ def adjust_tone(out: np.ndarray, contrast: float = 0.0, light: float = 0.0, area
 
 
 _LUMW = np.array([0.299, 0.587, 0.114], np.float32)
-BRUSH_MAX_SHARE = 0.25          # one pencil / eraser stroke may cover at most this share of the page
+BRUSH_MAX_SHARE = 0.90          # one pencil / eraser stroke or area may cover at most this share of the page (v0.37.59: was a quarter: a big area did nothing)
 
 
 def stroke_mask(shape, strokes, width: float):
