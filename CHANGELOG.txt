@@ -1,3 +1,37 @@
+0.37.54 THE STAIN TOOL IS MADE ANEW; TAPE, STRENGTHEN, UNDO, SMALL BOXES AND WHY? IMPROVED; A HALF-DONE BOOK CAN BE CARRIED ON; NOTHING IS LOST WITHOUT A
+        QUESTION WHEN ANOTHER FOLDER IS OPENED.
+        1. WHAT WAS WRONG. 'Look deeply at the process flows and find and fix areas that need improvements. Make sure fix tools work as intended. Look for
+           15 items that will improve the cleaner'. Each was reproduced first, on the person's own sample pages and in the real window.
+           FIX TOOLS: (1) Stain found nothing on dark blue, purple or red print: everything darker than a mid grey was taken for black lines. (2) Stain
+           pulled the whole box to one clean colour: tan bricks and hair went white. (3) Tape smudge copied one colour's texture where several meet: worse than
+           the smudge in 12 of 23 tries. (4) Strengthen colour did the whole page for a small box: up to 6 s. (5) Contrast / light moved pixels
+           outside its area by 1 of 255. (6) A small box, dragged round a speck while zoomed in, was dropped without a word. (7) A click with a colour
+           that did not fit the stain took the first fix away. (8) Undo kept a whole page for every brush stroke (40 strokes: 647 MB). (9) Why? never
+           named the hand fix at the spot ('a hand fix'), and an error in Fill area was not caught.
+           PROCESS FLOWS: (10) Another folder opened (or Start over) while pages were being converted: the pages not written yet were dropped without
+           a word (55 of 60 in the test), and Next / Back stayed locked. (11) A paused run stayed 'Paused' in the next book, with the old count.
+           (12) Quit > Wait while converting was paused: it waited for ever. (13) A book done half in an earlier session began again from page 1.
+           (14) The computer could go to sleep in the middle of a run. (15) A book recipe's settings and file type stayed for every book after it.
+           (16) What a crash left in the temporary folder (up to several GB) stayed for a day.
+           DEBUGGING: a robot that presses buttons at random in the real window found one more: a page let go of (Start over) while it was got ready
+           for cleaning gave an error in error.log; so did one that was finished after another folder had been opened. 1400 presses since: no error, nothing stuck.
+        2. THE FIX. comic_cleaner.py: fix_spot / _fix_stain (STAIN_TOOL): the inks round the box and on the page are read, and at each place the tool
+           asks which of them, darkened by how strong a stain, looks like what is there; the strength may only change smoothly. remove_tape_smudge
+           uses it where the ground is not even (one_share). strengthen_colour works on the part round the box (TOOL_PAD). comic_cleaner_gui.py:
+           room_for_tool, edit_covers, Patch / History (an undo step keeps only what changed), _set_ref, _walk_off, _ok_to_drop, _carry_on (asks when pages of the
+           book are already in the output folder, newer than the originals), keep_awake, _leave_recipe, clear_old_work.
+        3. WHAT IS NOT CHANGED. The automatic cleaning: none of its steps were touched. The buttons and where they are.
+        4. LIMITS. Stain: brown things (wood, hair) next to a stain can still be lightened a little; lower Strength, or click a spot with the right colour. On pages
+           printed in dots it removes about as much as before (a third), with far less harm. A Stain or Tape fix saved by an older version is made anew by
+           the new method when its page is cleaned again. Carry on: the pages saved before have no step list until they are cleaned again, a flag for
+           a check is not remembered, and it cannot tell a page that was converted from one that was cleaned. Tape smudge and Recover faded still take
+           some seconds. Staying awake and the quicker clearing after a crash are for Windows only, and were tested here with a stand-in. Not run on Windows.
+        5. TESTS. edge_tools_tests.py v149_tools_and_flows (mutants that fail: dark print taken for lines, no 'another ink' rule, tape on mixed ground, pixels
+           outside moved, small boxes dropped, a part of a page undone, the first fix lost, paused run and conversion carried over, an old file taken
+           for the page). Measured on 180 made-up stains on 10 real pages (half of them not used while the method was made): 24-28% of a stain removed before,
+           59-60% now; change to the clean part of the box 4.9-5.2 before, 0.8-0.9 now (of 255); with a click for the colour 34% before, 69% now.
+           The golden set was not run: no step of the automatic cleaning changed.
+
 0.37.53 A PAGE FROM COMPLETED IS READY TO WORK ON; RE-CLEAN; THE PAGE MENU IS IN FIX TOOLS; THE ARROW BUTTONS ARE UNDER THE PICTURE; THE
         CHANGES ARE LISTED BY TYPE.
         1. WHAT WAS WRONG. 'When an image is pulled back from the completed section, it should be the cleaned image. It should not reclean the image

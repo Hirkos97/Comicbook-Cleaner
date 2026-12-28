@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.53"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.54"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import collections
@@ -3573,14 +3573,14 @@ def edge_started_only(before: np.ndarray, after: np.ndarray, zone_px: float):
 
 STAIN_TOOL = dict(
     tints=((0.14, 0.38, 0.91), (0.22, 0.48, 0.85), (0.38, 0.55, 0.74)),   # how a stain darkens red / green / blue: yellow, brown, nearly grey (the best fit is used)
-    step=0.06, most=1.2,      # the strengths tried (logarithm of the darkening): 0, 0.06 ... 1.2
+    step=0.06, most=0.84,     # the strengths tried (logarithm of the darkening): 0, 0.06 ... 0.84 (blue down to 46%)
     work=420, blur=1.3,       # the area is judged at most this many px across, its printing dots averaged (sigma, px on a 900 px wide page)
     inks=10, share=0.012,     # colours read from the ring round the box: at most this many, each at least this share of it
     page_inks=14, page_cost=0.35,   # ... and the page's other colours, a little less likely
     noise=0.05, fit=0.07,     # how well a colour must fit (logarithm); a dark ink is noisier
     worst=6.0,                # a pixel nothing explains counts at most this much
-    other=0.9, other_loose=2.0,   # ... and as 'just another colour, not stained' at most this much (loose: only when nothing was found otherwise)
-    calm=3.0, prior=0.10,     # the strength changes smoothly (sigma, px); no stain is the first guess
+    other=1.0, other_loose=2.0,   # ... and as 'just another colour, not stained' at most this much (loose: only when nothing was found otherwise)
+    calm=3.0, prior=0.10, strong=0.8,   # the strength changes smoothly (sigma, px); no stain, then a weak one, is the first guess
     reach=14,                 # the stain found for certain is followed this far (px) to its faint edge
 )
 
@@ -3669,7 +3669,7 @@ def _fix_stain(rgb, box, ref_xy, other):
 
     def calm(cost):
         a = np.stack([cv2.GaussianBlur(cost[..., q] * ok, (0, 0), P["calm"]) for q in range(len(levels))], -1) / wsum[..., None]
-        return a + P["prior"] * (levels > 0) + 0.25 * P["prior"] * levels
+        return a + P["prior"] * (levels > 0) + P["strong"] * levels ** 2                                # (a very strong stain is the less likely answer)
 
     def strength(a):                                                       # the cheapest strength, read between two levels
         q = a.argmin(-1)
@@ -6720,6 +6720,7 @@ TAPE_PARAMS = dict(
     min_share=0.02,  # less smudge than this share of the box = nothing to remove
     min_box=12,      # smallest box side (px)
     max_page=0.25,   # largest box, as a share of the page (a smudge is a patch, not a page) (v0.36.41: back to 25%; 0.36.40 had 40%)
+    one_dE=12.0, one_share=0.7,   # v0.37.54: the rebuild is for even ground: at least this share of what is round the box within this (Lab) of its middle colour
     budget=10.0,     # seconds the rebuild may take; what is left after that is smoothed in instead (the window never hangs)
 )
 
@@ -6764,6 +6765,15 @@ def remove_tape_smudge(out: np.ndarray, box, params: dict = None, info_out: dict
         info["message"] = "No clean paper or colour around the box to copy from."
         return out0, 0.0
     ref = np.median(m[ok], axis=0)                                   # the clean colour next to the smudge
+    if float((np.linalg.norm(m[ok] - ref, axis=-1) < P["one_dE"]).mean()) < P["one_share"]:
+        # v0.37.54: several colours round the box (a brick wall, a figure): copying texture that fits ONE of them made patches of the wrong colour (worse than the
+        # smudge in 12 of 23 tries). There the brown is lifted off the drawing instead, as the Stain tool does.
+        lifted = fix_spot(out, box)
+        info["lifted"] = True
+        if not lifted[1]["fixed_area"]:
+            info["message"] = "No smudge found in the box that could be told from the drawing round it. Try Clean > Stain and click a spot with the right colour."
+            return out0, 0.0
+        return back(lifted[0]), float(lifted[1]["fixed_area"])
     dL, db, da = ref[0] - m[..., 0], m[..., 2] - ref[2], m[..., 1] - ref[1]
     score = np.maximum(np.clip((dL - P["dL"]) / 8.0, 0, 1), np.clip((db - P["db"]) / 6.0, 0, 1))
     score = score * ((m[..., 1] > -6) & (m[..., 2] > -2) & (da < P["red_max"]) & (db > 1.0))

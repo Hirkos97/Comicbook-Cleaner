@@ -5711,7 +5711,7 @@ def v71_process_then_finalize():
 
     def ns_of(text):
         tree = ast.parse(text)
-        ns = {"threading": threading, "queue": queue, "traceback": traceback, "os": os, "Path": Path, "cc": cc, "time": time, "log_error": lambda *_a: None, "shutil": __import__("shutil"),
+        ns = {"sys": sys, "threading": threading, "queue": queue, "traceback": traceback, "os": os, "Path": Path, "cc": cc, "time": time, "log_error": lambda *_a: None, "shutil": __import__("shutil"),
               "tempfile": tempfile, "WORK_PREFIX": "ComicPageCleaner_work_", "WORK_LOCK": "in_use.lock", "json": __import__("json"), "job_sig": lambda j: j.sig}
         want = {"Saver", "needs_check", "drop_work", "clear_old_work"}
         app = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "App")
@@ -9475,7 +9475,7 @@ def v133_book_recipes():
         a._recipes = lambda: recs
         a._default_opts = lambda: a.opts
         a.cleaner = type("C", (), {"set_options": lambda s_, o: setattr(a, "set_to", o)})()
-        a.fmt = type("F", (), {"set": lambda s_, v: setattr(a, "fmt_to", v)})()
+        a.fmt = type("F", (), {"set": lambda s_, v: setattr(a, "fmt_to", v), "get": lambda s_: a.fmt_to or "webp"})()
         a._job_opts = lambda j: ("opts", dict(j.overrides))
         a.set_to = a.fmt_to = None
         return a
@@ -11338,9 +11338,225 @@ def v148_pulled_back_page():
           "self._nav_row = ttk.Frame(ccol)" in gui and 'icon_button(self._nav_row, "next"' in gui and 'icon_button(self._nav_row, "back"' in gui and 'uniform="nav"' in gui)
 
 
+def v149_tools_and_flows():
+    """v0.37.54 ('look deeply at the process flows ... Make sure fix tools work as intended. Look for 15 items that will improve the cleaner'): each of the 15, on made-up pages
+    where the right answer is known. Broken copies must fail."""
+    import contextlib, io, os, tempfile, time as _t, types
+    from PIL import Image
+    H, W = 900, 700
+    yy, xx = np.mgrid[0:H, 0:W]
+    grain = np.random.default_rng(4).normal(0, 1.5, (H, W, 1))
+    spot = np.clip(1.25 - np.hypot(yy - 430, xx - 350) / 60.0, 0, 1)[..., None] * np.array([0.10, 0.24, 0.44])
+    u8 = lambda a: np.clip(a + 0.5, 0, 255).astype(np.uint8)
+    blue = np.full((H, W, 3), (246, 243, 236), np.float32); blue[150:750, 100:600] = (42, 62, 128)              # a dark blue panel (luma 0.25)
+    wall = np.full((H, W, 3), (246, 243, 236), np.float32)                                                      # tan bricks, white between them
+    for r in range(8, H, 50):
+        for c in range(-40 + 45 * ((r // 50) % 2), W, 90):
+            wall[r:r + 40, max(c, 0):max(c + 78, 0)] = (222, 190, 140)
+    box = (0.36, 0.36, 0.64, 0.60)
+    bx = (slice(int(box[1] * H), int(box[3] * H)), slice(int(box[0] * W), int(box[2] * W)))
+
+    def stain(mod, page, ref=None):
+        """(share of the stain that is gone, mean change of the clean part of the box, anything changed outside it, stats)"""
+        page = page + grain
+        dirty = u8(page * (1 - spot))
+        out, st = mod.fix_spot(dirty.astype(np.float32) / 255.0, box, ref)
+        o, core, clean = mod.to_u8(out).astype(int), spot[..., 2] > 0.12, spot[..., 2] <= 0
+        e = lambda a, m: float(np.abs(a - u8(page).astype(int))[m].mean())
+        far = np.abs(o - dirty.astype(int)).max(-1); far[bx] = 0
+        inside = np.zeros((H, W), bool); inside[bx] = True
+        return 1 - e(o, core) / e(dirty.astype(int), core), e(o, clean & inside), int(far.max()), st
+    # 1, 2: the Stain tool
+    g_, harm, far, st = stain(cc, blue)
+    check("v149 Stain: a brown stain on dark blue print is found and lifted (%d%% of it), nothing outside the box" % (100 * g_), g_ > 0.6 and harm < 2 and far == 0 and st["fixed_area"] > 0, (round(g_, 2), round(harm, 2), far))
+    g_, harm, far, st = stain(cc, wall)
+    check("v149 Stain: on a wall of tan bricks the stain goes (%d%%) and the bricks stay tan (moved %.1f of 255)" % (100 * g_, harm), g_ > 0.4 and harm < 3 and far == 0, (round(g_, 2), round(harm, 2), far))
+    a, b = (cc.fix_spot(u8(wall * (1 - spot)).astype(np.float32) / 255.0, box)[0] for _i in range(2))
+    check("v149 Stain: the same box gives the same result (a saved fix is made again when the page is cleaned again)", np.array_equal(a, b))
+    check("v149 Stain: a clean flat colour is left alone", stain(cc, blue * 1.0)[3]["auto"] and cc.fix_spot(u8(blue + grain).astype(np.float32) / 255.0, box)[1]["fixed_area"] == 0)
+    m = mutant(("    return ((Y < 0.09) | ((Y < 0.45) & (thin > 0.10))).astype(np.uint8)", "    return (Y < 0.42).astype(np.uint8)"))
+    check("v149 (mutant): dark print taken for black lines, as before - noticed", stain(m, blue)[0] < 0.2, stain(m, blue)[0])
+    m = mutant(('        found = _fix_stain(rgb, box, None, STAIN_TOOL["other_loose"])', '        found = _fix_stain(rgb, box, None, 99.0)'), ('    found = _fix_stain(rgb, box, ref_xy, STAIN_TOOL["other"])', "    found = None"))
+    odd = blue.copy(); odd[332:372, 258:300] = (190, 150, 90)                                                   # an ink that is nowhere else on the page, and a stain beside it
+    keep = lambda mod: float(np.abs(mod.to_u8(mod.fix_spot(u8((odd + grain) * (1 - spot)).astype(np.float32) / 255.0, box)[0]).astype(int) - u8(odd + grain).astype(int))[335:365, 262:285].mean())
+    check("v149 Stain: a colour found nowhere else on the page is another ink, not a stain (moved %.1f; without that rule %.1f)" % (keep(cc), keep(m)), keep(cc) < 2 < keep(m), (keep(cc), keep(m)))
+
+    dirty = u8((wall + grain) * (1 - spot)).astype(np.float32) / 255.0
+    worse = lambda mod: float(np.abs(mod.to_u8(mod.remove_tape_smudge(dirty, box)[0]).astype(int) - u8(wall + grain).astype(int))[bx].mean())
+    m = mutant(("    one_dE=12.0, one_share=0.7,", "    one_dE=12.0, one_share=0.0,"))
+    check("v149 Tape smudge where several colours meet: lifted, not patched with one of them (error %.1f, was %.1f)" % (worse(cc), worse(m)), worse(cc) < 0.5 * worse(m), (worse(cc), worse(m)))
+
+    # 3, 4: Strengthen colour, Contrast / light
+    f = u8(wall + grain).astype(np.float32) / 255.0
+    t0 = _t.time(); out, share = cc.strengthen_colour(f * np.array([1, .97, .93], np.float32), f, box, 1.5); t0 = _t.time() - t0
+    same = out == f; pad = 60; same[bx[0].start - pad:bx[0].stop + pad, bx[1].start - pad:bx[1].stop + pad] = True
+    check("v149 Strengthen colour: stronger in the box, the rest of the page untouched (%.2f s)" % t0, share > 0.1 and bool(same.all()) and np.abs(out - f)[bx].mean() > 0.005, (share, bool(same.all())))
+    asked, real = [], cc.restore_colour
+    cc.restore_colour = lambda ref, o, *a, **k: (asked.append(o.shape), real(ref, o, *a, **k))[1]
+    try: cc.strengthen_colour(f, f, box, 1.5)
+    finally: cc.restore_colour = real
+    check("v149 ... and only the part round the box is worked on", bool(asked) and asked[0][0] * asked[0][1] < 0.4 * H * W, asked)
+    area = cc.poly_mask(f.shape, [(.3, .3), (.5, .3), (.5, .5), (.3, .5)])
+    outside = cv2.dilate(area, np.ones((81, 81), np.uint8)) == 0
+    pict = np.random.default_rng(5).integers(0, 256, (H, W, 3)).astype(np.uint8)
+    moved = lambda mod: int((mod.to_u8(mod.adjust_tone(pict.astype(np.float32) / 255.0, 20, 10, area=area)[0]) != pict)[outside].sum())
+    m = mutant(("    moved = newL != L ", "    moved = newL > -1 "))
+    check("v149 Contrast / light: not one pixel outside the area changes (before: %d values)" % moved(m), moved(cc) == 0 < moved(m), (moved(cc), moved(m)))
+
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+    # 5: small boxes
+    r = g.room_for_tool((0.5, 0.5, 0.503, 0.502), (3000, 2000))
+    check("v149 a tiny box is widened round its middle to what the tools need", all(abs(v - 0.5015) < 0.008 for v in r[::2]) and round((r[2] - r[0]) * 2000) == g.SMALLEST_BOX == round((r[3] - r[1]) * 3000), r)
+    check("v149 ... at the page's corner it stays on the page; a big box is not touched", g.room_for_tool((0, 0, .001, .001), (3000, 2000))[:2] == (0.0, 0.0) and g.room_for_tool((.1, .2, .5, .6), (3000, 2000)) == (.1, .2, .5, .6))
+    page = u8(blue + grain); page[432:436, 349:353] = 245
+
+    def tiny(mod):
+        got = []
+        p = types.SimpleNamespace(_split_drag=False, _fill_at=None, _stroke=None, _lasso=None, img=object(), _rubber=(100, 100), delete=lambda t: None, on_ref=None, _click=None, _drag=None,
+                                  _to_img=lambda x, y: (0.5 + (x - 103) / 4.0 / W, 0.4817 + (y - 103) / 4.0 / H), on_box=lambda *b: got.append(b))
+        mod.ImagePane._release(p, types.SimpleNamespace(x=112, y=112))                                            # 12 px on the screen, 3 px of the page, 4 times enlarged
+        return got
+    got = tiny(g)
+    n = g.spots_fix(page.astype(np.float32) / 255.0, g.room_for_tool(got[0], page.shape))[1] if got else 0
+    check("v149 a small box dragged round a speck while zoomed in reaches the tool, and the speck goes", n == 1, (got, n))
+    m = gui_mutant(("            else:                                                    # (v0.37.54: a box under half", "            elif abs(a[0] - b[0]) > 0.005 and abs(a[1] - b[1]) > 0.005:                                                    # (v0.37.54: a box under half"))
+    check("v149 (mutant): small boxes dropped - noticed", not tiny(m))
+    # 7: undo
+    rng = np.random.default_rng(6)
+    pics = [rng.integers(0, 256, (400, 300, 3)).astype(np.uint8)]
+    for k in range(12):
+        q = pics[-1].copy(); y, x = int(rng.integers(0, 350)), int(rng.integers(0, 250)); q[y:y + 40, x:x + 40] = rng.integers(0, 256, 3)
+        if k == 5: q = 255 - q                                         # (a change of the whole page)
+        if k == 8: q = q[:, 20:]                                       # (a trim)
+        if k == 10: q = pics[-1].copy()                                # (nothing changed)
+        pics.append(q)
+
+    def undo_all(mod):
+        j = mod.Job(Path("a.png"), Path("a.png"))
+        for q in pics[:-1]: j.history.append((q, {}))
+        size = sum(e[0].part.nbytes if isinstance(e[0], mod.Patch) else e[0].nbytes for e in j.history)
+        j.history = list(j.history)                                    # (Reset page keeps the list and puts it back)
+        return size, all(np.array_equal(j.history.pop()[0], q) for q in reversed(pics[:-1])) and not j.history
+    size, exact = undo_all(g)
+    check("v149 Undo: 12 steps back are exact, and take %d%% of the memory" % (100 * size / sum(q.nbytes for q in pics[:-1])), exact and size < 0.45 * sum(q.nbytes for q in pics[:-1]), (size, exact))
+    m = gui_mutant(("        if self and isinstance(self[-1][0], Patch):", "        if False:"))
+    try: bad = undo_all(m)[1]
+    except Exception: bad = False
+    check("v149 (mutant): Undo gives back a part of a page - noticed", not bad)
+    # 8: Why?
+    sh = (900, 600, 3); cov = g.edit_covers
+    check("v149 Why? knows the hand fix at a spot: a box, a stroke, an outline, the whole page", cov({"box": (.2, .2, .4, .4)}, .3, .3, sh) and not cov({"box": (.2, .2, .4, .4)}, .5, .3, sh)
+          and cov({"pts": [(.2, .2), (.6, .2)], "width": .02}, .4, .205, sh) and not cov({"pts": [(.2, .2), (.6, .2)], "width": .02}, .4, .25, sh) and cov({"pts": [(.5, .5)], "width": .04}, .51, .5, sh)
+          and cov({"poly": [(.1, .1), (.5, .1), (.1, .5)]}, .2, .2, sh) and not cov({"poly": [(.1, .1), (.5, .1), (.1, .5)]}, .45, .45, sh) and cov({"whole": True}, .9, .9, sh))
+
+    # 6: a click with a colour that does not fit
+    def second_click(mod):
+        j = mod.Job(Path("a.png"), Path("a.png")); j.clean, j.report = page.copy(), {}
+        j.history.append((page // 2, {})); j.edits, j.last_fix, said = [{"kind": "fix", "box": box}], box, []
+        w = types.SimpleNamespace(black_mode=False, _paint=None, _cur=lambda: j, _other_tool=lambda: False, pane_c=types.SimpleNamespace(set_marks=lambda *a: None), _persist_edits=lambda q: None,
+                                  status=types.SimpleNamespace(cget=lambda k: "Nothing in the box", configure=lambda text: said.append(text)), _show_state=lambda q, t: said.append(t), fix_marked=lambda: None)
+
+        def undo(): j.clean, _r = j.history.pop(); j.edits.pop(); j.last_fix = None
+        w.undo_fix = undo
+        mod.App._set_ref(w, .5, .5)
+        return np.array_equal(j.clean, page) and len(j.edits) == 1 and len(j.history) == 1 and j.last_fix == box, said
+    ok, said = second_click(g)
+    check("v149 Stain: a clicked colour that does not fit leaves the first fix as it was, and says so", ok and "first fix is kept" in said[-1], said)
+    m = gui_mutant(("        if first is not None and len(job.edits) < len(first[2]):", "        if False:"))
+    check("v149 (mutant): the first fix is lost - noticed", not second_click(m)[0])
+
+    # 9, 10, 11: another folder / Start over / Quit
+    def left_open(mod):
+        shut = []
+        w = types.SimpleNamespace(_direct_after=None, _conv_batch=[1, 2], _conv_paused=True, _conv_next_issue="x", _paused=True, _run={"t0": 1}, _run_issue="x", _save_win="win", _close_save_win=shut.append)
+        mod.App._walk_off(w)
+        return not w._conv_batch and not w._conv_paused and shut == ["win"], not w._paused and w._run is None and w._run_issue is None
+    check("v149 other pages opened: a conversion's window and its lock on Next / Back go", left_open(g)[0])
+    check("v149 other pages opened: a paused run does not carry over", left_open(g)[1])
+    m = gui_mutant(('        if getattr(self, "_conv_batch", None):                          # v0.37.54', '        if False:                          # v0.37.54'),
+                   ("        self._paused, self._run, self._run_issue = False, None, None    # v0.37.54", "        pass    # v0.37.54"))
+    check("v149 (mutant): both carried over - noticed", left_open(m) == (False, False), left_open(m))
+    asked = []
+    real, g.ask_choice = g.ask_choice, lambda *a, **k: (asked.append(a[2]), "no")[1]
+    try:
+        js = [types.SimpleNamespace(conv=k < 55) for k in range(60)]
+        w = types.SimpleNamespace(_finalizing=False, _stash=lambda j: None, _page=lambda: None, _unfinal=lambda: [], jobs=js, _saving=lambda j: j.conv, auto_accept=False)
+        no = g.App._ok_to_drop(w, "Open other pages?", "Open")
+        w._saving = lambda j: False
+        check("v149 other pages while 55 are being converted: asked first (Keep working keeps them); nothing going on: not asked", no is False and len(asked) == 1 and "55 page(s)" in asked[0]
+              and g.App._ok_to_drop(w, "a", "b") is True, asked)
+    finally:
+        g.ask_choice = real
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    q = gui[gui.index('            if ans == "wait":'):][:420]
+    check("v149 Wait, then quit goes on with a paused conversion", 'if getattr(self, "_conv_paused", False):' in q and "self._conv_pause()" in q)
+
+    # 12: awake
+    asked = []
+    check("v149 the computer is kept awake while there is work and may sleep after it", g.keep_awake(True, asked.append) and g.keep_awake(False, asked.append) and asked == [0x80000001, 0x80000000], asked)
+    check("v149 ... a refusal is no error", g.keep_awake(True, lambda v: 1 / 0) is False)
+    work = lambda **k: g.App._working(types.SimpleNamespace(**dict(dict(auto_accept=False, _finalizing=False, _direct=[], _want_save=[], _conv_paused=False, jobs=[]), **k)))
+    check("v149 ... work is a run, a conversion, a save; not a paused conversion, not an open page", work(auto_accept=True) and work(_want_save=[1]) and work(_direct=[1]) and work(jobs=[types.SimpleNamespace(resave=True)])
+          and not work(_want_save=[1], _conv_paused=True) and not work(jobs=[types.SimpleNamespace(resave=False)]))
+
+    # 13: carry on; 14: recipes; 15: leftovers
+    with tempfile.TemporaryDirectory() as td_:
+        td = Path(td_); (td / "in").mkdir(); (td / "out").mkdir()
+
+        def opened(mod, answer, edits=()):
+            js = []
+            for k in range(5):
+                p = td / "in" / ("%d.jpg" % k); p.write_bytes(b"x"); os.utime(p, (1000, 1000))
+                j = mod.Job(p, Path("B") / p.name); js.append(j)
+                o = td / "out" / ("%d.webp" % k)
+                if k < 3: o.write_bytes(b"y"); os.utime(o, (900, 900) if k == 2 else (2000, 2000))              # (page 3's file is older than the page)
+            for k in edits: js[k].edits = [{"kind": "fix"}]
+            said = []
+            mod.ask_choice = lambda *a, **k: (said.append(a[2]), answer)[1]
+            w = types.SimpleNamespace(jobs=js, _out=lambda j: td / "out" / (j.path.stem + ".webp"), cleaner=types.SimpleNamespace(generation=3), canvas_era="off", _edit_sig=mod.App._edit_sig, _final_key=lambda j: ("cleaned", "x", "webp", 0, "off"))
+            w._saved_before = lambda: mod.App._saved_before(w)
+            return mod.App._carry_on(w), [j.state for j in js], said
+        n, st, said = opened(g, "yes")
+        check("v149 a half-done book: the pages saved before count as finished, a file older than its page does not", n == 2 and st == ["saved", "saved", "pending", "pending", "pending"] and "2 of these 5" in said[0], (n, st, said))
+        check("v149 ... Start again (or closing the question): every page is to do, as before", opened(g, "no")[:2] == (0, ["pending"] * 5))
+        check("v149 ... a page with fixes not saved yet is still to do", opened(g, "yes", edits=(0,))[1][:2] == ["pending", "saved"])
+        m = gui_mutant(("st.st_size > 0 and st.st_mtime >= src.stat().st_mtime", "st.st_size > 0"))
+        check("v149 (mutant): an old file counts as this page - noticed", opened(m, "yes")[0] == 3)
+        old = td / (g.WORK_PREFIX + "crash"); old.mkdir(); (old / "a.png").write_bytes(b"x")
+        for p in (old / "a.png", old): os.utime(p, (_t.time() - 1200,) * 2)
+        plat = g.sys.platform
+        try:
+            g.sys.platform = "linux"; a = g.clear_old_work(td)
+            g.sys.platform = "win32"; b = g.clear_old_work(td)
+        finally:
+            g.sys.platform = plat
+        check("v149 what a crash left behind goes at the next start on Windows (where a folder in use cannot be deleted), after a day elsewhere", (a, b, old.exists()) == (0, 1, False), (a, b))
+        Image.fromarray(page).save(td / "p.png")
+
+        def let_go(mod):
+            """The page is let go of (Start over) while the sample pages are measured for it."""
+            c, j = mod.Cleaner(), mod.Job(td / "p.png", Path("B/p.png"))
+            c._ensure_profile = lambda *a, **k: mod.App._release(None, j)
+            said, mod.log_error = [], lambda t_: said.append(t_)
+            with contextlib.redirect_stderr(io.StringIO()): c._do_page(j)
+            return not j.error and not said and j.done.is_set()
+        m = gui_mutant(("cc.clean_array(scan, opts, profile=prof", "cc.clean_array(job._f, opts, profile=prof"))
+        check("v149 a page let go of while it is got ready for cleaning is no error (found by pressing buttons at random)", let_go(g) and not let_go(m))
+    var = types.SimpleNamespace(v="png"); var.get = lambda: var.v; var.set = lambda v: setattr(var, "v", v)
+    own, rec = cc.Options(), cc.Options(vibrance=0.1)
+    w = types.SimpleNamespace(_own=(own, "webp", rec, "png"), opts=rec, fmt=var, cleaner=types.SimpleNamespace(set_options=lambda o: None), _default_opts=lambda: None)
+    g.App._leave_recipe(w)
+    check("v149 a recipe's settings and file type end with its book", w.opts is own and var.v == "webp" and w._own is None)
+    w._own, w.opts, var.v = (own, "webp", rec, "png"), cc.Options(vibrance=0.9), "jpg"
+    g.App._leave_recipe(w)
+    check("v149 ... what was changed by hand meanwhile stays", w.opts.vibrance == 0.9 and var.v == "jpg")
+
+
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

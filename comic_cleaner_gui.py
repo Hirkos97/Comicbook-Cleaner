@@ -155,6 +155,8 @@ PULL_QUEUE_TEXT, PUSH_DONE_TEXT = "Return to Queue", "Push to Completed"   # v0.
 # on any page in QUEUE or COMPLETED brings that page in
 PAGE_MENU_TEXT, MORE_MENU_TEXT = "Page", "More"         # v0.37.36: the page's rare choices / the book's (Start over is in More)
 WAITING_TEXT = "Not processed yet. Nothing runs until you click Process."
+AWAKE_EVERY = 5000           # v0.37.54: how often (ms) the window looks whether the computer must stay awake
+SMALLEST_BOX = 26            # v0.37.54: px of the page: a box dragged smaller than this is widened to it (the largest least-size any fix tool has is 24)
 WORK_PREFIX, WORK_LOCK = "ComicPageCleaner_work_", "in_use.lock"
 BRUSH_W = 0.0035        # repair brush width, as a fraction of the page width
 FIX_OFF_TEXT, FIX_ON_TEXT = "Fix stain on art  (X)", "Fixing stain on art - click to stop  (X)"
@@ -2443,6 +2445,41 @@ class ContactSheet(tk.Toplevel):
         self._answer(done)
 
 
+def room_for_tool(box, shape, least=SMALLEST_BOX):
+    """v0.37.54: a box dragged tightly round a small mark, zoomed in, made at least `least` px wide and high about its middle: the tools need that much to
+    see what is round the mark (smaller boxes were ignored)."""
+    out = [0.0] * 4
+    for a, size in ((0, shape[1]), (1, shape[0])):
+        lo, hi = min(box[a], box[a + 2]), max(box[a], box[a + 2])
+        half, mid = max((hi - lo) / 2.0, 0.5 * least / size), (lo + hi) / 2.0
+        mid = min(max(mid, half), 1.0 - half) if half < 0.5 else 0.5
+        out[a], out[a + 2] = (lo, hi) if (hi - lo) * size >= least else (mid - half, mid + half)
+    return tuple(out)
+
+
+def edit_covers(e, x, y, shape):
+    """v0.37.54: is the spot (x, y: page fractions) in the area this hand edit was made on? (Why? compared the spot in pixels with boxes in page fractions,
+    so it never found the fix and said 'a hand fix'.)"""
+    if e.get("whole"):
+        return True
+    if e.get("poly"):
+        H, W = shape[:2]
+        m = cc.poly_mask(shape, e["poly"])
+        return bool(m[min(max(int(y * H), 0), H - 1), min(max(int(x * W), 0), W - 1)])
+    if e.get("pts"):
+        a = float(shape[0]) / max(shape[1], 1)                      # (the brush width is a share of the page's width)
+        ps = [(float(p[0]), float(p[1]) * a) for p in e["pts"]]
+        q, r = (x, y * a), 0.5 * float(e.get("width", 0.0))
+        for p1, p2 in zip(ps, ps[1:] or ps):
+            dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+            t = min(max(((q[0] - p1[0]) * dx + (q[1] - p1[1]) * dy) / max(dx * dx + dy * dy, 1e-12), 0.0), 1.0)
+            if math.hypot(q[0] - p1[0] - t * dx, q[1] - p1[1] - t * dy) <= r:
+                return True
+        return False
+    b = e.get("box")
+    return bool(b and len(b) == 4 and b[0] <= x <= b[2] and b[1] <= y <= b[3])
+
+
 def edit_applied(e):
     """True when a recorded hand edit is part of the page now (not switched off in the Changes list, not left out by a margin that leaves nothing to cut)."""
     return e.get("enabled", True) is not False and not e.get("skipped")
@@ -3982,8 +4019,57 @@ def ask_choice(parent, title, message, choices, default=0, cancel=None):
     return dlg.result
 
 
+class Patch:
+    """v0.37.54: a picture kept as the part that a later one changed (see History)."""
+    def __init__(self, box, part):
+        self.box, self.part = box, part
+
+    def on(self, later):
+        y0, y1, x0, x1 = self.box
+        pic = later.copy()
+        pic[y0:y1, x0:x1] = self.part
+        return pic
+
+
+def patch_of(before, later):
+    """`before` as a Patch on `later`, or `before` itself when the two have other sizes or differ over most of the page."""
+    if before.shape != later.shape:
+        return before
+    diff = (before != later).any(axis=2)
+    ys, xs = np.flatnonzero(diff.any(axis=1)), np.flatnonzero(diff.any(axis=0))
+    if not len(ys):
+        return Patch((0, 0, 0, 0), before[:0, :0].copy())
+    y0, y1, x0, x1 = int(ys[0]), int(ys[-1]) + 1, int(xs[0]), int(xs[-1]) + 1
+    if (y1 - y0) * (x1 - x0) > 0.5 * diff.size:
+        return before
+    return Patch((y0, y1, x0, x1), before[y0:y1, x0:x1].copy())
+
+
+class History(list):
+    """The page as it was before each hand fix, newest last: (picture, report[, geometry]). v0.37.54: every brush stroke kept a whole page (16 MB and up:
+    100 strokes, 2 GB). Only the newest entry is a whole picture now; the older ones hold what the next fix changed, and are whole again when Undo gets there."""
+    def append(self, entry):
+        if self and isinstance(self[-1][0], np.ndarray):
+            self[-1] = (patch_of(self[-1][0], entry[0]),) + tuple(self[-1][1:])
+        super().append(entry)
+
+    def pop(self):
+        entry = super().pop()
+        if self and isinstance(self[-1][0], Patch):
+            self[-1] = (self[-1][0].on(entry[0]),) + tuple(self[-1][1:])
+        return entry
+
+
 class Job:
     """One page: original + cleaned arrays (uint8 RGB), report, state."""
+
+    @property
+    def history(self):
+        return self._history
+
+    @history.setter
+    def history(self, entries):
+        self._history = entries if isinstance(entries, History) else History(entries)
 
     def __init__(self, path: Path, rel: Path):
         self.path, self.rel = path, rel
@@ -4038,6 +4124,7 @@ class Job:
         self.kept = None              # v0.37.52: where the pictures of its last cleaning are put aside for the fix tools (Cleaner._keep)
         self.trace = None             # the debug log of the last cleaning: a small picture + numbers per step (goes into a test sample)
         self.profile_used = None      # the batch profile this page was matched to
+        self.earlier = False          # v0.37.54: saved in an earlier session (App._carry_on): nothing is known of how it was cleaned
         self.canvas_ref = None        # v0.36.44: what the saver was given for the 300 DPI canvas (its 'info' says what was done; None = canvas off)
 
 
@@ -4051,10 +4138,12 @@ def drop_work(folder, fh=None):
         pass
 
 
-def clear_old_work(base=None, max_age=86400.0):
-    """At start-up: processed pages that a crash left behind. Only folders with this program's name that are more than a day old and not in use (Windows refuses to delete the lock file of
-    a window that is still open). Returns how many went; never raises."""
+def clear_old_work(base=None, max_age=None):
+    """At start-up: processed pages that a crash left behind. Only folders with this program's name that are not in use (Windows refuses to delete the lock file of a window that is still
+    open) and at least 10 minutes old (elsewhere, where the lock says nothing, a day; v0.37.54: a day on Windows too before: up to several GB stayed on the disk after a crash). Returns how many went; never raises."""
     n = 0
+    if max_age is None:
+        max_age = 600.0 if sys.platform == "win32" else 86400.0
     try:
         for d in Path(base or tempfile.gettempdir()).glob(WORK_PREFIX + "*"):
             try:
@@ -4069,6 +4158,22 @@ def clear_old_work(base=None, max_age=86400.0):
     except Exception:
         pass
     return n
+
+
+def keep_awake(on, call=None):
+    """v0.37.54: ask Windows not to put the computer to sleep while pages are cleaned or saved (a long run stopped when it did); `on` False takes that back. The
+    screen may still go dark. `call`: for the tests. Returns True when Windows was asked. Never raises."""
+    try:
+        if call is None:
+            if sys.platform != "win32":
+                return False
+            import ctypes
+            call = ctypes.windll.kernel32.SetThreadExecutionState
+            call.argtypes, call.restype = [ctypes.c_uint], ctypes.c_uint
+        call(0x80000001 if on else 0x80000000)                       # ES_CONTINUOUS (| ES_SYSTEM_REQUIRED); it ends with the program by itself too
+        return True
+    except Exception:
+        return False
 
 
 def default_workers():
@@ -4441,6 +4546,8 @@ class Cleaner(threading.Thread):
                 path.write_bytes(data)
                 self._kept.append((job, path, len(data)))
             job.kept = {"path": path, "sig": want, "report": dict(job.base_report), "profile": job.profile_used}
+        except FileNotFoundError:
+            pass                                               # (v0.37.54: other pages were opened meanwhile: the folder of these is gone, and so is the use of it)
         except Exception:
             log_error("Keeping a page's pictures: " + traceback.format_exc())
 
@@ -4545,10 +4652,11 @@ class Cleaner(threading.Thread):
                 return
             job.stages = []
             try:
-                if job.orig is None:
-                    rgb, meta = cc.load_rgb(job.path)
-                    job.orig, job.meta = cc.to_u8(rgb), meta
-                    job._f = rgb
+                scan = job._f                                  # (v0.37.54: held here: the page may be let go of (Start over) while the sample pages are measured)
+                if job.orig is None or scan is None:
+                    scan, meta = cc.load_rgb(job.path)
+                    job.orig, job.meta = cc.to_u8(scan), meta
+                    job._f = scan
                 key = self._group.get(job.path)
                 got = self._ensure_profile(gen, key)
                 opts = job.opts or self.opts
@@ -4557,7 +4665,7 @@ class Cleaner(threading.Thread):
                 prof = (got if key is not None else self.profile) if opts.consistency else None
                 holder = {}
                 tr = []
-                out, rep = cc.clean_array(job._f, opts, profile=prof, ref_out=holder, trace=tr,
+                out, rep = cc.clean_array(scan, opts, profile=prof, ref_out=holder, trace=tr,
                                           progress=lambda step, detail="...", _j=job: _j.stages.append((step, detail)))
                 cc.trace_close(tr, out)
                 job.trace, job.profile_used = tr, prof
@@ -4571,7 +4679,7 @@ class Cleaner(threading.Thread):
                 job.review, job.history, job.spot_box, job.spot_ref, job.peek = rep.get("review"), [], None, None, False
                 job.pre_geom = None                            # the pictures above are fresh: no hand trim / rotate has been made on them
                 self._keep(job, want)
-                job.fetch_failed = False
+                job.fetch_failed = job.earlier = False
                 self._unbake(job)
                 self._replay(job)
                 job.generation = gen
@@ -5075,7 +5183,7 @@ class ImagePane(tk.Canvas):
             if abs(e.x - start[0]) < 5 and abs(e.y - start[1]) < 5:
                 if self.on_ref:
                     self.on_ref(*b)                                  # a click: this spot has the correct colour
-            elif abs(a[0] - b[0]) > 0.005 and abs(a[1] - b[1]) > 0.005:
+            else:                                                    # (v0.37.54: a box under half a percent of the page was dropped without a word)
                 self.on_box(min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1]))
         click, self._click, self._drag = self._click, None, None
         if click is not None and self.img is not None and abs(e.x - click[0]) <= CLICK_SLOP and abs(e.y - click[1]) <= CLICK_SLOP:
@@ -6229,6 +6337,7 @@ class App(_TkBase):
         self._run = None                   # v0.36.94: the run's clock: {"t0", "times" (when each page was done), "done", "total"} for 'about N min left'
         self.walk = False                  # v0.36.84: Start cleaning is on (each page is cleaned when shown, Enter saves it)
         self._want_save, self._direct, self._direct_after = [], [], None    # v0.36.84: pages to save at once [(page, picture or None)], and the ones being written [(page, key, file)]
+        self._conv_batch, self._conv_paused = [], False    # v0.37.13: the pages of Convert issue / Convert all being saved (made at the first one before 0.37.54)
         self._batch_save = False           # v0.36.84: a Clean all remaining run: each page goes to the output folder as soon as it is cleaned
         self._work, self._work_fh = None, None     # v0.36.71: where processed pages wait for Finalize (a temporary folder, made when first needed)
         self._final = []                   # what Finalize is writing: [(page, key, file)]
@@ -6241,7 +6350,7 @@ class App(_TkBase):
             self.view_mode = "slider"
         self._split_pos = 0.5              # where the slider is (it starts in the middle and stays put from page to page)
         self.sel, self._anchor = set(), None     # v0.36.72: pages picked in the strip (Ctrl / Shift + click); empty = only the page on screen
-        clear_old_work()
+        threading.Thread(target=clear_old_work, daemon=True, name="old-work").start()   # (v0.37.54: beside the window: several GB took a while to go)
         self.fix_mode = False              # 'Fix stain on art' tool on?
         self.keep_mode = False             # 'Keep as is' tool on?
         self.text_mode = False             # 'Clean text box' tool on?
@@ -6341,6 +6450,7 @@ class App(_TkBase):
             pass
         self._set_controls(False)
         self._start_update_check()
+        self.after(AWAKE_EVERY, self._awake_tick)
 
     # -- update notice (a new version on GitHub)
     def _start_update_check(self):
@@ -7133,6 +7243,19 @@ class App(_TkBase):
         except Exception:
             pass
 
+    def _working(self):
+        """Pages are being cleaned, converted or saved (and the run is not paused)."""
+        return bool(self.auto_accept or self._finalizing or self._direct or (self._want_save and not getattr(self, "_conv_paused", False))
+                    or any(j.resave for j in self.jobs))
+
+    def _awake_tick(self):
+        """Every AWAKE_EVERY ms: keep the computer awake while there is work, let it sleep when there is none."""
+        on = self._working()
+        if on != getattr(self, "_awake", False):
+            self._awake = on
+            keep_awake(on)
+        self.after(AWAKE_EVERY, self._awake_tick)
+
     def _counts(self):
         """v0.36.94: (saved, waiting, flagged) for the progress line."""
         saved = sum(1 for j in self.jobs if self._saved_now(j))
@@ -7562,7 +7685,11 @@ class App(_TkBase):
     def _walk_off(self):
         """Start cleaning is off again (a new folder, Start over). Saves already handed to the saver finish by themselves."""
         self.walk, self._batch_save = False, False
+        self._paused, self._run, self._run_issue = False, None, None    # v0.37.54: a paused run is about these pages (the next book opened 'Paused')
         self._want_save, self._direct = [], []
+        if getattr(self, "_conv_batch", None):                          # v0.37.54: ... and so is a conversion: its window stayed, and Next / Back were locked for good
+            self._conv_batch, self._conv_paused, self._conv_next_issue, self._conv_stopped = [], False, None, None
+            self._close_save_win(getattr(self, "_save_win", None))
         if self._direct_after is not None:
             try:
                 self.after_cancel(self._direct_after)
@@ -8154,7 +8281,7 @@ class App(_TkBase):
         with self.saver._lock:
             res = self.saver.result.get(str(self._out(job)))
         if not self._due(job):
-            return "saved %s (%s)" % (res[1] if res else "", key[0])
+            return "saved %s (%s)" % (res[1] if res else "before", key[0])
         if res and res[0] == "error":
             return "SAVE FAILED at %s: %s" % (res[1], res[2])
         what = "will be converted, not cleaned" if job.conv else "cleaned"
@@ -8453,13 +8580,71 @@ class App(_TkBase):
         self._sample0 = self.sampler.count()               # this run's automatic test samples are counted from here
         self._folder_parts = (desc, out)
         self._set_folder("%s   ->   %s" % (desc, out))
+        self._leave_recipe()
         used = self._use_recipe(folders)                   # v0.37.40: the series' book recipe, if one was saved
-        self.show(0)                           # v0.36.71: the original only; nothing is cleaned until Process is clicked
+        there = self._carry_on()
+        if there:
+            self.idx = next((k for k, j in enumerate(self.jobs) if j.state == "pending"), 0)
+        self.show(self.idx)                    # v0.36.71: the original only; nothing is cleaned until Process is clicked
         self.status.configure(text="%d page(s) loaded, nothing is running. %sTick %s on pages that should only change file type, then press Enter on each page, "
                                    "or click %s to do them all." % (len(self.jobs), ("Book recipe '%s' used (More > Book recipes). " % used) if used else "",
                                                                     CONV_TEXT, CLEAN_ALL_TEXT))
+        if there:
+            left = len(self.jobs) - there
+            self.status.configure(text="%d page(s) were saved before and are in COMPLETED. %s" % (there, "%s does the other %d." % (CLEAN_ALL_TEXT, left) if left else
+                                                                                                 "Click one to look at it or work on it."))
+
+    def _saved_before(self):
+        """v0.37.54: the pages that have a saved file in the output folder, of the file type chosen and newer than the page itself (for a .cbz: than the .cbz), with
+        no hand fixes that wait to be saved."""
+        out = []
+        for j in self.jobs:
+            try:
+                src = cc.cbz_source_of(j.path.parent) or j.path
+                st = self._out(j).stat()
+                if st.st_size > 0 and st.st_mtime >= src.stat().st_mtime and not j.edits:
+                    out.append(j)
+            except OSError:
+                pass
+        return out
+
+    def _carry_on(self):
+        """v0.37.54: a book that was partly done in an earlier session (or before a crash): offer to go on with the rest. Every page counted as not done, so a
+        long batch began again from page 1. Returns how many pages are taken as finished."""
+        there = self._saved_before()
+        if not there:
+            return 0
+        n, left = len(there), len(self.jobs) - len(there)
+        text = ("%d of these %d pages are already saved in the output folder, from an earlier time.\n\nCarry on leaves them as they are (they are in COMPLETED, where you "
+                "can still open one) and only the other %d are to do." % (n, len(self.jobs), left) if left else
+                "All %d pages are already saved in the output folder, from an earlier time.\n\nOpen as finished puts them in COMPLETED, where you can look at them or work "
+                "on one." % n)
+        if ask_choice(self, APP_TITLE, text + "\n\nStart again does every page anew and replaces the saved ones.",
+                      [("Carry on with the other %d" % left if left else "Open as finished", "yes"), ("Start again", "no")], default=0, cancel="no") != "yes":
+            return 0
+        for j in there:
+            j.state, j.stage_gone, j.earlier = "saved", True, True
+            j.generation, j.done_sig = self.cleaner.generation, j.want_sig
+            j.saved_sig, j.final = self._edit_sig(j), self._final_key(j)
+            if getattr(self, "canvas_era", "off") != "off":
+                j.canvas_ref = {"info": None}                        # (saved on a larger canvas: the fix tools must not go on from that file)
+            j.done.set()
+        return n
 
     # -- v0.37.40: book recipes
+    def _leave_recipe(self):
+        """v0.37.54: the settings a book recipe brought are that series' only: the next book starts from your own again (they stayed for every book after it, and
+        its file type for good). A setting changed by hand meanwhile is kept."""
+        was, self._own = getattr(self, "_own", None), None
+        if was is None:
+            return
+        opts, fmt, r_opts, r_fmt = was
+        if self.opts == r_opts and opts != r_opts:
+            self.opts = opts
+            self.cleaner.set_options(self._default_opts())
+        if self.fmt.get() == r_fmt and fmt != r_fmt:
+            self.fmt.set(fmt)
+
     def _recipes(self) -> dict:
         r = cc.load_config().get("recipes")
         return r if isinstance(r, dict) else {}
@@ -8474,6 +8659,7 @@ class App(_TkBase):
         rec = self._recipes().get(name)
         if not isinstance(rec, dict):
             return None
+        own = (self.opts, self.fmt.get())
         new = recipe_options(rec, self.opts)
         if new != self.opts:
             self.opts = new
@@ -8485,6 +8671,7 @@ class App(_TkBase):
                 if j.overrides:
                     j.opts = self._job_opts(j)
                     j.want_sig = job_sig(j)
+        self._own = own + (self.opts, self.fmt.get())
         self._recipe_used = name
         return name
 
@@ -8557,6 +8744,11 @@ class App(_TkBase):
         if not self._finalizing:
             self._stash(self._page())
         lost = self._unfinal()
+        conv = sum(1 for j in self.jobs if j.conv and self._saving(j))
+        if conv and not self._finalizing:                            # v0.37.54: hundreds of pages still to be converted were dropped without a word
+            return ask_choice(self, APP_TITLE, "%s\n\n%d page(s) are still being converted. That stops: the pages not written yet are NOT saved%s.\n\nPages already "
+                              "saved stay saved." % (title, conv, ", and %d cleaned page(s) not saved yet are lost" % len(lost) if lost else ""),
+                              [(go, "yes"), ("Keep working", "no")], default=1, cancel="no") == "yes"
         if not lost and not self.auto_accept:
             return True
         shown = ", ".join(str(self.jobs.index(j) + 1) for j in lost[:10]) + (", ..." if len(lost) > 10 else "")
@@ -8586,11 +8778,12 @@ class App(_TkBase):
             self._stash(self._page())
         n_lost = len(self._unfinal())
         n_edit = sum(1 for j in self.jobs if j.edits)
-        wait = self.saver.pending()
+        wait = 0 if any(j.conv and self._saving(j) for j in self.jobs) else self.saver.pending()
+        n_conv = sum(1 for j in self.jobs if j.conv and self._saving(j))
         msg = ("Start over?\n\nThis clears the %d loaded page(s) and everything done to them in this session: hand edits (%d page(s)), "
                "strengths, tick boxes (Convert only too) and colour choices. You will be back at the opening screen to choose a folder again.\n\n"
                "%sPages already saved (%d) stay saved, your original files are never changed, and your Settings are kept.%s"
-               % (n, n_edit, ("%d CLEANED PAGE(S) ARE NOT SAVED YET and would be lost. Click %s first to keep them.\n\n" % (n_lost, FINAL_TEXT)) if n_lost else "", n_saved, ("\n\n%d page(s) still being saved will finish saving first." % wait) if wait else ""))
+               % (n, n_edit, ("%d CLEANED PAGE(S) ARE NOT SAVED YET and would be lost. Click %s first to keep them.\n\n" % (n_lost, FINAL_TEXT)) if n_lost else ("%d PAGE(S) ARE STILL BEING CONVERTED. That stops: the pages not written yet are not saved.\n\n" % n_conv) if n_conv else "", n_saved, ("\n\n%d page(s) still being saved will finish saving first." % wait) if wait else ""))
         if ask_choice(self, APP_TITLE, msg, [("Start over", "yes"), ("Keep working", "no")], default=1, cancel="no") != "yes":
             return
         self._reset_everything()
@@ -8951,6 +9144,9 @@ class App(_TkBase):
             w.show_live(title, self.cleaner.note or "Cleaning this page...", list(job.stages))
             w.show_steps(*self._steps_view(job)[:3], enabled=False, target=self._steps_view(job)[3])
             self._shown_stages = len(job.stages)
+        elif getattr(job, "earlier", False) and not job.edits:
+            w.show_report(title, [], "Saved in an earlier session. The fix tools go on from the saved page; 'Re-clean from the original' cleans it anew.", status="Saved earlier")
+            w.show_steps([], [], (0, 0), enabled=False, note="Re-clean the page to see and change its steps.")
         else:
             rows = describe_changes(job.report, self.opts)
             _ci = (getattr(job, "canvas_ref", None) or {}).get("info")
@@ -9650,6 +9846,8 @@ class App(_TkBase):
 
     @staticmethod
     def _describe(r):
+        if not r:                                                    # v0.37.54: (_carry_on: how it was cleaned is not known)
+            return "saved in an earlier session; the fix tools go on from it, Re-clean starts it anew"
         bits = []
         if r.get("angle"):
             bits.append("straightened %+.2f deg" % r["angle"])
@@ -10006,7 +10204,7 @@ class App(_TkBase):
                 t = t.replace(old, new)
             self.status.configure(text=t)
 
-    @safe_tool("Fill area")
+    @safe_tool("Why?")
     def toggle_why(self):
         """v0.37.31 ('Why did it do that?' - 'Click any spot on a cleaned page and see which steps changed it and by how much'): Y or the Why? button;
         while it is on a click on the cleaned page lists what changed that spot (WhyPopup). Any tool switched on turns it off."""
@@ -10022,6 +10220,7 @@ class App(_TkBase):
             self.status.configure(text=WHY_HINT)
         self._sync_tools()
 
+    @safe_tool("Why?")
     def _why_at(self, x, y):
         job = self._cur()
         if job is None or job.clean is None:
@@ -10036,10 +10235,9 @@ class App(_TkBase):
                                   - base[max(0, py - 2):py + 3, max(0, px - 2):px + 3].astype(np.float32)).mean(axis=(0, 1)).max())
                      if base is not None else None)
             for e in job.edits:
-                b = e.get("box")
                 if e.get("enabled", True) is False or e.get("kind") in GEOM_KINDS:
                     continue
-                if b and len(b) == 4 and b[0] <= px <= b[2] and b[1] <= py <= b[3]:
+                if edit_covers(e, x, y, job.clean.shape):
                     hand.append(edit_label(e))
             if moved is not None and moved > cc.WHY_SEEN and not hand:
                 hand.append("a hand fix")
@@ -10058,6 +10256,7 @@ class App(_TkBase):
         now = [int(v) for v in job.clean[int(round(y * (job.clean.shape[0] - 1))), int(round(x * (job.clean.shape[1] - 1)))][:3]]
         return WhyPopup(self, x, y, steps, hand, now, orig, moved, bool(getattr(job, "trace", None)))
 
+    @safe_tool("Fill area")
     def _fill_done(self, x, y):
         """v0.37.27 ('replace Freeform with a function where if I click ... it will perform the cleaning task more like a coloring book section ... within
         the section that is contained by black ink or is all the same contiguous color set'): the area round the click (cc.fill_area: black ink with small
@@ -10306,7 +10505,8 @@ class App(_TkBase):
             self.status.configure(text=info.get("message") or "No tape smudge found in that box.")
             return
         extra = " Part of it could not be matched and was smoothed in." if info.get("smoothed_px") else ""
-        self._commit_edit(out, "tape_smudges", "Tape smudge removed and the area rebuilt from the artwork around it.%s Z undoes, V compares." % extra,
+        how = "its brown lifted off the drawing (several colours meet there)" if info.get("lifted") else "the area rebuilt from the artwork around it"
+        self._commit_edit(out, "tape_smudges", "Tape smudge removed and %s.%s Z undoes, V compares." % (how, extra),
                           dict({"kind": "tape", "box": tuple(box)}, **({"sens": round(sens, 2)} if sens != 1.0 else {})))
 
     @safe_tool("Pen / pencil mark")
@@ -10391,8 +10591,7 @@ class App(_TkBase):
             msg = ("Recovered only a slight lift here (colour strength %.0f -> %.0f): the colours in that box are already close to "
                    "the richest of the same colour on this page. Raise the Strength slider, or Z to undo." % (before, after))
         else:
-            msg = ("Faded colour recovered in %.0f%% of that box (colour strength %.0f -> %.0f; colour only). Z undoes, V compares, "
-                   "" % (100 * share, before, after))
+            msg = "Faded colour recovered in %.0f%% of that box (colour strength %.0f -> %.0f; colour only). Z undoes, V compares." % (100 * share, before, after)
         self._commit_edit(out, "recovered_boxes", msg, {"kind": "recover", "box": tuple(box), "strength": strength})
 
     @safe_tool("Keep colour")
@@ -10823,6 +11022,8 @@ class App(_TkBase):
         job = self._cur()
         if job is None:
             return
+        if not (self.pencil_mode or self.tone_mode):
+            x0, y0, x1, y1 = room_for_tool((x0, y0, x1, y1), job.clean.shape)
         if self.pencil_mode:                                         # v0.36.83: Add colour with a box fills it
             self.pencil_area_marked([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
             return
@@ -10877,9 +11078,10 @@ class App(_TkBase):
             return
         if job is None or self._other_tool():
             return
-        paint = None
+        paint = first = None
         if job.spot_box is None and job.last_fix is not None:        # redo the automatic fix with the chosen colour
             box, paint = job.last_fix, getattr(job, "last_paint", None)
+            first = (job.clean, dict(job.report), list(job.edits), list(job.history), box, paint)
             self.undo_fix()
             job.spot_box = box
         if job.spot_box is None:
@@ -10892,6 +11094,13 @@ class App(_TkBase):
             self.fix_marked()
         finally:
             self._paint = None
+        if first is not None and len(job.edits) < len(first[2]):     # v0.37.54: nothing could be done with that colour: the first fix stays (it was gone)
+            said = self.status.cget("text")
+            job.clean, job.report, job.edits, job.history = first[:4]
+            job.spot_box = job.spot_ref = None
+            self._persist_edits(job)
+            self._show_state(job, "That colour did not fit the stain, so the first fix is kept. Click another spot, or Z takes it off. (%s)" % said)
+            job.last_fix, job.last_paint = first[4], first[5]
 
     def fix_marked(self):
         """Fix the stain in the marked box (clean colour: the one clicked, else found automatically)."""
@@ -11577,11 +11786,11 @@ class App(_TkBase):
         opts = job.opts or self.opts
         try:
             changes = ["[%s] %s: %s" % ("x" if on else " ", step, detail) for on, step, detail in describe_changes(job.report, opts)]
-            changes += ["hand edit: " + edit_label(e) for e in job.edits]
+            changes += ["hand edit: " + edit_label(e) for e in getattr(job, "baked", []) + job.edits]
             if job.review:
                 changes.append("flagged for review: %s" % job.review)
             settings = {"options": asdict(opts), "global_options": asdict(self.opts), "preset": job.preset or getattr(self, "preset_name", None),
-                        "page_overrides": dict(job.overrides), "hand_edits": [dict(e) for e in job.edits], "cover": bool(job.cover),
+                        "page_overrides": dict(job.overrides), "hand_edits": [dict(e) for e in getattr(job, "baked", []) + job.edits], "cover": bool(job.cover),
                         "page_state": job.state}
             if job.steps is not None:                               # the Changes list as the person left it (on / off, tuned values, the boxes' own settings)
                 settings["pipeline"] = job.steps.to_dict()
@@ -12571,7 +12780,7 @@ class App(_TkBase):
     @staticmethod
     def _close_save_win(w):
         try:
-            if w.winfo_exists():
+            if w is not None and w.winfo_exists():
                 w.destroy()
         except tk.TclError:
             pass                                                       # (the program was closed meanwhile)
@@ -12668,6 +12877,8 @@ class App(_TkBase):
                              [("Wait, then quit", "wait"), ("Quit anyway", "yes"), ("Keep working", "no")], default=0, cancel="no")
             if ans == "wait":
                 self._quit_when_saved = True
+                if getattr(self, "_conv_paused", False):               # v0.37.54: paused, it waited for ever
+                    self._conv_pause()
                 if not getattr(self, "_conv_batch", None):
                     self._save_progress_start([j for j in self.jobs if self._saving(j)])
                 else:
