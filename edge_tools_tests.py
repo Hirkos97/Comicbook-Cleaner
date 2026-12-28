@@ -5283,13 +5283,13 @@ def v129_page_belt_and_tools():
     t2, s2 = push_side(gm, J(state="pending"))
     t3, s3 = push_side(gm, J(state="saved", conv=True))
     check("belt: a cleaned page - 'Push to Completed', green", (t1, s1) == (gm.PUSH_DONE_TEXT, "Save.TButton"), (t1, s1))
-    check("belt: a page not cleaned yet - Enter only moves on, and the button says so (not green)", (t2, s2) == ("Next page\n(waiting)", "TButton"), (t2, s2))
+    check("belt: a page not cleaned yet - Enter only moves on, and the button says so (not green)", (t2, s2) == ("Next page (waiting)", "TButton"), (t2, s2))
     check("belt: a Convert only page - its original is pushed, green", s3 == "Save.TButton" and "original" in t3, (t3, s3))
     m = gui_mutant(('        self.btn_back.configure(text=side, style="Save.TButton" if saves else "TButton",',
                     '        self.btn_back.configure(text=PUSH_DONE_TEXT, style="Save.TButton",'))
     check("belt (mutant): always 'Push to Completed' in green, even when nothing is saved - noticed", push_side(m, J(state="pending")) != (t2, s2))
     check("belt: the right button pushes (Enter), the left pulls from the queue; Right / Left arrow keys pull",
-          'show_text=PUSH_DONE_TEXT)' in gui and '"Push to Completed  (Enter)", self.accept' in gui and "self.pull_queue, self._icons, px=30, show_text=PULL_QUEUE_TEXT" in gui
+          'show_text=PUSH_DONE_TEXT)' in gui and '"Push to Completed  (Enter)", self.accept' in gui and "self.pull_queue, self._icons, px=22, show_text=PULL_QUEUE_TEXT" in gui
           and 'self.bind("<Right>", hk(self.pull_queue' in gui and 'self.bind("<Left>", hk(self.pull_completed' in gui and 'self.bind("<Return>", hk(self.accept))' in gui)
 
     # the FIX TOOLS card: only the lines that apply
@@ -5313,11 +5313,10 @@ def v129_page_belt_and_tools():
 
     # the rows under the picture and the menus
     check("rows: THIS PAGE / WHOLE BOOK labels; the page row has no second Push; Process remaining images first and blue, More last",
-          "want = [w for w in [self.lbl_row_page, (self.btn_one if" in gui and "self.btn_conv, gap[1], self.btn_page] if w is not None]" in gui
+          "want = [w for w in [self.lbl_row_page, (self.btn_one if" in gui and "self.btn_conv, gap[1]] if w is not None]" in gui
           and "([self.lbl_row_book, self.btn_all] + ([self.btn_clean_issue] if many else []) + [self.btn_conv_all] +" in gui and 'style="Book.TButton")   # v0.36.92' in gui)
-    check("menus: Page has the page type, Enrich colour, Match colour and Save a test sample; More has Start over, in red; the top bar does not",
-          'add_cascade(label="Page type: Automatic"' in gui and 'label="Enrich colour..."' in gui and 'label="Match colour to another page..."' in gui
-          and 'label="Save a test sample..."' in gui and 'label="Start over...", command=lambda: self.start_over(), foreground="#ff8a80"' in gui
+    check("menus: the page's choices are in FIX TOOLS (v0.37.53: buttons, see v148); More has Start over, in red; the top bar does not",
+          "self._page_menu = PageButtons(self.page_box" in gui and 'label="Start over...", command=lambda: self.start_over(), foreground="#ff8a80"' in gui
           and "self.btn_startover.pack(" not in gui)
 
     # the card's lines really hide and come back (a real window)
@@ -7881,6 +7880,9 @@ def v96_one_list():
             self.name, self.on = name, False
         def winfo_manager(self):
             return "grid" if self.on else ""
+        def winfo_reqheight(self):
+            return 30
+
         def winfo_reqwidth(self):
             return 100
         def grid(self, **k):
@@ -7891,11 +7893,13 @@ def v96_one_list():
     class F:
         def columnconfigure(self, *a, **k):
             pass
+
+        rowconfigure = columnconfigure
     r = ns["R"]()
     r._acts, r._centre = F(), type("C", (), {"cget": lambda self, k: 600})()
     r.btn_approve, r.btn_reclean, r.btn_original = W("approve"), W("clean"), W("original")
     r.btn_accept, r.btn_conv, r.btn_one, r.lbl_acts_run = W("enter"), W("convert"), W("one"), W("note")
-    r.lbl_row_page, r.btn_page = W("label"), W("page")                   # (v0.37.36: THIS PAGE row; Push to Completed is beside the picture)
+    r.lbl_row_page = W("label")                                          # (v0.37.36: THIS PAGE row; Push to Completed is beside the picture)
     r.auto_accept = r._batch_save = r._paused = False
     r._fit_centre = lambda: None
     r._slot_gap = [W("gap1"), W("gap2")]
@@ -7906,7 +7910,7 @@ def v96_one_list():
     r._one_shown = True
     r._place_acts()
     shown = [w.name for w in (r.btn_accept, r.btn_conv, r.btn_one, r.lbl_acts_run) if w.on]
-    check("page buttons: a cleaned page also shows Clean again", shown == ["convert", "one"], shown)
+    check("page buttons: a cleaned page also shows Re-clean", shown == ["convert", "one"], shown)
     r._place_acts(True)
     shown = [w.name for w in (r.btn_accept, r.btn_conv, r.btn_one, r.lbl_acts_run) if w.on]
     check("page buttons: during Finish remaining images only the note shows", shown == ["note"], shown)
@@ -7964,9 +7968,9 @@ def v95_construction_line():
     check("line (mutant): saved pages that stay on CLEANED are noticed - the check can fail", parts(bad2)[1] != [3, 2, 1, 9])
     # (v0.37.0: left to right - TO DO | Next | the page | Back | CLEANED | COMPLETED; the tools under the belts)
     for txt, what in (("lcol.grid(row=0, column=0, rowspan=4", "QUEUE (over NEEDS REVIEW) at the left (v0.37.23 / 0.37.28)"), ("lwrap.grid(row=1, column=1, rowspan=3", "the tools beside it, the column's whole height (v0.37.28)"),
-                      ("self.btn_next.grid(row=1, column=2, rowspan=3", "Next beside the tools, at the picture's middle (v0.37.6)"),
+                      ("self.btn_next.grid(row=0, column=0, sticky=\"ew\"", "Return to Queue under the picture, left (v0.37.53)"),
                       ("ccol.grid(row=1, column=3, rowspan=3", "the picture's column in the middle (v0.37.6)"),
-                      ("self.btn_back.grid(row=1, column=4, rowspan=3", "Back right of the picture (v0.37.6)"),
+                      ("self.btn_back.grid(row=0, column=1, sticky=\"ew\"", "Push to Completed under the picture, right (v0.37.53)"),
                       ("self.belt_done.grid(row=1, column=0, sticky=\"nsew\", pady=(8, 0))", "NEEDS REVIEW under QUEUE (v0.37.28)"),
                       ('self._rtools.pack(side="bottom", fill="x"', "THIS PAGE under the picture (v0.37.6)"),
                       ("comp.grid(row=0, column=6, rowspan=4", "COMPLETED at the right end, the window's height (v0.37.6)"),
@@ -8385,7 +8389,7 @@ def v115_layout_queue_review_completed():
                        ('self._view_box = ttk.Frame(info)', "the view buttons beside the page's name"),
                        ("self._page_card_shown(anyon)", "THIS PAGE follows the tools"),
                        ('self._end_view("All pages are done.', "the main window empties after the last page"),
-                       ("want = [self.lbl_row_page, self.btn_approve, self.btn_reclean, self.btn_original, self.btn_page]", "Approve / Clean / Original on a page waiting for an OK"),
+                       ("want = [self.lbl_row_page, self.btn_approve, self.btn_reclean, self.btn_original]", "Approve / Re-clean / Original on a page waiting for an OK"),
                        ("self._goto_page(k)\n        self.comp_box.active = k", "one activation path for the strips")):
         check("layout: " + what, txt_ in gui)
     check("layout: the TO DO belt and its title are gone", 'Belt(line, "TO DO"' not in gui)
@@ -9288,7 +9292,7 @@ def v131_apply_choices_to_similar():
     _n, d2, _w, _a = run(m)
     check("similar choices (mutant): options not given - noticed", d2.overrides != ov)
     gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
-    check("similar choices: in the Page menu (Shift+M)", 'label="Apply to similar pages...  (Shift+M)", command=lambda: self.apply_to_similar()' in gui)
+    check("similar choices: a button in FIX TOOLS (v0.37.53; Shift+M)", 'PageButtons(' in gui and '5: "Similar pages..."' in gui and "(5, lambda: self.apply_to_similar())" in gui)
     check("similar choices: from Trim / rotate only the trim / rotate goes", "ov, tone = ({}, []) if own_only else copyable_choices(job)" in gui)
 
 
@@ -9560,7 +9564,7 @@ def v134_find_damage():
         other = type("J", (), {"clean": a8})()
         check("find damage: nothing is fixed when another page is on screen", gm.App._fix_damage(app, other, sug) == 0)
         gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
-        check("find damage: in the Page menu with F", 'label="Find damage...  (F)", command=lambda: self.find_damage()' in gui and '("f", self.find_damage)' in gui)
+        check("find damage: a button in FIX TOOLS (v0.37.53), and F", '6: "Find damage  (F)"' in gui and "(6, lambda: self.find_damage())" in gui and '("f", self.find_damage)' in gui)
 
     src = Path(__file__).resolve().parent / "regress_pages" / "terrytoons066_pen" / "original.jpg"
     if not src.exists():
@@ -9602,6 +9606,9 @@ def v135_steady_page_row_and_move():
         def winfo_reqwidth(self):
             return self.w
 
+        def winfo_reqheight(self):
+            return 30
+
         def grid(self, row=0, column=0, **k):
             self.at = (row, column)
 
@@ -9612,12 +9619,14 @@ def v135_steady_page_row_and_move():
         def columnconfigure(self, *a, **k):
             pass
 
+        rowconfigure = columnconfigure
+
     def lay(R, review, one_shown, widths):
         r = R()
         r._acts, r._centre = F(), type("C", (), {"cget": lambda s_, k: 1000})()
         r.btn_approve, r.btn_reclean, r.btn_original = W("approve", widths[0]), W("clean", widths[1]), W("original")
         r.btn_accept, r.btn_conv, r.btn_one, r.lbl_acts_run = W("enter"), W("convert", widths[2]), W("one", widths[3]), W("note")
-        r.lbl_row_page, r.btn_page = W("label", 60), W("page", 50)
+        r.lbl_row_page = W("label", 60)
         r._slot_gap = [W("gap1"), W("gap2")]
         r.auto_accept = r._batch_save = r._paused = False
         r._fit_centre = lambda: None
@@ -9633,17 +9642,17 @@ def v135_steady_page_row_and_move():
     b = lay(R, False, True, (100, 100, 180, 160))             # longer words in Convert only / Clean again
     c = lay(R, True, True, (120, 100, 100, 100))              # a page waiting for an OK
     d = lay(R, False, False, (100, 100, 100, 100))            # no Clean again
-    check("page row: Page stays in its slot (normal %s, longer words %s, waiting for an OK %s, no Clean again %s)"
-          % (a.btn_page.at, b.btn_page.at, c.btn_page.at, d.btn_page.at),
-          a.btn_page.at is not None and a.btn_page.at == b.btn_page.at == c.btn_page.at == d.btn_page.at)
-    check("page row: Approve takes the first slot (where Clean again is)", a.btn_one.at is not None and c.btn_approve.at == a.btn_one.at)
+    check("page row: the second button stays in its slot (normal %s, longer words %s, waiting for an OK %s, no Re-clean %s)"
+          % (a.btn_conv.at, b.btn_conv.at, c.btn_reclean.at, d.btn_conv.at),
+          a.btn_conv.at is not None and a.btn_conv.at == b.btn_conv.at == c.btn_reclean.at == d.btn_conv.at)
+    check("page row: Approve takes the first slot (where Re-clean is)", a.btn_one.at is not None and c.btn_approve.at == a.btn_one.at)
     check("page row: an empty slot holds Clean again's place (Convert only does not move)",
           d.btn_conv.at == a.btn_conv.at and d._slot_gap[0].at == a.btn_one.at)
     old = 'else gap[0]),   # slot where a button is'
     bad = build(gui.replace(old, 'else None),   # slot where a button is')) if gui.count(old) == 1 else None
     if bad is not None:
         a2, d2 = lay(bad, False, True, (100,) * 4), lay(bad, False, False, (100,) * 4)
-        check("page row (mutant): no empty slot - the buttons move, noticed", a2.btn_page.at != d2.btn_page.at)
+        check("page row (mutant): no empty slot - the buttons move, noticed", a2.btn_conv.at != d2.btn_conv.at)
     else:
         check("page row (mutant): the line to break was found", False)
     check("move: a Move (H) button over the picture follows the way of selecting, and picking a tool ends Move",
@@ -10388,7 +10397,7 @@ def v136_settings_fits_screen():
 
 
 def v137_page_menu_in_run():
-    """v0.37.44 ('how do I create a sample now?'): the Page menu stays beside Pause / Resume and Stop; while the run goes only the test sample
+    """v0.37.44 ('how do I create a sample now?'): the page's choices (v0.37.53: in FIX TOOLS) stay in sight; while the run goes only the test sample
     can be picked (the picture shows another page than the one being cleaned). The pausing itself is checked by --window-check."""
     g = gui_mutant()
     if g is None:
@@ -10403,7 +10412,7 @@ def v137_page_menu_in_run():
                 self.st[i] = state
 
     def app(mod, live, paused):
-        names = ("btn_accept", "btn_conv", "btn_one", "btn_approve", "btn_reclean", "btn_original", "btn_page", "lbl_acts_run", "lbl_row_page")
+        names = ("btn_accept", "btn_conv", "btn_one", "btn_approve", "btn_reclean", "btn_original", "lbl_acts_run", "lbl_row_page")
         a = type("A", (), {k: getattr(mod.App, k) for k in ("_place_acts", "_page_menu_live", "_run_view_on")})()
         for n in names:
             setattr(a, n, n)
@@ -10415,12 +10424,10 @@ def v137_page_menu_in_run():
         return a
     only = {0: "disabled", 1: "disabled", 2: "disabled", 4: "normal", 5: "disabled", 6: "disabled", 7: "disabled", 8: "disabled"}
     go, held = app(g, True, False), app(g, False, True)
-    check("v137 Page is beside Pause / Stop while a run goes and while it is paused",
-          go._acts_want == held._acts_want == ["lbl_acts_run", "btn_page"], (go._acts_want, held._acts_want))
+    check("v137 under the picture only Pause / Stop while a run goes and while it is paused (v0.37.53)",
+          go._acts_want == held._acts_want == ["lbl_acts_run"], (go._acts_want, held._acts_want))
     check("v137 while the run goes only the test sample can be picked; paused, nothing is taken off", go._page_menu.st == only
           and set(held._page_menu.st.values()) == {"normal"}, (go._page_menu.st, held._page_menu.st))
-    m = app(gui_mutant(("want = [self.lbl_acts_run, self.btn_page]", "want = [self.lbl_acts_run]")), True, False)
-    check("v137 (mutant): without Page in the row - noticed", "btn_page" not in m._acts_want)
     m = app(gui_mutant(("            if live:\n                for i_ in (0, 1, 2, 5, 6, 7, 8):", "            if live:\n                for i_ in ():")), True, False)
     check("v137 (mutant): the choices that change a page left on - noticed", m._page_menu.st != only)
 
@@ -10570,8 +10577,8 @@ def v140_remove_typing():
     if g is None:
         return
     src = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
-    check("v140 Typing is in Repair, and both choices are in Page", ("typing", "Typing...", "") in g.GROUP_TOOLS["repair"]
-          and 'label="Remove Internet Archive text and logo"' in src and 'label="Remove typing..."' in src)
+    check("v140 Typing is in Repair, and both choices are buttons in FIX TOOLS (v0.37.53)", ("typing", "Typing...", "") in g.GROUP_TOOLS["repair"]
+          and "(7, lambda: self.remove_ia())" in src and "(8, lambda: self.open_typing())" in src and g.PageButtons.TEXT[7] == "Remove Internet Archive logo")
 
 
 def v141_picture_to_the_edge():
@@ -11188,9 +11195,152 @@ def v147_from_the_current_page():
         check("v147 (mutant): a change of steps is ignored - noticed", not again(m, c2, j2)[0])
 
 
+def v148_pulled_back_page():
+    """v0.37.53 ('When an image is pulled back from the completed section, it should be the cleaned image. It should not reclean the image from scratch and
+    the fix tools should become active immediately ... the user can click re-clean to start the image from the starting point' / 'The page drop-down should
+    be expanded and placed in the box with the fix tools'). The real Cleaner and the window's own code on a made-up page. Broken copies must fail."""
+    import tempfile, threading, time as _t, types
+    from PIL import Image
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+    rng = np.random.default_rng(3)
+    im = np.clip(np.array([226, 205, 160], np.float32) + rng.normal(0, 4, (420, 300, 3)), 0, 255)
+    im[60:200, 40:260] = (70, 90, 150); im[90:98, 60:240] = (20, 20, 20)
+    fix = {"kind": "trim", "frac": [0.05, 0.04, 0.03, 0.02], "keep": False, "id": "f1"}
+    with tempfile.TemporaryDirectory() as td_:
+        td = Path(td_)
+        Image.fromarray(im.astype(np.uint8)).save(td / "p.png")
+
+        def finished(mod, kept):
+            """A page cleaned, trimmed by hand, saved and let go of; the window's part is a stand-in with the real _saved_files."""
+            c = mod.Cleaner()
+            c.keep_path = (lambda j: td / ("%x.kept" % id(j))) if kept else (lambda j: None)
+            j = mod.Job(td / "p.png", Path("B/p.png"))
+            c._do_page(j)
+            assert not j.error, j.error
+            j.edits = [dict(fix)]
+            c._replay(j)
+            w = types.SimpleNamespace(saver=types.SimpleNamespace(busy_for=lambda p: False), _dst=lambda j_: td / "none.png", _dst_o=lambda j_: td / "o.png")
+            w._edit_sig = mod.App._edit_sig
+            w._changed_since_save = lambda j_: mod.App._changed_since_save(w, j_)
+            c.saved_files = lambda j_: mod.App._saved_files(w, j_)
+            out = td / "out.png"
+            Image.fromarray(j.clean).save(out); Image.fromarray(j.ref).save(td / "o.png")
+            j.state, j.saved_sig, j.stage_gone = "saved", mod.App._edit_sig(j), True
+            j.final = ("cleaned", str(out), "png", j.stage_ver, "off")
+            looks = j.clean.copy()
+            mod.App._release(None, j)
+            return c, j, looks
+
+        def pull(mod, c, j):
+            """(brought back?, cleaned?, seconds) - every worker is busy with other pages, as in a run (none is started here)."""
+            asked, real, t0 = [], mod.cc.clean_array, _t.time()
+            mod.cc.clean_array = lambda *a, **k: (asked.append(1), real(*a, **k))[1]
+            try:
+                ok = c.fetch(j)
+                if ok:
+                    j.done.wait(30)
+            finally:
+                mod.cc.clean_array = real
+            return ok, bool(asked), _t.time() - t0
+        for kept in (True, False):
+            c, j, looks = finished(g, kept)
+            ok, cleaned, s = pull(g, c, j)
+            what = "its pictures were put aside" if kept else "nothing was put aside: from its saved file"
+            check("v148 pulled back (%s): the cleaned page, not cleaned again, without waiting for the pages being cleaned (%.1f s)" % (what, s),
+                  ok and not cleaned and j.clean is not None and np.array_equal(j.clean, looks) and not c.active_count(), (ok, cleaned))
+            check("v148 ... the tools have what they work on, and the page does not count as changed",
+                  j.base is not None and j.orig is not None and j.ref is not None and j.ref.shape == j.clean.shape and j.done.is_set()
+                  and j.saved_sig == g.App._edit_sig(j) and j.generation == c.generation and j.done_sig == j.want_sig)
+            check("v148 ... its hand fix is there once (on the list %d, in the picture %d)" % (len(j.edits), len(j.baked)), (len(j.edits), len(j.baked)) == ((1, 0) if kept else (0, 1)))
+        # saved file: a second fix, then a full cleaning (a step was changed): both fixes are back, in order
+        j.edits.append(dict(fix, id="f2")); j.generation = -1; j.clean = None
+        c._do_page(j)
+        check("v148 cleaned again after a step was changed: the fixes that were in the picture come back too, first", [e["id"] for e in j.edits] == ["f1", "f2"] and not j.baked, [e.get("id") for e in j.edits])
+        m = gui_mutant(("            job.edits, job.baked = job.baked + job.edits, []", "            job.baked = []"))
+        c2, j2, _l = finished(m, False); pull(m, c2, j2); j2.generation = -1; j2.clean = None; c2._do_page(j2)
+        check("v148 (mutant): the fixes in the picture lost by the next cleaning - noticed", not j2.edits)
+        # when it cannot be brought back
+        c, j, looks = finished(g, False); j.stage_ver += 1
+        check("v148 a page changed since it was saved is not taken from the old file", pull(g, c, j)[0] is False)
+        c, j, looks = finished(g, False); j.canvas_ref = {"info": "x"}
+        check("v148 a page saved on a larger canvas is not taken from that file", pull(g, c, j)[0] is False)
+        c, j, looks = finished(g, False); (td / "out.png").write_bytes(b"not a picture")
+        ok, cleaned, s = pull(g, c, j)
+        check("v148 a damaged saved file: no error, and not tried again (a tool then cleans the page, as before)", ok and j.clean is None and j.done.is_set() and j.fetch_failed and c.fetch(j) is False and not j.error)
+        c, j, looks = finished(g, False); j.resave = True
+        check("v148 a page that is to be cleaned again is not brought back", c.fetch(j) is False)
+
+        # Re-clean and Undo: the window's own code
+        def reclean(mod):
+            c, j, looks = finished(mod, False)
+            pull(mod, c, j)
+            j.edits.append(dict(fix, id="f2"))
+            r = type("R", (), {})()
+            r.jobs, r.idx, r._rerun_id, r.cleaner, said = [j], 0, None, c, []
+            r._targets, r._page, r._busy_now, r._cur = lambda: [j], lambda: j, lambda: False, lambda: j
+            r._tools_off = r._start_resave = r.refresh_strip = lambda: None
+            r.show, r._persist_edits, r._job_opts = lambda i: None, lambda j_: None, lambda j_: None
+            r.status = types.SimpleNamespace(configure=lambda text: said.append(text))
+            r._show_state = lambda j_, t: said.append(t)
+            r.reprocess_current = lambda: said.append("cleaned once more")
+            mod.App.process_one(r)
+            c.q.get_nowait()
+            n = len(j.edits) + len(j.baked)
+            c._do_page(j)
+            j.resave = False
+            whole = j.clean.shape
+            mod.App._undo_full_reset(r, j)
+            return n, whole, [e["id"] for e in j.edits], j.clean.shape, looks.shape, said
+        n, whole, back, now, looks_, said = reclean(g)
+        check("v148 Re-clean starts from the original scan without the hand fixes (%s, was %s) and says so" % (whole[:2], looks_[:2]), n == 0 and whole != looks_ and "Undo" in said[0], (n, whole, said))
+        check("v148 Undo after Re-clean puts every fix back on the page (%s)" % (now[:2],), back == ["f1", "f2"] and now != whole and "cleaned once more" not in said, (back, now, said))
+        m = gui_mutant(('if go == [cur] and cur.state == "saved" and (cur.baked or cur.edits):', "if False:"))
+        try:
+            kept_fix = reclean(m)[0]
+        except Exception:
+            kept_fix = "stopped"
+        check("v148 (mutant): Re-clean keeps the fixes - noticed", kept_fix != 0, kept_fix)
+
+    # the page's choices as buttons
+    listed = [i for row in g.PageButtons.ROWS for i in row]
+    check("v148 every choice of the old Page menu is a button, with a hint", sorted(listed) == [0, 1, 2, 4, 5, 6, 7, 8] == sorted(g.PageButtons.TEXT) == sorted(g.PageButtons.TIPS), listed)
+
+    # what was done, by type of change
+    import restoration_session as rs
+    of = {}
+    for t, keys in g.CHANGE_TYPES:
+        for k in keys:
+            of.setdefault(k, []).append(t)
+    every = [k for k, _l, _o in rs.AUTO_STEPS] + [k for k, _l, _o in rs.OPTIONAL_STEPS] + list(rs.MAIN_IDS)
+    lost = [k for k in every if len(of.get(k, ())) != 1]
+    check("v148 every step of the cleaner belongs to one type of change (%d steps)" % len(every), not lost, lost)
+    L = lambda kind, on, act, name="x", detail="", flag=False: dict(kind=kind, on=on, act=act, name=name, detail=detail, flag=flag, partial=False)
+    lines = [L("row", True, ("toggle", "step_page_2"), "Stain & Foxing", "1.7% of the page"), L("edit", True, ("box", "f1"), "Fix stain"), L("row", False, ("toggle", "step_colour_2"), "Tint"),
+             L("row", True, ("toggle", "step_colour_5"), "Spot Color"), L("switch", True, ("switch", "levels", False), "Auto lighting (shadows)", "black point 17"),
+             L("switch", False, ("switch", "color", True), "Fix yellowing", "taken off"), L("switch", False, ("force", "deskew", True), "Straighten", "not needed on this page - tick to force it on"),
+             L("switch", False, ("switch", "thin_text", True), "Thin", "optional - not recommended automatically"), L("note", "warn", None, "Safety check"), L("note", None, None, "Note")]
+
+    def seen(mod):
+        used, unused, notes = mod.changes_by_type(lines)
+        return [(t, [e["name"] for e in ls], mod.change_count(ls)) for t, ls in used], [e["name"] for e in unused], len(notes), mod.changes_summary(used)
+    used, unused, notes, said = seen(g)
+    check("v148 the changes are grouped by type; a hand fix stays under its step; a step you took off stays in its group", used ==
+          [("Paper & stains", ["Stain & Foxing", "Fix stain", "Fix yellowing"], "1 change + 1 hand fix"), ("Colour", ["Tint", "Spot Color"], "1 change"),
+           ("Black ink & light", ["Auto lighting (shadows)"], "1 change")], used)
+    check("v148 steps not needed, and optional ones, are folded away", unused == ["Straighten", "Thin"] and notes == 2, (unused, notes))
+    check("v148 the summary names what was done, by type (%r)" % said, said == "Paper & stains:  Stain & Foxing, 1 hand fix\nColour:  Spot Color\nBlack ink & light:  Auto lighting", said)
+    m = gui_mutant(("        last = where.get(key, OTHER_CHANGES)\n", "        last = OTHER_CHANGES\n"))
+    check("v148 (mutant): everything in one heap - noticed", len(seen(m)[0]) != 3)
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("v148 Return to Queue / Push to Completed share the row under the picture, half each",
+          "self._nav_row = ttk.Frame(ccol)" in gui and 'icon_button(self._nav_row, "next"' in gui and 'icon_button(self._nav_row, "back"' in gui and 'uniform="nav"' in gui)
+
+
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

@@ -1,3 +1,29 @@
+0.37.53 A PAGE FROM COMPLETED IS READY TO WORK ON; RE-CLEAN; THE PAGE MENU IS IN FIX TOOLS; THE ARROW BUTTONS ARE UNDER THE PICTURE; THE
+        CHANGES ARE LISTED BY TYPE.
+        1. WHAT WAS WRONG. 'When an image is pulled back from the completed section, it should be the cleaned image. It should not reclean the image
+           from scratch and the fix tools should become active immediately'. 0.37.52 did this only for pages whose pictures were still put aside
+           (4 GB of them), only after a click on a tool, and in the same line as the pages being cleaned. Any other page was cleaned again, after
+           the page the paused run was busy with: 35 s in the test here. 'The page drop-down should be expanded and placed in the box with the
+           fix tools'. 'Put the return to and move to Below the picture where the page drop-down had been. You can use the extra space on the
+           sides to widen the fields to the left and right'. 'Give more width to What was done', 'summarized by type of change enacted'.
+        2. THE FIX. comic_cleaner_gui.py: (a) Cleaner.fetch brings a finished page back in a thread of its own, by itself when the page is opened:
+           from the pictures put aside, or else from its saved file as it is (_from_saved). It is never cleaned for that. (b) Re-clean (was
+           Clean again; also in FIX TOOLS, so it is in sight while a run is paused) starts the page from the original scan. Its hand fixes are
+           taken off; Undo (Z) puts them back. (c) The Page menu under the picture is gone: each of its choices is a button in FIX TOOLS
+           (PageButtons); on a low window the column scrolls, as before. Return to Queue / Push to Completed are right under the picture, half its
+           width each; the step list got the room beside it. What was done is listed by type of change (Page shape & edges, Paper & stains, Colour,
+           Black ink & light, Lettering & balloons, Noise & sharpness), each with its count, and summed up the same way at the top. Steps the page
+           did not need, and the cleaner's notes, are folded into one line each; a warning never is. (d) A click on a finished page during a run said nothing; now the line
+           at the bottom says to press Pause first. (e) Closing the program kept the fixes on the list only; the ones in the picture are kept too.
+        3. WHAT IS NOT CHANGED. How a page is cleaned. A change in the step list, and Reset page, work as before. Clean N pages (several picked)
+           puts the hand fixes back, as before. A run is not paused by a click.
+        4. LIMITS. A page brought back from its saved file: Revert goes back to that file, not to the first cleaning; its earlier fixes are not in
+           the list one by one; saved again as WebP (small files) or JPG it is compressed a second time. A page saved on the 300 DPI canvas whose
+           pictures are gone is still cleaned again. Only pages of this session are in COMPLETED. Not run on Windows.
+        5. TESTS. edge_tools_tests.py v148_pulled_back_page (mutants that fail: the fixes in the picture lost by the next cleaning, Re-clean keeps
+           the fixes). Checks changed: v95, v129, v135, v137 and those of the page's buttons. Real window, a run paused while another page took 25 s to clean: a
+           tool worked 0.8 s after the click, with and without the pictures put aside. The golden set was not run: no cleaning code changed.
+
 0.37.52 CLEAN ISSUE; TOOLS START FROM THE FINISHED PAGE; SMALLER FILES; THE SAFETY CHECKS PASS ON WINDOWS AGAIN.
         1. WHAT WAS WRONG. (a) 'We have convert issue but not clean issue': one issue could be converted by itself, but Process remaining images
            always cleans every issue open. (b) 'When I pull an image from completed for cleaning... it recleans the full image. Could it just
