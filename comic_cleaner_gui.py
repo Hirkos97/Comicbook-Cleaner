@@ -7002,7 +7002,7 @@ class App(_TkBase):
         hover_text(self.btn_first, lambda s: self.status.configure(text=s), "First page  (Home)", tip=True)
         hover_text(self.btn_last, lambda s: self.status.configure(text=s), "Last page  (End)", tip=True)
         hover_text(self.btn_back, lambda s: self.status.configure(text=s), "Push to Completed  (Enter): save this page as you see it and bring in the next "
-                   "page waiting. To edit a saved page again, click it in COMPLETED (the Left arrow key brings back the last one saved).", tip=True)
+                   "page waiting. On a page in NEEDS REVIEW it is your OK. To edit a saved page again, click it in COMPLETED (the Left arrow key brings back the last one saved).", tip=True)
         hover_text(self.btn_next, lambda s: self.status.configure(text=s), "Return to Queue  (Right arrow key): this page goes back to the queue, not saved, "
                    "and the next page waiting comes in. Push to Completed (Enter) saves it instead. A click on a page in QUEUE brings that page in.", tip=True)
         self.btn_start = ttk.Button(g_move, text=START_TEXT, command=self.start_walk)
@@ -7025,7 +7025,7 @@ class App(_TkBase):
         self.btn_conv = ttk.Checkbutton(g_page, text=CONV_TEXT, variable=self.var_conv, command=self.toggle_conv)
         self.btn_one = ttk.Button(g_page, text="Re-clean", command=self.process_one, width=SLOT_W)
         self.btn_conv.configure(width=SLOT_W)                         # (v0.37.42: a tick box: its box takes the rest of the slot)
-        self._slot_gap = [ttk.Label(g_page, text="", width=SLOT_W) for _i in range(2)]   # v0.37.42: an empty slot keeps the others in place
+        self._slot_gap = [ttk.Label(g_page, text="", width=SLOT_W) for _i in range(1)]   # v0.37.42: an empty slot keeps the others in place
         # v0.37.36 (design review, the owner's choice): the two rows under the picture say what they act on, and the page's rare choices are one menu
         self.lbl_row_page = ttk.Label(g_page, text="THIS PAGE", foreground=MUTED, font=("Segoe UI", 8), width=13)
         self.lbl_row_book = ttk.Label(self._todo_row, text="WHOLE BOOK", foreground=MUTED, font=("Segoe UI", 8), width=13)
@@ -7038,8 +7038,8 @@ class App(_TkBase):
         for i_, fn_ in ((1, lambda: self.open_colour_enrich()), (2, lambda: self.open_colour_match()), (4, lambda: self.open_test_sample()),
                         (5, lambda: self.apply_to_similar()), (6, lambda: self.find_damage()), (7, lambda: self.remove_ia()), (8, lambda: self.open_typing())):
             self._page_menu.buttons[i_].configure(command=fn_)
-        # v0.37.23 #17: a page waiting for your OK gets Approve / Clean / Original in place of the usual buttons
-        self.btn_approve = ttk.Button(g_page, text="Approve", command=self.approve_page, style="Save.TButton", width=SLOT_W)
+        # v0.37.23 #17: a page waiting for your OK gets Re-clean / Original in place of the usual buttons (v0.37.55: Approve is gone - it did just
+        # what the green Push to Completed under the picture does: 'What is the difference between approve and push to completed?')
         self.btn_reclean = ttk.Button(g_page, text="Re-clean", command=self.process_one, width=SLOT_W)
         self.btn_original = ttk.Button(g_page, text="Original", command=self.original_page, width=SLOT_W)
         g_book = self._todo_row                                             # v0.37.23: under the picture (was on the TO DO belt)
@@ -7306,12 +7306,12 @@ class App(_TkBase):
         elif getattr(self, "_finished", False) or (job is None and jobs_):
             want = []                                                    # v0.37.23 #16: the last page is done - no page, no page buttons
         elif job is not None and needs_check(job) and job.state == "saved":
-            want = [self.lbl_row_page, self.btn_approve, self.btn_reclean, self.btn_original]   # v0.37.23 #17
+            want = [self.lbl_row_page, self.btn_reclean, self.btn_original]   # v0.37.23 #17 (Push to Completed under the picture is the OK)
         else:                                                              # (v0.37.36: labelled; Push to Completed is beside the picture)
-            gap = getattr(self, "_slot_gap", None) or [None, None]       # v0.37.42: the same four slots as a page waiting for an OK, an empty
-            want = [w for w in [self.lbl_row_page, (self.btn_one if getattr(self, "_one_shown", True) else gap[0]),   # slot where a button is
-                                self.btn_conv, gap[1]] if w is not None]                              # not shown
-        every_ = (self.lbl_row_page, self.btn_accept, self.btn_conv, self.btn_one, self.btn_approve, self.btn_reclean,
+            gap = (getattr(self, "_slot_gap", None) or [None])[0]        # v0.37.42: the same slots as a page waiting for an OK, an empty slot where
+            want = [w for w in [self.lbl_row_page, (self.btn_one if getattr(self, "_one_shown", True) else gap),   # slot where a button is
+                                self.btn_conv] if w is not None]         # not shown (v0.37.55: two slots, not three: Approve is gone, and its line with it)
+        every_ = (self.lbl_row_page, self.btn_accept, self.btn_conv, self.btn_one, self.btn_reclean,
                   self.btn_original, self.lbl_acts_run) + tuple(getattr(self, "_slot_gap", None) or ())
         self._acts_want = want
         if self._wrap_into(self._acts, every_, want):
@@ -7353,7 +7353,7 @@ class App(_TkBase):
     def _wrap_slots(self, frame, every, want, avail):
         """v0.37.42 ('the approve button constantly shifts'): THIS PAGE as fixed slots - the label, then each button in a slot as wide as the
         widest button the row can hold, as many slots to a line as fit; so a button is in the same place whatever the words or the page."""
-        slot = max(w.winfo_reqwidth() for w in (self.btn_one, self.btn_conv, self.btn_approve, self.btn_reclean, self.btn_original))
+        slot = max(w.winfo_reqwidth() for w in (self.btn_one, self.btn_conv, self.btn_reclean, self.btn_original))
         per = max(1, (avail - want[0].winfo_reqwidth()) // (slot + 8))
         key = ("slots", tuple(id(w) for w in want), per, slot)
         if getattr(frame, "_wrap_key", None) == key:
@@ -7364,7 +7364,7 @@ class App(_TkBase):
                 w.grid_forget()
         for c in range(1, per + 1):
             frame.columnconfigure(c, minsize=slot, uniform="slot")
-        tall = max(w.winfo_reqheight() for w in (self.btn_one, self.btn_conv, self.btn_approve, self.btn_reclean, self.btn_original))
+        tall = max(w.winfo_reqheight() for w in (self.btn_one, self.btn_conv, self.btn_reclean, self.btn_original))
         for r in range(5):                                                 # v0.37.53: each line as tall as a button, also with only an empty slot in it
             frame.rowconfigure(r, minsize=(tall + (4 if r else 0)) if r <= (len(want) - 2) // per else 0)   # (or the buttons moved up and down)
         want[0].grid(row=0, column=0, padx=(0, 0), sticky="w")
@@ -7766,11 +7766,6 @@ class App(_TkBase):
         self.status.configure(text=("%d Convert only page(s) are saved first. " % n if n else "") +
                               ("Page %d is being cleaned. Look it over, fix what needs it, then press Enter to save it and go on." % (k + 1) if CLEAN_ON_OPEN else
                                "Page %d is shown as it is. %s cleans the pages that wait; a cleaned page is saved with Enter." % (k + 1, CLEAN_ALL_TEXT)))
-
-    def approve_page(self):
-        """v0.37.23 #17 Approve: the page waiting for your OK is fine - it leaves NEEDS REVIEW (its saved file is kept, with any fix made on it)
-        and the next page comes up, or the main window empties after the last one."""
-        self.accept()
 
     def original_page(self):
         """v0.37.23 #17 Original: save the untouched original over this page's saved file, take it off NEEDS REVIEW and go on."""
@@ -12151,7 +12146,7 @@ class App(_TkBase):
         self._pc_rows(w)                                               # (THIS PAGE's buttons on a second line when they do not fit under the picture)
         if abs(int(self._centre.cget("width")) - w) > 2:
             self._centre.configure(width=w)
-        for fr_, every_, want_ in ((self._acts, (self.btn_accept, self.btn_conv, self.btn_one, self.btn_approve, self.btn_reclean, self.btn_original,
+        for fr_, every_, want_ in ((self._acts, (self.btn_accept, self.btn_conv, self.btn_one, self.btn_reclean, self.btn_original,
                                                 self.lbl_acts_run), getattr(self, "_acts_want", None)),
                                    (self._todo_row, (self.btn_more, self.btn_clean_issue, self.btn_conv_all, self.btn_conv_every, self.btn_all), getattr(self, "_book_want", None))):
             if want_ is not None:
@@ -13498,28 +13493,28 @@ class WindowCheck:
             app._place_acts(); pause(0.3)
             slot1 = (app._acts.grid_slaves(row=0, column=1) or [None])[0]
             a_page, a_slot = pos(app.btn_conv), (pos(slot1) if slot1 is not None else None)
-            dbg0 = "normal widths %s; " % [w_.winfo_width() for w_ in (app.lbl_row_page, app.btn_one, app.btn_conv, app._slot_gap[1])]
+            dbg0 = "normal widths %s; " % [w_.winfo_width() for w_ in (app.lbl_row_page, app.btn_one, app.btn_conv)]
             t_one, t_conv = str(app.btn_one.cget("text")), str(app.btn_conv.cget("text"))
             app.btn_one.configure(text="Clean 12 pages"); app.btn_conv.configure(text="Convert only (12)")
             app._acts._wrap_key = None
             app._place_acts(); pause(0.3)
             b_page = pos(app.btn_conv)
-            review = [app.lbl_row_page, app.btn_approve, app.btn_reclean, app.btn_original]   # (what a page waiting for an OK shows)
-            every = (app.lbl_row_page, app.btn_accept, app.btn_conv, app.btn_one, app.btn_approve, app.btn_reclean, app.btn_original,
+            review = [app.lbl_row_page, app.btn_reclean, app.btn_original]   # (what a page waiting for an OK shows)
+            every = (app.lbl_row_page, app.btn_accept, app.btn_conv, app.btn_one, app.btn_reclean, app.btn_original,
                      app.lbl_acts_run) + tuple(app._slot_gap)
             app._acts._wrap_key = None
             app._wrap_into(app._acts, every, review); pause(0.3)
-            c_page, c_appr = pos(app.btn_reclean), pos(app.btn_approve)   # (Re-clean takes Convert only's slot)
+            c_page, c_re = pos(app.btn_original), pos(app.btn_reclean)    # (v0.37.55: Re-clean where it is on every cleaned page, Original in Convert only's slot)
             dbg = "review widths %s grid %s; " % ([w_.winfo_width() for w_ in review], [w_.grid_info().get("column") for w_ in review])
             app.btn_one.configure(text=t_one); app.btn_conv.configure(text=t_conv)
             app._acts._wrap_key = None
             app._place_acts(); pause(0.3)
             near = lambda p, q: p is not None and q is not None and p[0] == q[0] and abs(p[1] - q[1]) <= 6   # (a tick box is lower than a button: centred in its row)
-            steady = near(a_page, b_page) and near(a_page, c_page) and c_appr == a_slot
+            steady = near(a_page, b_page) and near(a_page, c_page) and c_re == a_slot
             return (shown and on and panned and tool_ends and steady,
                     "Move over the picture %s; on with no tool, the view pans %s and nothing changes %s; a tool picked ends it %s; THIS PAGE: the second button at %s / "
-                    "%s with longer words / %s with Approve, Approve where the first button was %s %s" % (shown, on, panned, tool_ends, a_page, b_page, c_page,
-                                                                                                        c_appr == a_slot, ("" if steady else dbg0 + dbg)))
+                    "%s with longer words / %s on a page to review, Re-clean where the first button was %s %s" % (shown, on, panned, tool_ends, a_page, b_page, c_page,
+                                                                                                        c_re == a_slot, ("" if steady else dbg0 + dbg)))
         self.step("Move button over the picture; THIS PAGE buttons keep their place", look_and_slots)
 
         def why_and_similar():                             # v0.37.31: Why? lists the steps that changed a spot; Apply to similar pages opens with the book's pages

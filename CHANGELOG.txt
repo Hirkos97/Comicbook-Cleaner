@@ -1,3 +1,14 @@
+0.37.55 ONE OK BUTTON: APPROVE IS GONE, PUSH TO COMPLETED DOES IT.
+        1. WHAT WAS WRONG. 'What is the difference between approve and push to completed?' None: a page in NEEDS REVIEW showed two buttons that did the
+           same thing (Approve only called what Push to Completed calls).
+        2. THE FIX. comic_cleaner_gui.py: the Approve button and approve_page are taken out. The green Push to Completed under the picture (or Enter) saves the
+           page, takes it off NEEDS REVIEW and brings in the next one, as before; its hover text says so. On a page to review THIS PAGE shows Re-clean
+           and Original; Re-clean is now in the first place, where it is on every other cleaned page.
+           The empty third place in that row, which only Approve needed, is gone too: a line of room for the picture on every page.
+        3. WHAT IS NOT CHANGED. What Push to Completed, Enter, Re-clean and Original do; the cleaning.
+        4. LIMITS. While a conversion is being saved Push to Completed is greyed, as on every page (Approve was not).
+        5. TESTS. edge_tools_tests.py v150_one_ok_button (mutant: the page stays in NEEDS REVIEW); the page row checks and the window check updated.
+
 0.37.54 THE STAIN TOOL IS MADE ANEW; TAPE, STRENGTHEN, UNDO, SMALL BOXES AND WHY? IMPROVED; A HALF-DONE BOOK CAN BE CARRIED ON; NOTHING IS LOST WITHOUT A
         QUESTION WHEN ANOTHER FOLDER IS OPENED.
         1. WHAT WAS WRONG. 'Look deeply at the process flows and find and fix areas that need improvements. Make sure fix tools work as intended. Look for
