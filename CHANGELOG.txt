@@ -1,3 +1,24 @@
+0.37.64 OLD COVERS: A PRINTED PALE GREEN IS NOT BARE PAPER.
+        1. WHAT WAS WRONG. The owner's golden run on 0.37.63: 10 of 80 pages changed too much. Three covers changed through the step 'Cover paper' of 0.37.58, and
+           looked at closely it had faults on each:
+           a) Secret Romances 22: the printed pale green oval behind the couple came out white with ragged grey patches. The step went by the colour of each spot,
+              and this tint lies right at the limit.
+           b) Secret Romances 21: a ragged tan strip stayed beside the white box, where the shade of the spine falls on the paper.
+           c) U.S. Fighting Air Force 15: part of the sky turned slightly pink. The step 'Cover ground colour' took the box just made white for part of the sky.
+        2. THE FIX. comic_cleaner.py:
+           a) bare_paper: an area is paper or print as a whole. Greener than the paper and not paler: a printed tint, left alone, with the scraps joined to it.
+           b) bare_paper goes on into the paper's own shade (up to 4% of the page's width); whiten_bare_paper evens that shade.
+           c) even_cover_ground(whitened=True) leaves the white out.
+        3. WHAT IS NOT CHANGED. Inside pages. The white letters and balloon of Crime Must Pay the Penalty 040. Nine other covers of the golden set: two (Air Force 11
+           and 16) differ from 0.37.63 by a hair, seven not at all.
+        4. LIMITS. A printed pale pink or cream as light as the old paper is still taken for paper: aged paper has those colours too. A cover saved before keeps what it
+           has: clean it again.
+        5. THE OTHER SEVEN PAGES. cag006_020, cag008_041 and valkyrie1_008 are the results accepted at 0.37.48, to the pixel the same since 0.37.49; the reference in that
+           folder is older (Dec 11 to 14). usfaf010_025, usfaf015_013 and usfaf017_013 were over the limit against it with 0.37.48 as well. usfaf011_025: the
+           black ink without a navy cast (0.37.57).
+        6. TESTS. edge_tools_tests.py v158_printed_tint_is_not_paper, with broken copies that must fail. Checked by eye: the three covers and six covers of the
+           owner's folder. The whole golden set was NOT run here.
+
 0.37.63 FIND DAMAGE FINDS STAINS, TAPE AND FOLDS; REMOVE TINT FOR SIMILAR PAGES; RECENT COLOURS.
         1. WHAT WAS ASKED. Numbers 8 to 10 of the ten improvements to the fix tools ('I want them all').
         2. THE CHANGE.

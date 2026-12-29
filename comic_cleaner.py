@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.63"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.64"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import collections
@@ -6008,13 +6008,14 @@ def _spread_apply(img, gl, gr, paper=None):
     return np.clip(new, 0, 1).astype(img.dtype)
 
 
-def even_cover_ground(img: np.ndarray):
+def even_cover_ground(img: np.ndarray, whitened: bool = False):
     """v0.36.39 (the Air Force cover's 'base blue'): the large pale ground of a full-bleed cover (a halftone sky: pale, low in chroma, the biggest area on the page) is
     patchy in COLOUR (yellow wash, green blotches, ring-shaped yellow-green halos round the dots) while its lightness and dots are fine. Only CHROMA is evened, so no dot, edge
     or line is softened: (1) ground pixels get the local ground chroma (sigma GROUND_FINE) in place of their own, which removes the halos; (2) the large-scale colour of the
     ground (sigma GROUND_BIG) is brought to its cleanest part: yellow (+b*) above the 20th percentile is taken off (up to GROUND_DB_MAX; a stain is never bluer than clean ground)
     and a* is levelled to its median (up to GROUND_DA_MAX). Only regions that are pale, low in chroma, not reddish (flesh is a* 8 and up) and big are touched; lightness is not
-    changed. Only WARM ground is evened (GROUND_WARM_*), so the pale blue sky of a blue cover is not touched. Returns (image, share of the page corrected)."""
+    changed. Only WARM ground is evened (GROUND_WARM_*), so the pale blue sky of a blue cover is not touched.
+    `whitened` (v0.37.64): the bare paper of this cover was just made white; that white is not part of the ground (it pulled a pale sky beside it to pink). Returns (image, share of the page corrected)."""
     if img.ndim != 3 or min(img.shape[:2]) < 200:
         return img, 0.0
     H, W = img.shape[:2]
@@ -6025,6 +6026,8 @@ def even_cover_ground(img: np.ndarray):
     C = np.hypot(A, B)
     Ls = gb(L, 3 * sc); As = gb(A, 3 * sc); Cs = np.hypot(As, gb(B, 3 * sc))
     r0 = np.clip((Ls - 58) / 8, 0, 1) * np.clip((40 - Cs) / 6, 0, 1) * np.clip((7 - As) / 4, 0, 1)
+    if whitened:
+        r0 = r0 * (cv2.dilate(((Ls > 90) & (Cs < 6)).astype(np.uint8), np.ones((9, 9), np.uint8)) == 0)
     m = (r0 > 0.5).astype(np.uint8)
     m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
     m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((15, 15), np.uint8))
@@ -6523,6 +6526,8 @@ BARE_L, BARE_AB = (8.0, 13.0), (6.5, 11.0)       # ... a place this near to the 
 BARE_YELLOW = 9.0                                # ... whitened when the finished page shows it yellower than this (Lab chroma)
 BARE_AGED_L = 92.0                               # ... aged paper scans darker than this
 BARE_SHARE = (0.002, 0.30)                       # ... it covers this much of the page; more is a printed ground
+BARE_TINT = 3.5                                  # v0.37.64: an area this much greener than the paper (Lab a), and no paler in colour, is a printed tint
+BARE_SHADE = (17.0, 5.0)                         # ... paper goes on into its own shade (by the spine): down to this much darker, its colour (Lab a, b) this near
 
 
 def bare_paper(ref: np.ndarray):
@@ -6558,11 +6563,42 @@ def bare_paper(ref: np.ndarray):
     x0, y0, x1, y1 = st[:, 0], st[:, 1], st[:, 0] + st[:, 2], st[:, 1] + st[:, 3]
     worn = (x1 <= mx) | (y1 <= my) | (x0 >= w.shape[1] - mx) | (y0 >= w.shape[0] - my)
     worn |= ((x0 <= 1) | (y0 <= 1) | (x1 >= w.shape[1] - 1) | (y1 >= w.shape[0] - 1)) & (st[:, 4] < 0.01 * w.size)
-    worn[0] = True
-    solid = (~worn[lbl]).astype(np.uint8)
+    # v0.37.64 (Secret Romances 22: a printed pale green oval came out white with ragged grey patches): an area is paper or print as a whole. Ink adds colour, so an
+    # area that is greener than the paper and not paler is a printed tint; paper that is yellower or redder has only aged more.
+    tint = np.zeros(n, bool)
+    for c in range(1, n):
+        if not worn[c] and st[c, 4] >= 30:
+            ys, xs = slice(y0[c], y1[c]), slice(x0[c], x1[c])
+            here = lbl[ys, xs] == c
+            ma, mb = float(np.median(a[ys, xs][here])), float(np.median(b[ys, xs][here]))
+            tint[c] = col[1] - ma > BARE_TINT and np.hypot(ma, mb) > np.hypot(col[1], col[2]) - 1.0
     d = 2 * int(round(0.012 * w.shape[1])) + 1                                                                # small gaps inside lettering belong to the paper round them
-    w *= cv2.dilate(solid, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (d, d))).astype(np.float32)
-    if not BARE_SHARE[0] <= float((w > 0.5).mean()) <= BARE_SHARE[1]:
+    gaps = lambda s: w * cv2.dilate(s, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (d, d))).astype(np.float32)
+    worn[0] = True
+    if float((gaps((~worn[lbl]).astype(np.uint8)) > 0.5).mean()) > BARE_SHARE[1]:                             # (a printed ground, whatever part of it is tinted)
+        return None, None
+    if tint.any():                                                                                             # (a scrap with no line between it and a printed tint belongs to it)
+        nl, loose = cv2.connectedComponents((w > 0.1).astype(np.uint8), connectivity=8)
+        on = lbl > 0
+        printed = np.bincount(loose[on & tint[lbl]], minlength=nl)
+        whole = np.bincount(loose[on], minlength=nl)
+        near_tint = printed[loose] > 0.8 * np.maximum(whole[loose], 1)
+        share = np.bincount(lbl[near_tint], minlength=n) / np.maximum(st[:, 4], 1)
+        worn |= tint | (share > 0.5)
+    solid = (~worn[lbl]).astype(np.uint8)
+    # ... and paper does not end where the shade of the spine falls on it (Secret Romances 21: a ragged tan strip was left beside the white)
+    shade = ((L > col[0] - BARE_SHADE[0]) & (np.hypot(a - col[1], b - col[2]) < BARE_SHADE[1])).astype(np.uint8) | solid
+    shade = cv2.morphologyEx(shade, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8)) | solid
+    grown = solid
+    for _ in range(int(round(0.04 * w.shape[1]))):
+        more = cv2.dilate(grown, np.ones((3, 3), np.uint8)) & shade
+        if int(more.sum()) == int(grown.sum()):
+            break
+        grown = more
+    w = np.maximum(w, np.minimum(cv2.GaussianBlur(grown.astype(np.float32), (0, 0), 0.8), cv2.dilate(grown, np.ones((3, 3), np.uint8)).astype(np.float32)) * (grown > solid))
+    solid = grown
+    w = gaps(solid)
+    if float((w > 0.5).mean()) < BARE_SHARE[0]:
         return None, None
     return cv2.resize(w, (W, H), interpolation=cv2.INTER_LINEAR), col
 
@@ -6593,8 +6629,9 @@ def whiten_bare_paper(out: np.ndarray, ref: np.ndarray, only=None, white=None, f
     ws, sg = sm(w), 14.0 * sc * k
     den = cv2.GaussianBlur(ws, (0, 0), sg)
     local = cv2.GaussianBlur(sm(r0) * ws[..., None], (0, 0), sg) / np.maximum(den, 1e-3)[..., None]
-    local = np.where((den > 0.02)[..., None], np.clip(local, 0.75 * paper, 1.2 * paper), paper).astype(np.float32)
-    done = np.clip(r0 * (white / cv2.resize(local, (W, H), interpolation=cv2.INTER_LINEAR)), 0, 1)
+    local = np.where((den > 0.02)[..., None], np.clip(local, 0.55 * paper, 1.2 * paper), paper).astype(np.float32)
+    local = cv2.resize(local, (W, H), interpolation=cv2.INTER_LINEAR)
+    done = np.clip(r0 * (white / local), 0, 1)
     # The soft edge of a letter is paper and ink mixed. How much of it is paper is read in the scan, between the paper and the ink beside it there; the finished
     # page gets the same mix of white and its own ink (so no tan rim stays round black lettering, no yellow one round white letters on red).
     e = max(2, int(round(2.0 * sc)))
@@ -6612,7 +6649,7 @@ def whiten_bare_paper(out: np.ndarray, ref: np.ndarray, only=None, white=None, f
     ink_o = np.where(known[..., None] > 0.5, ink_o, f * 0.0 + 0.04)
     mixed = t * white + (1 - t) * ink_o
     rim = np.clip(cv2.GaussianBlur(zone.astype(np.float32), (0, 0), max(0.6, 0.5 * sc)), 0, 1)[..., None]
-    full = np.clip((w - 0.35) / 0.5, 0, 1)[..., None] * np.clip(((r0 @ LUMA) / float(paper @ LUMA) - 0.72) / 0.18, 0, 1)[..., None]
+    full = np.clip((w - 0.35) / 0.5, 0, 1)[..., None] * np.clip(((r0 @ LUMA) / np.minimum(local @ LUMA, float(paper @ LUMA)) - 0.72) / 0.18, 0, 1)[..., None]
     res = np.clip(f * (1 - rim) + rim * (mixed * (1 - full) + done * full), 0, 1).astype(out.dtype)
     if out.shape[2] > 3:
         res = np.dstack([res, out[..., 3:]])
@@ -12205,7 +12242,7 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
     if opts.color and not analyze_only and not rep.get("paper_before") and not rep.get("digital_original") and (opts.cover or rep.get("cover_edges") is not None):
         _eg = 0.0
         try:
-            out, _eg = even_cover_ground(out)
+            out, _eg = even_cover_ground(out, whitened=rep.get("cover_paper", 0) > 0)
         except Exception:
             _eg = 0.0
         rep["even_ground"] = round(_eg, 4)
