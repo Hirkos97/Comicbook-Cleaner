@@ -9554,14 +9554,14 @@ def v134_find_damage():
     gm = gui_mutant()
     if gm is not None:
         a = page(); wave(a, 150, 200); a8 = cc.to_u8(a)
-        job = type("J", (), {"clean": a8})()
-        app = type("A", (), {})()
+        job = type("J", (), {"clean": a8, "edits": []})()
+        app = type("A", (), {"_damage_fix": staticmethod(gm.App._damage_fix), "DAMAGE_KEY": gm.App.DAMAGE_KEY})()
         app._cur = lambda: job
         app.made = []
 
         def commit(out, key, msg, edit, **k):
             job.clean = cc.to_u8(out)
-            app.made.append(edit)
+            app.made.append(edit); job.edits.append(edit)
         app._commit_edit = commit
         app.status = type("S", (), {"configure": lambda s_, **k: None})()
         sug = cc.find_damage(a8)
@@ -12406,9 +12406,115 @@ def v156_aim():
     check("v156 ... nothing to fix along the line: the dot stays", r and len(job.edits) == 1 and job.edits[0]["id"] == "e1" and job.clean is c1, job.edits)
 
 
+def v157_find_and_share():
+    """v0.37.63 (8 - 10 of the ten improvements): Find damage also suggests stains, tape and folds; Remove tint for similar pages; recent colours of the book."""
+    import types
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    rng = np.random.default_rng(3)
+    H, W = 1500, 1050
+    page = np.empty((H, W, 3), np.float32); page[:] = (226, 208, 170); page *= np.linspace(1.0, .93, W, dtype=np.float32)[None, :, None]            # yellowed, darker to one side
+    art = [((80, 80), (500, 560), (90, 140, 190)), ((560, 80), (980, 560), (200, 70, 60)), ((80, 1000), (500, 1420), (110, 160, 90))]
+    for a, b, c in art:
+        cv2.rectangle(page, a, b, c, -1); cv2.rectangle(page, a, b, (15, 12, 12), 6)
+    for y in range(640, 940, 34):
+        for x in range(90, 960, 22):
+            if rng.random() < .85:
+                cv2.rectangle(page, (x, y), (x + 13, y + 16), (20, 18, 18), 3)
+    page = np.clip(page + rng.normal(0, 1.5, (H, W, 1)), 0, 255)
+    clean = page.astype(np.uint8)
+
+    def stain(p, x0, y0, x1, y1, square=False):
+        m = np.zeros((H, W), np.float32)
+        (cv2.rectangle(m, (x0, y0), (x1, y1), 1.0, -1) if square else cv2.ellipse(m, ((x0 + x1) // 2, (y0 + y1) // 2), ((x1 - x0) // 2, (y1 - y0) // 2), 0, 0, 360, 1.0, -1))
+        m = cv2.GaussianBlur(m, (0, 0), 2.0)[..., None]
+        return p * (1 - m * (1 - np.float32([.88, .78, .58])))
+    hit = lambda d, x, y: d["box"][0] <= x / W <= d["box"][2] and d["box"][1] <= y / H <= d["box"][3]
+    dirty = np.clip(stain(stain(page, 640, 1080, 760, 1180), 600, 1290, 940, 1350, True), 0, 255).astype(np.uint8)
+    got = cc.find_stains(dirty)
+    kinds = {d["kind"]: d for d in got}
+    check("v157 a stain and a strip of tape glue on yellowed paper are found, and told apart", len(got) == 2 and "stain" in kinds and "tape" in kinds and hit(kinds["stain"], 700, 1130) and hit(kinds["tape"], 770, 1320), got)
+    check("v157 ... the same page without them: nothing (yellowed paper, print and lettering are not stains)", cc.find_stains(clean) == [], cc.find_stains(clean))
+    red = np.clip(page.copy(), 0, 255); cv2.ellipse(red, (700, 1130), (60, 50), 0, 0, 360, (205, 120, 110), -1)
+    check("v157 ... nor is a patch of pale red print", cc.find_stains(red.astype(np.uint8)) == [])
+    m = mutant(("             & (da < 1.1 * np.maximum(db, 0) + 3.5) & (line == 0))", "             & (line == 0))"))
+    check("v157 (mutant): red print taken for a stain - noticed", len(m.find_stains(red.astype(np.uint8))) >= 1)
+
+    def fold(p, y0, y1, dark=False):
+        p = p.copy(); cv2.line(p, (0, y0), (W, y1), (30, 28, 28) if dark else (244, 236, 218), 3, cv2.LINE_AA); return np.clip(p, 0, 255).astype(np.uint8)
+    f = cc.find_folds(fold(page, 300, 370))
+    mid = lambda d, x: (d["poly"][0][1] + d["poly"][3][1]) / 2 * (1 - x) + (d["poly"][1][1] + d["poly"][2][1]) / 2 * x
+    check("v157 a pale fold right across the page, over panels and lines: found, with its slant", len(f) == 1 and abs(mid(f[0], 0) - 300 / H) < .006 and abs(mid(f[0], 1) - 370 / H) < .006, f)
+    up = np.clip(page.copy(), 0, 255); cv2.line(up, (300, 0), (360, H), (244, 236, 218), 3, cv2.LINE_AA)
+    f2 = cc.find_folds(up.astype(np.uint8))
+    check("v157 ... and one from top to bottom", len(f2) == 1 and abs(f2[0]["box"][0] - .285) < .02 and f2[0]["box"][3] == 1.0, f2)
+    half = page.copy(); cv2.line(half, (0, 300), (W // 3, 300), (244, 236, 218), 3)
+    check("v157 no fold: the clean page, a dark rule across it, a pale line over a third of it", not cc.find_folds(clean) and not cc.find_folds(fold(page, 610, 610, True)) and not cc.find_folds(np.clip(half, 0, 255).astype(np.uint8)))
+
+    # what is suggested is what is done
+    job = types.SimpleNamespace(clean=np.clip(fold(stain(stain(page, 640, 1080, 760, 1180), 600, 1290, 940, 1350, True), 300, 370), 0, 255), ref=None, base=None)
+    sug = cc.find_folds(job.clean) + cc.find_stains(job.clean)
+    done = {d["kind"]: g.App._damage_fix(job, d) for d in sug}
+    same = [k for k, r in done.items() if r is not None and not np.array_equal(cc.to_u8(r[0]), g.apply_edit(job.clean, None, None, r[1])[0])]
+    check("v157 each suggestion is fixed by its own tool, and put on again the same", set(done) == {"crease", "tape", "stain"} and all(done.values()) and not same, (list(done), same))
+    pap = lambda im, x, y: im[y - 8:y + 8, x - 8:x + 8].reshape(-1, 3).mean(0)
+    left = np.abs(pap(cc.to_u8(done["stain"][0]), 700, 1130) - pap(clean, 700, 1130)).max() if done.get("stain") else 99
+    check("v157 ... the stain is back to paper (off by %.0f of 255, was %.0f)" % (left, np.abs(pap(job.clean, 700, 1130) - pap(clean, 700, 1130)).max()), left < 12)
+    check("v157 a suggestion its tool can do nothing with is not shown", g.App._damage_fix(types.SimpleNamespace(clean=clean, ref=None, base=None), {"kind": "stain", "box": (.6, .72, .72, .79)}) is None)
+    check("v157 only pen marks are ticked at first: the others you tick", 'v = tk.BooleanVar(value=r.get("kind", "pen") == "pen")' in gui)
+
+    # Remove tint for similar pages
+    whole = {"kind": "untint", "rgb": (226, 208, 170), "strength": .8, "strong": True, "whole": True, "id": "e9", "safe": [[(0, 0), (1, 0), (1, 1)]]}
+    part = {"kind": "untint", "rgb": (1, 2, 3), "box": (0, 0, .5, .5)}
+    J = lambda edits: types.SimpleNamespace(overrides={}, edits=edits, report={"page_kind": "paper"})
+    ov, tone = g.copyable_choices(J([whole, part, {"kind": "untint", "back": True, "whole": True}, {"kind": "tone", "contrast": 10, "light": 0, "whole": True}]))
+    check("v157 what goes to similar pages: the whole-page tint and contrast; not a part, not Put back, not this page's own marks", [e["kind"] for e in tone] == ["untint", "tone"] and "id" not in tone[0] and "safe" not in tone[0] and tone[0]["strength"] == .8, tone)
+    check("v157 ... said in words", "tint #E2D0AA taken out" in g.choices_text({}, tone) and "contrast +10" in g.choices_text({}, tone), g.choices_text({}, tone))
+    check("v157 a page that has its own keeps it", g.choice_verdict(J([whole]), J([dict(whole)]), {}, tone[:1])[0] is False and "Remove tint" in g.choice_verdict(J([whole]), J([dict(whole)]), {}, tone[:1])[1])
+    white = np.full((300, 200, 3), 246, np.uint8)
+    check("v157 a page with the tint is told from one without it", g.tint_there(clean, tone[:1]) > .3 and g.tint_there(white, tone[:1]) == 0, (g.tint_there(clean, tone[:1]), g.tint_there(white, tone[:1])))
+
+    def send(mod, conv):
+        j = mod.Job(Path("p.png"), Path("p.png")); j.conv, j.state = conv, "pending" if conv else "saved"; j.overrides = {"x": 1} if not conv else {}
+        w = types.SimpleNamespace(_stash=lambda j: None, _page=lambda: None, _ensure_ids=lambda j: None, _persist_edits=lambda j: None, _start_resave=lambda: None, _sync_counts=lambda: None, status=types.SimpleNamespace(configure=lambda **k: None))
+        mod.App._apply_similar(w, [{"job": j}], [], {}, [dict(whole)]); return j
+    a, b = send(g, True), send(g, False)
+    check("v157 a converted page that gets it: the original with that fix, made again; a cleaned one keeps its own choices", a.raw and not a.conv and a.resave and len(a.edits) == 1 and a.edits[0]["copied"] and not b.raw and b.overrides == {"x": 1} and b.resave and len(b.edits) == 1, (a.raw, a.conv, b.raw))
+    m = gui_mutant(("            if getattr(j, \"conv\", False):                         # v0.37.63", "            if False:                         # v0.37.63"))
+    check("v157 (mutant): it stays a page that is only converted - noticed", not send(m, True).raw)
+
+    # recent colours
+    store = {}
+    real = (cc.load_config, cc.save_config)
+    g.cc.load_config, g.cc.save_config = (lambda: dict(store)), (lambda d: store.update(d))
+    try:
+        book = ["Terry 01"]
+        w = types.SimpleNamespace(_page=lambda: types.SimpleNamespace(rel=Path(book[0]) / "p.png", path="x"), _recent_drawn=[], _recent_rows=[], _show_recent=lambda: None)
+        for n in ("_book_key", "_book_colours", "_used_colour"):
+            setattr(w, n, types.MethodType(getattr(g.App, n), w))
+        for k in range(10):
+            w._used_colour((k, 0, 0))
+        w._used_colour((5, 0, 0)); one = w._book_colours(); book[0] = "Terry 02"; two = w._book_colours(); w._used_colour((9, 9, 9)); book[0] = "Terry 01"
+        check("v157 recent colours: the last %d, the last used first, no colour twice, each book its own" % g.RECENT_COLOURS, one[0] == "#050000" and len(one) == g.RECENT_COLOURS == len(set(one)) and two == [] and w._book_colours() == one, one)
+        for k in range(g.RECENT_BOOKS + 5):
+            book[0] = "B%d" % k; w._used_colour((1, 1, 1))
+        check("v157 ... and the list of books does not grow for ever", len(store["recent_colours"]) == g.RECENT_BOOKS)
+    finally:
+        g.cc.load_config, g.cc.save_config = real
+    import ast
+    tree = next(n for n in ast.parse(gui).body if isinstance(n, ast.ClassDef) and n.name == "App")
+    names = [n.name for n in tree.body if isinstance(n, ast.FunctionDef)]
+    twice = sorted({n for n in names if names.count(n) > 1})
+    put = {t.attr for n in ast.walk(tree) if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Attribute) and getattr(t.value, "id", "") == "self"}
+    fields = sorted(put & set(names))
+    check("v157 no method of the window is there twice or covered by a value of the same name", not twice and not fields, (twice, fields))
+
+
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v153_fix_tools_apart_from_cleaning, v154_remove_tint, v155_change_a_fix, v156_aim, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v153_fix_tools_apart_from_cleaning, v154_remove_tint, v155_change_a_fix, v156_aim, v157_find_and_share, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

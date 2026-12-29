@@ -1210,6 +1210,7 @@ def dots_params(sens):
     return {"max_diam": cc.WHITE_DOT_PARAMS["max_diam"] * float(sens)}
 
 
+RECENT_COLOURS, RECENT_BOOKS = 8, 60       # v0.37.63: colours shown for a book; books remembered
 PROTECT_MARK = "protected"    # v0.37.62: with a page's remembered fixes: its protected areas
 
 
@@ -1588,8 +1589,19 @@ def copyable_choices(job) -> tuple:
     (page type, colour enrichment, colour match; CHOICE_KEYS) and its whole-page Contrast / light edits. Returns (options dict, edits list)."""
     ov = {k: v for k, v in (getattr(job, "overrides", None) or {}).items() if k in CHOICE_KEYS and v is not None}
     tone = [{k: v for k, v in e.items() if k not in ("id", "skipped", "enabled", "safe")} for e in (getattr(job, "edits", None) or [])
-            if e.get("kind") == "tone" and e.get("whole") and e.get("enabled", True) is not False]
-    return ov, tone
+            if (e.get("kind") == "tone" or (e.get("kind") == "untint" and not e.get("back"))) and e.get("whole") and e.get("enabled", True) is not False]
+    return ov, tone      # (v0.37.63: and its whole-page Remove tint)
+
+
+def tint_there(rgb, tints) -> float:
+    """v0.37.63: the share of a page (uint8, any size) on which the first of these Remove tint edits would change something to see."""
+    e = tints[0]
+    f = rgb[..., :3].astype(np.float32) / 255.0
+    out, _s, _w = cc.remove_tint(f, e["rgb"], None, float(e.get("strength", 1.0)), bool(e.get("strong", True)))
+    return float((np.abs(out - f).max(-1) > 5.0 / 255.0).mean())
+
+
+TINT_THERE = 0.10             # Apply to similar pages: a page with the tint on this share of it is ticked
 
 
 def choices_text(ov: dict, tone: list) -> str:
@@ -1602,6 +1614,9 @@ def choices_text(ov: dict, tone: list) -> str:
     if ov.get("colour_reach"):
         bits.append("colour matched")
     for e in tone:
+        if e.get("kind") == "untint":
+            bits.append("tint #%02X%02X%02X taken out of the whole page" % tuple(e["rgb"][:3]))
+            continue
         bits.append("contrast %+d / light %+d on the whole page" % (int(e.get("contrast", 0)), int(e.get("light", 0))))
     return ", ".join(bits)
 
@@ -1611,8 +1626,9 @@ def choice_verdict(src_job, cand_job, ov: dict, tone: list) -> tuple:
     the cleaner took for the same kind of page (cover, paper, full-bleed...) is picked; another kind, or a page not cleaned yet, is not
     (it can still be ticked). Returns (pick, why)."""
     own = [k for k in ov if (getattr(cand_job, "overrides", None) or {}).get(k) is not None]
-    if tone and any(e.get("kind") == "tone" and e.get("whole") for e in (getattr(cand_job, "edits", None) or [])):
-        own.append("contrast / light")
+    for kind_, word_ in (("tone", "contrast / light"), ("untint", "Remove tint")):
+        if any(e.get("kind") == kind_ for e in tone) and any(e.get("kind") == kind_ and e.get("whole") for e in (getattr(cand_job, "edits", None) or [])):
+            own.append(word_)
     if own:
         names = {"page_kind": "page type", "vibrance": "enrichment", "colour_reach": "colour match"}
         return False, "has its own %s already" % ", ".join(names.get(k, k) for k in own)
@@ -2210,7 +2226,7 @@ class PageButtons:
             2: "Match colour: give this page the paper and colours of another page of the book.",
             4: "Test sample: save this page's original, its cleaned picture and the log of what was done, to look into a problem. During a run it pauses the run.",
             5: "Similar pages (Shift+M): put this page's trim / rotate, page type, colour choices and whole-page contrast / light on the similar pages of the book.",
-            6: "Find damage (F): look for pen and pencil marks on this page. Each is shown before and after; you choose which to fix.",
+            6: "Find damage (F): look for pen marks, stains, tape and folds on this page. Each is shown before and after; you choose which to fix.",
             7: "Remove the Internet Archive text and logo from this page.",
             8: "Remove typing: take out letters typed or stamped over the page."}
 
@@ -3163,6 +3179,9 @@ class WhyPopup(tk.Toplevel):
             pass
 
 
+DAMAGE_WORD = {"pen": "Pen mark", "stain": "Stain", "tape": "Tape", "crease": "Fold"}
+
+
 class DamageDialog(tk.Toplevel):
     """v0.37.41: what Find damage found on the page - each place before and after, ticked; Fix ticked fixes them."""
     THUMB = 220
@@ -3177,9 +3196,9 @@ class DamageDialog(tk.Toplevel):
             self.transient(app)
         except Exception:
             pass
-        ttk.Label(self, text="Possible pen / pencil marks on this page", font=FONT_B, padding=(14, 12, 14, 2)).pack(anchor="w")
+        ttk.Label(self, text="Possible damage on this page", font=FONT_B, padding=(14, 12, 14, 2)).pack(anchor="w")
         ttk.Label(self, foreground=MUTED, padding=(14, 0, 14, 8), wraplength=700, justify="left",
-                  text="Each place as it is (left) and fixed (right). Untick any that are part of the art, then Fix ticked. Each fix can be "
+                  text="Each place as it is (left, or on top) and fixed. Tick what is damage; leave what is part of the art. Each fix can be "
                        "undone on its own (Z, or the Changes list).").pack(anchor="w")
         bar = ttk.Frame(self, padding=(14, 8, 14, 14))
         bar.pack(fill="x", side="bottom")
@@ -3191,19 +3210,25 @@ class DamageDialog(tk.Toplevel):
         self.vars = []
         H, W = job.clean.shape[:2]
         for k, r in enumerate(rows):
-            v = tk.BooleanVar(value=True)
+            v = tk.BooleanVar(value=r.get("kind", "pen") == "pen")      # (v0.37.63: stains, tape and folds are less certain: you tick them)
             v.trace_add("write", lambda *a: self._count())
             self.vars.append(v)
             cell = ttk.Frame(body, padding=6)
             cell.grid(row=k // 2, column=k % 2, sticky="nw")
             x0, y0, x1, y1 = r["box"]
+            px, py = 0.25 * (x1 - x0) + 0.01, 0.25 * (y1 - y0) + 0.01        # (v0.37.63: with a little of what is round it)
+            x0, y0, x1, y1 = max(0.0, x0 - px), max(0.0, y0 - py), min(1.0, x1 + px), min(1.0, y1 + py)
             bx = (int(x0 * W), int(y0 * H), max(int(x1 * W), int(x0 * W) + 2), max(int(y1 * H), int(y0 * H) + 2))
             try:
                 a = Image.fromarray(job.clean[bx[1]:bx[3], bx[0]:bx[2]])
                 b = Image.fromarray(r["after"][bx[1]:bx[3], bx[0]:bx[2]])
-                both = Image.new("RGB", (a.width * 2 + 6, a.height), (40, 40, 42))
+                if a.width > 3 * a.height:                                # (a fold across the page: one above the other)
+                    both = Image.new("RGB", (a.width, a.height * 2 + 10), (40, 40, 42))
+                    both.paste(b, (0, a.height + 10))
+                else:
+                    both = Image.new("RGB", (a.width * 2 + 6, a.height), (40, 40, 42))
+                    both.paste(b, (a.width + 6, 0))
                 both.paste(a, (0, 0))
-                both.paste(b, (a.width + 6, 0))
                 both.thumbnail((self.THUMB * 2, self.THUMB))
                 ph = ImageTk.PhotoImage(both)
                 self._photos.append(ph)
@@ -3212,7 +3237,7 @@ class DamageDialog(tk.Toplevel):
                 lbl.bind("<Button-1>", lambda e, v=v: v.set(not v.get()))
             except Exception:
                 pass
-            ttk.Checkbutton(cell, text="Mark %d (%s %s)" % (k + 1, "top" if (y0 + y1) < 0.68 else ("bottom" if (y0 + y1) > 1.32 else "middle"),
+            ttk.Checkbutton(cell, text="%s %d (%s %s)" % (DAMAGE_WORD.get(r.get("kind"), "Mark"), k + 1, "top" if (y0 + y1) < 0.68 else ("bottom" if (y0 + y1) > 1.32 else "middle"),
                                                             "left" if (x0 + x1) < 0.68 else ("right" if (x0 + x1) > 1.32 else "centre")),
                             variable=v).pack(anchor="w")
         self._count()
@@ -7317,6 +7342,18 @@ class App(_TkBase):
         self.ent_tint.bind("<FocusOut>", lambda e: self._tint_typed(final=True), add="+")
         self.ent_tint.bind("<<Paste>>", lambda e: self.after(10, lambda: self._tint_typed(final=True)), add="+")
         hover_text(self.ent_tint, lambda s: self.status.configure(text=s), "Type or paste the colour to take out as #RRGGBB or RRGGBB (Enter); Pick or Alt + click takes one from the page.", tip=True)
+        self._recent_rows, self._recent_drawn = [], []              # v0.37.63: recent colours, in Remove tint and in Add colour
+        for home_ in (self.tint_box, self.pencil_box):
+            box_ = ttk.Frame(home_)
+            ttk.Label(box_, text="Recent", foreground=MUTED).pack(side="left", padx=(0, 6))
+            cells_ = []
+            for _k in range(RECENT_COLOURS):
+                c_ = tk.Label(box_, width=2, bg=VIEW_BG, relief="solid", bd=1, cursor="hand2")
+                c_.hex_ = "#000000"
+                c_.bind("<Button-1>", lambda e, c=c_: self._take_recent(c.hex_))
+                hover_text(c_, lambda s: self.status.configure(text=s), "A colour used in this book: click to use it again.", tip=True)
+                cells_.append(c_)
+            self._recent_rows.append((box_, cells_))
         self.var_tint_back = tk.BooleanVar(value=False)
         ttk.Radiobutton(tin_m, text="Take out", value=False, variable=self.var_tint_back).pack(side="left")
         rb_ = ttk.Radiobutton(tin_m, text="Put back", value=True, variable=self.var_tint_back)
@@ -7326,7 +7363,12 @@ class App(_TkBase):
         self.chk_strong = ttk.Checkbutton(self.tint_box, text="Keep strong colour", variable=self.var_tint_strong)
         self.chk_strong.pack(anchor="w", pady=(6, 0))
         hover_text(self.chk_strong, lambda s: self.status.configure(text=s), "On: printed colour clearly stronger than the one picked stays (a yellow title). Off: all of that colour goes.", tip=True)
-        ttk.Button(self.tint_box, text="Apply to whole page", command=lambda: self.tint_marked(None), padding=(8, 1)).pack(anchor="w", pady=(6, 0))
+        tin_w = ttk.Frame(self.tint_box)
+        tin_w.pack(anchor="w", pady=(6, 0))
+        ttk.Button(tin_w, text="Apply to whole page", command=lambda: self.tint_marked(None), padding=(6, 1)).pack(side="left")
+        self.btn_tint_more = ttk.Button(tin_w, text="Similar pages...", command=self.tint_similar, padding=(6, 1))
+        self.btn_tint_more.pack(side="left", padx=(4, 0))
+        hover_text(self.btn_tint_more, lambda s: self.status.configure(text=s), "Similar pages: take the same tint out of other pages of this book. You see the pages and tick them first; each can undo it.", tip=True)
         self.var_guard = tk.BooleanVar(value=True)
         self.chk_guard = ttk.Checkbutton(self.brush_row, text="Leave black lines alone", variable=self.var_guard)
         hover_text(self.chk_guard, lambda s: self.status.configure(text=s),
@@ -9152,22 +9194,50 @@ class App(_TkBase):
         if job is None or job.clean is None:
             self.status.configure(text="Find damage: open a cleaned page first (it looks at the cleaned page).")
             return
-        self.status.configure(text="Looking for pen and pencil marks on this page...")
+        self.status.configure(text="Looking for pen marks, stains, tape and folds on this page...")
         self.update_idletasks()
-        sug = cc.find_damage(job.clean)
+        sug = cc.find_damage(job.clean) + cc.find_folds(job.clean) + cc.find_stains(job.clean)      # v0.37.63: more than pen marks
         if not sug:
-            self.status.configure(text="Find damage: no pen or pencil marks found on this page. For a mark it missed, use Repair > Pen / pencil (K).")
+            self.status.configure(text="Find damage: nothing found on this page. For something it missed, use Stain (X), Tape smudge (G), Tear / crease (B) or Pen / pencil (K).")
             return None
         rows = []
         for d in sug:
-            out, n = cc.remove_pen_marks(job.clean.astype(np.float32) / 255.0, d["box"])
-            if n:
-                rows.append(dict(d, after=cc.to_u8(out)))
+            got = self._damage_fix(job, d)
+            if got is not None:
+                new, edit = got
+                new = keep_safe(job.clean, cc.to_u8(new), protect_rings(job)[0]) if job.protect else cc.to_u8(new)
+                if new is not None:
+                    rows.append(dict(d, after=new, edit=edit))
         if not rows:
             self.status.configure(text="Find damage: nothing on this page could be fixed on its own.")
             return None
-        self.status.configure(text="Find damage: %d possible pen / pencil mark(s). Untick any that are art." % len(rows))
+        self.status.configure(text="Find damage: %d place(s) that may be damage. Tick the ones to fix." % len(rows))
         return DamageDialog(self, job, rows, self._fix_damage)
+
+    DAMAGE_KEY = {"pen": "pen_marks", "stain": "fixes", "tape": "tape_smudges", "crease": "repairs"}
+
+    @staticmethod
+    def _damage_fix(job, d):
+        """v0.37.63: a suggestion of Find damage fixed on the page as it is now: (picture, the edit), or None when its tool can do nothing useful there."""
+        f = job.clean.astype(np.float32) / 255.0
+        k = d["kind"]
+        if k == "pen":
+            out, n = cc.remove_pen_marks(f, d["box"])
+            return (out, {"kind": "pen", "box": tuple(d["box"]), "found": True}) if n else None
+        if k == "crease":
+            out, n = cc.repair_area(f, d["poly"], 1.0)
+            edit = {"kind": "repair", "poly": [tuple(p) for p in d["poly"]], "sens": 1.0, "found": True}
+            return (out, edit) if n and cc.seen(f, out, cc.poly_mask(f.shape, d["poly"]), 0.03) else None
+        x0, y0, x1, y1 = cc._box_px(d["box"], *f.shape[:2])
+        lit = lambda a: float(np.percentile(cv2.cvtColor(np.ascontiguousarray(a[y0:y1, x0:x1, :3]), cv2.COLOR_RGB2LAB)[..., 0], 40))
+        for kind in (("tape", "fix") if k == "tape" else ("fix",)):
+            edit = {"kind": kind, "box": tuple(d["box"]), "found": True}
+            if kind == "fix":
+                edit["ref"] = None
+            r = apply_edit(job.clean, job.ref, job.base, edit)
+            if r is not None and lit(r[0].astype(np.float32) / 255.0) > lit(f) + 1.5:      # (a stain that is lifted is lighter after it)
+                return r[0].astype(np.float32) / 255.0, edit
+        return None
 
     def _fix_damage(self, job, rows):
         """Fix the ticked suggestions on `job` (still the page on screen), each as its own Pen / pencil edit."""
@@ -9176,12 +9246,12 @@ class App(_TkBase):
             return 0
         done = 0
         for d in rows:
-            out, n = cc.remove_pen_marks(job.clean.astype(np.float32) / 255.0, d["box"])
-            if n:
-                self._commit_edit(out, "pen_marks", "Pen / pencil mark removed (found by Find damage). Z undoes, V compares.",
-                                  {"kind": "pen", "box": tuple(d["box"]), "found": True})
-                done += 1
-        self.status.configure(text="Find damage: %d mark(s) fixed. Z undoes the last one, V compares." % done)
+            got = self._damage_fix(job, d)
+            if got is not None:
+                n_ = len(job.edits)
+                self._commit_edit(got[0], self.DAMAGE_KEY[d["kind"]], "Fixed (found by Find damage). Z undoes, V compares.", got[1])
+                done += len(job.edits) > n_
+        self.status.configure(text="Find damage: %d place(s) fixed. Z undoes the last one, V compares." % done)
         return done
 
     def open_recipes(self):
@@ -10867,6 +10937,7 @@ class App(_TkBase):
             self.lbl_str_val.configure(text="")
         self._show_live()                                            # v0.37.61
         self._show_protect()                                         # v0.37.62
+        self._show_recent()                                          # v0.37.63
         if self._area_shown is not None and not self._same_area(self._area_shown[0], self._area_key()):
             self._area_off()
         fill = mode == "fill"                                        # v0.37.27: the Brush size line is Colour match while Fill area is on
@@ -11182,6 +11253,8 @@ class App(_TkBase):
         self._refresh_changes(job, self.idx)
         self._set_fix_buttons()
         self._made(job, edit)
+        if edit.get("rgb") and edit.get("kind") in ("pencil", "untint") and not self._refilling:
+            self._used_colour(edit["rgb"])
         self.status.configure(text=message)
 
     BROAD = {"tint": 0.001, "fix": 0.004, "tape": 0.004, "colour": 0.03, "recover": 0.03, "keepcol": 0.01, "tone": 0.03}      # share of the mark that must change to count
@@ -11698,6 +11771,14 @@ class App(_TkBase):
             self.ent_tint.configure(highlightbackground=CARD_EDGE, highlightcolor=CARD_EDGE)
         self._sync_tools()
 
+    def tint_similar(self):
+        """v0.37.63: this page's whole-page Remove tint for the other pages (Apply to similar pages, without trim or the other choices)."""
+        job = self._cur()
+        if job is None or not any(e.get("kind") == "untint" and e.get("whole") and not e.get("back") and edit_applied(e) for e in job.edits):
+            self.status.configure(text="First press Apply to whole page here, and look if it is right. Similar pages then gives the same to the pages you tick.")
+            return None
+        return self.apply_to_similar(tint_only=True)
+
     def _tint_typed(self, final):
         """The hex box of Remove tint (as Add colour's): a valid code is the colour at once; a wrong one is marked red when you leave the box."""
         txt = self.var_tint_hex.get()
@@ -11797,6 +11878,64 @@ class App(_TkBase):
 
     def _pencil_hex(self):
         return "#%02x%02x%02x" % tuple(self.pencil_rgb[:3]) if self.pencil_rgb else None
+
+    # -- v0.37.63: recent colours, kept with the book
+    def _book_key(self):
+        job = self._page()
+        if job is None:
+            return ""
+        return str(job.rel.parts[0] if len(job.rel.parts) > 1 else Path(job.path).parent.name)
+
+    def _book_colours(self):
+        try:
+            got = (cc.load_config().get("recent_colours") or {}).get(self._book_key()) or []
+            return [h for h in got if normalize_hex(str(h))][:RECENT_COLOURS]
+        except Exception:
+            return []
+
+    def _used_colour(self, rgb):
+        """A colour was used in Add colour or Remove tint: it goes first in the book's row."""
+        hx = "#%02X%02X%02X" % tuple(int(v) for v in rgb[:3])
+        row = [hx] + [h for h in self._book_colours() if h != hx]
+        try:
+            books = dict(cc.load_config().get("recent_colours") or {})
+            books.pop(self._book_key(), None)
+            books[self._book_key()] = row[:RECENT_COLOURS]             # (the book used last is the last one; the oldest go)
+            cc.save_config({"recent_colours": dict(list(books.items())[-RECENT_BOOKS:])})
+        except Exception:
+            traceback.print_exc()
+        self._show_recent()
+
+    def _show_recent(self):
+        row = self._book_colours()
+        if row == self._recent_drawn:
+            return
+        self._recent_drawn = row
+        for box, cells in self._recent_rows:
+            for k, c in enumerate(cells):
+                if k < len(row):
+                    c.configure(bg=row[k])
+                    c.hex_ = row[k]
+                    if not c.winfo_manager():
+                        c.pack(side="left", padx=(0, 4))
+                elif c.winfo_manager():
+                    c.pack_forget()
+            if row and not box.winfo_manager():
+                box.pack(anchor="w", pady=(6, 0))
+            elif not row and box.winfo_manager():
+                box.pack_forget()
+
+    def _take_recent(self, hx):
+        """A click on a recent colour: it is the colour of the tool that is on."""
+        rgb = tuple(int(hx[i:i + 2], 16) for i in (1, 3, 5))
+        if self.tint_mode:
+            self.tint_rgb = rgb
+            self.var_tint_back.set(False)
+            self._show_tint()
+        else:
+            self.pencil_rgb, self.pencil_src = rgb, None
+            self._show_pencil()
+        self.status.configure(text="%s. Mark where." % hx)
 
     def _show_pencil(self):
         hx = self._pencil_hex()
@@ -12354,7 +12493,7 @@ class App(_TkBase):
         m = getattr(job.opts if job is not None and job.opts is not None else self.opts, "rotate_edges", "pad")
         return m if m in ("pad", "same", "crop") else "pad"
 
-    def apply_to_similar(self, edits=None):
+    def apply_to_similar(self, edits=None, tint_only=False):
         """v0.37.31 ('fix once, apply to the whole book'; first for Trim / rotate): offer the trim / rotate of the page on screen to the other pages of the same
         book that look like they need it (SimilarPagesDialog). `edits`: the ones just made (default: this page's trim / rotate edits)."""
         job = self._page()                                       # (the page on screen, also when only its saved copy is shown)
@@ -12366,16 +12505,21 @@ class App(_TkBase):
             edits = [e for e in job.edits if e.get("kind") in GEOM_KINDS and e.get("enabled", True) is not False]
         edits = [{k: v for k, v in e.items() if k not in ("id", "skipped", "enabled")} for e in edits if e.get("kind") in GEOM_KINDS]
         ov, tone = ({}, []) if own_only else copyable_choices(job)  # v0.37.38: and the page's own choices
+        if tint_only:                                               # v0.37.63: from Remove tint's own button
+            edits, ov, tone = [], {}, [e for e in tone if e.get("kind") == "untint"]
         if not edits and not ov and not tone:
             self.status.configure(text="Apply to similar pages: this page has nothing of its own to copy - no trim / rotate (M), page type, colour "
-                                       "enrichment, colour match or whole-page contrast / light.")
+                                       "enrichment, colour match, whole-page contrast / light or whole-page Remove tint.")
             return None
         src = load_small(job.path)
         if src is None:
             self.status.configure(text="Apply to similar pages: this page's scan could not be read.")
             return None
         book = job.rel.parts[0] if len(job.rel.parts) > 1 else None
-        cands = [j for j in self.jobs if j is not job and not j.conv and j.state != "skipped"
+        raw = bool(getattr(job, "raw", False))                       # v0.37.63: from a converted page to the other converted pages (only what is a fix)
+        if raw:
+            ov, edits = {}, []
+        cands = [j for j in self.jobs if j is not job and ((j.conv and not (j.edits or j.baked)) or j.raw if raw else not j.conv and not j.raw) and j.state != "skipped"
                  and (j.rel.parts[0] if len(j.rel.parts) > 1 else None) == book]
         if not cands:
             self.status.configure(text="Apply to similar pages: there are no other pages in this book.")
@@ -12393,7 +12537,19 @@ class App(_TkBase):
                 pick, mir, why = similar_verdict(src, img, edits)
                 if own:
                     pick, why = False, "has its own trim / rotate already"
-            if (ov or tone) and img is not None:
+            tints = [e for e in tone if e.get("kind") == "untint"]
+            if tints and img is not None and (raw or len(tints) == len(tone) and not ov):     # v0.37.63: is that tint on the page (as it is now)?
+                now, at_ = img, (self._dst(j) if not raw and j.state == "saved" else None)
+                try:
+                    now = np.asarray(ImageOps.contain(Image.fromarray(cc.read_working(at_)), (700, 700))) if at_ is not None and at_.exists() else img
+                except Exception:
+                    now = img
+                share = tint_there(now, tints)
+                has = any(e.get("kind") == "untint" and e.get("whole") for e in j.edits)
+                p2 = share >= TINT_THERE and not has
+                w2 = "has its own Remove tint already" if has else ("the tint is on %d%% of it" % round(100 * share) if share >= 0.01 else "that tint is not on it")
+                pick, why = (pick and p2), ("%s; %s" % (why, w2) if why else w2)
+            elif (ov or tone) and img is not None:
                 p2, w2 = choice_verdict(job, j, ov, tone)
                 pick, why = (pick and p2), ("%s; %s" % (why, w2) if why else w2)
             rows.append({"job": j, "name": j.rel.name, "pick": pick, "mirrored": mir, "why": why,
@@ -12420,6 +12576,11 @@ class App(_TkBase):
             for e in new:
                 e.pop("id", None)
                 e["copied"] = True                              # (from another page: 'Apply to similar pages')
+            if getattr(j, "conv", False):                         # v0.37.63: a converted page: the original with this fix on it (as when a fix tool is used on it)
+                j.raw, j.conv, j.conv_asked = True, False, False
+                j.state, j.error = "saved", None
+                j.preset, j.overrides, j.steps, j.opts, j.step_undo, j.reset_snap = None, {}, None, None, [], None
+                j.want_sig, j.kept, j.clean, j.base = job_sig(j), None, None, None
             j.edits.extend(new)
             self._ensure_ids(j)
             self._persist_edits(j)
@@ -14100,9 +14261,9 @@ class WindowCheck:
     def watch(self):
         """Dialogs that pop up by themselves (the end summary) are photographed and closed; the other questions are answered with `_press`."""
         for d in list(self.app.winfo_children()):
-            if id(d) in self._seen or not isinstance(d, (BatchSummaryDialog, ChoiceDialog)):
+            if str(d) in self._seen or not isinstance(d, (BatchSummaryDialog, ChoiceDialog)):
                 continue
-            self._seen.add(id(d))
+            self._seen.add(str(d))                       # (v0.37.63: its Tk name, never used twice; by id() a new question could pass for a closed one, and the check hung)
             self.app.after(300, lambda d=d: self._answer(d))
 
     def _answer(self, d):

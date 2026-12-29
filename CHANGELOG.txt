@@ -1,3 +1,22 @@
+0.37.63 FIND DAMAGE FINDS STAINS, TAPE AND FOLDS; REMOVE TINT FOR SIMILAR PAGES; RECENT COLOURS.
+        1. WHAT WAS ASKED. Numbers 8 to 10 of the ten improvements to the fix tools ('I want them all').
+        2. THE CHANGE.
+           a) Find damage (F) looks for stains and tape glue on bare paper (cc.find_stains) and for folds right across the page (cc.find_folds) besides pen marks.
+              Each is shown before and after, made by its own tool (Stain, Tape smudge, Tear / crease); one its tool cannot improve is not shown. Only pen marks
+              are ticked at first; the others are less certain, so you tick them. Protected areas are left out.
+           b) Remove tint > Similar pages...: this page's whole-page tint for the other pages of the book. Pages that have the tint on 10% or more are ticked.
+              Works between cleaned pages and between converted ones. Similar pages... in Page and Shift + M take it along too.
+           c) Recent: the last 8 colours used in this book, in Remove tint and Add colour, kept when the program is closed.
+           d) The window check (--window-check) could wait for ever on a question it took for one it had answered. Fixed; the program itself was not affected.
+        3. WHAT IS NOT CHANGED. The automatic cleaning. No golden page is affected.
+        4. LIMITS. Tried on 22 of the owner's pages: 32 of 38 stains put on them were found, 11 of 22 faint folds, with 7 false stains and 2 false folds in all
+           (small brown figures, mostly). Stains over printed art, dark folds and folds that do not cross the page are not looked for. On a page that is already
+           cleaned there is little left to find.
+        5. TRIED AND NOT DONE. Number 7, a stronger Stain tool over printed art: measured on 60 stains put on real pages the tool takes out 56% of a stain on
+           average; two other ways to find it reached 58 to 60%, one with more harm beside the stain. Not clearly better, so Stain is as it was. What does
+           help: click the right colour after the fix (65%). Using Stain twice on the same place does not.
+        6. TESTS. edge_tools_tests.py v157_find_and_share, with broken copies that must fail; the owner's pages in the real window, cleaned and converted.
+
 0.37.62 BETTER AIM: SEE THE AREA BEFORE THE CLICK, PROTECTED AREAS, STRAIGHT BRUSH LINES.
         1. WHAT WAS ASKED. Numbers 4 to 6 of the ten improvements to the fix tools ('I want them all').
         2. THE CHANGE.

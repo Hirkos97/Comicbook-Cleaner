@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.62"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.63"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import collections
@@ -5459,6 +5459,133 @@ def find_damage(img, info_out: dict = None) -> list:
     out.sort(key=lambda d: -d["px"])
     if info_out is not None:
         info_out["found"] = len(out)
+    return out[:P["most"]]
+
+
+STAIN_FIND = dict(px=1100, area=(0.0004, 0.10), drop=(4.5, 36.0), paper=0.55, ink=0.52, solid=0.3, thin=0.016, text=0.36, hard=2.6, fine=9.0, edge=0.03, most=4)
+FOLD_FIND = dict(px=1400, strips=16, hit=0.68, score=0.5, alike=0.5, up=0.6, edge=0.03, band=0.012, most=2)
+
+
+def _page_paper(lab, line):
+    """The Lab colour of the page's bare paper (yellowed or white), from its lighter, paler part without lines; None when there is hardly any."""
+    ok = (line == 0) & (np.hypot(lab[..., 1], lab[..., 2]) < 32) & (lab[..., 0] > 60)
+    if float(ok.mean()) < 0.08:
+        return None
+    p = lab[ok]
+    top = p[:, 0] > np.percentile(p[:, 0], 40)
+    hist, xe, ye = np.histogram2d(p[top, 1], p[top, 2], bins=(np.arange(-12, 26, 2.0), np.arange(-6, 34, 2.0)))
+    hist = cv2.GaussianBlur(hist.astype(np.float32), (0, 0), 1)
+    i, j = np.unravel_index(int(hist.argmax()), hist.shape)
+    near = np.hypot(p[:, 1] - xe[i] - 1, p[:, 2] - ye[j] - 1) < 5
+    return np.median(p[near], axis=0) if near.any() else None
+
+
+def find_stains(img) -> list:
+    """v0.37.63 (Find damage): brown or yellow stains on the bare paper: places darker and browner than the paper round them (so evenly yellowed paper is none),
+    without lettering in them, soft at the edge. Long straight ones are 'tape'. Only suggestions: a pale brown printed figure can look the same. Returns
+    [{"kind": "stain" | "tape", "box", "score"}], the clearest first."""
+    P = STAIN_FIND
+    f, _b = _as_float(img)
+    if f is None:
+        return []
+    H, W = f.shape[:2]
+    k = min(1.0, P["px"] / float(max(H, W)))
+    s = cv2.resize(np.ascontiguousarray(f[..., :3], np.float32), (max(16, int(W * k)), max(16, int(H * k))), interpolation=cv2.INTER_AREA)
+    h, w = s.shape[:2]
+    line = cv2.dilate(_stain_line_mask(s, w), np.ones((3, 3), np.uint8))
+    lab = cv2.cvtColor(s, cv2.COLOR_RGB2LAB)
+    paper = _page_paper(lab, line)
+    if paper is None:
+        return []
+    free = (line == 0).astype(np.float32)
+    even = cv2.GaussianBlur(lab * free[..., None], (0, 0), 2.2) / np.maximum(cv2.GaussianBlur(free, (0, 0), 2.2), 1e-3)[..., None]
+    like = ((np.abs(even[..., 0] - paper[0]) < 9) & (np.hypot(even[..., 1] - paper[1], even[..., 2] - paper[2]) < 7) & (line == 0)).astype(np.float32)
+    wide = cv2.GaussianBlur(like, (0, 0), 0.05 * max(h, w))
+    base = cv2.GaussianBlur(even * like[..., None], (0, 0), 0.05 * max(h, w)) / np.maximum(wide, 1e-3)[..., None]       # (the paper as it is round here)
+    base[wide < 0.03] = paper
+    drop, da, db = base[..., 0] - even[..., 0], even[..., 1] - base[..., 1], even[..., 2] - base[..., 2]
+    brown = ((drop > 3.0) & (drop < P["drop"][1]) & (db > -1.0) & (da > -2.5) & (np.hypot(da, db) < 36) & ((db + 0.6 * np.maximum(da, 0)) > 0.12 * drop)
+             & (da < 1.1 * np.maximum(db, 0) + 3.5) & (line == 0))                                        # (redder than brown: red print)
+    m = cv2.morphologyEx(brown.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+    n, lbl, st, _c = cv2.connectedComponentsWithStats(m, connectivity=8)
+    slope = cv2.magnitude(cv2.Sobel(even[..., 0], cv2.CV_32F, 0, 1), cv2.Sobel(even[..., 0], cv2.CV_32F, 1, 0)) / 8.0
+    busy, fine = cv2.blur(line.astype(np.float32), (15, 15)), np.abs(lab[..., 0] - even[..., 0])
+    out = []
+    for i in range(1, n):
+        x, y, bw, bh, a = (int(v) for v in st[i])
+        if not P["area"][0] * h * w <= a <= P["area"][1] * h * w or min(bw / w, bh / h) < P["thin"] or a < P["solid"] * bw * bh:
+            continue
+        if (y + bh) / h < P["edge"] or y / h > 1 - P["edge"] or (x + bw) / w < P["edge"] or x / w > 1 - P["edge"]:
+            continue
+        r = 8
+        reg = (slice(max(0, y - r), y + bh + r), slice(max(0, x - r), x + bw + r))
+        c, ln = (lbl[reg] == i).astype(np.uint8), line[reg] > 0
+        ring = (cv2.dilate(c, np.ones((13, 13), np.uint8)) > 0) & (cv2.dilate(c, np.ones((5, 5), np.uint8)) == 0)
+        rim = (cv2.dilate(c, np.ones((3, 3), np.uint8)) > 0) & (cv2.erode(c, np.ones((3, 3), np.uint8)) == 0) & ~ln
+        on = ring & ~ln
+        if int(on.sum()) < 20 or not rim.any():
+            continue
+        dr = float(np.median(drop[reg][c > 0]))
+        if (dr < P["drop"][0] or float(like[reg][on].mean()) < P["paper"] or float(ln[ring].mean()) > P["ink"] or float(busy[reg][c > 0].mean()) > P["text"]
+                or float(np.median(slope[reg][rim])) > P["hard"] or float(fine[reg][c > 0].mean()) > P["fine"]):
+            continue
+        (rw, rh), full = cv2.minAreaRect(cv2.findNonZero(c))[1], a
+        tape = min(rw, rh) > 0 and max(rw, rh) > 2.0 * min(rw, rh) and full > 0.82 * rw * rh and max(rw, rh) > 0.10 * w
+        px, py = 0.008, 0.008 * w / h
+        out.append({"kind": "tape" if tape else "stain", "score": dr * math.sqrt(a / float(h * w)),
+                    "box": tuple(round(float(v), 5) for v in (max(0.0, x / w - px), max(0.0, y / h - py), min(1.0, (x + bw) / w + px), min(1.0, (y + bh) / h + py)))})
+    out.sort(key=lambda d: -d["score"])
+    return out[:P["most"]]
+
+
+def find_folds(img) -> list:
+    """v0.37.63 (Find damage): a fold right across the page: a thin LIGHT line that runs straight from side to side (or top to bottom, up to about 12 degrees off)
+    whatever is printed there. (Dark lines are nearly always panel frames.) Returns [{"kind": "crease", "poly": a narrow band along it, "box"}]."""
+    P = FOLD_FIND
+    f, _b = _as_float(img)
+    if f is None:
+        return []
+    H, W = f.shape[:2]
+    k = min(1.0, P["px"] / float(max(H, W)))
+    s = cv2.resize(np.ascontiguousarray(f[..., :3], np.float32), (max(64, int(W * k)), max(64, int(H * k))), interpolation=cv2.INTER_AREA)
+    L0, ns, out = cv2.cvtColor(s, cv2.COLOR_RGB2LAB)[..., 0], P["strips"], []
+    for turned in (False, True):
+        L = np.ascontiguousarray(L0.T) if turned else L0
+        h, w = L.shape
+        line = (cv2.morphologyEx(L, cv2.MORPH_TOPHAT, cv2.getStructuringElement(cv2.MORPH_RECT, (1, 7))) > 4).astype(np.float32)
+        line = cv2.dilate(line, np.ones((3, 1), np.uint8))
+        e, col = np.linspace(0, w, ns + 1).astype(int), np.arange(ns)
+        prof = cv2.dilate(np.stack([line[:, e[i]:e[i + 1]].mean(1) for i in col], 1), np.ones((3, 1), np.uint8))       # how much of each strip has the line, row by row
+        lite = np.stack([L[:, e[i]:e[i + 1]].mean(1) for i in col], 1)
+        at, ys, best = (col + 0.5) / ns - 0.5, np.arange(h), []
+        for sl in np.arange(-0.22, 0.2201, 0.0025) * w:
+            yy = np.rint(ys[:, None] + sl * at[None]).astype(int)
+            ok = (yy >= 12) & (yy < h - 12)
+            v = np.where(ok, prof[np.clip(yy, 0, h - 1), col], 0)
+            hit, sc = (v > 0.45).mean(1), v.mean(1) * (ok.mean(1) > 0.85)
+            y = int(np.argmax(sc + 0.5 * hit))
+            best.append((float(hit[y]), float(sc[y]), y, float(sl)))
+        best.sort(key=lambda b_: -(b_[0] + b_[1]))
+        seen = []
+        for hit, sc, y, sl in best:
+            if len(seen) >= 12 or hit < P["hit"] or sc < P["score"]:
+                break
+            if any(abs(y - q) < 0.02 * h for q in seen):
+                continue
+            seen.append(y)
+            yy = np.clip(np.rint(y + sl * at).astype(int), 12, h - 13)
+            a, b, mid = lite[yy - 9, col], lite[yy + 9, col], np.max([lite[yy + d, col] for d in (-1, 0, 1)], axis=0)
+            if float((np.abs(a - b) < 9).mean()) < P["alike"] or float((mid > np.maximum(a, b) + 1.5).mean()) < P["up"]:
+                continue                                                # (another colour above than below: an edge of the print, not a fold)
+            p0, p1 = (y - sl / 2.0) / h, (y + sl / 2.0) / h
+            if max(p0, p1) < P["edge"] or min(p0, p1) > 1 - P["edge"]:
+                continue
+            band = [(0.0, p0 - P["band"]), (1.0, p1 - P["band"]), (1.0, p1 + P["band"]), (0.0, p0 + P["band"])]
+            band = [(min(max(q, 0.0), 1.0), r) if turned else (r, min(max(q, 0.0), 1.0)) for r, q in band]
+            band = [(round(float(q), 5), round(float(r), 5)) for q, r in band]
+            out.append({"kind": "crease", "poly": band, "score": hit + sc, "box": (min(q[0] for q in band), min(q[1] for q in band), max(q[0] for q in band), max(q[1] for q in band))})
+    out.sort(key=lambda d: -d["score"])
     return out[:P["most"]]
 
 
