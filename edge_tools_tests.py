@@ -5306,7 +5306,7 @@ def v129_page_belt_and_tools():
     check("tools: Select with shows only the tool's own ways, Move last (Eraser: Brush, Fill area, Move; Contrast: Box, Fill area, Move)",
           mc("eraser") == ["brush", "fill", "move"] and mc("tone") == ["box", "fill", "move"] and mc("fix") == ["brush", "box", "fill", "move"], (mc("eraser"), mc("tone")))
     check("tools: True black (a click) says 'none' in their place, and no tool shows nothing", mc("black") == ["none", "move"] and mc(None) == [])
-    m = gui_mutant(('    return {0: True, "sub": on, 1: on, 2: on and cur in STRENGTH_UI, 3: on and mode in ("brush", "fill")}',
+    m = gui_mutant(('    return {0: True, "sub": on and cur != "protect", 1: on, 2: on and cur in STRENGTH_UI, 3: on and mode in ("brush", "fill")}',
                     '    return {0: True, "sub": on, 1: on, 2: on, 3: on}'))
     check("tools (mutant): every line shown for every tool (the old 'Strength (none)') - noticed", m.card_rows_for("tone", "box") != r("tone", "box"))
     m = gui_mutant(('    ways = [m for m in ("brush", "box", "fill") if m in TOOL_MODES.get(cur, ())]', '    ways = ["brush", "box", "fill"]'))
@@ -5481,7 +5481,7 @@ def v79_paint_box_tools():
     gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
     check("window: a painted edit replays under its stroke; live edits go through the same limit; Keep colour is not guarded; Tab switches",
           "r = _apply_edit_box(clean, ref, base, e, aux)" in gui and "cc.limit_to_strokes(" in gui and "new, edit = self._painted(job.clean, new, edit)" in gui
-          and 'PAINT_UNGUARDED = {"keepcol"}' in gui and 'self.bind("<Tab>", self._tab_mark)' in gui and "cc.stroke_box(job.clean.shape" in gui)
+          and 'PAINT_UNGUARDED = {"keepcol", "protect"}' in gui and 'self.bind("<Tab>", self._tab_mark)' in gui and "cc.stroke_box(job.clean.shape" in gui)
 
 
 def v78_goldenage():
@@ -12242,9 +12242,173 @@ def v155_change_a_fix():
     check("v155 F is Find damage, as its button says (it showed the whole page); 0 shows the whole page", not keys and '("f", self.find_damage)' in gui and 'self.bind("0", hk(self.fit))' in gui, keys)
 
 
+def v156_aim():
+    """v0.37.62 (4 - 6 of the ten improvements to the fix tools): Fill area shows its area before the click, protected areas no fix tool changes, straight
+    brush lines with Shift."""
+    import json, types
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    rng = np.random.default_rng(8)
+    pg = np.full((700, 520, 3), 240, np.uint8); pg[80:300, 60:460] = (214, 190, 120); pg[380:620, 60:460] = (70, 110, 180)
+    pg = np.clip(pg + rng.integers(-3, 4, pg.shape[:2] + (1,)), 0, 255).astype(np.uint8)
+    ring = [[(.3, .15), (.6, .15), (.6, .35), (.3, .35)]]
+    safe = cc.poly_mask(pg.shape, ring) > 0
+
+    # 5: what is protected stays, for every kind of fix, also when it is put on again
+    B = (.1, .1, .9, .9)
+    kinds = [{"kind": "untint", "rgb": (214, 190, 120), "whole": True, "strong": False}, {"kind": "tone", "contrast": 30, "light": 20, "whole": True}, {"kind": "pencil", "poly": [(.1, .1), (.9, .1), (.9, .9), (.1, .9)], "rgb": (200, 30, 30), "amount": 1.0, "guard": False},
+             {"kind": "colour", "box": B, "strength": 2.0, "anyway": 1}, {"kind": "repair", "pts": [(.1, .25), (.9, .25)], "width": .05}, {"kind": "eraser", "pts": [(.1, .25), (.9, .25)], "width": .05, "paper": (240, 240, 240), "guard": False}]
+    wrong, did = [], 0
+    for e in kinds:
+        free, held = g.apply_edit(pg, pg, pg, e), g.apply_edit(pg, pg, pg, dict(e, safe=ring))
+        if free is None or not (free[0][safe] != pg[safe]).any():
+            continue                                                  # (it would not have changed anything there)
+        did += 1
+        if held is None or not np.array_equal(held[0][safe], pg[safe]) or not np.array_equal(held[0][~safe], free[0][~safe]):
+            wrong.append(e["kind"])
+    check("v156 protected: %d kinds of fix that would change it leave it bit for bit, and do the same as ever outside" % did, did >= 5 and not wrong, (did, wrong))
+    m = gui_mutant(("    out[safe] = before[safe]\n", "    pass\n"))
+    check("v156 (mutant): the protected pixels are not put back - noticed", not np.array_equal(m.apply_edit(pg, pg, pg, dict(kinds[1], safe=ring))[0][safe], pg[safe]))
+    check("v156 a fix all inside a protected area does nothing", g.apply_edit(pg, pg, pg, {"kind": "tone", "contrast": 30, "light": 20, "poly": [(.35, .2), (.5, .2), (.5, .3), (.35, .3)], "safe": ring}) is None)
+
+    def page(mod, edits=()):
+        job = mod.Job(Path("p.png"), Path("p.png")); job.base = job.clean = pg.copy(); job.base_report = {}; job.report = {}; job.done.set()
+        job.edits = [dict(e) for e in edits]; mod.Cleaner._replay(job); return job
+
+    def win(mod, job):
+        w = types.SimpleNamespace(said=[], _paint=None, protect_mode=True, _pct_of=lambda t: 100, _cur=lambda: job, _persist_edits=lambda j: None, _show_protect=lambda: None)
+        w.status = types.SimpleNamespace(configure=lambda **k: w.said.append(k["text"]))
+        for n in ("_painted", "_painted_only", "protect_marked", "_unprotect_at", "clear_protect"):
+            fn = getattr(mod.App, n); setattr(w, n, types.MethodType(getattr(fn, "__wrapped__", fn), w))
+        return w
+    job = page(g); w = win(g, job); w.protect_marked((.3, .15, .6, .35)); w._paint = {"pts": [(.2, .8), (.4, .8)], "width": .05}; w.protect_marked((.1, .7, .5, .9)); w._paint = None
+    rings, n = g.protect_rings(job); mask = cc.poly_mask(pg.shape, rings) > 0
+    check("v156 Protect with a box and with the brush: two areas, where they were marked", n == 2 and mask[175, 230] and mask[560, 156] and not mask[560, 260] and not mask[20, 20], n)
+    new = np.clip(pg.astype(np.float32) / 255.0 * .5, 0, 1)
+    out, e = w._painted(job.clean, new, {"kind": "tone"})
+    check("v156 a fix made in the window: held back there, and the fix remembers what was protected", np.array_equal(cc.to_u8(out)[mask], pg[mask]) and (cc.to_u8(out)[~mask] != pg[~mask]).any() and e.get("safe") == rings)
+    only = pg.astype(np.float32) / 255.0; only[mask] = 0
+    out, _e = w._painted(job.clean, only, {"kind": "tone"})
+    check("v156 ... nothing but the protected area marked: no fix, and it knows why", out is None and w._all_safe and "protected" in g.ALL_SAFE_TEXT)
+    check("v156 a click inside takes that one off, a click beside none", not w._unprotect_at(.95, .95) and len(job.protect) == 2 and w._unprotect_at(.45, .25) and len(job.protect) == 1 and g.protect_rings(job)[1] == 1)
+    w.protect_mode = False
+    check("v156 ... only while Protect is on", not w._unprotect_at(.3, .8) and len(job.protect) == 1)
+    w.clear_protect()
+    check("v156 Clear", job.protect == [] and g.protect_rings(job) == ([], 0))
+
+    # ... and it follows a trim made after it
+    def moved(mod):
+        job = page(mod); win(mod, job).protect_marked((.3, .15, .6, .35)); job.edits = [{"kind": "trim", "frac": (.1, 0, 0, 0)}]; mod.Cleaner._replay(job)
+        rs_, k = mod.protect_rings(job); xs = [p[0] for r in rs_ for p in r]
+        job.edits = []; mod.Cleaner._replay(job); back = [p[0] for r in mod.protect_rings(job)[0] for p in r]
+        return k, (min(xs) if xs else None), min(back)
+    k, x, back = moved(g)
+    check("v156 10%% cut off the left after it: the protected area is still on the same picture (%.3f), and back again without the cut" % x, k == 1 and abs(x - (.3 - .1) / .9) < .005 and abs(back - .3) < .005, (k, x, back))
+    m = gui_mutant(('        for e in geo[len(a["geo"]):]:', "        for e in ():"))
+    k, x, _b = moved(m)
+    check("v156 (mutant): it does not follow the cut - noticed", k != 1 or abs(x - .2222) > .02, (k, x))
+    job = page(g, [{"kind": "trim", "frac": (.1, 0, 0, 0)}]); win(g, job).protect_marked((.3, .15, .6, .35)); a = g.protect_rings(job)[1]; job.edits = []; g.Cleaner._replay(job)
+    check("v156 marked on a trimmed page whose trim is then taken off: not guessed, it does not count", a == 1 and g.protect_rings(job)[1] == 0 and len(job.protect) == 1)
+    tone = types.SimpleNamespace(overrides={}, edits=[dict(kinds[1], safe=ring)])
+    check("v156 Apply to similar pages does not take this page's protected areas along", "safe" not in g.copyable_choices(tone)[1][0])
+    db = {}
+    w = types.SimpleNamespace(_edits_db=db, _due=lambda j: True); real, g.save_edits = g.save_edits, lambda d: None
+    job = page(g, [kinds[1]]); win(g, job).protect_marked((.3, .15, .6, .35)); g.App._persist_edits(w, job); g.save_edits = real
+    kept = next(iter(db.values()), [])
+    check("v156 kept with the page's fixes if the program is closed", [x["kind"] for x in kept] == [g.PROTECT_MARK, "tone"] and kept[0]["areas"][0]["rings"] and 'e["kind"] not in (RAW_MARK, PROTECT_MARK)' in gui, kept and [x["kind"] for x in kept])
+
+    # 4: the area shown is the area taken
+    art = np.full((500, 400, 3), 235, np.uint8); cv2.rectangle(art, (60, 60), (200, 220), (0, 0, 0), 5); cv2.rectangle(art, (240, 60), (360, 220), (0, 0, 0), 5); art[300:420, 60:360] = (200, 60, 50)
+    cache, diff = {}, []
+    for x, y, tol in ((.3, .25, 12.), (.75, .25, 12.), (.5, .7, 12.), (.3, .25, 30.), (.05, .05, 12.)):
+        one, two = cc.fill_area_any(art, x, y, tol), cc.fill_area_any(art, x, y, tol, cache)
+        if not np.array_equal(one, two):
+            diff.append((x, y, tol))
+    check("v156 Fill area gives the same area with and without what it keeps between places", not diff and cache.get("of") is art, diff)
+    other = art.copy(); other[100:180, 90:170] = (40, 90, 200)
+    check("v156 ... and does not use it for another picture", np.array_equal(cc.fill_area_any(other, .32, .28, 12., cache), cc.fill_area_any(other, .32, .28, 12.)) and cache["of"] is other)
+    m = mutant((' and cache.get("of") is rgb and cache.get("gap") == gap', ' and "of" in cache'))
+    c2 = {}; m.fill_area(art, .3, .25, cache=c2)
+    check("v156 (mutant): kept for another picture too - noticed", not np.array_equal(m.fill_area(other, .32, .28, cache=c2), cc.fill_area(other, .32, .28)))
+    dots = np.full((900, 700, 3), 245, np.uint8)
+    for yy in range(8, 900, 16):
+        for xx in range(8, 700, 16):
+            cv2.circle(dots, (xx, yy), 5, (90, 150, 220), -1, cv2.LINE_AA)
+    cv2.rectangle(dots, (100, 100), (600, 800), (0, 0, 0), 6)
+    a = cc.fill_area_any(dots, .5, .5, 12.)
+    check("v156 coarse printing dots: the whole panel is the area, not a dot", a is not None and (a[120:780, 120:580] > 0).mean() > .97 and not (a[:90] > 0).any())
+
+    def hover(mod):
+        job = types.SimpleNamespace(clean=art, keepcol=None, peek=False, edits=[], history=[], protect=[])
+        w = types.SimpleNamespace(why_mode=False, auto_accept=False, protect_mode=False, tol=12., calls=[], timers=[], shown=[], _area_shown=None, _area_id=None, _area_want=None, _area_at=None, AREA_MS=0, _area_cache={}, said=[], tool="tint")
+        w.var_match = types.SimpleNamespace(get=lambda: w.tol); w._cur = lambda: job; w._cur_tool = lambda: w.tool; w._eff_mode = lambda c: "fill"
+        w.after = lambda ms, fn: (w.timers.append(fn), len(w.timers))[1]; w.after_cancel = lambda i: w.timers.clear()
+        w.pane_c = types.SimpleNamespace(set_area=w.shown.append); w.status = types.SimpleNamespace(configure=lambda **k: w.said.append(k["text"]), cget=lambda k: w.said[-1] if w.said else "")
+        class Pool:
+            def submit(self, fn, *a):
+                v = fn(*a); return types.SimpleNamespace(done=lambda: True, result=lambda: v)
+        w._area_pool = Pool(); w._same_area = mod.App._same_area; w._new_mark = lambda: None; w._unprotect_at = lambda x, y: False; w._live_ok = lambda: None
+        w._lasso_done = lambda rings: w.calls.append(rings)
+        for n in ("_fill_mask", "_area_key", "_area_hover", "_area_off", "_area_again", "_area_go", "_area_wait", "_fill_done"):
+            fn = getattr(mod.App, n); setattr(w, n, types.MethodType(getattr(fn, "__wrapped__", fn), w))
+        w.run = lambda: [f() for f in list(w.timers) if (w.timers.clear() or True)]
+        return w, job
+    w, job = hover(g); w._area_hover(.3, .25); w.run(); m0 = w._area_shown[1]
+    check("v156 the mouse rests in a panel: its area is shown", np.array_equal(m0, cc.fill_area_any(art, .3, .25, 12.)) and w.shown[-1] is m0)
+    w._area_hover(.35, .3)
+    check("v156 ... it stays while the mouse is inside it", w._area_shown is not None and not w.timers)
+    w._fill_mask = lambda *a, **k: 1 / 0
+    w._fill_done(.35, .3)
+    check("v156 the click takes the very area that was shown (it is not looked for again)", len(w.calls) == 1 and w.calls[0] == cc.fill_rings(m0) and w._area_shown is None)
+    w, job = hover(g); w._area_hover(.3, .25); w.run(); w._area_hover(.75, .25)
+    check("v156 out of it: gone at once, then the next one", w._area_shown is None and w.shown[-1] is None and (w.run(), g.mask_at(w._area_shown[1], .75, .25))[1])
+    w.tol = 30.; w._area_again(); w.run()
+    check("v156 Colour match moved: shown again with it", w._area_shown[0][2] == 30.)
+    job.clean = other
+    calls = []; w._fill_mask = lambda j, c, x, y, t, cache=None: (calls.append((x, y)), cc.fill_area_any(j.clean, x, y, t))[1]; w._fill_done(.75, .25)
+    check("v156 the page changed since: the shown area is not used", calls == [(.75, .25)])
+    m = gui_mutant(("        return a is not None and b is not None and a[0] is b[0] and a[1:] == b[1:]\n", "        return a is not None and b is not None\n"))
+    w, job = hover(m); w._area_hover(.75, .25); w.run(); job.clean = other; calls = []; w._fill_mask = lambda j, c, x, y, t, cache=None: (calls.append(1), None)[1]; w._fill_done(.75, .25)
+    check("v156 (mutant): an area of the page as it was is used - noticed", not calls)
+
+    # 6: straight lines
+    def pane(mod):
+        P = mod.ImagePane; got = []; key = ["a"]
+        p = types.SimpleNamespace(img=types.SimpleNamespace(size=(100, 100)), pick_next=False, split=None, fix_mode=True, brush=True, fill=False, lasso=None, on_lasso=None, brush_w=.02, _map=(0, 0, 1.0), brush_fill="red", _stroke=None, _stroke_xy=[], _split_drag=False, _fill_at=None,
+                                  _drag=None, _line_from=None, straight=False, line_key=lambda: key[0], delete=lambda *a: None, create_line=lambda *a, **k: None, _hover=lambda e: None, _keys_back=lambda: None, _to_img=lambda x, y: (x / 100., y / 100.), _to_canvas=lambda x, y: (x * 100, y * 100))
+        p.on_stroke = lambda pts: got.append((p.straight, list(pts)))
+        for n in ("_press", "_move", "_release", "_line_start"):
+            setattr(p, n, types.MethodType(getattr(P, n), p))
+        def go(x, y, shift, *via):
+            ev = lambda a, b: types.SimpleNamespace(x=a, y=b, state=1 if shift else 0)
+            p._press(ev(x, y)); [p._move(ev(*v)) for v in via]; p._release(ev(*(via[-1] if via else (x, y))))
+        return go, got, key
+    go, got, key = pane(g); go(10, 10, False); go(80, 40, True); go(80, 90, True, (60, 70), (50, 95))
+    check("v156 click, Shift + click: one straight line between the two; again: on from its end, also when the mouse wanders", got == [(False, [(.1, .1)]), (True, [(.1, .1), (.8, .4)]), (True, [(.8, .4), (.5, .95)])], got)
+    key[0] = "b"; go(20, 20, True)
+    check("v156 another page or tool: no line from the old place", got[-1] == (False, [(.2, .2)]), got[-1])
+    m = gui_mutant(("            if self.straight:                                         # (its end", "            if False:                                         # (its end"))
+    go, got, key = pane(m); go(10, 10, False); go(80, 90, True, (60, 70), (50, 95))
+    check("v156 (mutant): the line follows the hand - noticed", len(got[-1][1]) != 2)
+
+    def dab(found):
+        job = page(g, [{"kind": "repair", "pts": [(.2, .25)], "width": .05, "id": "e1"}]); c1 = job.clean
+        w = types.SimpleNamespace(_cur=lambda: job, _paint_tool=lambda: None, _cur_tool=lambda: "repair", _persist_edits=lambda j: None, _show_state=lambda j, t: None, status=types.SimpleNamespace(cget=lambda k: "", configure=lambda **k: None))
+        w._stroke_kind = types.MethodType(g.App._stroke_kind, w)
+        w._stroke_done = lambda pts: (job.history.append((job.clean, dict(job.report))), job.edits.append({"kind": "repair", "pts": pts, "width": .05})) if found else None
+        r = g.App._line_from_dab(w, [(.2, .25), (.7, .3)])
+        return r, job, c1
+    r, job, _c = dab(True)
+    check("v156 the first end was already a fix (a dot): there is one fix in the end, the line", r and len(job.edits) == 1 and len(job.edits[0]["pts"]) == 2 and len(job.history) == 1, job.edits)
+    r, job, c1 = dab(False)
+    check("v156 ... nothing to fix along the line: the dot stays", r and len(job.edits) == 1 and job.edits[0]["id"] == "e1" and job.clean is c1, job.edits)
+
+
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v153_fix_tools_apart_from_cleaning, v154_remove_tint, v155_change_a_fix, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v153_fix_tools_apart_from_cleaning, v154_remove_tint, v155_change_a_fix, v156_aim, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

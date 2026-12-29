@@ -1,3 +1,21 @@
+0.37.62 BETTER AIM: SEE THE AREA BEFORE THE CLICK, PROTECTED AREAS, STRAIGHT BRUSH LINES.
+        1. WHAT WAS ASKED. Numbers 4 to 6 of the ten improvements to the fix tools ('I want them all').
+        2. THE CHANGE.
+           a) Fill area: rest the mouse on the page and the area shows in blue; the click takes exactly that area. Moving Colour match shows it again with the new
+              value. It is found at full size on a thread of its own, so the window does not wait for it.
+           b) Protect an area (FIX TOOLS, under Colour match): mark with Brush, Box or Fill area; no fix tool changes those pixels, to the last bit. Striped green
+              while a tool is on. A click in one takes it off, Clear takes all off; the button again goes back to the tool you had. Each fix remembers what was
+              protected when it was made ('safe'), so changing its strength, Redo and a re-clean respect it. An area follows a trim / turn made after it.
+           c) Brush: click one end, Shift + click the other: a straight line; Shift + click again goes on from its end. The first dot becomes part of the line.
+        3. FOUND ON THE WAY. Fill area on coarse printing dots took up to 17 s on a big scan (also before this version): now 1 to 5 s, a plain area about 0.4 s
+           (was 1.2 s). The areas are the same (at most 0.1% of the page different on dots).
+        4. WHAT IS NOT CHANGED. The automatic cleaning. No golden page is affected.
+        5. LIMITS. Protection does not hold back cleaning, Trim / rotate, Reset page or typing put over the scan. An area marked on a trimmed page does not count
+           once that trim is taken off. Protected areas are kept until the page is saved, not after. Blue shows where a tool looks; what it changes there is
+           up to the tool.
+        6. TESTS. edge_tools_tests.py v156_aim, with broken copies that must fail; 14 tools over a protected face on the owner's cover and text page in the real
+           window.
+
 0.37.61 CHANGE A FIX THAT IS ALREADY MADE: STRENGTH FOLLOWS THE SLIDER, REDO, AND ANY FIX CAN BE CLICKED IN THE LIST.
         1. WHAT WAS ASKED. 'Give me 10 improvements specific to the fix tools' - 'I want them all'. These are numbers 1 to 3 of the ten; 4 to 10 follow.
            Until now Strength only counted for the next mark: another strength meant Undo and marking again. Undo had no Redo. The list could only take a fix off.

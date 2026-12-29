@@ -11,6 +11,7 @@ Built on comic_cleaner.py (same folder).
 """
 from __future__ import annotations
 
+import concurrent.futures
 import functools
 import heapq
 import json
@@ -26,6 +27,7 @@ import time
 import re
 import threading
 import traceback
+import types
 import zipfile
 from dataclasses import asdict, fields as dc_fields, replace
 from pathlib import Path
@@ -194,6 +196,8 @@ PENCIL_OFF_TEXT, PENCIL_ON_TEXT = "Pencil  (I)", "Pencil on - click to stop  (I)
 PENCIL_HINT = ("Pencil: Alt + click a spot on the cleaned page to take its colour (or use Pick colour), then paint. Flat colour paints that colour; "
                "Texture (U) copies the page from the picked spot as you paint, printing dots and all, so bigger fills blend in. "
                "'Leave black lines alone' keeps the linework under your paint. [ and ] change the brush size. Z undoes. Right-drag pans.")
+PROTECT_HINT = ("Protect: mark a face, a title or anything else that no fix tool may change (striped green while a tool is on). Click inside a protected area to take it "
+                "off. Press the button again to go on with the tool you had.")      # v0.37.62
 TINT_OFF_TEXT, TINT_ON_TEXT = "Remove tint  (R)", "Removing a tint - click to stop  (R)"      # v0.37.60
 TINT_HINT = ("Remove tint: Alt + click the colour to take out where it is strongest (or type its code), then brush, drag a box, click inside an area, or press Apply to whole page. "
              "'Keep strong colour' leaves printed colour that is clearly stronger than the one picked. Put back: mark where it took too much. Z undoes, V compares.")
@@ -201,20 +205,20 @@ ERASER_OFF_TEXT, ERASER_ON_TEXT = "Eraser  (O)", "Eraser on - click to stop  (O)
 ERASER_HINT = ("Eraser: rub out smudges and marks on the paper. The rubbed pixels take the cleaned paper colour from right around them. "
                "With 'Leave black lines alone' on, black linework and printed colour are kept, so only the smudge goes. "
                "[ and ] change the brush size. Z undoes. Right-drag pans.")
-PAINTABLE = {"fix": "fix", "specks": "spots", "tape": "tape", "pen": "pen", "colour": "colour", "recover": "recover", "keepcol": "keepcol", "dots": "whitedots", "bold": "bold", "tint": "untint"}
+PAINTABLE = {"fix": "fix", "specks": "spots", "tape": "tape", "pen": "pen", "colour": "colour", "recover": "recover", "keepcol": "keepcol", "dots": "whitedots", "bold": "bold", "tint": "untint", "protect": "protect"}
 """v0.36.79: the box tools that can also be painted on with the brush (Mark with: Box / Brush), and the edit kind each records."""
 PAINT_KINDS = set(PAINTABLE.values())
-PAINT_UNGUARDED = {"keepcol"}       # Keep colour brings back dark colour that turned black: 'Leave black lines alone' would keep exactly that out
+PAINT_UNGUARDED = {"keepcol", "protect"}       # Keep colour brings back dark colour that turned black: 'Leave black lines alone' would keep exactly that out
 PAINT_RING = "#5ac8fa"              # the brush circle while a box tool is painted
 
 
-PAINT_BANNER = "paint over the area (Tab: next way to select)"
+PAINT_BANNER = "paint over the area (Shift + click: a straight line)"
 TOOL_BANNER = {"pencil": "Alt + click to pick a colour, then paint", "eraser": "rub over smudges on the paper", "fix": "mark the stain (Alt + click a clean spot to pick the colour)",
                "text": "drag a box round the caption", "keep": "drag a box to undo a hand fix / show the original",
                "colour": "drag a box round pale colour", "recover": "drag a box round the washed-out area", "keepcol": "drag a box round the dark colour that turned black", "specks": "drag a box round the dust and white dots",
                "repair": "paint along the tear or crease", "redraw": "drag a box round the caption, then type its words",
                "tape": "drag a box just round the smudge", "pen": "drag a box round the pen or pencil mark", "dots": "drag a box round the area with white dots",
-               "black": "click a spot that should be true black", "bold": "drag a box round the lettering to make bolder", "tint": "Alt + click the colour, then mark where"}
+               "black": "click a spot that should be true black", "bold": "drag a box round the lettering to make bolder", "tint": "Alt + click the colour, then mark where", "protect": "mark what no tool may change"}
 TONE_OFF_TEXT, TONE_ON_TEXT = "Contrast / light  (Q)", "Contrast / light on - click to stop  (Q)"
 TONE_HINT = ("Contrast / light: set Contrast and Light in the row under the tools, then drag a box or click inside an area (or press Apply to whole "
              "page). Contrast deepens the darks and cleans the lights (or the reverse); Light makes it lighter or darker. The paper stays paper colour "
@@ -239,11 +243,12 @@ GROUP_TOOLS = {"clean": (("fix", "Stain", "X"), ("specks", "Spots", "D"), ("eras
                }   # (v0.37.25: 'Let's get rid of Revert (R), it seems redundant' - Undo fix and Reset page remain; old Revert edits still replay)
 TOOL_GROUP = {t: g for g, ts in GROUP_TOOLS.items() for t, _l, _k in ts}
 TOOL_LABEL = {t: l for ts in GROUP_TOOLS.values() for t, l, _k in ts}
+TOOL_LABEL["protect"] = "Protect"
 _ALL_MODES = ("brush", "box", "fill")              # v0.37.27: Fill area (click inside an area) replaces Free-form ("lasso")
 TOOL_MODES = {"fix": _ALL_MODES, "specks": _ALL_MODES, "dots": _ALL_MODES, "eraser": ("brush", "fill"), "repair": ("brush", "fill"), "tape": _ALL_MODES,
               "pen": _ALL_MODES,
               "colour": _ALL_MODES, "recover": _ALL_MODES, "keepcol": _ALL_MODES, "black": (), "pencil": _ALL_MODES, "tone": ("box", "fill"),
-              "text": ("box", "fill"), "redraw": ("box",), "keep": ("box", "fill"), "bold": _ALL_MODES, "tint": _ALL_MODES}
+              "text": ("box", "fill"), "redraw": ("box",), "keep": ("box", "fill"), "bold": _ALL_MODES, "tint": _ALL_MODES, "protect": _ALL_MODES}
 """v0.36.83: how each tool can be told where to work (Select with). True black is a click; it has none."""
 STRENGTH_UI = {"fix": (10, 100, "strength"), "keepcol": (10, 100, "strength"), "black": (10, 100, "strength"), "text": (10, 100, "strength"),
                "pencil": (10, 100, "coverage"), "colour": (30, 170, "strength"), "recover": (30, 170, "strength"),
@@ -256,7 +261,7 @@ def card_rows_for(cur, mode):
     (always), 'sub' the group's tools, 1 Select with, 2 Strength (only a tool that has one), 3 Brush size / Colour match (only while Brush or
     Fill area is chosen). No tool on: the groups only."""
     on = bool(cur)
-    return {0: True, "sub": on, 1: on, 2: on and cur in STRENGTH_UI, 3: on and mode in ("brush", "fill")}
+    return {0: True, "sub": on and cur != "protect", 1: on, 2: on and cur in STRENGTH_UI, 3: on and mode in ("brush", "fill")}
 
 
 def mark_choices_for(cur):
@@ -274,6 +279,7 @@ SUB_HINT = {"fix": "the stain is replaced with the clean colour of the same ink 
                       "between a black line and its colour too. Lettering, eye whites inside their outline, linework and halftone stay.",
             "dots": "tiny white dots inside coloured print are filled with the colour around them.",
             "eraser": "marks on the bare paper go back to paper colour; lines and printed colour stay.",
+            "protect": "no fix tool changes what you mark (a face, a title). Click inside a protected area to take it off. Cleaning, Trim and Reset page are not held back.",
             "tint": "the colour in the box above is taken out where you mark; other colours and black stay. Put back brings back what it took too much of.",
             "repair": "Brush: only what you paint is filled in from its surroundings. Fill area: the crease or tear lines inside the area clicked are found and filled.",
             "tape": "the brown / yellow stain is found and rebuilt from the clean art around it, printing dots included; lines that cross it stay.",
@@ -289,7 +295,7 @@ SUB_HINT = {"fix": "the stain is replaced with the clean colour of the same ink 
             "redraw": "drag a box round a damaged caption, then type its words.",
             "keep": "hand fixes inside are undone (or the original scan is shown there)."}
 LASSO_BANNER = "draw round the area - a rough outline is fine, nothing outside it changes"
-FILL_BANNER = "click inside an area - fixed up to its black lines"   # v0.37.27
+FILL_BANNER = "click - it works inside the blue area"   # v0.37.27
 MOVE_BANNER = "Move: drag to move the picture (H to work again)"   # v0.37.29
 WHY_BANNER = "Why? click a spot to see what changed it (Y to stop)"   # v0.37.31
 WHY_HINT = ("Why? (Y): click any spot on the cleaned page to see which cleaning steps changed it, how much and which way (lighter, darker, colour), "
@@ -1204,7 +1210,54 @@ def dots_params(sens):
     return {"max_diam": cc.WHITE_DOT_PARAMS["max_diam"] * float(sens)}
 
 
+PROTECT_MARK = "protected"    # v0.37.62: with a page's remembered fixes: its protected areas
+
+
+def keep_safe(before, new8, rings):
+    """v0.37.62: the protected areas (`rings`, page fractions) of a page stay exactly as they were. Returns the new picture (uint8), or None when nothing
+    else changed."""
+    safe = cc.poly_mask(before.shape, rings) > 0
+    out = np.array(new8)
+    out[safe] = before[safe]
+    return out if (out != before).any() else None
+
+
+def protect_rings(job):
+    """The page's protected areas as outlines on the page as it is now. An area follows a trim / rotate made after it; one whose own trim was taken off
+    again has no place any more and is left out. Returns (rings, how many areas count)."""
+    areas, clean = getattr(job, "protect", None) or [], job.clean
+    if not areas or clean is None:
+        return [], 0
+    geo = [{k: v for k, v in e.items() if k not in ("id", "skipped", "enabled")} for e in job.edits if e.get("kind") in GEOM_KINDS and edit_applied(e)]
+    key = (clean.shape[:2], json.dumps([geo, [a["id"] for a in areas]], default=str))
+    if getattr(job, "_protect_was", None) and job._protect_was[0] == key:
+        return job._protect_was[1]
+    total, n = np.zeros(clean.shape[:2], np.uint8), 0
+    for a in areas:
+        if json.loads(json.dumps(geo[:len(a["geo"])], default=str)) != a["geo"]:
+            continue
+        m = cc.poly_mask(tuple(a["shape"]), a["rings"])
+        for e in geo[len(a["geo"]):]:
+            ee = rs.trim_effective(e, (m.shape[1], m.shape[0])) if e.get("kind") == "trim" else e
+            m2 = cc.geometry_edit(np.repeat(m[..., None], 3, axis=2), ee) if ee is not None else None
+            m = ((m2[..., 0] > 127) * 255).astype(np.uint8) if m2 is not None else m
+        if m.shape == total.shape:
+            total |= ((m > 0) * 255).astype(np.uint8)
+            n += 1
+    job._protect_was = (key, (cc.fill_rings(total), n))
+    return job._protect_was[1]
+
+
 def apply_edit(clean, ref, base, e, aux=None):
+    """One recorded hand edit put on a page (see _apply_edit_marked); v0.37.62: what was protected when it was made stays as it was."""
+    r = _apply_edit_marked(clean, ref, base, e, aux)
+    if r is None or not e.get("safe"):
+        return r
+    out = keep_safe(clean, r[0], e["safe"])
+    return None if out is None else (out, r[1])
+
+
+def _apply_edit_marked(clean, ref, base, e, aux=None):
     """Apply one recorded hand edit to a cleaned page (uint8 RGB). Returns (new uint8 image, {report key: amount})
     or None when the edit no longer applies (nothing found where it was made). Used for the live edit's replay after a
     page is cleaned again, so hand fixes are not lost. v0.36.79: a box tool that was painted on with the brush (the edit has
@@ -1268,6 +1321,9 @@ def merge_report(report, delta):
         else:
             rpt[k] = int(rpt.get(k, 0)) + v
     return rpt
+
+
+ALL_SAFE_TEXT = "That is a protected area (striped green): nothing was changed. Clear takes the protection off."
 
 
 INSIST_KEY = {"fix": "fixes", "text": "text_boxes", "colour": "colour_boxes", "recover": "recovered_boxes", "tape": "tape_smudges", "pen": "pen_marks", "whitedots": "dots_filled",
@@ -1531,7 +1587,7 @@ def copyable_choices(job) -> tuple:
     """v0.37.38 ('Apply to similar pages, for more tools'): what of this page's own choices can go to other pages - its page-only options
     (page type, colour enrichment, colour match; CHOICE_KEYS) and its whole-page Contrast / light edits. Returns (options dict, edits list)."""
     ov = {k: v for k, v in (getattr(job, "overrides", None) or {}).items() if k in CHOICE_KEYS and v is not None}
-    tone = [{k: v for k, v in e.items() if k not in ("id", "skipped", "enabled")} for e in (getattr(job, "edits", None) or [])
+    tone = [{k: v for k, v in e.items() if k not in ("id", "skipped", "enabled", "safe")} for e in (getattr(job, "edits", None) or [])
             if e.get("kind") == "tone" and e.get("whole") and e.get("enabled", True) is not False]
     return ov, tone
 
@@ -2538,6 +2594,12 @@ def room_for_tool(box, shape, least=SMALLEST_BOX):
         mid = min(max(mid, half), 1.0 - half) if half < 0.5 else 0.5
         out[a], out[a + 2] = (lo, hi) if (hi - lo) * size >= least else (mid - half, mid + half)
     return tuple(out)
+
+
+def mask_at(m, x, y):
+    """Is the spot (x, y: page fractions) in the mask?"""
+    H, W = m.shape[:2]
+    return bool(m[min(max(int(y * H), 0), H - 1), min(max(int(x * W), 0), W - 1)])
 
 
 def edit_covers(e, x, y, shape):
@@ -4180,6 +4242,8 @@ class Job:
         self.held = False             # a batch cleaned this flagged page but did not save it: it waits for your review
         self.reviewed = False         # the person has looked at this flagged page and saved / skipped it
         self.history = []             # earlier versions of `clean` (before each manual spot fix)
+        self.protect = []             # v0.37.62: protected areas: [{"id", "rings", "geo" (the trims / turns on the page then), "shape"}]
+        self._protect_was = None
         self.redo = []                # v0.37.61: the fixes Undo took off, newest last (see App.redo_fix)
         self.picked = None            # v0.37.61: the id of the hand fix clicked in the list
         self.step_undo = []           # v0.36.65: the step list as it was before each change to it (tick box, - / +, Default, Reset), newest last, so Undo can take them back one by one
@@ -5031,6 +5095,12 @@ class Saver(threading.Thread):
 # --------------------------------------------------------------------------- #
 # Zoom / pan image pane
 # --------------------------------------------------------------------------- #
+def shift_held(e):
+    """Shift was down during this mouse event."""
+    s = getattr(e, "state", 0)
+    return isinstance(s, int) and bool(s & 0x0001)
+
+
 class ImagePane(tk.Canvas):
     """Canvas showing one image; view state (zoom + centre) is shared via `view`."""
 
@@ -5060,6 +5130,9 @@ class ImagePane(tk.Canvas):
         self.fix_mode = False             # 'Fix a stain' on: plain drag draws the box, plain click picks the clean colour
         self.mark_box = self.mark_ref = None
         self.mark_edit = None            # v0.37.61: the hand fix clicked in the list: outlined on the page
+        self.safe_rings = self.area_mask = None      # v0.37.62: protected areas (green stripes); the area under the mouse with Fill area on (blue)
+        self.on_over = self.line_key = None
+        self.straight, self._line_from, self._ov = False, None, []
         self._rubber = None
         self.bind("<Configure>", lambda e: self.redraw())
         self.bind("<ButtonPress-1>", self._press)
@@ -5173,6 +5246,49 @@ class ImagePane(tk.Canvas):
         iw, ih = self.img.size
         return (fx * iw - x0) * z, (fy * ih - y0) * z
 
+    def set_safe(self, rings):
+        self.safe_rings, self._safe_mask = rings, None
+        self._draw_over()
+
+    def set_area(self, mask):
+        self.area_mask = mask
+        self._draw_over()
+
+    def _draw_over(self):
+        """v0.37.62: the see-through layers over the page: blue where Fill area will work, green stripes where nothing may."""
+        self.delete("over")
+        self._ov = []
+        if self.img is None or (self.area_mask is None and not self.safe_rings):
+            return
+        iw, ih = self.img.size
+        x0, y0, z = self._map
+        cw, ch = max(self.winfo_width(), 2), max(self.winfo_height(), 2)
+        bx = (int(max(0, x0)), int(max(0, y0)), int(min(iw, math.ceil(x0 + cw / z))), int(min(ih, math.ceil(y0 + ch / z))))
+        if bx[2] <= bx[0] or bx[3] <= bx[1]:
+            return
+        size = (max(1, int(round((bx[2] - bx[0]) * z))), max(1, int(round((bx[3] - bx[1]) * z))))
+        if self.safe_rings and (self._safe_mask is None or self._safe_mask.shape != (ih, iw)):
+            self._safe_mask = cc.poly_mask((ih, iw), self.safe_rings)
+        for m, rgb, stripes in ((self.area_mask, (30, 120, 255), False), (self._safe_mask if self.safe_rings else None, (50, 205, 110), True)):
+            if m is None or m.shape[:2] != (ih, iw):
+                continue
+            part = cv2.resize(m[bx[1]:bx[3], bx[0]:bx[2]], size, interpolation=cv2.INTER_AREA if z < 1 else cv2.INTER_NEAREST)
+            on = (part > 100).astype(np.uint8)
+            if not on.any():
+                continue
+            rim = cv2.morphologyEx(np.pad(on, 1), cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))[1:-1, 1:-1] > 0
+            if stripes:
+                yy, xx = np.ogrid[:size[1], :size[0]]
+                a = np.where((on > 0) & ((xx + yy) % 12 < 2), 190, 0)
+            else:
+                a = on.astype(np.int32) * 80
+            a = np.where(rim, 235, a).astype(np.uint8)
+            pic = ImageTk.PhotoImage(Image.fromarray(np.dstack([np.full(a.shape, v, np.uint8) for v in rgb] + [a]), "RGBA"))
+            self._ov.append(pic)
+            self.create_image((bx[0] - x0) * z, (bx[1] - y0) * z, image=pic, anchor="nw", tags="over")
+        for t in ("split", "banner", "brushcur", "rubber"):
+            self.tag_raise(t)
+
     def _draw_edit(self, e):
         """v0.37.61: the place of a hand fix, in yellow dashes: its outline (Fill area), its stroke and the box round it (Brush), its box, or the whole page."""
         look = dict(fill="#ffc800", width=2, dash=(6, 4))
@@ -5203,6 +5319,7 @@ class ImagePane(tk.Canvas):
     def _draw_marks(self):
         if self.img is None:
             return
+        self._draw_over()
         if self.mark_edit:
             self._draw_edit(self.mark_edit)
         if self.mark_box:
@@ -5230,6 +5347,14 @@ class ImagePane(tk.Canvas):
         a subtle contrast outline'): the radius is kept between BRUSH_R_MIN and BRUSH_R_MAX_SHARE of the picture area; a dark ring under the coloured
         one keeps it visible on light and dark panels; the colour runs from dim (low strength) to full (high strength); a dot marks the centre."""
         self.delete("brushcur")
+        self.delete("lineto")
+        if self.img is not None and self.fix_mode and self.fill and self.on_over and self._fill_at is None:
+            iw_, ih_ = self.img.size
+            if 0 <= self._map[0] + e.x / self._map[2] < iw_ and 0 <= self._map[1] + e.y / self._map[2] < ih_:
+                self.on_over(*self._to_img(e.x, e.y))
+        if self.brush and self.img is not None and self._stroke is None and shift_held(e) and self._line_start() is not None:
+            a = self._to_canvas(*self._line_start())                 # v0.37.62: Shift: the line a click would paint
+            self.create_line(a[0], a[1], e.x, e.y, fill="#ffd60a", width=2, dash=(6, 3), tags="lineto")
         if self.brush and self.img is not None:
             r = self.brush_w * self.img.size[0] * self._map[2] / 2.0
             r = brush_radius_clamped(r, self.winfo_width(), self.winfo_height())
@@ -5247,6 +5372,12 @@ class ImagePane(tk.Canvas):
         self.configure(cursor="pencil" if self.brush else ("crosshair" if on else "fleur"))
         if not on:
             self.pick_next = False
+
+    def _line_start(self):
+        """Where a straight line starts: the end of the last stroke, made with this tool on this page."""
+        if self._line_from is None or (self.line_key and self._line_from[0] != self.line_key()):
+            return None
+        return self._line_from[1]
 
     def _keys_back(self):
         """v0.37.61: a click on the page takes the keyboard back from a text box (after a Hex colour was typed, Z and the tool keys went on into that box)."""
@@ -5273,8 +5404,10 @@ class ImagePane(tk.Canvas):
             self._split_drag = True                          # grab the divider (works whatever tool is on)
             return
         if self.img is not None and self.fix_mode and self.brush and self.on_stroke:
-            self._stroke = [self._to_img(e.x, e.y)]
-            self._stroke_xy = [(e.x, e.y)]
+            at = self._line_start() if shift_held(e) else None
+            self.straight = at is not None                            # v0.37.62: Shift + click: a straight line from the last click or stroke
+            self._stroke = ([at] if self.straight else []) + [self._to_img(e.x, e.y)]
+            self._stroke_xy = ([self._to_canvas(*at)] if self.straight else []) + [(e.x, e.y)]
             return
         if self.img is not None and self.fix_mode and self.fill and self.on_fill:
             self._fill_at = (e.x, e.y)                               # v0.37.27: Fill area - a click (a drag moves the page)
@@ -5311,8 +5444,11 @@ class ImagePane(tk.Canvas):
         if self._stroke is not None and self.img is not None:
             pts, self._stroke, self._stroke_xy = self._stroke, None, []
             self.delete("rubber")
+            self.delete("lineto")
             if self.on_stroke and pts:
+                self._line_from = (self.line_key() if self.line_key else None, pts[-1])
                 self.on_stroke(pts)
+            self.straight = False
             self._drag = None
             return
         if self._lasso is not None and self.img is not None:
@@ -5344,6 +5480,8 @@ class ImagePane(tk.Canvas):
             self.redraw()
             return
         if self._stroke is not None:
+            if self.straight:                                         # (its end follows the mouse until the button is let go)
+                del self._stroke[1:], self._stroke_xy[1:]
             self._stroke.append(self._to_img(e.x, e.y))
             self._stroke_xy.append((e.x, e.y))
             self.delete("rubber")
@@ -6535,6 +6673,7 @@ class App(_TkBase):
         self.colour_mode = self.specks_mode = self.repair_mode = self.redraw_mode = self.recover_mode = self.keepcol_mode = False   # Strengthen colour / Remove specks / Repair
         self.tape_mode = self.dots_mode = self.pen_mode = False                                                                                 # Remove tape smudge / Fill white dots
         self.black_mode = False                                                                                                 # Set true black (click)
+        self.protect_mode, self._before_protect = False, None        # v0.37.62
         self.tint_mode, self.tint_rgb = False, None        # v0.37.60 Remove tint: the colour to take out (r, g, b 0..255)
         self.pencil_mode = self.eraser_mode = False                                                                             # v0.36.74 Pencil / Eraser
         self.tone_mode = False                                                                                                  # v0.36.83 Contrast / light
@@ -6832,6 +6971,8 @@ class App(_TkBase):
         self.apply_view()
         panes.bind("<Configure>", lambda e: self._fit_report())
         self.pane_c.on_box, self.pane_c.on_ref = self._set_box, self._set_ref
+        self.pane_c.on_over = self._area_hover                       # v0.37.62
+        self.pane_c.line_key = lambda: (id(self._cur()), self._cur_tool())
         self.pane_c.on_stroke = self._brush_stroke
         self.pane_c.on_lasso = self._lasso_done                         # v0.36.83: free-form outline
         self.pane_c.on_fill = self._fill_done                           # v0.37.27: Fill area
@@ -7143,6 +7284,20 @@ class App(_TkBase):
         ttk.Radiobutton(pen_b, text="Flat colour", value=False, variable=self.var_tex, command=self._tex_changed).pack(side="left")
         ttk.Radiobutton(pen_b, text="Texture  (U)", value=True, variable=self.var_tex, command=self._tex_changed).pack(side="left", padx=(14, 0))
         # v0.37.60 ('I would prefer a picker box like we use for color'): Remove tint's colour, chosen as Add colour's is
+        # v0.37.62: protected areas, above the tool's own controls
+        self._area_shown = self._area_id = self._area_want = self._area_at = self._area_job = None
+        self._area_cache = {}                                             # (used by the pool's one thread only)
+        self._area_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        self.protect_box = ttk.Frame(self.brush_row)
+        self.lbl_protect = ttk.Label(self.protect_box, text="Protected areas: none", foreground=MUTED, font=("Segoe UI", 9))
+        self.lbl_protect.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 3))
+        self.btn_protect = ttk.Button(self.protect_box, text="Protect an area", command=self.toggle_protect_mode, padding=(6, 1), width=16)
+        self.btn_protect.grid(row=1, column=0, sticky="w")
+        self.btn_unprotect = ttk.Button(self.protect_box, text="Clear", command=self.clear_protect, padding=(6, 1), width=7)
+        self.btn_unprotect.grid(row=1, column=1, sticky="w", padx=(4, 0))
+        hover_text(self.btn_protect, lambda s: self.status.configure(text=s), PROTECT_HINT, tip=True)
+        hover_text(self.btn_unprotect, lambda s: self.status.configure(text=s), "Clear: nothing on this page is protected any more. Fixes already made stay as they are.", tip=True)
+        self.protect_box.pack(side="top", anchor="w", pady=(0, 8))
         self.tint_box = ttk.Frame(self.brush_row)
         tin_a, tin_h, tin_m = (ttk.Frame(self.tint_box) for _i in range(3))
         for i_, w_ in enumerate((tin_a, tin_h, tin_m)):
@@ -8857,7 +9012,8 @@ class App(_TkBase):
             if isinstance(saved, list):                 # a damaged or hand-edited file must not bring a bad edit in
                 good = [e for e in saved if isinstance(e, dict) and isinstance(e.get("kind"), str)]
                 j.raw = any(e["kind"] == RAW_MARK for e in good)      # (v0.37.59: they were made on the converted page: they go on that again)
-                good = [e for e in good if e["kind"] != RAW_MARK]
+                j.protect = next((list(e.get("areas") or []) for e in good if e["kind"] == PROTECT_MARK), [])      # v0.37.62
+                good = [e for e in good if e["kind"] not in (RAW_MARK, PROTECT_MARK)]
                 j.raw = j.raw and bool(good)
                 j.want_sig = job_sig(j)
                 if good:
@@ -9473,6 +9629,7 @@ class App(_TkBase):
             w.loose = [b for b in self._fix_lines(job) if not rs.KIND_TO_ROW.get(b["kind"])]
             w.show_steps(rows_, group_, counts_, enabled=True, target=target_)
         self._show_picked(job)
+        self._show_protect()
 
     def _note_recommended(self, job):
         """Remember every step the cleaner has recommended for this page, so a step stays listed when it is ticked off."""
@@ -10449,7 +10606,7 @@ class App(_TkBase):
                   "colour": (COLOUR_HINT, "Strengthen colour"), "recover": (RECOVER_HINT, "Recover faded colour"), "keepcol": (KEEPCOL_HINT, "Keep colour"), "specks": (SPECKS_HINT, "Spots"),
                   "repair": (REPAIR_HINT, "Repair tear / crease"), "redraw": (REDRAW_HINT, "Redraw lettering"),
                   "tape": (TAPE_HINT, "Remove tape smudge"), "dots": (DOTS_HINT, "Fill white dots"), "pen": (PEN_HINT, "Pen / pencil mark"),
-                  "pencil": (PENCIL_HINT, "Add colour"), "eraser": (ERASER_HINT, "Eraser"), "tint": (TINT_HINT, "Remove tint"), "tone": (TONE_HINT, "Contrast / light"),
+                  "pencil": (PENCIL_HINT, "Add colour"), "eraser": (ERASER_HINT, "Eraser"), "tint": (TINT_HINT, "Remove tint"), "protect": (PROTECT_HINT, "Protect"), "tone": (TONE_HINT, "Contrast / light"),
                   "bold": (BOLD_HINT, "Bold text")}
 
     def _toggle_tool(self, name):
@@ -10636,6 +10793,7 @@ class App(_TkBase):
             pass
         self._show_size()
         self._live_later(fill=True)
+        self._area_again()
 
     def _show_size(self):
         if getattr(self, "_size_is_match", False):
@@ -10708,6 +10866,9 @@ class App(_TkBase):
             self.lbl_str_name.configure(text="Strength")
             self.lbl_str_val.configure(text="")
         self._show_live()                                            # v0.37.61
+        self._show_protect()                                         # v0.37.62
+        if self._area_shown is not None and not self._same_area(self._area_shown[0], self._area_key()):
+            self._area_off()
         fill = mode == "fill"                                        # v0.37.27: the Brush size line is Colour match while Fill area is on
         if fill != getattr(self, "_size_is_match", False):
             self._size_is_match = fill
@@ -10751,7 +10912,7 @@ class App(_TkBase):
         if cur == "tone":
             return self.tone_marked(poly=poly)
         fn = {"specks": "specks_marked", "tape": "tape_marked", "pen": "pen_marked", "colour": "colour_marked", "recover": "recover_marked", "keepcol": "keepcol_marked",
-              "dots": "dots_marked", "text": "text_marked", "keep": "keep_marked", "bold": "bold_marked", "tint": "tint_marked"}.get(cur)
+              "dots": "dots_marked", "text": "text_marked", "keep": "keep_marked", "bold": "bold_marked", "tint": "tint_marked", "protect": "protect_marked"}.get(cur)
         if cur != "fix" and fn is None:
             return
         box = cc.poly_box(job.clean.shape, poly)
@@ -10843,12 +11004,12 @@ class App(_TkBase):
         if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
             return
         self._new_mark()
+        if getattr(self, "protect_mode", False) and self._unprotect_at(x, y):
+            return
         tol = float(self.var_match.get())
-        kc = getattr(job, "keepcol", None)
-        if cur == "keepcol" and kc is not None and kc.shape == job.clean.shape:
-            m = cc.keepcol_fill_area(kc, job.clean, x, y, tol=tol)      # v0.37.29: the dark area that turned black is the area, its outline the wall
-        else:
-            m = cc.fill_area_any(job.clean, x, y, tol)
+        s = self._area_shown                                             # v0.37.62: the blue area on the page is the one that is taken
+        m = s[1] if s is not None and self._same_area(s[0], self._area_key()) and mask_at(s[1], x, y) else self._fill_mask(job, cur, x, y, round(tol, 1))
+        self._area_off()
         rings = cc.fill_rings(m) if m is not None else []
         if not rings:
             self.status.configure(text="That is a black line. Click inside the area next to it.")
@@ -11001,6 +11162,9 @@ class App(_TkBase):
         """Put a hand edit on the CLEANED page (undoable with Z) and note it in the report."""
         job = self._cur()
         new, edit = self._painted(job.clean, new, edit)     # v0.36.79: a box tool painted with the brush changes the painted pixels only
+        if new is None and self.__dict__.get("_all_safe"):
+            self.status.configure(text=ALL_SAFE_TEXT)
+            return
         if new is None:
             self.status.configure(text="Nothing changed under the stroke: paint over the area itself (black lines stay as they are while 'Leave black lines alone' is on).")
             return
@@ -11282,7 +11446,7 @@ class App(_TkBase):
                 self.fix_marked()
             else:
                 getattr(self, {"specks": "specks_marked", "tape": "tape_marked", "pen": "pen_marked", "colour": "colour_marked", "recover": "recover_marked",
-                               "keepcol": "keepcol_marked", "dots": "dots_marked", "bold": "bold_marked", "tint": "tint_marked"}[name])(box)
+                               "keepcol": "keepcol_marked", "dots": "dots_marked", "bold": "bold_marked", "tint": "tint_marked", "protect": "protect_marked"}[name])(box)
         finally:
             self._paint = None
         if len(job.edits) == n0:                                # nothing was done: the tool's own words, said for a painted stroke
@@ -11294,6 +11458,18 @@ class App(_TkBase):
             self.status.configure(text=t)
 
     def _painted(self, before, new, edit):
+        """The tool's result as it goes on the page: under the stroke or in the area only (_painted_only), and v0.37.62: not on what is protected."""
+        self._all_safe = False
+        new, edit = self._painted_only(before, new, edit)
+        job = self._cur()
+        rings = protect_rings(job)[0] if new is not None and getattr(job, "protect", None) else []
+        if not rings:
+            return new, edit
+        out = keep_safe(before, cc.to_u8(new), rings)
+        self._all_safe = out is None
+        return (None if out is None else out.astype(np.float32) / 255.0), dict(edit, safe=rings)
+
+    def _painted_only(self, before, new, edit):
         """While a painted stroke is applied (self._paint): keep `new` under the stroke only and add the stroke to `edit`.
         Returns (image, edit), or (None, edit) when the stroke changed nothing."""
         bt = BLEND_KINDS.get(edit.get("kind"))
@@ -11315,6 +11491,34 @@ class App(_TkBase):
     def _brush_stroke(self, pts):
         """A stroke was painted on the cleaned page: it goes to the brush tool that is on (Repair, Pencil or Eraser, or a box tool painted)."""
         self._new_mark()
+        if len(pts) == 1 and self._unprotect_at(*pts[0]):
+            return
+        if self.pane_c.straight and self._line_from_dab(pts):         # v0.37.62: Shift + click after a click: one line, not a dot and a line
+            return
+        self._stroke_done(pts)
+
+    def _line_from_dab(self, pts):
+        """The first end of a straight line was a click, and that dot was already a fix: it is taken off and the line made instead. Returns True when done."""
+        job = self._cur()
+        e = job.edits[-1] if job is not None and job.edits and job.history else None
+        ps = e.get("pts") if e is not None and edit_applied(e) else None
+        if not ps or e.get("kind") != self._stroke_kind() or max(abs(p[0] - pts[0][0]) + abs(p[1] - pts[0][1]) for p in ps) > 0.004:
+            return False
+        first = (job.clean, job.report, list(job.edits), list(job.history), job.pre_tint)
+        job.clean, job.report = job.history.pop()[:2]
+        job.edits.pop()
+        self._stroke_done(pts)
+        if len(job.edits) < len(first[2]):                            # nothing done along the line: the dot stays
+            said = self.status.cget("text")
+            job.clean, job.report, job.edits, job.history, job.pre_tint = first
+            self._persist_edits(job)
+            self._show_state(job, said)
+        return True
+
+    def _stroke_kind(self):
+        return PAINTABLE.get(self._paint_tool()) or self._cur_tool()
+
+    def _stroke_done(self, pts):
         if self._paint_tool() is not None and self.var_mark.get() == "brush":
             self.paint_box_stroke(pts)
         elif self.pencil_mode:
@@ -11328,6 +11532,156 @@ class App(_TkBase):
         self._toggle_tool("pencil")
         if self.pencil_mode and self.pencil_rgb is None:
             self.status.configure(text="Pencil: first Alt + click a spot on the cleaned page to take its colour (or press Pick colour, or Paper).")
+
+    # -- v0.37.62: protected areas
+    def toggle_protect_mode(self):
+        """The Protect button: mark areas; pressed again: back to the tool that was on."""
+        if self.protect_mode:
+            back, self._before_protect = self._before_protect, None
+            self._toggle_tool("protect")
+            if back and not getattr(self, back + "_mode", False):
+                self._switch_to(back)
+            return
+        self._before_protect = self._cur_tool()
+        self._toggle_tool("protect")
+
+    @safe_tool("Protect")
+    def protect_marked(self, box=None):
+        """The marked place becomes a protected area; a click (or a tiny box) in a protected one takes that one off."""
+        job = self._cur()
+        if job is None or job.clean is None:
+            return
+        shape = job.clean.shape
+        paint = self._paint or {}
+        mask = edit_mask(shape, paint)
+        if mask is None and box is not None:
+            mask = np.zeros(shape[:2], np.uint8)
+            b = cc._box_px(box, *shape[:2])
+            mask[b[1]:b[3], b[0]:b[2]] = 255
+        rings = cc.fill_rings(mask)
+        if not rings:
+            self.status.configure(text="Protect: mark a little more than that.")
+            return
+        geo = json.loads(json.dumps([{k: v for k, v in e.items() if k not in ("id", "skipped", "enabled")} for e in job.edits if e.get("kind") in GEOM_KINDS and edit_applied(e)], default=str))
+        job.protect = job.protect + [{"id": 1 + max([a["id"] for a in job.protect] or [0]), "rings": rings, "geo": geo, "shape": list(shape[:2])}]
+        self._persist_edits(job)
+        self._show_protect()
+        self.status.configure(text="Protected (%.1f%% of the page): no fix tool changes it. Mark more, or press the button again to go on with your tool." % (100.0 * float((mask > 0).mean())))
+
+    def _unprotect_at(self, x, y):
+        """A click inside a protected area with Protect on: that area is taken off. Returns True when there was one."""
+        job = self._cur()
+        if job is None or not self.protect_mode or not job.protect:
+            return False
+        for a in reversed(job.protect):
+            one = types.SimpleNamespace(protect=[a], clean=job.clean, edits=job.edits, _protect_was=None)
+            rings = protect_rings(one)[0]
+            if rings and edit_covers({"poly": rings}, x, y, job.clean.shape):
+                job.protect = [b for b in job.protect if b is not a]
+                self._persist_edits(job)
+                self._show_protect()
+                self.status.configure(text="That area is not protected any more.")
+                return True
+        return False
+
+    def clear_protect(self):
+        job = self._cur()
+        if job is None or not job.protect:
+            self.status.configure(text="Nothing is protected on this page.")
+            return
+        job.protect = []
+        self._persist_edits(job)
+        self._show_protect()
+        self.status.configure(text="Nothing is protected on this page any more. Fixes already made stay as they are.")
+
+    def _show_protect(self):
+        """The stripes on the page (only while a tool is on, so you can look at the page without them) and the line in the card."""
+        job = self._cur()
+        rings, n = protect_rings(job) if job is not None and getattr(job, "protect", None) and job.clean is not None else ([], 0)
+        lost = len(job.protect) - n if job is not None and getattr(job, "protect", None) else 0
+        self.lbl_protect.configure(text="Protected areas: %s%s" % (n or "none", "  (%d off the page)" % lost if lost else ""))
+        self.btn_protect.configure(text="Done protecting" if self.protect_mode else "Protect an area")
+        self.btn_unprotect.configure(state="normal" if job is not None and getattr(job, "protect", None) else "disabled")
+        shown = rings if rings and self._cur_tool() is not None else None
+        if shown is not self.pane_c.safe_rings:
+            self.pane_c.set_safe(shown)
+
+    # -- v0.37.62: Fill area shows its area before the click
+    AREA_MS = 90
+
+    def _fill_mask(self, job, cur, x, y, tol, cache=None):
+        """The area Fill area takes for a click at (x, y): a mask, or None."""
+        kc = getattr(job, "keepcol", None)
+        if cur == "keepcol" and kc is not None and kc.shape == job.clean.shape:
+            return cc.keepcol_fill_area(kc, job.clean, x, y, tol=tol)      # v0.37.29: the dark area that turned black is the area, its outline the wall
+        return cc.fill_area_any(job.clean, x, y, tol, cache)
+
+    def _area_key(self):
+        """What a shown area belongs to: the picture, the tool and Colour match. None: no area is shown now."""
+        job, cur = self._cur(), self._cur_tool()
+        if job is None or job.clean is None or cur is None or self.why_mode or self.auto_accept or self._eff_mode(cur) != "fill" or getattr(job, "peek", False):
+            return None
+        return job.clean, cur, round(float(self.var_match.get()), 1)
+
+    @staticmethod
+    def _same_area(a, b):
+        return a is not None and b is not None and a[0] is b[0] and a[1:] == b[1:]
+
+    def _area_hover(self, x, y):
+        """The mouse is over the page at (x, y) while Fill area is on: show that area, once it rests there."""
+        key = self._area_key()
+        if key is None:
+            self._area_off()
+            return
+        self._area_at = (x, y)
+        s = self._area_shown
+        if s is not None and self._same_area(s[0], key) and mask_at(s[1], x, y):
+            return
+        self._area_off(keep_at=True)
+        self._area_id = self.after(self.AREA_MS, self._area_go)
+
+    def _area_off(self, keep_at=False):
+        if self._area_id is not None:
+            self.after_cancel(self._area_id)
+        self._area_id, self._area_want = None, None
+        if not keep_at:
+            self._area_at = None
+        if self._area_shown is not None:
+            self._area_shown = None
+            self.pane_c.set_area(None)
+
+    def _area_again(self):
+        """Colour match moved: the area at the last place of the mouse, with the new value."""
+        at = self._area_at
+        if at is not None and self._area_key() is not None:
+            self._area_off(keep_at=True)
+            self._area_id = self.after(self.AREA_MS, self._area_go)
+
+    def _area_go(self):
+        self._area_id = None
+        key, at = self._area_key(), self._area_at
+        if key is None or at is None:
+            return
+        job = self._cur()
+        self._area_want = want = (key, at)
+        view = types.SimpleNamespace(clean=job.clean, keepcol=getattr(job, "keepcol", None))
+        self._area_job = self._area_pool.submit(self._fill_mask, view, key[1], at[0], at[1], key[2], self._area_cache)
+        self._area_wait(want, self._area_job)
+
+    def _area_wait(self, want, fut):
+        if self._area_want is not want:
+            return                                                    # (the mouse went on)
+        if not fut.done():
+            self._area_id = self.after(30, lambda: self._area_wait(want, fut))
+            return
+        self._area_id = self._area_want = None
+        try:
+            m = fut.result()
+        except Exception:
+            m = None
+        if m is not None and self._same_area(want[0], self._area_key()):
+            self._area_shown = (want[0], m)
+            self.pane_c.set_area(m)
 
     def toggle_tint_mode(self):
         self._toggle_tool("tint")
@@ -11716,6 +12070,7 @@ class App(_TkBase):
         if job is None:
             return
         self._new_mark()
+        dragged = (x0, y0, x1, y1)
         if not (self.pencil_mode or self.tone_mode):
             x0, y0, x1, y1 = room_for_tool((x0, y0, x1, y1), job.clean.shape)
         if self.pencil_mode:                                         # v0.36.83: Add colour with a box fills it
@@ -11754,6 +12109,9 @@ class App(_TkBase):
         if self.tint_mode:
             self.tint_marked((x0, y0, x1, y1))
             return
+        if self.protect_mode:
+            self.protect_marked(dragged)
+            return
         if self.pen_mode:
             self.pen_marked((x0, y0, x1, y1))
             return
@@ -11770,6 +12128,8 @@ class App(_TkBase):
     def _set_ref(self, x, y):
         """A click on a spot with the correct colour: redo the fix of the last box with that colour."""
         job = self._cur()
+        if getattr(self, "protect_mode", False) and self._unprotect_at(x, y):
+            return
         if job is not None and self.black_mode:
             self.black_marked(pt=(x, y))
             return
@@ -11838,7 +12198,7 @@ class App(_TkBase):
             return
         out, edit = self._painted(job.clean, out, {"kind": "fix", "box": tuple(job.spot_box), "ref": (tuple(job.spot_ref) if job.spot_ref else None)})
         if out is None:
-            self.status.configure(text="Nothing changed under the stroke: paint over the stain itself.")
+            self.status.configure(text=ALL_SAFE_TEXT if self.__dict__.get("_all_safe") else "Nothing changed under the stroke: paint over the stain itself.")
             job.spot_box = job.spot_ref = None
             self.pane_c.set_marks(None, None)
             return
@@ -12300,7 +12660,8 @@ class App(_TkBase):
             key = str(job.path.resolve())
             edits = getattr(job, "baked", []) + job.edits
             if edits and (job.conv or job.state != "saved" or self._due(job)):    # kept until they are in a file in the output folder
-                self._edits_db[key] = [json.loads(json.dumps(e)) for e in ([{"kind": RAW_MARK}] if getattr(job, "raw", False) else []) + edits]
+                self._edits_db[key] = [json.loads(json.dumps(e)) for e in ([{"kind": RAW_MARK}] if getattr(job, "raw", False) else []) + (
+                    [{"kind": PROTECT_MARK, "areas": job.protect}] if getattr(job, "protect", None) else []) + edits]
             else:
                 self._edits_db.pop(key, None)
             save_edits(self._edits_db)

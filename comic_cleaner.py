@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.61"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.62"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import collections
@@ -5016,11 +5016,11 @@ FILL_SPECK = 40        # a hole in the area with at most this many dark pixels (
 FILL_TOL = 12.0        # how far (Lab units) a colour may be from the clicked one and still count as the same area (the Colour match slider)
 
 
-def fill_area_any(rgb, x: float, y: float, tol: float):
+def fill_area_any(rgb, x: float, y: float, tol: float, cache=None):
     """v0.37.59: Fill area as a person means it. On printed dots the one dot (or the gap between dots) under the click was the whole area; on solid black, or a
     hair beside the area on its outline, there was none. Dots are looked at as the colour they make; a solid black shape is an area; a click on a thin line
     takes the area next to it. Returns fill_area's mask, or None."""
-    m = fill_area(rgb, x, y, tol=tol)
+    m = fill_area(rgb, x, y, tol=tol, cache=cache)
     H, W = rgb.shape[:2]
     small = max(150, int(0.0004 * H * W))
     if m is not None and int((m > 0).sum()) >= small:
@@ -5053,14 +5053,24 @@ def fill_area_any(rgb, x: float, y: float, tol: float):
             m = m2
         if m is not None and int((m > 0).sum()) >= small:
             return m
-    line = _stain_line_mask(f, W) > 0
-    line &= cv2.morphologyEx(line.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
-    free = (~line).astype(np.float32)
+    evens = cache.setdefault("evens", {}) if cache is not None and cache.get("of") is rgb else {}      # (kept with the rest for the next place)
     sg = max(2.0, 0.0035 * max(H, W))
     for k in (1.0, 2.0, 3.5):                                              # (coarse dots need more)
-        even = cv2.GaussianBlur(f * free[..., None], (0, 0), sg * k) / np.maximum(cv2.GaussianBlur(free, (0, 0), sg * k), 1e-3)[..., None]
-        even[line] = f[line]
-        m2 = fill_area(to_u8(even), cx / float(W - 1), cy / float(H - 1), tol=tol)
+        if k not in evens:
+            if "line" not in evens:
+                line = _stain_line_mask(f, W) > 0
+                line &= cv2.morphologyEx(line.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
+                free = (~line).astype(np.float32)
+                evens["line"], evens["sums"] = line, np.dstack([f * free[..., None], free])
+            line = evens["line"]
+            q = max(1, int(sg * k / 4.0))                                  # v0.37.62: a wide blur is made on a smaller picture (it took 15 s on a big scan)
+            small_ = cv2.resize(evens["sums"], (max(1, W // q), max(1, H // q)), interpolation=cv2.INTER_AREA) if q > 1 else evens["sums"]
+            small_ = cv2.GaussianBlur(small_, (0, 0), sg * k / q)
+            small_ = small_[..., :3] / np.maximum(small_[..., 3:], 1e-3)
+            even = cv2.resize(small_, (W, H), interpolation=cv2.INTER_LINEAR) if q > 1 else small_
+            even[line] = f[line]
+            evens[k] = to_u8(even)
+        m2 = fill_area(evens[k], cx / float(W - 1), cy / float(H - 1), tol=tol)
         if m2 is not None and (m is None or int((m2 > 0).sum()) > int((m > 0).sum())):
             m = m2
         if m is not None and int((m > 0).sum()) >= small:
@@ -5068,26 +5078,32 @@ def fill_area_any(rgb, x: float, y: float, tol: float):
     return m
 
 
-def fill_area(rgb, x: float, y: float, tol: float = FILL_TOL, gap: int = FILL_GAP, not_ink=None):
+def fill_area(rgb, x: float, y: float, tol: float = FILL_TOL, gap: int = FILL_GAP, not_ink=None, cache=None):
     """v0.37.27 ('perform the cleaning item within the section that is contained by black ink or is all the same contiguous color set'): the area
     round the clicked point (`x`, `y`: page fractions) like a colouring book's - it stops at black ink (with small gaps in the ink closed) and
     where the colour changes by more than `tol`. Returns a uint8 mask 0 / 255, or None when the click is on black ink.
     v0.37.29: `not_ink` (a bool mask, optional) marks pixels that are never a wall whatever their darkness (Keep colour: what Deep black ink made
-    black - the dark jacket itself - is the area, not its outline)."""
+    black - the dark jacket itself - is the area, not its outline).
+    v0.37.62: `cache` (a dict, optional) keeps what does not depend on the click for the next one on the same picture (the area is shown before the click)."""
     a = np.asarray(rgb)
     if a.dtype != np.uint8:
         a = to_u8(a)
     a = np.ascontiguousarray(a[..., :3])
     H, W = a.shape[:2]
     px, py = int(min(max(round(x * W), 0), W - 1)), int(min(max(round(y * H), 0), H - 1))
-    g = cv2.cvtColor(a, cv2.COLOR_RGB2GRAY)
-    lab8 = cv2.cvtColor(a, cv2.COLOR_RGB2LAB).astype(np.int16)
-    chroma = np.hypot(lab8[..., 1] - 128, lab8[..., 2] - 128)
-    ink0 = (((g < FILL_INK) & (chroma < FILL_INK_CHROMA)) | (g < FILL_BLACK)).astype(np.uint8)   # (a dark red or blue is colour, not ink)
-    if not_ink is not None:
-        ink0[np.asarray(not_ink, dtype=bool)] = 0
     gap = int(max(0, gap))
-    ink = cv2.dilate(ink0, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * gap + 1, 2 * gap + 1))) if gap else ink0
+    kept = cache if cache is not None and cache.get("of") is rgb and cache.get("gap") == gap and not_ink is None else None
+    if kept is not None:
+        ink0, ink, lab = kept["got"]
+    else:
+        g = cv2.cvtColor(a, cv2.COLOR_RGB2GRAY)
+        lab8 = cv2.cvtColor(a, cv2.COLOR_RGB2LAB).astype(np.float32)
+        chroma = cv2.magnitude(lab8[..., 1] - 128, lab8[..., 2] - 128)
+        ink0 = (((g < FILL_INK) & (chroma < FILL_INK_CHROMA)) | (g < FILL_BLACK)).astype(np.uint8)   # (a dark red or blue is colour, not ink)
+        if not_ink is not None:
+            ink0[np.asarray(not_ink, dtype=bool)] = 0
+        ink = cv2.dilate(ink0, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * gap + 1, 2 * gap + 1))) if gap else ink0
+        lab = None
     r = 8                                                    # a click on a line or on its thickened edge: the nearest open pixel
     y0, y1, x0, x1 = max(py - r, 0), min(py + r + 1, H), max(px - r, 0), min(px + r + 1, W)
     ys, xs = np.nonzero(ink[y0:y1, x0:x1] == 0)
@@ -5095,11 +5111,16 @@ def fill_area(rgb, x: float, y: float, tol: float = FILL_TOL, gap: int = FILL_GA
         return None
     k = int(np.argmin((ys + y0 - py) ** 2 + (xs + x0 - px) ** 2))
     sy, sx = int(ys[k] + y0), int(xs[k] + x0)
-    lab = cv2.cvtColor(cv2.GaussianBlur(a, (0, 0), FILL_SMOOTH).astype(np.float32) / 255.0, cv2.COLOR_RGB2LAB)
+    if lab is None:
+        lab = cv2.cvtColor(cv2.GaussianBlur(a, (0, 0), FILL_SMOOTH).astype(np.float32) / 255.0, cv2.COLOR_RGB2LAB)
+        if cache is not None and not_ink is None:
+            cache.clear()
+            cache.update({"of": rgb, "gap": gap, "got": (ink0, ink, lab)})
     win = lab[max(sy - 3, 0):sy + 4, max(sx - 3, 0):sx + 4].reshape(-1, 3)
     ok_win = (ink[max(sy - 3, 0):sy + 4, max(sx - 3, 0):sx + 4] == 0).reshape(-1)
     ref = np.median(win[ok_win] if ok_win.any() else win, axis=0)
-    d = np.sqrt(((lab - ref) ** 2).sum(-1))
+    l_, a_, b_ = (cv2.subtract(p_, float(r_)) for p_, r_ in zip(cv2.split(lab), ref))
+    d = cv2.magnitude(cv2.magnitude(l_, a_), b_)
     same = (d <= float(tol)) & (ink == 0)
     n, cc_ = cv2.connectedComponents(same.astype(np.uint8), connectivity=4)
     if not same[sy, sx]:
