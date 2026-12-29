@@ -1,3 +1,27 @@
+0.37.61 CHANGE A FIX THAT IS ALREADY MADE: STRENGTH FOLLOWS THE SLIDER, REDO, AND ANY FIX CAN BE CLICKED IN THE LIST.
+        1. WHAT WAS ASKED. 'Give me 10 improvements specific to the fix tools' - 'I want them all'. These are numbers 1 to 3 of the ten; 4 to 10 follow.
+           Until now Strength only counted for the next mark: another strength meant Undo and marking again. Undo had no Redo. The list could only take a fix off.
+        2. THE CHANGE.
+           a) Strength changes the fix you just made, on the page as it was before it (LIVE_MS after the slider rests). 'changes the last fix' beside the name
+              says so. It ends when you mark somewhere new (also when nothing is found there), take another tool, undo, or click that text; then it is for the
+              next fix. The same for Contrast / Light, and for Colour match after a Fill area click (the same spot is clicked again with it).
+           b) Redo (Ctrl + Y) puts back the fixes Undo took off, up to 20, also a trim or turn. Any other change to the page ends it.
+           c) A click on a fix in WHAT WAS DONE outlines it on the page in yellow and shows - / + for its strength; later fixes are put on again on top. Undo puts
+              the strength back. Converted pages show their fixes in the same list (they were plain text).
+           d) A change that would leave a fix, or a later one, with nothing to do is not made, and it says so.
+           e) The buttons: Undo and Redo, under them Reset page and Re-clean from original.
+           f) All hand fixes of a page are under 'Your fixes' at the top of the list, in the order made.
+        3. FOUND ON THE WAY. On a cleaned page the fixes of Remove tint, Spots, Eraser, Tear / crease, Pen, Add colour, Contrast / light and Bold were never
+           in the list, so they could not be taken off one by one. F did not open Find damage although its button says (F): an older line gave F to 'show the
+           whole page'. F is Find damage now and 0 shows the whole page. After a Hex colour was typed the keys (Z, the tool letters) kept going into that box:
+           a click on the page, or Enter, takes them back. A painted or filled-in fix put on again after a re-clean could differ from the first by 1 of 255 in
+           places; now it is the same.
+        4. WHAT IS NOT CHANGED. The automatic cleaning, and what each tool does. No golden page is affected.
+        5. LIMITS. Eraser, a crease painted with the brush, Redraw, Trim and Put back have no strength to change. Redo is for fixes, not for steps ticked in the
+           list. Changing an old fix on a page with many fixes takes as long as making the later ones again. No outline when the page was trimmed after the fix.
+        6. TESTS. edge_tools_tests.py v155_change_a_fix, with broken copies that must fail; 13 tools on the owner's cover (converted) and text page in the real
+           window: changed, put back to 100, undone, redone and put on again, each compared bit for bit.
+
 0.37.60 NEW TOOL IN THE CLEAN GROUP: REMOVE TINT (R).
         1. WHAT WAS ASKED. 'Would we benefit from a color removal option? For example, something like removal of yellow tint would further remove some staining.'
            and: 'I would prefer a picker box like we use for color.'
