@@ -1,3 +1,23 @@
+0.37.67 REMOVE TINT TAKES OUT THE TINT IN THE BOX AND NOTHING ELSE.
+        1. WHAT WAS WRONG ('want to remove the color tint predominantly captured in the box but nothing else'). Known tints (yellow, tan, pink, blue) were laid on eight
+           of the owner's clean pages, taken out with the tool, and compared with the page as it was:
+           a) It took the picked hue out of every colour within some 50 degrees of it: skin turned pink, gold, yellow and green paled (moved by about 6 of 100, and no
+              closer to the true colour).
+           b) Only the colour of the tint went; the darkness that comes with a tint stayed as a grey patch (paper 19.4 off before, 9.0 after).
+           c) It did nothing until a colour was picked, and then the colour picked at one spot decided, not what the box held.
+        2. THE FIX. comic_cleaner.py:
+           a) find_tint: the pale colour that covers most of the mark (the box, or what is under the stroke). Lines, lettering, clean paper and strong print do not count.
+           b) remove_tint: a place changes only when it IS that tint on paper: its colour lies on the way from the page's own paper to the tint, and it is as light as
+              paper with that much tint. It goes back to the paper, colour and darkness. Paper is now 3.0 off; skin, green, blue, red and black move by 0.2 at most.
+           c) The window: a box alone is enough. The colour box shows the tint that was found. A colour you choose (Alt + click, or its code) still goes first; empty
+              the Hex box and the mark decides again. Apply to whole page uses the tint last found.
+        3. WHAT IS NOT CHANGED. The automatic cleaning. Strength, Keep strong colour, Put back, Undo, Similar pages.
+        4. LIMITS. One tint at a time: another tint in the box (a brown corner beside a yellow margin) needs a second box. A tint lying over printed colour is not taken off
+           the print. A pale yellow printed exactly like the tint goes with it (Put back). On a very brown page with no clean paper at all it goes to white, and pale skin
+           may lose some colour: clean the page first. Fixes remembered for pages not saved yet are done the new way when the page is opened.
+        5. TESTS. edge_tools_tests.py v163_the_tint_in_the_box_and_nothing_else, with broken copies that must fail; compared by eye on nine places of the owner's pages,
+           cleaned and as scanned. The golden set was NOT run here.
+
 0.37.66 STAIN GOES DOWN TO THE PAPER AGAIN; REMOVE TINT KEEPS THE CREAM; CONVERT CUTS THE WEBSITE BANNER; A FINISHED ISSUE IS LEFT ALONE.
         A. STAIN ('It barely removes anything whereas earlier versions did a great job ... The goal is to restore the image to its original state')
         1. WHAT WAS WRONG. The seven marks on the owner's page were run through 0.37.52, 53, 54, 57 and 65. The rewrite of 0.37.54, made to stop Stain from bleaching

@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.66"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.67"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import collections
@@ -4190,50 +4190,134 @@ def seen(before: np.ndarray, after, area=None, share: float = 0.0) -> bool:
 TINT_NEUTRAL = 4.0            # Remove tint: a picked colour with less colour in it than this (Lab chroma) has no tint to take out
 
 
-def remove_tint(f, rgb, box=None, amount=1.0, keep_strong=True):
-    """v0.37.60 ('would we benefit from a color removal option? For example, something like removal of yellow tint'): the colour the person picked (`rgb`, 0..255) is
-    taken out inside `box` (page fractions; None = the whole page): each place loses the part of its colour that has the picked hue, `amount` (0..1) of it, and the
-    little darkness that came with it. Other hues, black ink and white are left. `keep_strong`: colour clearly stronger than the picked one (the ink of a yellow
-    title, when a pale yellow was picked) is print and stays. Returns (image float32, share of the marked place that changed, why nothing did)."""
+TINT = dict(
+    off=(3.5, 6.0),         # how far (Lab) a place's colour may lie beside the line from the page's paper to the tint: still the tint, no longer the tint
+    off_more=0.05,          # ... and this much more per unit of tint (a tint turns a little as it gets stronger)
+    dark=(9.0, 17.0),       # ... and how much darker than paper with that much tint
+    weak=(1.5, 3.5),        # less colour than this beyond the paper's own: nothing to take out
+    strong=(1.15, 3.0, 0.25, 4.0),      # clearly stronger than the tint: more than 1.15 x + 3, wholly so 0.25 x + 4 further on
+    brown=(0.6, 1.06, 1.0, 0.10, 1.5),  # a page with no clean paper at all is that tint all over: the first limit x 0.6, and closer limits for `strong`
+    pale=(62.0, 48.0),      # found in a mark by itself: a tint is at least this light, with at most this much colour
+)
+
+
+def _tint_ground(rgb, W):
+    """The flat colours (Lab) with linework and lettering left out, and how sure they are (0..1)."""
+    pic = np.ascontiguousarray(rgb[..., :3], np.float32)
+    free = 1.0 - cv2.dilate(_stain_line_mask(pic, W), np.ones((3, 3), np.uint8)).astype(np.float32)
+    sg = max(1.2, 0.0022 * W)
+    den = cv2.GaussianBlur(free, (0, 0), sg)
+    g = cv2.GaussianBlur(pic * free[..., None], (0, 0), sg) / np.maximum(den, 1e-3)[..., None]
+    return cv2.cvtColor(np.clip(g, 0, 1).astype(np.float32), cv2.COLOR_RGB2LAB), den
+
+
+def _tint_paper(f):
+    """(the page's own clean paper (Lab), or plain white paper when the page shows none; does it show any?)"""
+    own = _page_paper_now(f)
+    return (np.array([95.0, 0.0, 0.0], np.float32), False) if own is None else (np.asarray(own, np.float32), True)
+
+
+def find_tint(f, box=None, area=None):
+    """v0.37.67 ('remove the color tint predominantly captured in the box but nothing else'): the tint that covers most of the mark, (r, g, b) 0..255, or None. Pale, coloured
+    and flat: lines, lettering, clean paper and strong printed colour do not count. `area` (a page-size mask): the stroke or outline inside the box."""
     f = np.ascontiguousarray(_as_float(f)[0], np.float32)
     H, W = f.shape[:2]
-    c = cv2.cvtColor((np.array([[rgb[:3]]], np.float32) / 255.0), cv2.COLOR_RGB2LAB)[0, 0]
-    ct = float(np.hypot(c[1], c[2]))
-    if ct < TINT_NEUTRAL:
-        return f, 0.0, "That colour is grey, black or white: there is no tint in it. Pick a spot where the tint shows."
+    x0, y0, x1, y1 = (0, 0, W, H) if box is None else (_box_px(box, H, W) or (0, 0, 0, 0))
+    if x1 - x0 < 3 or y1 - y0 < 3:
+        return None
+    paper = _tint_paper(f)[0]
+    lab, den = _tint_ground(f[y0:y1, x0:x1], W)
+    k = max(1, int(np.sqrt(lab.shape[0] * lab.shape[1] / 60000.0)))
+    use = den[::k, ::k] > 0.3
+    if area is not None:
+        use &= np.asarray(area)[y0:y1, x0:x1][::k, ::k] > 0
+    q = lab[::k, ::k][use]
+    n_all = len(q)
+    c = np.hypot(q[:, 1], q[:, 2])
+    q = q[(q[:, 0] > TINT["pale"][0]) & (c < TINT["pale"][1]) & (c >= TINT_NEUTRAL) & (np.hypot(q[:, 1] - paper[1], q[:, 2] - paper[2]) > 4.0)]
+    if len(q) < max(12, 0.02 * n_all):
+        return None
+    # the hue most of it has, then the strength of that
+    d = q[:, 1:] - paper[1:]
+    r = np.hypot(d[:, 0], d[:, 1])
+    ang = np.degrees(np.arctan2(d[:, 1], d[:, 0])) % 360.0
+    hist = np.bincount((ang / 5.0).astype(int) % 72, minlength=72).astype(np.float32)
+    hist = sum(np.roll(hist, n) for n in (-2, -1, 0, 1, 2))
+    mid = 5.0 * int(np.argmax(hist)) + 2.5
+    near = np.abs((ang - mid + 180.0) % 360.0 - 180.0) < 15.0
+    s = q[near][r[near] >= np.percentile(r[near], 50)]                       # (its stronger half: the weaker places lie on the way to it)
+    rgb = cv2.cvtColor(np.median(s, axis=0).astype(np.float32).reshape(1, 1, 3), cv2.COLOR_LAB2RGB)[0, 0]
+    return tuple(int(round(float(v) * 255)) for v in np.clip(rgb, 0, 1))
+
+
+def remove_tint(f, rgb=None, box=None, amount=1.0, keep_strong=True):
+    """v0.37.60 ('would we benefit from a color removal option? For example, something like removal of yellow tint'): a tint is taken out inside `box` (page fractions; None = the
+    whole page): the picked colour (`rgb`, 0..255), or with None the one that covers most of the box (find_tint). `amount` (0..1): how much of it.
+    v0.37.67 ('remove the color tint predominantly captured in the box but nothing else'): only a place that IS that tint on paper changes: its colour lies on the way from
+    the page's own paper to the tint and it is as light as paper with that much tint. It goes back to the paper, the darkness of the tint too. (Before, every colour within
+    some 50 degrees of hue lost its share: skin, gold and yellow-green as well; and the paper stayed grey.) `keep_strong`: colour clearly stronger than the tint is print
+    and stays; off: that hue goes at any strength. Returns (image float32, share of the marked place that changed, why nothing did)."""
+    f = np.ascontiguousarray(_as_float(f)[0], np.float32)
+    H, W = f.shape[:2]
     x0, y0, x1, y1 = (0, 0, W, H) if box is None else (_box_px(box, H, W) or (0, 0, 0, 0))
     if x1 - x0 < 3 or y1 - y0 < 3:
         return f, 0.0, "Mark a little more than that."
+    if rgb is None:
+        rgb = find_tint(f, box)
+        if rgb is None:
+            return f, 0.0, "No pale tint stands out there. Hold Alt and click the colour to take out, then mark again."
+    c = cv2.cvtColor((np.array([[rgb[:3]]], np.float32) / 255.0), cv2.COLOR_RGB2LAB)[0, 0]
+    if float(np.hypot(c[1], c[2])) < TINT_NEUTRAL:
+        return f, 0.0, "That colour is grey, black or white: there is no tint in it. Pick a spot where the tint shows."
+    paper, clean = _tint_paper(f)
+    way = c[1:] - paper[1:]
+    ct = float(np.hypot(way[0], way[1]))
+    if ct < TINT_NEUTRAL:                                                                    # the page's own cream was picked: down to neutral
+        paper = np.array([paper[0], 0.0, 0.0], np.float32)
+        way = c[1:]
+        ct = float(np.hypot(way[0], way[1]))
+    u = way / ct
     pad = int(max(8, 0.01 * W))
     X0, Y0, X1, Y1 = max(0, x0 - pad), max(0, y0 - pad), min(W, x1 + pad), min(H, y1 + pad)
-    lab = cv2.cvtColor(np.ascontiguousarray(f[Y0:Y1, X0:X1, :3]), cv2.COLOR_RGB2LAB)
-    u = np.array([c[1], c[2]], np.float32) / ct
-    along = np.maximum(lab[..., 1] * u[0] + lab[..., 2] * u[1], 0.0)
+    pic = np.ascontiguousarray(f[Y0:Y1, X0:X1, :3])
+    lab = cv2.cvtColor(pic, cv2.COLOR_RGB2LAB)
+    ground, den = _tint_ground(pic, W)
     even = cv2.GaussianBlur(lab, (0, 0), max(0.8, 1.2 * max(H, W) / 1800.0))         # (the hue of a single grainy pixel says little)
-    ea = np.maximum(even[..., 1] * u[0] + even[..., 2] * u[1], 0.0)
-    ec = np.hypot(even[..., 1], even[..., 2])
-    same = np.clip((ea / np.maximum(ec, 1e-3) - 0.60) / 0.30, 0, 1)
-    w = same * np.clip((even[..., 0] - 10.0) / 14.0, 0, 1)                                   # black ink stays as it is
-    if keep_strong:
-        lo = 1.15 * ct + 3.0
-        w = w * np.clip(1.0 - (ea - lo) / (0.25 * ct + 4.0), 0, 1)
+    drop = float(np.clip((paper[0] - c[0]) / ct, 0.0, 1.0))                                  # how much darker the tint is, per unit of its colour
+
+    B = TINT["brown"]
+    near, st = (1.0, TINT["strong"]) if clean else (B[0], B[1:])
+
+    def is_tint(g, loose, more_strong=1.0):
+        """How surely these colours are paper with that tint on it."""
+        a, b = g[..., 1] - paper[1], g[..., 2] - paper[2]
+        t, off = a * u[0] + b * u[1], np.abs(a * u[1] - b * u[0])
+        more = TINT["off_more"] * np.maximum(t, 0.0)
+        w = 1.0 - np.clip((off - near * loose * TINT["off"][0] - more) / (near * (TINT["off"][1] - TINT["off"][0])), 0, 1)
+        if keep_strong:
+            w = w * np.clip(1.0 - (t - more_strong * (st[0] * ct + st[1])) / (st[2] * ct + st[3]), 0, 1)
+        return t, w
+
+    t, w = is_tint(ground, 1.0)
+    under = paper[0] - drop * np.maximum(t, 0.0) - ground[..., 0]                            # darker than paper with that much tint: print
+    w = w * (1.0 - np.clip((under - TINT["dark"][0]) / (TINT["dark"][1] - TINT["dark"][0]), 0, 1)) if keep_strong else w
+    w = w * np.clip((t - TINT["weak"][0]) / (TINT["weak"][1] - TINT["weak"][0]), 0, 1) * np.clip(den / 0.15, 0, 1)
+    w = w * np.clip(is_tint(even, 2.0, 1.25)[1] + np.clip((45.0 - even[..., 0]) / 15.0, 0, 1), 0, 1)     # (a spot of another colour in it stays; grey rims of the lettering go along)
+    light = np.clip((lab[..., 0] - 14.0) / 40.0, 0, 1)                                        # black ink keeps its weight
     w = w * float(np.clip(amount, 0.0, 1.0))
-    # v0.37.66: the paper under the tint is the page's own (cream on an old page), not a cold grey: that much of the hue stays. (Not when that very cream was picked.)
-    own = _page_paper_now(f)
-    own = max(0.0, float(own[1] * u[0] + own[2] * u[1])) if own is not None else 0.0
-    own = own if ct > 1.8 * own else 0.0
     if box is not None:                                                                      # a soft edge, never past the box
         m = np.zeros(w.shape, np.float32)
         m[y0 - Y0:y1 - Y0, x0 - X0:x1 - X0] = 1.0
         w = w * cv2.GaussianBlur(m, (0, 0), 1.5) * m
-    along = np.maximum(along - own, 0.0)
-    lab[..., 1] -= along * w * u[0]
-    lab[..., 2] -= along * w * u[1]
-    lab[..., 0] = np.minimum(100.0, lab[..., 0] + 0.10 * along * w)
-    new = np.clip(cv2.cvtColor(lab, cv2.COLOR_LAB2RGB), 0, 1)
+    along = np.maximum((lab[..., 1] - paper[1]) * u[0] + (lab[..., 2] - paper[2]) * u[1], 0.0)
+    new = lab.copy()
+    new[..., 1] -= along * w * u[0]
+    new[..., 2] -= along * w * u[1]
+    new[..., 0] = np.maximum(lab[..., 0], np.minimum(lab[..., 0] + drop * np.maximum(t, 0.0) * w * light, 100.0))
+    new = np.clip(cv2.cvtColor(new, cv2.COLOR_LAB2RGB), 0, 1)
     res = f.copy()
     part = res[Y0:Y1, X0:X1]
-    part[..., :3] = np.where((along * w > 0.3)[..., None], new, part[..., :3])
+    part[..., :3] = np.where((w > 0.01)[..., None], new, part[..., :3])
     moved = np.abs(res[y0:y1, x0:x1, :3] - f[y0:y1, x0:x1, :3]).max(-1) > 3.0 / 255.0
     share = float(moved.mean())
     return res, share, "" if share > 0 else ("There is none of that colour there" + (", or it is much stronger than the picked one: untick 'Keep strong colour'." if keep_strong else "."))

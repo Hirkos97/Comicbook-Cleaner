@@ -199,8 +199,8 @@ PENCIL_HINT = ("Pencil: Alt + click a spot on the cleaned page to take its colou
 PROTECT_HINT = ("Protect: mark a face, a title or anything else that no fix tool may change (striped green while a tool is on). Click inside a protected area to take it "
                 "off. Press the button again to go on with the tool you had.")      # v0.37.62
 TINT_OFF_TEXT, TINT_ON_TEXT = "Remove tint  (R)", "Removing a tint - click to stop  (R)"      # v0.37.60
-TINT_HINT = ("Remove tint: Alt + click the colour to take out where it is strongest (or type its code), then brush, drag a box, click inside an area, or press Apply to whole page. "
-             "'Keep strong colour' leaves printed colour that is clearly stronger than the one picked. Put back: mark where it took too much. Z undoes, V compares.")
+TINT_HINT = ("Remove tint: drag a box over the tint (or brush, or click inside an area). The tint that covers most of it goes, nothing else. To name the colour yourself: Alt + click it, or type its code. "
+             "'Keep strong colour' leaves printed colour that is clearly stronger than the tint. Put back: mark where it took too much. Z undoes, V compares.")
 ERASER_OFF_TEXT, ERASER_ON_TEXT = "Eraser  (O)", "Eraser on - click to stop  (O)"
 ERASER_HINT = ("Eraser: rub out smudges and marks on the paper. The rubbed pixels take the cleaned paper colour from right around them. "
                "With 'Leave black lines alone' on, black linework and printed colour are kept, so only the smudge goes. "
@@ -218,7 +218,7 @@ TOOL_BANNER = {"pencil": "Alt + click to pick a colour, then paint", "eraser": "
                "colour": "drag a box round pale colour", "recover": "drag a box round the washed-out area", "keepcol": "drag a box round the dark colour that turned black", "specks": "drag a box round the dust and white dots",
                "repair": "paint along the tear or crease", "redraw": "drag a box round the caption, then type its words",
                "tape": "drag a box just round the smudge", "pen": "drag a box round the pen or pencil mark", "dots": "drag a box round the area with white dots",
-               "black": "click a spot that should be true black", "bold": "drag a box round the lettering to make bolder", "tint": "Alt + click the colour, then mark where", "protect": "mark what no tool may change"}
+               "black": "click a spot that should be true black", "bold": "drag a box round the lettering to make bolder", "tint": "mark the tint; it goes, nothing else", "protect": "mark what no tool may change"}
 TONE_OFF_TEXT, TONE_ON_TEXT = "Contrast / light  (Q)", "Contrast / light on - click to stop  (Q)"
 TONE_HINT = ("Contrast / light: set Contrast and Light in the row under the tools, then drag a box or click inside an area (or press Apply to whole "
              "page). Contrast deepens the darks and cleans the lights (or the reverse); Light makes it lighter or darker. The paper stays paper colour "
@@ -280,7 +280,7 @@ SUB_HINT = {"fix": "the stain is replaced with the clean colour of the same ink 
             "dots": "tiny white dots inside coloured print are filled with the colour around them.",
             "eraser": "marks on the bare paper go back to paper colour; lines and printed colour stay.",
             "protect": "no fix tool changes what you mark (a face, a title). Click inside a protected area to take it off. Cleaning, Trim and Reset page are not held back.",
-            "tint": "the colour in the box above is taken out where you mark; other colours and black stay. Put back brings back what it took too much of.",
+            "tint": "the tint that covers most of your mark is taken out; other colours and black stay. To choose it yourself: Pick, or type its code. Put back brings back what it took too much of.",
             "repair": "Brush: only what you paint is filled in from its surroundings. Fill area: the crease or tear lines inside the area clicked are found and filled.",
             "tape": "the brown / yellow stain is found and rebuilt from the clean art around it, printing dots included; lines that cross it stay.",
             "pen": "handwriting and scribbles are found and filled in from the printed colour round them; printed lines and lettering stay.",
@@ -6706,7 +6706,8 @@ class App(_TkBase):
         self.tape_mode = self.dots_mode = self.pen_mode = False                                                                                 # Remove tape smudge / Fill white dots
         self.black_mode = False                                                                                                 # Set true black (click)
         self.protect_mode, self._before_protect = False, None        # v0.37.62
-        self.tint_mode, self.tint_rgb = False, None        # v0.37.60 Remove tint: the colour to take out (r, g, b 0..255)
+        self.tint_mode, self.tint_rgb = False, None        # v0.37.60 Remove tint: the colour to take out (r, g, b 0..255); v0.37.67: None = the tint that covers most of the mark
+        self.tint_found = None                             # ... and that tint, as found in the last mark (shown in the colour box)
         self.pencil_mode = self.eraser_mode = False                                                                             # v0.36.74 Pencil / Eraser
         self.tone_mode = False                                                                                                  # v0.36.83 Contrast / light
         self.bold_mode = False                                                                                                  # v0.37.25 Bold text
@@ -7336,7 +7337,7 @@ class App(_TkBase):
             w_.pack(anchor="w", pady=(0 if i_ == 0 else 6, 0))
         self.tint_swatch = tk.Label(tin_a, width=3, bg=VIEW_BG, relief="solid", bd=1)
         self.tint_swatch.pack(side="left")
-        self.lbl_tint = ttk.Label(tin_a, text="none yet", foreground=MUTED, width=8)
+        self.lbl_tint = ttk.Label(tin_a, text="auto", foreground=MUTED, width=8)
         self.lbl_tint.pack(side="left", padx=(6, 6))
         ttk.Button(tin_a, text="Pick  (Alt + click)", command=self.start_pick, padding=(6, 1)).pack(side="left")
         ttk.Label(tin_h, text="Hex", foreground=MUTED).pack(side="left", padx=(0, 4))
@@ -7348,7 +7349,7 @@ class App(_TkBase):
         self.ent_tint.bind("<Return>", lambda e: (self._tint_typed(final=True), self.pane_c.focus_set(), "break")[2], add="+")
         self.ent_tint.bind("<FocusOut>", lambda e: self._tint_typed(final=True), add="+")
         self.ent_tint.bind("<<Paste>>", lambda e: self.after(10, lambda: self._tint_typed(final=True)), add="+")
-        hover_text(self.ent_tint, lambda s: self.status.configure(text=s), "Type or paste the colour to take out as #RRGGBB or RRGGBB (Enter); Pick or Alt + click takes one from the page.", tip=True)
+        hover_text(self.ent_tint, lambda s: self.status.configure(text=s), "Empty: the tint that covers most of your mark is taken out. Or type or paste a colour as #RRGGBB (Enter); Pick or Alt + click takes one from the page.", tip=True)
         self._recent_rows, self._recent_drawn = [], []              # v0.37.63: recent colours, in Remove tint and in Add colour
         for home_ in (self.tint_box, self.pencil_box):
             box_ = ttk.Frame(home_)
@@ -7369,7 +7370,7 @@ class App(_TkBase):
         self.var_tint_strong = tk.BooleanVar(value=True)
         self.chk_strong = ttk.Checkbutton(self.tint_box, text="Keep strong colour", variable=self.var_tint_strong)
         self.chk_strong.pack(anchor="w", pady=(6, 0))
-        hover_text(self.chk_strong, lambda s: self.status.configure(text=s), "On: printed colour clearly stronger than the one picked stays (a yellow title). Off: all of that colour goes.", tip=True)
+        hover_text(self.chk_strong, lambda s: self.status.configure(text=s), "On: printed colour clearly stronger than the tint stays (a yellow title). Off: all of that colour goes.", tip=True)
         tin_w = ttk.Frame(self.tint_box)
         tin_w.pack(anchor="w", pady=(6, 0))
         ttk.Button(tin_w, text="Apply to whole page", command=lambda: self.tint_marked(None), padding=(6, 1)).pack(side="left")
@@ -11822,13 +11823,17 @@ class App(_TkBase):
         self._toggle_tool("tint")
 
     def _tint_hex(self):
-        return "#%02X%02X%02X" % tuple(self.tint_rgb[:3]) if self.tint_rgb else None
+        c = self.tint_rgb or getattr(self, "tint_found", None)
+        return "#%02X%02X%02X" % tuple(c[:3]) if c else None
 
     def _show_tint(self):
         hx = self._tint_hex()
         self.tint_swatch.configure(bg=hx or VIEW_BG)
-        self.lbl_tint.configure(text=hx or "none yet")
-        if hx and self.focus_get() is not self.ent_tint:
+        self.lbl_tint.configure(text=hx or "auto")
+        if self.tint_rgb is None:                                        # (the code box holds only what the person chose: empty = the mark decides)
+            if self.focus_get() is not self.ent_tint:
+                self.var_tint_hex.set("")
+        elif self.focus_get() is not self.ent_tint:
             self.var_tint_hex.set(hx)
             self.ent_tint.configure(highlightbackground=CARD_EDGE, highlightcolor=CARD_EDGE)
         self._sync_tools()
@@ -11845,6 +11850,13 @@ class App(_TkBase):
         """The hex box of Remove tint (as Add colour's): a valid code is the colour at once; a wrong one is marked red when you leave the box."""
         txt = self.var_tint_hex.get()
         hx = normalize_hex(txt)
+        if final and not txt.strip():                                    # v0.37.67: emptied: the mark decides again
+            self.ent_tint.configure(highlightbackground=CARD_EDGE, highlightcolor=CARD_EDGE)
+            if self.tint_rgb is not None:
+                self.tint_rgb = self.tint_found = None
+                self._show_tint()
+                self.status.configure(text="Remove tint now takes out the tint that covers most of what you mark.")
+            return
         if hx is None:
             if final and txt.strip():
                 self.ent_tint.configure(highlightbackground=STATE_COLOURS["flag"], highlightcolor=STATE_COLOURS["flag"])
@@ -11887,21 +11899,27 @@ class App(_TkBase):
                 return
             self._commit_edit(out, "tint_boxes", "Colour put back there, %s. Z undoes, V compares." % how, dict({"kind": "untint", "back": True}, **whole, **scan))
             return
-        if self.tint_rgb is None:
-            self.status.configure(text="Pick the colour to take out first: Alt + click it on the page, press Pick, or type its code.")
-            return
+        rgb, own = self.tint_rgb, self.tint_rgb is None
+        if own:                                                          # v0.37.67 ('remove the color tint predominantly captured in the box but nothing else')
+            rgb = cc.find_tint(cur, box, edit_mask(job.clean.shape, self._paint or {})) if box is not None or getattr(self, "tint_found", None) is None else self.tint_found
+            if rgb is None:
+                self.status.configure(text="No pale tint stands out there. If you see one, Alt + click it, then mark again.")
+                return
         s, strong = self._pct_of("tint") / 100.0, bool(self.var_tint_strong.get())
         self.status.configure(text="Taking the tint out...")
         self.update_idletasks()
-        out, share, why = cc.remove_tint(cur, self.tint_rgb, box, s, strong)
+        out, share, why = cc.remove_tint(cur, rgb, box, s, strong)
         if share <= 0 or not self._shows(out, box):
-            self.status.configure(text=why or "There is next to none of that colour there.")
+            self.status.configure(text=(why or "There is next to none of that colour there.") + ("" if own else " Or empty the Hex box: then the tint in your mark is taken."))
             return
+        self.tint_found = tuple(rgb[:3]) if own else None
         n, was = len(job.edits), job.clean
         self._commit_edit(out, "tint_boxes", "%s taken out%s. Took too much somewhere? Choose Put back and mark it. Z undoes, V compares." % (
-            self._tint_hex(), " of the whole page" if box is None else " there"), dict({"kind": "untint", "rgb": tuple(int(v) for v in self.tint_rgb[:3]), "strength": round(s, 2), "strong": strong}, **whole))
+            self._tint_hex(), " of the whole page" if box is None else " there"), dict({"kind": "untint", "rgb": tuple(int(v) for v in rgb[:3]), "strength": round(s, 2), "strong": strong}, **whole))
         if len(job.edits) > n and not any(e.get("kind") == "untint" and not e.get("back") for e in job.edits[:n]):
             job.pre_tint = was
+        if own:
+            self._show_tint()
 
     def toggle_eraser_mode(self):
         self._toggle_tool("eraser")
