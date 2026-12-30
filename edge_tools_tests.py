@@ -10936,12 +10936,12 @@ def v145_quick_convert():
         seen, now, most, lock = [], [0], [0], threading.Lock()
         real, real_s = g.cc.jpeg_to_webp, g.cc.save_image
 
-        def quick(s, d):
+        def quick(s, d, cut=0):
             with lock:
                 seen.append(("quick", Path(d).name)); now[0] += 1; most[0] = max(most[0], now[0])
             try:
                 _t.sleep(0.15)
-                return real(s, d)
+                return real(s, d, cut)
             finally:
                 with lock:
                     now[0] -= 1
