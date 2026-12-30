@@ -1103,6 +1103,8 @@ def describe_changes(r, opts=None):
     _ft = r.get("face_tone")
     if _ft and _ft.get("pulled"):
         rows.append((True, "Face tone", "%d of %d faces redder than the others on the page brought back toward the page's typical flesh tone (chroma -%s, at most %d; shading, linework and lightness kept; a face lit differently is left alone)" % (len(_ft["pulled"]), _ft.get("faces", 0), "/".join("%.0f" % p["pull"] for p in _ft["pulled"]), int(cc.FACE_MAX_DC))))
+    if r.get("black_page"):
+        rows.append((True, "Black ink page", "this page is printed in black only: the yellow and pink on its paper (%.0f%% of the paper) are stain and print showing through from the other side, taken out" % (100 * r["black_page"])))
     if r.get("colour_restored"):
         rows.append((True, "Colour strength", "faded printed colour strengthened back toward the original (%.1f%% of the page; lightness and linework unchanged)" % (100 * r["colour_restored"])))
     else:

@@ -1,3 +1,23 @@
+0.37.65 PAGES IN BLACK INK: YELLOW PATCHES AND PINK SHOW-THROUGH COME OFF.
+        1. WHAT WAS WRONG ('The Stain Tool is not removing any of this': Love Tales 51, page 35, an advert printed in black, its paper yellow in patches with the pink
+           title of the other side showing through):
+           a) Stain changed 0.2% and 1% of the page with the two marks. It asks which clean ink beside the mark was darkened; here nearly all the paper is
+              stained, yellow and pink mixed, and there is no clean ink to find.
+           b) The cleaning took that yellow and pink for faded printed colour and made it STRONGER. Page 2 of the same book as well (an orange face).
+        2. THE FIX. comic_cleaner.py:
+           a) black_ink_page: solid black on the page, and no blue, green or strong colour anywhere. Then all the colour on its paper is stain or show-through.
+           b) Stain on such a page takes all of it off inside the mark, to the colour of the page's cleanest paper (or the paper you click after it).
+           c) The cleaning takes it off the whole page before the colour steps (new line 'Black ink page' in What was done), when more than 2% of the paper is uneven.
+           d) An older slip: on a page with pure neutral white the test 'is this page almost empty?' misread the scale (1.0000001), and its print was darkened as
+              if it were handwriting on a blank page.
+        3. WHAT IS NOT CHANGED. Pages with any printed colour, covers, story text on a printed yellow panel, pages set by hand to another kind than paper. Golden set:
+           two pages are in black ink (nast1890_0039 and 0087): to the pixel the same.
+        4. LIMITS. A page with printed colour as well: Stain works there as before; for show-through on its white parts use Remove tint. Grey print showing through is
+           only made fainter. A black advert with little solid black (Girls' Life 3, page 35) is not recognised. A pale yellow PRINTED on an advert with solid black,
+           no stronger than old paper, would be taken off too: Page kind 'Printed ground' keeps it.
+        5. TESTS. edge_tools_tests.py v159_black_ink_page, with broken copies that must fail. Checked on the owner's pages: 493 pages of ten books looked through for
+           pages wrongly taken for black ink, eight adverts cleaned with 0.37.64 and with this version and compared by eye. The golden set was NOT run here.
+
 0.37.64 OLD COVERS: A PRINTED PALE GREEN IS NOT BARE PAPER.
         1. WHAT WAS WRONG. The owner's golden run on 0.37.63: 10 of 80 pages changed too much. Three covers changed through the step 'Cover paper' of 0.37.58, and
            looked at closely it had faults on each:

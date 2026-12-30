@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.64"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.65"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import collections
@@ -3707,6 +3707,99 @@ def _whiten_marked(rgb, orig, box):
     return (out, round(max(share, 0.001), 3)) if done > 0 else None
 
 
+BLACK_PAGE = {"chroma": 45.0, "green": -6.0, "red": 13.0, "blue": -7.0, "solid": 0.03, "light": 0.35, "uneven": 0.02}
+
+
+def black_ink_page(rgb: np.ndarray) -> bool:
+    """v0.37.65 (Love Tales 51, page 35: 'The Stain Tool is not removing any of this'): a page printed with black ink only (the adverts inside the covers): solid
+    black, no blue, green or strong colour anywhere. What colour there is on it is the paper's: yellowing, and the yellow and pink print of the other side showing
+    through. Made for the ORIGINAL scan. A story page on a printed yellow panel has no solid black and does not count."""
+    P = BLACK_PAGE
+    H, W = rgb.shape[:2]
+    k = 700.0 / W
+    small = np.ascontiguousarray(cv2.resize(rgb[..., :3], (700, max(8, int(round(H * k)))), interpolation=cv2.INTER_AREA), np.float32)
+    lab = cv2.cvtColor(cv2.GaussianBlur(small, (0, 0), 2.0), cv2.COLOR_RGB2LAB)
+    L = lab[..., 0]
+    light = L > 65
+    if float(light.mean()) < P["light"]:
+        return False
+    if float(cv2.erode((L < 30).astype(np.uint8), np.ones((5, 5), np.uint8)).mean()) < P["solid"]:
+        return False
+    a = lab[..., 1] - float(np.median(lab[..., 1][light]))
+    return bool(np.percentile(np.hypot(lab[..., 1], lab[..., 2]), 99.8) < P["chroma"] and np.percentile(a, 1) > P["green"] and np.percentile(a, 99) < P["red"]
+                and np.percentile(lab[..., 2][L > 45], 1) > P["blue"])
+
+
+def _paper_only(rgb: np.ndarray, paper=(1.0, 1.0, 1.0), level=None) -> np.ndarray:
+    """v0.37.65: a page (or a part of one) in black ink on paper of one colour. Yellow and pink on white paper leave the strongest of the three colours nearly as bright as
+    the paper, so that one is the page without them; what is left of a darker patch of paper is levelled up to `level` (default: the clean paper of the picture)."""
+    f = np.ascontiguousarray(rgb[..., :3], np.float32)
+    H, W = f.shape[:2]
+    Y = cv2.cvtColor(f, cv2.COLOR_RGB2GRAY)
+    b = cv2.GaussianBlur(f, (0, 0), max(1.0, W / 1100.0))                  # (the colour of one grainy pixel says little)
+    v = np.clip(Y * (b.max(-1) / np.maximum(cv2.cvtColor(b, cv2.COLOR_RGB2GRAY), 0.02)), 0, 1)
+    k = min(1.0, 500.0 / max(H, W))
+    s = cv2.resize(v, (max(8, int(W * k)), max(8, int(H * k))), interpolation=cv2.INTER_AREA)
+    n = max(5, int(round(0.018 * max(s.shape))) | 1)
+    top = cv2.GaussianBlur(cv2.dilate(cv2.GaussianBlur(s, (0, 0), 0.8), np.ones((n, n), np.uint8)), (0, 0), 0.6 * n)      # the paper round each place
+    if level is None:
+        level = float(np.percentile(top[top > 0.7], 80)) if (top > 0.7).any() else 1.0
+    m = np.clip((top - 0.70) / 0.10, 0, 1)                                 # (a grey printed ground has no paper in it: left as it is)
+    gain = 1.0 + m * (np.clip(level / np.maximum(top, 0.05), 1.0, 1.25) - 1.0)
+    v = v * cv2.resize(gain.astype(np.float32), (W, H), interpolation=cv2.INTER_LINEAR)
+    paper = np.asarray(paper, np.float32)
+    return np.clip(v[..., None] * (paper / max(float(paper.max()), 0.05)), 0, 1).astype(np.float32)
+
+
+def _clean_paper_colour(rgb: np.ndarray):
+    """The colour of the cleanest paper on a page in black ink (float RGB)."""
+    H, W = rgb.shape[:2]
+    k = 400.0 / W
+    small = np.ascontiguousarray(cv2.resize(rgb[..., :3], (400, max(8, int(H * k))), interpolation=cv2.INTER_NEAREST), np.float32)
+    lab = cv2.cvtColor(small, cv2.COLOR_RGB2LAB)
+    ok = lab[..., 0] > max(70.0, float(np.percentile(lab[..., 0], 60)) - 4.0)
+    if int(ok.sum()) < 200:
+        return None
+    c = np.hypot(lab[..., 1], lab[..., 2])
+    ok &= c <= np.percentile(c[ok], 30)
+    return np.median(small[ok], axis=0)
+
+
+def _stain_on_black_page(rgb, orig, box, ref_xy=None):
+    """v0.37.65: the Stain tool on a page printed in black only: ALL the colour in the box is stain or print showing through from the other side. (The stain search asks which
+    clean ink beside the mark was darkened; here nearly all of the paper is stained, yellow and pink mixed, and it found next to nothing.) (picture, share) or None."""
+    if not black_ink_page(rgb if orig is None else orig):
+        return None
+    H, W = rgb.shape[:2]
+    X0, X1 = sorted(int(min(max(float(v), 0.0), 1.0) * W) for v in (box[0], box[2]))
+    Y0, Y1 = sorted(int(min(max(float(v), 0.0), 1.0) * H) for v in (box[1], box[3]))
+    if X1 - X0 < 4 or Y1 - Y0 < 4:
+        return None
+    paper = _clean_paper_colour(rgb)
+    if ref_xy is not None:                                                 # the colour the person clicked, when that is paper
+        r, rx, ry = max(4, int(0.006 * W)), int(min(max(ref_xy[0], 0.0), 1.0) * (W - 1)), int(min(max(ref_xy[1], 0.0), 1.0) * (H - 1))
+        spot = rgb[max(0, ry - r):ry + r + 1, max(0, rx - r):rx + r + 1, :3].reshape(-1, 3)
+        spot = np.median(spot[spot @ LUMA >= np.percentile(spot @ LUMA, 40)], axis=0)
+        if float(spot @ LUMA) > 0.45:
+            paper = spot
+    if paper is None:
+        return None
+    pad = int(0.03 * W)
+    x0, y0, x1, y1 = max(0, X0 - pad), max(0, Y0 - pad), min(W, X1 + pad), min(H, Y1 + pad)
+    pic = np.ascontiguousarray(rgb[y0:y1, x0:x1, :3], np.float32)
+    new = _paper_only(pic, paper, level=float(np.max(paper)))
+    m = np.zeros(pic.shape[:2], np.float32)
+    m[Y0 - y0:Y1 - y0, X0 - x0:X1 - x0] = 1.0
+    m = np.clip(2.0 * cv2.GaussianBlur(m, (0, 0), 2.0) - 1.0, 0, 1)[..., None]                               # a soft edge, never past the box
+    res = pic * (1.0 - m) + new * m
+    moved = float((np.abs(res - pic).max(-1)[Y0 - y0:Y1 - y0, X0 - x0:X1 - x0] > 0.03).mean())
+    if moved < 0.01:
+        return None
+    out = rgb.copy()
+    out[y0:y1, x0:x1, :3] = res
+    return out, round(moved, 3)
+
+
 def fix_spot(rgb: np.ndarray, box, ref_xy=None, orig=None):
     """Remove a stain the person has pointed out: `box` = (x0, y0, x1, y1) as fractions of the page. `ref_xy` = (x, y) fractions of a spot with the CORRECT
     colour of the stained ink (then that colour is preferred). `orig` = the original scan, same size (yellowed bare paper is read from it). Returns (rgb, stats); stats['fixed_area'] is 0 when nothing could be fixed.
@@ -3714,6 +3807,9 @@ def fix_spot(rgb: np.ndarray, box, ref_xy=None, orig=None):
     of tan bricks went white with the paper, and nothing was found on dark blue, purple or red. Now the inks round the box (and the page's others) are
     read first, and at each place the tool asks which of them, darkened by how strong a stain, looks like what is there. The strength may only change
     smoothly, so a stain that crosses several colours is lifted off all of them, and a colour that is simply another ink stays as it is."""
+    found = _stain_on_black_page(rgb, orig, box, ref_xy)
+    if found is not None:
+        return found[0], {"fixed_area": found[1], "auto": ref_xy is None, "paper": True}
     if ref_xy is None:
         found = _whiten_marked(rgb, orig, box)
         if found is not None:
@@ -9320,7 +9416,7 @@ def page_line_share(ref: np.ndarray) -> float:
     k = min(1.0, 1000.0 / max(y.shape))
     if k < 1:
         y = cv2.resize(y, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
-    g = cv2.GaussianBlur(y.astype(np.float32) * (255.0 if y.dtype != np.uint8 and float(y.max()) <= 1.0 else 1.0), (0, 0), 1.2)
+    g = cv2.GaussianBlur(y.astype(np.float32) * (255.0 if y.dtype != np.uint8 and float(y.max()) <= 1.01 else 1.0), (0, 0), 1.2)      # (v0.37.65: pure white is 1.0000001 here, and every such page counted as almost empty)
     m = cv2.magnitude(cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=3))
     my, mx = int(0.04 * m.shape[0]), int(0.04 * m.shape[1])
     if m.shape[0] - 2 * my >= 32 and m.shape[1] - 2 * mx >= 32:
@@ -11602,6 +11698,28 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
             early["cut"], early["bind"] = wedge, bind
             rep["cover_early"] = [int(v) for v in wedge]
             rep["width"], rep["height"] = out.shape[1], out.shape[0]
+    scan = rgb
+    if opts.color and not opts.cover and not _profile_only and rep.get("paper_after") and _pk in ("auto", "paper"):
+        # v0.37.65 (Love Tales 51, page 35): a page in black ink only, its paper yellow in patches with the pink print of the other side showing through: the colour steps took
+        # that for faded printed colour and made it stronger. All of it goes, here, before them; and they are given the scan without it to compare with.
+        _bi = 0.0
+        try:
+            if black_ink_page(rgb):
+                _l = cv2.cvtColor(cv2.GaussianBlur(cv2.resize(out, (700, max(8, int(700 * out.shape[0] / out.shape[1]))), interpolation=cv2.INTER_AREA), (0, 0), 2.0).astype(np.float32), cv2.COLOR_RGB2LAB)
+                _on = _l[..., 0] > 75
+                _pale = _l[_on][:, 1:]
+                _m = np.median(_pale[np.hypot(_pale[:, 0], _pale[:, 1]) <= np.percentile(np.hypot(_pale[:, 0], _pale[:, 1]), 40)], axis=0)
+                _bi = float((np.linalg.norm(_pale - _m, axis=1) > 8.0).mean())
+        except Exception:
+            _bi = 0.0
+        if _bi > BLACK_PAGE["uneven"]:
+            _p("Black ink page")
+            out = _paper_only(out)
+            _pc0 = _hex_to_rgb01(rep.get("paper_before"))
+            rgb = _paper_only(rgb, _pc0 if _pc0 is not None else (1.0, 1.0, 1.0))
+            rep["black_page"] = round(_bi, 4)
+            notes.append("a page printed in black only: the yellow and pink on its paper (%.0f%% of the paper) are stain and print showing through from the other side, taken out" % (100 * _bi))
+            _p("Black ink page", "stain and show-through taken off the paper (%.0f%% of it)" % (100 * _bi))
     tg_w = None
     ph_ref = ph_w = None                    # v0.36.45: a photograph on the page is kept as scanned (hold_photo), not whitened / saturated / blocked up
     if not _profile_only:
@@ -11784,7 +11902,7 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
     if tg_w is not None:
         out = keep_faded_behind_text(out, ph_ref, tg_w)
     if ref_out is not None:                  # the original in the same geometry as the result (for 'Keep as is')
-        ref_out["ref"] = _rot(rgb)
+        ref_out["ref"] = _rot(scan)
 
     # --- fidelity guard
     if _probe is not None and not _guard:        # a retry: its safety numbers are taken here, on the same footing as the first check (before the newsstand colour / enrichment)
@@ -11818,11 +11936,11 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
                 if _stage == 2 and all(getattr(opts, _k) == _v for _k, _v in PRESETS["light"].items()):
                     break                                   # already Gentle
                 _pr = {}
-                out2, rep2 = clean_array(rgb, _o, False, _guard=False, profile=profile, _cover_defer=True, _probe=_pr)
+                out2, rep2 = clean_array(scan, _o, False, _guard=False, profile=profile, _cover_defer=True, _probe=_pr)
                 if "fid" in _pr:
                     e2, t2 = _pr["fid"]
                 else:
-                    ref2 = rotate_image(rgb, rep2["angle"], opts.rotate_edges) if rep2.get("angle") else rgb
+                    ref2 = rotate_image(scan, rep2["angle"], opts.rotate_edges) if rep2.get("angle") else scan
                     _ec = rep2.get("cover_early")
                     if _ec and any(_ec):
                         ref2 = np.ascontiguousarray(ref2[_ec[1]:ref2.shape[0] - _ec[3], _ec[0]:ref2.shape[1] - _ec[2]])
