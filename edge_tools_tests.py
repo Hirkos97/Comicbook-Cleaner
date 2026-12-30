@@ -11957,6 +11957,115 @@ def v159_black_ink_page():
     check("v159 the same through the window's edit list", got is not None and colour(got[0].astype(np.float32) / 255.0) < 3.0)
 
 
+def v161_stain_down_to_the_paper():
+    """v0.37.66 ('The stain removal fix tool is still not right. It barely removes anything whereas earlier versions did a great job ... The goal is to restore the image
+    to its original state'): what is paper is read from the scan and goes all the way back to the page's clean paper; inks, flesh and grey print stay."""
+    H, W = 1000, 760
+    rng = np.random.default_rng(7)
+    rgbs = lambda l: np.clip(cv2.cvtColor(np.asarray(l, np.float32), cv2.COLOR_Lab2RGB), 0, 1)
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    st = np.clip(1.25 - xx / 330.0, 0, 1) * (0.75 + 0.25 * cv2.GaussianBlur(rng.random((H, W)).astype(np.float32), (0, 0), 30) / 0.5)       # the stain: strong at the left
+    def page(dl, da, db, base):
+        lab = np.empty((H, W, 3), np.float32); lab[:] = base
+        lab[..., 0] -= dl * st; lab[..., 1] += da * st; lab[..., 2] += db * st
+        return lab
+    scan, now = page(9, 5, 17, (90, 1, 10)), page(7, -3, 34, (93, 0, 6))             # (the cleaning leaves the stain yellow, as on the owner's page)
+    areas = dict(hair=(120, 240, 90, 230, (86, -7, 62), (88, -12, 82)), flesh=(300, 420, 90, 230, (76, 17, 26), (76, 19, 32)), green=(480, 600, 90, 230, (58, -24, 14), (56, -30, 16)),
+                 grey=(660, 780, 90, 230, (64, 1, 9), (64, 0, 5)))
+    for y0, y1, x0, x1, a, b in areas.values():
+        scan[y0:y1, x0:x1], now[y0:y1, x0:x1] = a, b
+    for im in (scan, now):
+        for y in range(840, 960, 24):
+            im[y:y + 8, 60:600] = (12, 0, 2)
+        im[60:62, 50:700] = im[960:962, 50:700] = (12, 0, 2)
+    n = rng.normal(0, .004, (H, W, 1)).astype(np.float32)
+    scan, now = np.clip(rgbs(scan) + n, 0, 1), np.clip(rgbs(now) + n, 0, 1)
+    med = lambda im, r: np.median(to_lab(im)[r[0]:r[1], r[2]:r[3]].reshape(-1, 3), axis=0)
+    paper, clean = (250, 780, 15, 70), (250, 780, 560, 740)
+    box = (0.0, 0.0, 0.62, 1.0)
+    off = lambda im: float(np.abs(med(im, paper) - med(now, clean)).max())
+    o, s = cc.fix_spot(now, box, None, orig=scan)
+    check("v161 a stained margin comes down to the page's own clean paper (%.0f away -> %.1f)" % (off(now), off(o)), off(o) < 6 and s and s.get("paper"), (med(now, paper), med(o, paper), med(now, clean), s))
+    moved = lambda im: {k: round(float(np.abs(med(im, a[:4]) - med(now, a[:4])).max()), 1) for k, a in areas.items()}
+    check("v161 ... yellow hair, flesh, green and grey print stay as they are", max(moved(o).values()) < 5, moved(o))
+    ink = np.s_[842:846, 80:440]
+    check("v161 ... black lettering stays black", float(o[ink].mean()) < 0.2, float(o[ink].mean()))
+    d = np.abs(o - now).max(-1); d[:, :int(0.62 * W) + 1] = 0
+    check("v161 ... nothing outside the box changes", float(d.max()) == 0)
+    o2, _s2 = cc.fix_spot(now, box, None, orig=None)
+    check("v161 without the scan nobody can tell paper from print: the older, careful way is used", not (_s2 or {}).get("paper"), _s2)
+    m = mutant(("    paper = _stain_off_paper(rgb, orig, box, ref_xy) ", "    paper = None "))
+    check("v161 (mutant): the paper step left out (0.37.65) - the stain stays, noticed", off(m.fix_spot(now, box, None, orig=scan)[0]) > 8, off(m.fix_spot(now, box, None, orig=scan)[0]))
+
+    pick = tuple(np.median(now[250:780, 15:70].reshape(-1, 3), axis=0) * 255)
+    t = cc.remove_tint(now, pick)[0]
+    check("v161 Remove tint leaves the page's own cream, not a cold grey (%.1f)" % med(t, paper)[2], med(t, paper)[2] > 3.5, med(t, paper))
+    mt = mutant(("    own = own if ct > 1.8 * own else 0.0\n", "    own = 0.0\n"))
+    check("v161 (mutant): taken down to grey (0.37.65) - noticed", med(mt.remove_tint(now, pick)[0], paper)[2] < 3.5, med(mt.remove_tint(now, pick)[0], paper))
+
+
+def v162_convert_cuts_the_website_banner():
+    """v0.37.66: 'If I convert an issue, it should still check if the "Read Comics Online" banner is at the bottom and needs to be removed'."""
+    import tempfile
+    from PIL import Image
+    H, W, B = 1600, 1069, 83
+    rng = np.random.default_rng(3)
+    def page(band):
+        a = np.full((H, W, 3), (200, 176, 148), np.uint8)
+        a = np.clip(a + rng.normal(0, 5, a.shape), 0, 255).astype(np.uint8)
+        cv2.rectangle(a, (60, 60), (W - 60, H - 160), (20, 20, 20), 3); cv2.rectangle(a, (63, 63), (W - 63, H - 163), (150, 190, 225), -1)
+        if band:
+            a[H - B:] = 0
+            cv2.putText(a, "Read more FREE comics on ReadComicOnline", (33, H - 30), cv2.FONT_HERSHEY_SIMPLEX, 1.4, (255, 255, 255), 3, cv2.LINE_AA)
+        return a
+    g = gui_mutant()
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        with_, without = page(True), page(False)
+        dark = without.copy(); dark[H - 400:] = 12                                                       # dark art to the foot of the page
+        for n_, a in (("b", with_), ("p", without), ("d", dark)):
+            Image.fromarray(a).save(td / (n_ + ".jpg"), quality=92); Image.fromarray(a).save(td / (n_ + ".png"))
+        found = {n_ + e: cc.footer_banner_px(td / (n_ + e)) for n_ in "bpd" for e in (".jpg", ".png")}
+        check("v162 the banner is found in the file, JPG and PNG; a plain page and dark art have none", all(abs(found["b" + e] - B) <= 3 and found["p" + e] == found["d" + e] == 0 for e in (".jpg", ".png")), found)
+        turned = Image.fromarray(np.rot90(with_).copy()); ex = Image.Exif(); ex[274] = 6
+        turned.save(td / "t.jpg", quality=92, exif=ex)
+        check("v162 ... also in a photo stored on its side", abs(cc.footer_banner_px(td / "t.jpg") - B) <= 3, cc.footer_banner_px(td / "t.jpg"))
+
+        def convert(mod, src, dst):
+            sv = mod.Saver(workers=1); sv.start()
+            sv.submit(dst, None, {}, cc.quality_for(dst.suffix[1:]), src.name, src=src, load="original", **({"copy_from": src} if cc.same_file_type(src, dst) else {}))
+            sv.q.join(); sv.quick.join()
+            return np.asarray(Image.open(dst).convert("RGB")), sv
+        if g is None:
+            print("  skipped: tkinter is not installed")
+        else:
+            for src, dst in (("b.jpg", "o1/b.webp"), ("b.png", "o2/b.webp"), ("b.jpg", "o3/b.jpg"), ("b.png", "o4/b.png")):
+                a, sv = convert(g, td / src, td / dst)
+                want = np.asarray(Image.open(td / src).convert("RGB"))[:H - B]
+                k = min(len(a), len(want))
+                off = float(np.abs(a[:k].astype(int) - want[:k]).mean())
+                check("v162 %s converted to %s: the banner is gone, the page above it is as it was (%.1f of 255 away)" % (src, dst[-4:], off), abs(len(a) - (H - B)) <= 3 and off < 4 and "website banner" in str(sv.done),
+                      (a.shape, off, sv.done, sv.errors))
+            convert(g, td / "p.jpg", td / "o5/p.jpg")
+            check("v162 a page without a banner of the wanted type is still the very same file", (td / "o5/p.jpg").read_bytes() == (td / "p.jpg").read_bytes())
+            a, _sv = convert(g, td / "p.jpg", td / "o6/p.webp")
+            check("v162 ... and converted whole to another type", a.shape[0] == H, a.shape)
+            m = gui_mutant(("cut = cc.footer_banner_px(src) if load == \"original\" and src is not None else 0", "cut = 0"))
+            check("v162 (mutant): Convert not looking for the banner (0.37.65) - noticed", convert(m, td / "b.jpg", td / "o7/b.webp")[0].shape[0] == H)
+            j = g.Job(td / "b.jpg", Path("b.jpg")); j.raw, j.conv, j.state = True, False, "saved"
+            c = types_ns(_unbake=lambda j: None, _replay=lambda j: None)
+            g.Cleaner._do_raw(c, j, 1, None)
+            check("v162 the fix tools on a converted page start from the page without the banner too", j.error is None and abs(j.clean.shape[0] - (H - B)) <= 3 and j.clean.shape == j.orig.shape and "website banner" in g.App._describe(j.report),
+                  (j.error, j.report))
+        o, rep = cc.clean_array(with_.astype(np.float32) / 255, cc.Options(convert_only=True))
+        check("v162 command line, --convert-only: cut there as well", abs(o.shape[0] - (H - B)) <= 3 and rep.get("footer_banner"), (o.shape, rep.get("notes")))
+
+
+def types_ns(**k):
+    import types
+    return types.SimpleNamespace(**k)
+
+
 def v160_finished_issue_left_alone():
     """v0.37.66: 'If I do a Convert issue or clean issue and then after do a convert all or clean all... the already processed issue should not be retouched unless I tell
     it to do so.' Convert all wrote the originals over the cleaned pages; a second Convert all un-converted every page, and Clean all then cleaned them."""
@@ -12699,7 +12808,7 @@ def v157_find_and_share():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v153_fix_tools_apart_from_cleaning, v154_remove_tint, v155_change_a_fix, v156_aim, v157_find_and_share, v158_printed_tint_is_not_paper, v159_black_ink_page, v160_finished_issue_left_alone, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v153_fix_tools_apart_from_cleaning, v154_remove_tint, v155_change_a_fix, v156_aim, v157_find_and_share, v158_printed_tint_is_not_paper, v159_black_ink_page, v160_finished_issue_left_alone, v161_stain_down_to_the_paper, v162_convert_cuts_the_website_banner, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

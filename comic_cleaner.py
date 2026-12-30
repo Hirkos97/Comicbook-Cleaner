@@ -397,11 +397,11 @@ def webp_small(im: Image.Image, kw: dict, method: int):
     return None, None
 
 
-def jpeg_to_webp(src, dst) -> str:
+def jpeg_to_webp(src, dst, cut=0) -> str:
     """v0.37.51 ('It should be quicker'; 'Could it do one pass ... and if that creates issue than slightly bump it up and try again?'): a JPG page
     saved as WebP without the search for the smallest file (save_image tried about 6 qualities, 11 s of work a page, and when none passed its
     strict test wrote a lossless file, often bigger than the JPG). See webp_small; exact (lossless) when that finds no lossy one. Written like
-    save_image: the file gets its name when it is whole."""
+    save_image: the file gets its name when it is whole. `cut` (v0.37.66): rows left off the bottom (a website's banner)."""
     import io
     check_page_fits(src)
     with warnings.catch_warnings():
@@ -412,6 +412,7 @@ def jpeg_to_webp(src, dst) -> str:
         kw = {"icc_profile": im.info["icc_profile"]} if im.mode in ("RGB", "L") and im.info.get("icc_profile") else {}
         im = ImageOps.exif_transpose(im)
         im = im if im.mode in ("RGB", "L") else im.convert("RGB")
+        im = im.crop((0, 0, im.width, im.height - cut)) if cut else im
     data, q = webp_small(im, kw, 2)
     msg = "webp q%s" % q
     if data is None:
@@ -3800,6 +3801,147 @@ def _stain_on_black_page(rgb, orig, box, ref_xy=None):
     return out, round(moved, 3)
 
 
+STAIN_PAPER = dict(
+    clean_l=80.0, clean_c=15.0,      # clean paper on the page as it is now: at least this light (Lab), at most this much colour
+    yellow=(2.5, 6.0),               # paper this much yellower than the clean paper is stained (not at all, for certain)
+    most=(26.0, 36.0),               # ... in the scan; still stronger is ink (or too brown a stain to be read as paper)
+    most_now=0.62,                   # ... on the page as it is now: less than this share of the way to the page's yellow ink
+    green=(0.02, 0.14),              # printed yellow goes toward green as it gets stronger, old paper toward red (a per b, in the scan)
+    red=(1.0, 0.18, 2.0),            # ... but not as far as printed flesh or tan: a up to 1 + 0.18 b, gone 2 further
+    dark=(22.0, 32.0),               # paper is not darker than this below the clean paper
+    grey=(4.0, 0.9, 5.0),            # a stain yellows as it darkens: darker by more than 4 + 0.9 x the yellowing is grey print (gone 5 further)
+    deep=(0.03, 0.10, 1.6),          # paper that went clearly toward red in the scan is stained, not printed: the first `most` limit is up to this much higher
+    share=0.01,                      # less of the box than this: no stained paper there
+)
+
+
+def _page_paper_now(rgb, box=None, pad=0.0):
+    """The clean paper of a page (or of a part of it) as it is now, Lab, or None: light, nearly colourless, not blue."""
+    P = STAIN_PAPER
+    H, W = rgb.shape[:2]
+    pic = rgb[..., :3]
+    if box is not None:
+        x0, x1 = sorted((box[0], box[2])); y0, y1 = sorted((box[1], box[3]))
+        pic = pic[max(0, int((y0 - pad) * H)):max(1, int((y1 + pad) * H)), max(0, int((x0 - pad) * W)):max(1, int((x1 + pad) * W))]
+    k = min(1.0, 800.0 / max(pic.shape[:2]))
+    small = cv2.resize(np.ascontiguousarray(pic, np.float32), (max(8, int(pic.shape[1] * k)), max(8, int(pic.shape[0] * k))), interpolation=cv2.INTER_AREA)
+    lab = cv2.cvtColor(small, cv2.COLOR_RGB2LAB).reshape(-1, 3)
+    ok = (lab[:, 0] > P["clean_l"]) & (np.hypot(lab[:, 1], lab[:, 2]) < P["clean_c"]) & (lab[:, 2] > -1.0) & (np.abs(lab[:, 1]) < 6.0)
+    if int(ok.sum()) < max(150, 0.01 * len(lab)):
+        return None
+    q = lab[ok]
+    q = q[q[:, 0] >= np.percentile(q[:, 0], 40)]
+    return np.median(q, axis=0)
+
+
+def _stain_off_paper(rgb, orig, box, ref_xy=None):
+    """v0.37.66 ('It barely removes anything whereas earlier versions did a great job ... The goal is to restore the image to its original state'): the PAPER in the
+    marked area - balloons, blank ground, gutters - goes all the way back to the page's own clean paper. What is paper is read from the ORIGINAL scan: the
+    cleaning has made old yellowed paper and pale printed yellow look alike, but in the scan paper goes a little toward red as it yellows and yellow ink toward
+    green. The brown and olive flecks in it go too; ink, linework and printed colour stay. (picture, share of the box) or None."""
+    P = STAIN_PAPER
+    H, W = rgb.shape[:2]
+    X0, X1 = sorted(int(min(max(float(v), 0.0), 1.0) * W) for v in (box[0], box[2]))
+    Y0, Y1 = sorted(int(min(max(float(v), 0.0), 1.0) * H) for v in (box[1], box[3]))
+    if X1 - X0 < 6 or Y1 - Y0 < 6 or orig is None or orig.shape[:2] != (H, W):      # (without the scan old paper and printed tan look the same)
+        return None
+    goal = None
+    if ref_xy is not None:                                                 # the colour the person clicked: only when that is paper
+        r, rx, ry = max(4, int(0.006 * W)), int(min(max(ref_xy[0], 0.0), 1.0) * (W - 1)), int(min(max(ref_xy[1], 0.0), 1.0) * (H - 1))
+        spot = rgb[max(0, ry - r):ry + r + 1, max(0, rx - r):rx + r + 1, :3].reshape(-1, 3)
+        spot = np.median(spot[spot @ LUMA >= np.percentile(spot @ LUMA, 40)], axis=0).astype(np.float32)
+        goal = cv2.cvtColor(spot.reshape(1, 1, 3), cv2.COLOR_RGB2LAB)[0, 0]
+        if goal[0] < 75 or np.hypot(goal[1], goal[2]) > 20:
+            return None
+    else:
+        for pad in (0.08, 0.25, None):
+            goal = _page_paper_now(rgb, None if pad is None else box, pad or 0.0)
+            if goal is not None:
+                break
+        if goal is None:
+            return None
+    pad = max(6, int(0.012 * W))
+    x0, y0, x1, y1 = max(0, X0 - pad), max(0, Y0 - pad), min(W, X1 + pad), min(H, Y1 + pad)
+    pic = np.ascontiguousarray(rgb[y0:y1, x0:x1, :3], np.float32)
+    line = cv2.dilate(_stain_line_mask(pic, W), np.ones((3, 3), np.uint8)).astype(np.float32)
+    sig = max(1.2, 0.0022 * W)
+
+    def ground(im):                                                        # the colours with linework and lettering left out
+        free = 1.0 - line
+        den = cv2.GaussianBlur(free, (0, 0), sig)
+        g = cv2.GaussianBlur(im * free[..., None], (0, 0), sig) / np.maximum(den, 1e-3)[..., None]
+        return cv2.cvtColor(np.clip(g, 0, 1).astype(np.float32), cv2.COLOR_RGB2LAB), den
+
+    up = lambda v, lim: np.clip((v - lim[0]) / (lim[1] - lim[0]), 0, 1)
+    now, den = ground(pic)
+    d = now - goal
+    # the page as it is now: how far the yellow ink of the page is, so that hair and other yellow print stay
+    # (what the scan shows as yellow ink, green-going: a wide strong stain must not count as the page's yellow)
+    base = _page_paper_scan(orig)
+    if base is None:
+        return None
+    kk = 500.0 / max(H, W)
+    tiny = lambda im: cv2.cvtColor(cv2.resize(np.ascontiguousarray(im[..., :3], np.float32), (max(8, int(W * kk)), max(8, int(H * kk))), interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2LAB)
+    sm, so = tiny(rgb), tiny(orig) - base
+    yel = (sm[..., 0] > 70) & (sm[..., 2] > goal[2] + 30) & (np.abs(sm[..., 1]) < 25) & (-so[..., 1] > 2.0 + P["green"][0] * np.maximum(so[..., 2], 0.0))
+    ink_b = float(np.median(sm[..., 2][yel])) - goal[2] if int(yel.sum()) > 60 else 60.0
+    lim = P["most_now"] * max(ink_b, 45.0)
+    e = ground(np.ascontiguousarray(orig[y0:y1, x0:x1, :3], np.float32))[0] - base
+    deep = 1.0 + (P["deep"][2] - 1.0) * up(e[..., 1] / np.maximum(e[..., 2], 4.0), P["deep"][:2]) * up(e[..., 2], (6.0, 12.0))
+    grey = up(-d[..., 0] - P["grey"][0] - P["grey"][1] * np.maximum(d[..., 2], 0.0), (0.0, P["grey"][2]))
+    w = (1 - up(d[..., 2], (lim, 1.25 * lim))) * (1 - grey) * (1 - up(-d[..., 0], P["dark"])) * (1 - up(d[..., 1], (4.0, 7.0))) * (1 - up(-d[..., 1], (13.0, 19.0)))
+    w *= up(d[..., 2], (-6.0, -3.0))                                       # (pale blue is print)
+    strong = np.maximum(e[..., 2], 0.0)
+    w = w * (1 - up(e[..., 2] / deep, P["most"])) * (1 - up(-e[..., 1] - 1.5, (P["green"][0] * strong + 0.5, P["green"][1] * strong + 2.5)))
+    w = w * (1 - up(e[..., 1], (P["red"][0] + P["red"][1] * strong, P["red"][0] + P["red"][1] * strong + P["red"][2]))) * (1 - up(-e[..., 0], P["dark"]))
+    w = w * np.clip(den / 0.15, 0, 1)
+    in_box = np.zeros(w.shape, bool)
+    in_box[Y0 - y0:Y1 - y0, X0 - x0:X1 - x0] = True
+    stained = (w > 0.5) & (np.maximum(d[..., 2] - P["yellow"][0], -d[..., 0] - 3.0) > 0) & in_box & (line == 0)
+    if float(stained[in_box].mean()) < P["share"]:
+        return None
+    # flecks: small brown / olive specks inside paper are paper too
+    n = max(5, int(round(0.007 * W)) | 1)
+    el = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (n, n))
+    w = np.maximum(w, cv2.morphologyEx(w.astype(np.float32), cv2.MORPH_CLOSE, el))
+    w = cv2.GaussianBlur(w.astype(np.float32), (0, 0), max(0.8, 0.0008 * W))
+    m = np.zeros(w.shape, np.float32)
+    m[Y0 - y0:Y1 - y0, X0 - x0:X1 - x0] = 1.0
+    w = w * np.clip(2.0 * cv2.GaussianBlur(m, (0, 0), max(2.0, 0.0025 * W)) - 1.0, 0, 1)
+    lab = cv2.cvtColor(pic, cv2.COLOR_RGB2LAB)
+    even = cv2.GaussianBlur(lab, (0, 0), 0.9)
+    lift = np.clip(goal[0] - now[..., 0], -4.0, 34.0)
+    light = up(lab[..., 0], (18.0, 55.0))                                  # black ink and lettering keep their weight
+    new = lab.copy()
+    new[..., 0] = lab[..., 0] + lift * light
+    fleck = up(even[..., 2] - goal[2], (8.0, 18.0)) * up(even[..., 0], (30.0, 48.0)) * up(goal[0] - even[..., 0], (3.0, 9.0))
+    new[..., 0] = new[..., 0] + fleck * np.maximum(goal[0] - new[..., 0], 0.0) * 0.9
+    new[..., 1] = goal[1] + 0.25 * (lab[..., 1] - now[..., 1])
+    new[..., 2] = goal[2] + 0.25 * (lab[..., 2] - now[..., 2])
+    ink = 1.0 - light                                                      # (dark ink: its colour is taken toward grey only as far as the paper round it was stained)
+    new[..., 1:] = new[..., 1:] * (1 - ink[..., None]) + np.stack([lab[..., 1], lab[..., 2]], -1) * ink[..., None]
+    over = np.maximum(new[..., 0] - goal[0] - 2.0, 0.0)                    # (the pale rims sharpening left round the flecks)
+    new[..., 0] = np.minimum(new[..., 0] - 0.75 * over, 100.0)
+    res = np.clip(cv2.cvtColor(new.astype(np.float32), cv2.COLOR_LAB2RGB), 0, 1)
+    out = rgb.copy()
+    out[y0:y1, x0:x1, :3] = pic + (res - pic) * w[..., None]
+    return out, round(float(stained[in_box].mean()), 3)
+
+
+def _page_paper_scan(orig):
+    """The clean paper of the original scan (Lab): its lightest, least yellow ground."""
+    H, W = orig.shape[:2]
+    k = 500.0 / max(H, W)
+    lab = cv2.cvtColor(cv2.resize(np.ascontiguousarray(orig[..., :3], np.float32), (max(8, int(W * k)), max(8, int(H * k))), interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2LAB).reshape(-1, 3)
+    ok = (lab[:, 0] > 70) & (np.abs(lab[:, 1]) < 9) & (lab[:, 2] > -2) & (lab[:, 2] < 38)
+    if int(ok.sum()) < 300:
+        return None
+    q = lab[ok]
+    q = q[q[:, 0] >= np.percentile(q[:, 0], 60)]
+    q = q[q[:, 2] <= np.percentile(q[:, 2], 40)]
+    return np.median(q, axis=0)
+
+
 def fix_spot(rgb: np.ndarray, box, ref_xy=None, orig=None):
     """Remove a stain the person has pointed out: `box` = (x0, y0, x1, y1) as fractions of the page. `ref_xy` = (x, y) fractions of a spot with the CORRECT
     colour of the stained ink (then that colour is preferred). `orig` = the original scan, same size (yellowed bare paper is read from it). Returns (rgb, stats); stats['fixed_area'] is 0 when nothing could be fixed.
@@ -3810,6 +3952,11 @@ def fix_spot(rgb: np.ndarray, box, ref_xy=None, orig=None):
     found = _stain_on_black_page(rgb, orig, box, ref_xy)
     if found is not None:
         return found[0], {"fixed_area": found[1], "auto": ref_xy is None, "paper": True}
+    paper = _stain_off_paper(rgb, orig, box, ref_xy)                       # v0.37.66: the paper first, all the way; then the stain on the inks
+    if paper is not None:
+        inks = _fix_stain(paper[0], box, None, STAIN_TOOL["other"])
+        out = inks[0] if inks is not None else paper[0]
+        return out, {"fixed_area": round(min(1.0, paper[1] + (inks[1] if inks is not None else 0.0)), 3), "auto": ref_xy is None, "paper": True}
     if ref_xy is None:
         found = _whiten_marked(rgb, orig, box)
         if found is not None:
@@ -4071,10 +4218,15 @@ def remove_tint(f, rgb, box=None, amount=1.0, keep_strong=True):
         lo = 1.15 * ct + 3.0
         w = w * np.clip(1.0 - (ea - lo) / (0.25 * ct + 4.0), 0, 1)
     w = w * float(np.clip(amount, 0.0, 1.0))
+    # v0.37.66: the paper under the tint is the page's own (cream on an old page), not a cold grey: that much of the hue stays. (Not when that very cream was picked.)
+    own = _page_paper_now(f)
+    own = max(0.0, float(own[1] * u[0] + own[2] * u[1])) if own is not None else 0.0
+    own = own if ct > 1.8 * own else 0.0
     if box is not None:                                                                      # a soft edge, never past the box
         m = np.zeros(w.shape, np.float32)
         m[y0 - Y0:y1 - Y0, x0 - X0:x1 - X0] = 1.0
         w = w * cv2.GaussianBlur(m, (0, 0), 1.5) * m
+    along = np.maximum(along - own, 0.0)
     lab[..., 1] -= along * w * u[0]
     lab[..., 2] -= along * w * u[1]
     lab[..., 0] = np.minimum(100.0, lab[..., 0] + 0.10 * along * w)
@@ -10334,6 +10486,39 @@ def find_footer_banner(rgb: np.ndarray) -> int:
     return int(hb)
 
 
+def drop_footer_banner(rgb: np.ndarray):
+    """(the page without a website's banner along its bottom, rows cut off)"""
+    try:
+        n = int(find_footer_banner(rgb))
+    except Exception:
+        n = 0
+    return (rgb[:-n], n) if 0 < n < rgb.shape[0] // 2 else (rgb, 0)
+
+
+def footer_banner_px(path) -> int:
+    """v0.37.66 ('If I convert an issue, it should still check if the "Read Comics Online" banner is at the bottom and needs to be removed'): the rows of such a banner in
+    a page's file, 0 when there is none. Most pages have none, so a small grey picture of the page (a JPG gives one quickly) is looked at first: without a
+    black strip along the bottom the page is not read in full."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+            with Image.open(path) as im:
+                w, h = im.size
+                turned = (im.getexif().get(274) or 1) not in (0, 1)
+                if not turned:
+                    if im.format == "JPEG":
+                        im.draft("L", (max(1, w // 4), max(1, h // 4)))
+                    g = np.asarray(im.convert("L"))
+        if not turned:
+            rows = g[-max(2, int(round(0.6 * BANNER_MIN * g.shape[0]))):]
+            e = max(2, int(round(BANNER_EDGE_TIGHT * g.shape[1])))
+            if float((np.concatenate([rows[:, :e], rows[:, -e:]], axis=1) < 90).mean()) < 0.6:
+                return 0
+        return drop_footer_banner(load_rgb(path)[0])[1]
+    except Exception:
+        return 0
+
+
 ART_CROSS_MIN, ART_CROSS_SHARE = 3, 0.30     # v0.37.48: at least this many drawn marks, along this share of a side, run from its edge strip into the page: art printed to the edge
 
 
@@ -11374,6 +11559,11 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
     if opts.convert_only and not analyze_only and not _profile_only:      # v0.36.69: pass through: the page goes out as it came in
         rep["convert_only"], rep["review"] = True, None
         rep["notes"] = "convert only: nothing cleaned"
+        if getattr(opts, "footer_banner", True):                           # v0.37.66: but a website's banner is not part of the page
+            rgb, _fb = drop_footer_banner(rgb)
+            if _fb:
+                rep["footer_banner"], rep["height"] = _fb, rgb.shape[0]
+                rep["notes"] += "; website banner along the bottom cut off (%d px)" % _fb
         if ref_out is not None:
             ref_out["ref"] = ref_out["plain"] = ref_out["keepcol"] = rgb
         return rgb, rep
@@ -12836,7 +13026,7 @@ def _work(job):
                 if _ci and not _ci.get("skipped"):
                     save_meta = canvas_meta(meta)
                     rep["canvas_era"] = _ci["era"]
-            if opts.convert_only and same_file_type(src, dst):       # v0.36.69: already the wanted type: the file itself, not a second encoding of it
+            if opts.convert_only and same_file_type(src, dst) and not rep.get("footer_banner"):       # v0.36.69: already the wanted type: the file itself, not a second encoding of it
                 rep["saved_as"] = copy_page(src, dst)
             else:
                 rep["saved_as"] = save_image(save_u8, dst, save_meta, opts.quality)

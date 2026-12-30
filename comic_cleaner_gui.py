@@ -4886,10 +4886,11 @@ class Cleaner(threading.Thread):
         automatic step runs: its picture is the original, pixel for pixel, with the hand fixes put on it."""
         try:
             scan, meta = cc.load_rgb(job.path)
+            scan, cut = cc.drop_footer_banner(scan)                        # v0.37.66: a website's banner is not part of the page
             job.orig, job.meta, job._f = cc.to_u8(scan), meta, scan
             job.ref, job.plain, job.keepcol, job.trace, job.profile_used = job.orig, None, None, None, None
             job.clean = job.base = job.orig
-            job.report = {"raw": True, "notes": "", "width": job.orig.shape[1], "height": job.orig.shape[0]}
+            job.report = {"raw": True, "notes": "", "width": job.orig.shape[1], "height": job.orig.shape[0], "raw_banner": cut}
             job.base_report, job.error, job.review = dict(job.report), None, None
             job.history, job.spot_box, job.spot_ref, job.peek, job.pre_geom, job._ref_img = [], None, None, False, None, None
             job.fetch_failed = job.earlier = False
@@ -5067,7 +5068,11 @@ class Saver(threading.Thread):
                         continue
                     with self._lock:
                         self.now[threading.get_ident()] = label
-                    if load is not None and line is not self.quick:
+                    cut = cc.footer_banner_px(src) if load == "original" and src is not None else 0      # v0.37.66: a converted page loses a website's banner too
+                    if cut and line is not self.quick:
+                        rgb, meta = cc.load_rgb(src)
+                        arr, copy_from = cc.to_u8(rgb)[:-cut], None
+                    elif load is not None and line is not self.quick:
                         if load == "original" and copy_from is not None:
                             cc.readable_quick(copy_from)                   # v0.37.20: a page already of the wanted type is copied as it is - only a light check
                             arr = None                                     # that the file is whole first, no decoding of the picture
@@ -5076,7 +5081,7 @@ class Saver(threading.Thread):
                             arr = cc.to_u8(rgb)
                         else:
                             arr = cc.read_working(load)
-                    extra = ""
+                    extra = ", website banner cut off (%d px)" % cut if cut else ""
                     if canvas and cc.canvas_choice(canvas.get("choice")) != "off":
                         # v0.36.44: the 300 DPI era canvas is put on the finished page here, as it is written: the page on screen and every fix tool (Undo, Reset page,
                         # Trim / rotate) keep working on the cleaned art itself. A failure leaves the page as it was cleaned (the reason is in canvas["info"]).
@@ -5085,8 +5090,8 @@ class Saver(threading.Thread):
                         canvas["info"] = ci
                         if ci and not ci.get("skipped"):
                             meta = cc.canvas_meta(meta)
-                            extra = ", %s canvas %dx%d" % (ci["era"], ci["canvas"][0], ci["canvas"][1])
-                    _msg = (cc.jpeg_to_webp(src, dst) if line is self.quick else
+                            extra += ", %s canvas %dx%d" % (ci["era"], ci["canvas"][0], ci["canvas"][1])
+                    _msg = (cc.jpeg_to_webp(src, dst, cut) if line is self.quick else
                             cc.copy_page(copy_from, dst) if copy_from is not None else cc.save_image(arr, dst, meta or {}, quality)) + extra
                     self.done.append((label, _msg))
                     self._note(dst, "ok", _msg)
@@ -10535,6 +10540,8 @@ class App(_TkBase):
             if not big and job.path.stat().st_size > 60 * 2 ** 20:           # a very large scan would hold the window up: its picture comes with the cleaning
                 return None
             rgb, _meta = cc.load_rgb(job.path)
+            if job.conv or getattr(job, "raw", False):                       # v0.37.66: as it is saved
+                rgb = cc.drop_footer_banner(rgb)[0]
             return Image.fromarray(cc.to_u8(rgb))
         except Exception:
             return None
@@ -10696,6 +10703,8 @@ class App(_TkBase):
         if not r:                                                    # v0.37.54: (_carry_on: how it was cleaned is not known)
             return "saved in an earlier session; the fix tools go on from it, Re-clean starts it anew"
         bits = ["converted, not cleaned: the original with your fixes on it"] if r.get("raw") else []
+        if r.get("raw_banner"):
+            bits.append("website banner cut off the bottom (%d px)" % r["raw_banner"])
         if r.get("angle"):
             bits.append("straightened %+.2f deg" % r["angle"])
         if r.get("paper_before") and r.get("paper_after") and r["paper_before"] != r["paper_after"]:
