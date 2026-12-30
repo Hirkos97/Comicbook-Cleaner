@@ -7426,7 +7426,9 @@ def v104_clean_only_when_asked():
         r._saving = lambda j: False
         r._queue_save = lambda j: r.log.append(("save", jobs.index(j)))
         r._save_progress_start = lambda js: r.log.append(("progress", len(js)))
-        for name in ("_issue_key", "_many_issues", "_issue_jobs", "_set_conv", "_issue_keys", "_goto_next_issue"):
+        r._saved_now = lambda j: j.conv                                 # (converted here = saved; v0.37.66)
+        r._ask_redo = lambda q, yes: (r.log.append(("ask", yes)), True)[1]
+        for name in ("_issue_key", "_many_issues", "_issue_jobs", "_set_conv", "_issue_keys", "_goto_next_issue", "_handled"):
             fn = getattr(mod.App, name)
             setattr(r, name, (lambda f: (lambda *a: f(*a)))(fn) if name == "_issue_key" else (lambda f: (lambda *a: f(r, *a)))(fn))
         return r
@@ -7466,7 +7468,7 @@ def v104_clean_only_when_asked():
     check("... and the status names the issue (%r)" % r.status.text, "Issue 2" in r.status.text and "3 page" in r.status.text, r.status.text)
     r.idx = 3                                                          # (back on Issue 2: Convert issue went on to Issue 1)
     g.App.toggle_conv_issue(r)
-    check("Convert issue again unticks them (%s)" % [j.conv for j in jobs], not any(j.conv for j in jobs))
+    check("Convert issue again asks (v0.37.66), then unticks them (%s)" % [j.conv for j in jobs], not any(j.conv for j in jobs) and ("ask", "Put them back") in r.log, r.log)
     g.App.toggle_conv_every(r)
     check("Convert all issues ticks every page", all(j.conv for j in jobs))
     one = [J("Book/p1.png"), J("Book/p2.png")]
@@ -11049,7 +11051,7 @@ def v146_clean_issue():
                 r._run["done"] += 1
             r.next_page()
         r.show = show
-        for nm in ("clean_issue", "clean_all_remaining", "accept_all", "next_page", "finish", "_processed", "_issue_finished", "_issue_written", "_in_run", "_save_converts",
+        for nm in ("clean_issue", "_handled", "clean_all_remaining", "accept_all", "next_page", "finish", "_processed", "_issue_finished", "_issue_written", "_in_run", "_save_converts",
                    "_issue_jobs", "_many_issues", "_issue_keys", "_goto_next_issue", "_busy_now", "_unready", "flagged_pending", "pause_run", "stop_run", "_prefetch"):
             setattr(r, nm, types.MethodType(getattr(mod.App, nm), r))
         r._issue_key = mod.App._issue_key
@@ -11955,6 +11957,67 @@ def v159_black_ink_page():
     check("v159 the same through the window's edit list", got is not None and colour(got[0].astype(np.float32) / 255.0) < 3.0)
 
 
+def v160_finished_issue_left_alone():
+    """v0.37.66: 'If I do a Convert issue or clean issue and then after do a convert all or clean all... the already processed issue should not be retouched unless I tell
+    it to do so.' Convert all wrote the originals over the cleaned pages; a second Convert all un-converted every page, and Clean all then cleaned them."""
+    import types
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+
+    def world(mod, states, at=0, answer=False):
+        """states: per page "c" cleaned, "C" converted, "f" cleaned with a fix, "-" waiting, "q" cleaned and put back in QUEUE. Three pages an issue."""
+        js = []
+        for k, c in enumerate(states):
+            j = mod.Job(Path("x"), Path("Issue %d/p%d.png" % (k // 3 + 1, k)))
+            j.state, j.conv, j.requeued = ("saved" if c in "cfq" else "pending"), c == "C", c == "q"
+            j.edits = [{"kind": "fix", "box": (0, 0, 1, 1)}] if c == "f" else []
+            js.append(j)
+        w = types.SimpleNamespace(jobs=js, idx=at, _conv_batch=None, said=[], asked=[], queued=[], runs=[], auto_accept=False, _paused=False, canvas_era="off", out_dir=Path("out"),
+                                  fmt=types.SimpleNamespace(get=lambda: "webp"), _busy_now=lambda: False, _tools_off=lambda: None, _sync_counts=lambda: None, _stash=lambda j: None,
+                                  refresh_strip=lambda: None, show=lambda k: None, _save_progress_start=lambda q: None, _unraw=lambda j: None, _saving=lambda j: False)
+        w.status = types.SimpleNamespace(configure=lambda **k: w.said.append(k.get("text")), cget=lambda n: (w.said or [""])[-1])
+        w._page = lambda: js[w.idx]
+        w._ask_redo = lambda q, yes: (w.asked.append(yes), answer)[1]
+        w._queue_save = lambda j: w.queued.append(js.index(j))
+        w.clean_all_remaining = lambda issue=None: w.runs.append(issue)
+        w._issue_key, w._edit_sig = mod.App._issue_key, (lambda j: j.saved_sig)
+        for n in ("_final_key", "_due", "_out", "_changed_since_save", "_saved_now", "_handled", "_many_issues", "_issue_jobs", "_set_conv", "toggle_conv_issue", "toggle_conv_every", "clean_issue"):
+            setattr(w, n, types.MethodType(getattr(mod.App, n), w))
+        for j, c in zip(js, states):
+            j.final = w._final_key(j) if c in "cCfq" else None
+        return w
+    now = lambda w: "".join("C" if j.conv else "c" if j.state == "saved" else "-" for j in w.jobs)
+
+    def after_clean(mod):
+        w = world(mod, "ccc------"); w.toggle_conv_every(); return now(w), w.queued, w.asked
+    def after_all(mod):
+        w = world(mod, "CCCCCC"); w.toggle_conv_every(); return now(w), w.queued
+    check("v160 Clean issue, then Convert all: the cleaned issue is left alone, the others are converted", after_clean(g) == ("cccCCCCCC", [3, 4, 5, 6, 7, 8], []), after_clean(g))
+    w = world(g, "CCC------"); w.toggle_conv_every()
+    check("v160 Convert issue, then Convert all: the converted pages are not written again, and it says so", (now(w), w.queued) == ("CCCCCCCCC", [3, 4, 5, 6, 7, 8]) and "3 page(s) already cleaned or converted" in w.said[-1], (now(w), w.queued, w.said))
+    check("v160 Convert all a second time takes nothing off", after_all(g) == ("CCCCCC", []), after_all(g))
+    w = world(g, "cccCCC"); w.toggle_conv_every()
+    check("v160 everything done, some cleaned, some converted: Convert all changes nothing and does not ask", (now(w), w.queued, w.asked) == ("cccCCC", [], []) and "nothing is changed" in w.said[-1], w.said)
+    w = world(g, "c-c---"); w.toggle_conv_issue()
+    check("v160 Convert issue on a half-done issue takes the page that waits", (now(w), w.queued) == ("cCc---", [1]), (now(w), w.queued))
+    w = world(g, "qcc---"); w.toggle_conv_every()
+    check("v160 a page put back in QUEUE is taken", now(w) == "CccCCC" and 0 in w.queued, (now(w), w.queued))
+    w = world(g, "ccc---"); w.toggle_conv_issue()
+    y = world(g, "cfc---", answer=True); y.toggle_conv_issue()
+    check("v160 Convert issue on a cleaned issue asks; no leaves it, yes converts it, but never a page with your fixes", (now(w), w.queued, w.asked) == ("ccc---", [], ["Convert them"])
+          and (now(y), y.queued) == ("CcC---", [0, 2]), (now(w), w.asked, now(y), y.queued))
+    w = world(g, "CCC---"); w.clean_issue()
+    y = world(g, "CCC---", answer=True); y.clean_issue()
+    check("v160 Clean issue on a converted issue asks; no leaves it, yes cleans it", (now(w), w.runs, w.asked) == ("CCC---", [], ["Clean them"]) and (now(y), y.runs) == ("------", ["Issue 1"]), (now(w), w.runs, now(y), y.runs))
+    w = world(g, "C--CCC"); w.clean_issue()
+    check("v160 ... with pages still waiting it cleans those, without asking", (now(w), w.runs, w.asked) == ("C--CCC", ["Issue 1"], []), (now(w), w.runs, w.asked))
+    m = gui_mutant(("[j for j in pages if not self._handled(j)], len(pages), True, 0\n        if waits:", "list(pages), len(pages), True, 0\n        if waits:"))
+    check("v160 (mutant): as before, Convert all takes the cleaned pages too - noticed", after_clean(m) != after_clean(g))
+    m = gui_mutant(("            elif self._ask_redo(\"%s are already converted.", "            elif True or self._ask_redo(\"%s are already converted."))
+    check("v160 (mutant): a second Convert all un-converts without asking - noticed", after_all(m) != after_all(g))
+
+
 def v153_fix_tools_apart_from_cleaning():
     """v0.37.59 ('Think about auto cleaning or converting as a separate process from the fix tools. ... The fix tools are used to further enhance the image'): the
     tools work on a converted page as on a cleaned one, and do what they are pointed at."""
@@ -12040,6 +12103,7 @@ def v153_fix_tools_apart_from_cleaning():
         w._prepare_tools = w.opened.append
         w._queue_save = w.queued.append
         w._edit_sig, w._persist_edits = mod.App._edit_sig, lambda j_: None
+        w._handled = lambda j_: False                                                                       # (v0.37.66: every page asked for; v160 is about which are)
         for n in ("_page", "_fix_converted", "_unraw", "_final_key", "_due", "_changed_since_save", "_convert_blocks", "_raw_blocks", "_set_conv"):
             setattr(w, n, types.MethodType(getattr(mod.App, n), w))
         return w
@@ -12635,7 +12699,7 @@ def v157_find_and_share():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v153_fix_tools_apart_from_cleaning, v154_remove_tint, v155_change_a_fix, v156_aim, v157_find_and_share, v158_printed_tint_is_not_paper, v159_black_ink_page, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v153_fix_tools_apart_from_cleaning, v154_remove_tint, v155_change_a_fix, v156_aim, v157_find_and_share, v158_printed_tint_is_not_paper, v159_black_ink_page, v160_finished_issue_left_alone, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

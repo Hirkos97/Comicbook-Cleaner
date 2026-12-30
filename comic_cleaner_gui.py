@@ -7511,14 +7511,14 @@ class App(_TkBase):
         self.btn_conv_every = ttk.Checkbutton(g_book, text=CONV_ALL_TEXT, variable=self.var_conv_every, command=self.toggle_conv_every,
                                               style="Toolbutton", padding=(10, 4))   # v0.37.12 ('a Convert All option to convert everything in the entire queue')
         hover_text(self.btn_conv_every, lambda s: self.status.configure(text=s),
-                   "Convert all: every page of every issue open is saved as the original (only the file type changes); nothing is cleaned.", tip=True)
+                   "Convert all: every page still waiting, in every issue open, is saved as the original (only the file type changes). Pages already cleaned or converted are left alone.", tip=True)
         self._pack_book()
         for b_, t_ in ((self.btn_start, "Next unsaved: go to the next page not saved yet (it is cleaned for you to look at). Enter saves the page on screen and goes on."),
                        (self.btn_all, "Clean all: the Convert only pages are saved first, then every other page not saved yet is cleaned and saved, in every book open, without stopping (Stop processing stops it)."),
-                       (self.btn_clean_issue, "Clean issue: clean and save every page of the issue on screen that is not saved yet. The other issues wait."),
+                       (self.btn_clean_issue, "Clean issue: clean and save every page of the issue on screen that is not saved yet. The other issues wait. On a converted issue it asks first."),
                        (self.btn_final, "Save unsaved pages: save every page that is cleaned (or ticked Convert only) but not in the output folder as it is now."),
                        (self.btn_auto, "Finalize when done: save by itself as soon as Process images has finished."),
-                       (self.btn_conv_all, "Convert all: tick (or untick) Convert only on every loaded page."),
+                       (self.btn_conv_all, "Convert: every page still waiting here is saved as the original; nothing is cleaned. When all are done already it asks before changing any."),
                        (self.btn_more, "More: before / after sheet of all pages (A), keep all as originals, save unsaved pages, start over."),
                        (self.btn_pause, "Pause: stop after the page being cleaned. Resume carries on where it stopped."),
                        (self.btn_stop, "Stop: end the run. Pages already saved stay saved; Clean all carries on later.")):
@@ -7698,7 +7698,7 @@ class App(_TkBase):
         self.btn_conv_every.configure(state="normal" if n and not self._busy_now() else "disabled")
         mine = {id(j) for j in issue}
         self.btn_clean_issue.configure(state="normal" if not self._busy_now() and (any(id(j) in mine for j in self._left_to_clean()) or any(
-            j.conv and self._due(j) and not self._saving(j) for j in issue)) else "disabled")
+            j.conv and not self._saving(j) for j in issue)) else "disabled")   # (v0.37.66: a converted issue too: it asks)
         self._pack_book()                                         # (v0.37.12: Convert all shows beside Convert issue when 2 or more issues are open)
         self.btn_conv_all.configure(text=CONV_ISSUE_TEXT if self._many_issues() else CONV_ALL_TEXT,   # (v0.37.5: one issue open - just 'Convert all')                 # (v0.37.2: no '(3 of 8)' - the ticked pages show on the belt)
                                     state="normal" if n and not self._busy_now() else "disabled")   # (v0.37.0: on the TO DO belt: short unless only some pages are ticked)
@@ -7995,7 +7995,26 @@ class App(_TkBase):
         pages = self._issue_jobs()
         if not pages or self._busy_now() or self._paused:
             return
+        waits = [j for j in pages if not self._handled(j)]
+        if not waits:                                              # v0.37.66: a finished issue is done again only when you say so here
+            back = [j for j in pages if j.conv]
+            if not back or not self._ask_redo("%d page(s) of '%s' are already converted (saved as the original).\n\nClean them now? The cleaned pages replace the "
+                                              "saved ones." % (len(back), self._issue_key(pages[0]) or "(loose pages)"), "Clean them"):
+                self._sync_counts()
+                return
+            self._stash(self._page())
+            for j in back:
+                j.conv = j.conv_asked = False
         self.clean_all_remaining(issue=self._issue_key(pages[0]))
+
+    def _handled(self, job):
+        """v0.37.66 ('the already processed issue should not be retouched unless I tell it to do so'): cleaned, converted, or being saved. A page you put
+        back in QUEUE is not: that is telling."""
+        return not getattr(job, "requeued", False) and (job.state == "saved" or bool(job.resave) or self._saving(job) or self._saved_now(job))
+
+    def _ask_redo(self, question, yes):
+        """A finished issue is to be done again: ask. Leaving it is the default."""
+        return ask_choice(self, APP_NAME, question, [("Leave as is", "no"), (yes, "yes")], default=0, cancel="no") == "yes"
 
     def _in_run(self, job):
         """v0.37.52: this page belongs to the run that is going on (every page, except for Clean issue)."""
@@ -8106,7 +8125,37 @@ class App(_TkBase):
         self._stash(self._page())
         for j in pages:
             self._unraw(j)
-        on = not all(j.conv for j in pages)
+        # v0.37.66 ('If I do a Convert issue or clean issue and then after do a convert all or clean all... the already processed issue should not be retouched
+        # unless I tell it to do so'): only the pages that still wait. (Every page was ticked: the original was written over each cleaned one; and a second
+        # Convert all took the tick off again, so that Clean all cleaned what had been converted.)
+        waits, every, on, done_ = [j for j in pages if not self._handled(j)], len(pages), True, 0
+        if waits:
+            pages, done_ = waits, every - len(waits)
+        else:
+            name = "All %d page(s)" % every if what == "all" else "All %d page(s) of %s" % (every, what)
+            cleaned = [j for j in pages if not j.conv]
+            if cleaned and what == "all" and self._many_issues():
+                self._sync_counts()
+                self.status.configure(text="%s are already cleaned or converted: nothing is changed. (To convert a finished issue: open it, then %s.)" % (name, CONV_ISSUE_TEXT))
+                return
+            if cleaned:
+                go = any(not j.edits and not j.baked for j in cleaned)
+                if go and not self._ask_redo("%s are already done; %d of them cleaned.\n\nConvert them instead? The originals replace the cleaned pages "
+                                             "(pages with your own fixes are left as they are)." % (name, len(cleaned)), "Convert them"):
+                    go = False
+                    self.status.configure(text="%s are left as they are." % name)
+                elif not go:
+                    self.status.configure(text="%s are already done, with your fixes on the cleaned ones: left as they are (tick \"%s\" on a page to convert it)." % (name, CONV_TEXT))
+                if not go:
+                    self._sync_counts()
+                    return
+                pages = cleaned
+            elif self._ask_redo("%s are already converted.\n\nPut them back in QUEUE to be cleaned? The saved files stay until then." % name, "Put them back"):
+                on = False
+            else:
+                self._sync_counts()
+                self.status.configure(text="%s are already converted: left as they are." % name)
+                return
         kept_ = [j for j in pages if on and not j.conv and (j.edits or j.baked)]      # v0.37.59: converting is automatic work: it does not write over your fixes
         pages = [j for j in pages if not any(j is k for k in kept_)]
         self._tools_off()
@@ -8116,7 +8165,7 @@ class App(_TkBase):
         if on:                                                         # v0.37.7: saved as originals now - nothing is cleaned, no run starts
             queued = []
             for j in pages:
-                if j.conv and self._due(j) and not self._saving(j):
+                if j.conv and (self._due(j) or getattr(j, "requeued", False)) and not self._saving(j):
                     self._queue_save(j)
                     queued.append(j)
             saving = len(queued)
@@ -8127,12 +8176,14 @@ class App(_TkBase):
         self._sync_counts()
         self.refresh_strip()
         if what == "all":
-            self.status.configure(text=("All %d page(s) are Convert only: %d being saved as originals, nothing is cleaned." % (len(pages), saving)) if on
+            self.status.configure(text=("%s %d page(s) are Convert only: %d being saved as originals, nothing is cleaned." % ("The other" if done_ else "All", len(pages), saving)) if on
                                   else "No page is set to Convert only (files already saved stay in the output folder).")
         else:
             self.status.configure(text=("%s: %d page(s) Convert only, %d being saved as originals, nothing is cleaned." if on else
                                         "%s: %d page(s) no longer Convert only (files already saved stay in the output folder).") % (
                                             what, len(pages), *((saving,) if on else ())))
+        if done_:
+            self.status.configure(text=self.status.cget("text") + " %d page(s) already cleaned or converted are left as they are." % done_)
         if kept_:
             self.status.configure(text=self.status.cget("text") + " %d page(s) with your fixes are left as they are (tick \"%s\" on the page to convert one)." % (len(kept_), CONV_TEXT))
         return on

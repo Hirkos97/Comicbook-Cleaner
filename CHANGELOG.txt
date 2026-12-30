@@ -1,3 +1,19 @@
+0.37.66 A FINISHED ISSUE IS LEFT ALONE.
+        1. WHAT WAS WRONG ('If I do a Convert issue or clean issue and then after do a convert all or clean all... the already processed issue should not be
+           retouched unless I tell it to do so'), tried in the window with three issues:
+           a) Clean issue, then Convert all: every page was ticked, and the originals were written over the cleaned pages.
+           b) Convert all pressed when every page was converted took all the ticks off without a word; Clean all then cleaned every page.
+           Clean all after Clean issue or Convert issue, and Convert all after Convert issue, already left the finished issue alone.
+        2. THE FIX. comic_cleaner_gui.py, _handled: a page that is cleaned, converted or being saved is finished. Convert all takes only the others and says how many
+           it left. With everything finished it changes nothing.
+        3. TELLING IT. On a finished issue Convert issue asks 'Convert them instead?' and Clean issue (now also live on a converted issue) asks 'Clean them now?'.
+           When everything is converted, Convert issue / Convert all ask whether to put the pages back in QUEUE. 'Leave as is' is the default, and Esc. A page put back with
+           Return to Queue counts as waiting. The tick 'Convert only' on a page works as before.
+        4. WHAT IS NOT CHANGED. The cleaning itself (no page comes out differently). Pages with your own fixes are never converted by these buttons.
+        5. LIMITS. After the file type or the output folder is changed, finished pages count as not saved there yet, as before: Clean all saves them again in the new
+           type or place (the same picture, not cleaned anew).
+        6. TESTS. edge_tools_tests.py v160_finished_issue_left_alone, with broken copies that must fail; eleven cases in the real window, comparing the saved files.
+
 0.37.65 PAGES IN BLACK INK: YELLOW PATCHES AND PINK SHOW-THROUGH COME OFF.
         1. WHAT WAS WRONG ('The Stain Tool is not removing any of this': Love Tales 51, page 35, an advert printed in black, its paper yellow in patches with the pink
            title of the other side showing through):
