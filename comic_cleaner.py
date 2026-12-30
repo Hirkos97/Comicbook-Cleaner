@@ -4193,6 +4193,7 @@ TINT_NEUTRAL = 4.0            # Remove tint: a picked colour with less colour in
 TINT = dict(
     off=(3.5, 6.0),         # how far (Lab) a place's colour may lie beside the line from the page's paper to the tint: still the tint, no longer the tint
     off_more=0.05,          # ... and this much more per unit of tint (a tint turns a little as it gets stronger)
+    off_all=0.35,           # ... with Keep strong colour off: that hue (some 20 degrees to either side) at any strength
     dark=(9.0, 17.0),       # ... and how much darker than paper with that much tint
     weak=(1.5, 3.5),        # less colour than this beyond the paper's own: nothing to take out
     strong=(1.15, 3.0, 0.25, 4.0),      # clearly stronger than the tint: more than 1.15 x + 3, wholly so 0.25 x + 4 further on
@@ -4292,7 +4293,7 @@ def remove_tint(f, rgb=None, box=None, amount=1.0, keep_strong=True):
         """How surely these colours are paper with that tint on it."""
         a, b = g[..., 1] - paper[1], g[..., 2] - paper[2]
         t, off = a * u[0] + b * u[1], np.abs(a * u[1] - b * u[0])
-        more = TINT["off_more"] * np.maximum(t, 0.0)
+        more = (TINT["off_more"] if keep_strong else TINT["off_all"]) * np.maximum(t, 0.0)
         w = 1.0 - np.clip((off - near * loose * TINT["off"][0] - more) / (near * (TINT["off"][1] - TINT["off"][0])), 0, 1)
         if keep_strong:
             w = w * np.clip(1.0 - (t - more_strong * (st[0] * ct + st[1])) / (st[2] * ct + st[3]), 0, 1)

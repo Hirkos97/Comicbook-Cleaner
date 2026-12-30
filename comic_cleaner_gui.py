@@ -14701,7 +14701,7 @@ class WindowCheck:
             if app._ltools.winfo_reqwidth() > 360:
                 card_out.append("tools column %d px wide with Remove tint on" % app._ltools.winfo_reqwidth())
             t0_, was_ = (app.tint_rgb, app.var_tint_strong.get(), app.var_tint_back.get()), job.clean.copy()
-            app.tint_rgb = (250, 228, 180)
+            app.tint_rgb = tuple(int(v) for v in cc.pick_colour(job.clean, (0.5, 0.04))[:3])      # (v0.37.67: the page's own cream: chosen itself, it goes to neutral)
             app.var_tint_strong.set(False)
             app.var_tint_back.set(False)
             app._show_tint()

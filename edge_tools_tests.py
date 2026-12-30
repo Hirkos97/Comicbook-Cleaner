@@ -12371,7 +12371,7 @@ def v154_remove_tint():
     faded = f.copy(); faded[60:260, 60:330] = rgbs(np.full((200, 270, 3), (78, -3, 47), np.float32))          # (the title of the owner's cover: faded print, only twice the tint)
     keep_ = lambda mod: ch(np.median(to_lab(mod.remove_tint(faded, (194, 164, 130))[0])[90:230, 90:300].reshape(-1, 3), axis=0))
     check("v154 a faded printed yellow, a little over twice the picked tint, stays whole (47 -> %.0f)" % keep_(cc), keep_(cc) > 46)
-    m = mutant(("    strong=(1.15, 3.0, 0.25, 4.0), ", "    strong=(2.5, 4.0, 0.5, 8.0), "), ("    brown=(0.6, 1.06, 1.0, 0.10, 1.5), ", "    brown=(9.0, 2.5, 4.0, 0.5, 8.0), "))
+    m = mutant(("    strong=(1.15, 3.0, 0.25, 4.0), ", "    strong=(2.5, 4.0, 0.5, 8.0), "), ("    off=(3.5, 6.0), ", "    off=(35.0, 60.0), "))
     check("v154 (mutant): a loose limit takes much of it - noticed", keep_(m) < 42)
     m = mutant(("    off=(3.5, 6.0), ", "    off=(350.0, 600.0), "), ("    dark=(9.0, 17.0), ", "    dark=(90.0, 170.0), "))
     check("v154 (mutant): every hue loses some of it - noticed", np.abs(med(m.remove_tint(f, pick)[0], "red") - med(f, "red")).max() > 1.5 or np.abs(m.remove_tint(f, pick, None, 1.0, False)[0][ink] - f[ink]).max() > 0.004)
