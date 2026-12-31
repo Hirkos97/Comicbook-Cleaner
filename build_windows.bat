@@ -63,7 +63,7 @@ if errorlevel 2 goto :stopped
 for /f %%v in ('python make_version_file.py') do set APPVER=%%v
 pyinstaller --noconfirm --clean --onefile --windowed ^
     --collect-all tkinterdnd2 --name ComicPageCleaner-v%APPVER% --version-file version_info.txt ^
-    --exclude-module matplotlib --exclude-module scipy --exclude-module skimage ^
+    --add-data "window\Bangers.ttf;window" --exclude-module matplotlib --exclude-module scipy --exclude-module skimage ^
     comic_cleaner_gui.py || goto :fail
 if not exist "dist\ComicPageCleaner-v%APPVER%.exe" goto :nofile
 

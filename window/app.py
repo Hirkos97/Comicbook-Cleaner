@@ -13,7 +13,7 @@ from tkinter import ttk
 
 import comic_cleaner as cc
 from window.basics import (
-    HILITE, INK_ON_YELLOW, LINE, PANEL, YELLOW, card_shadow, comic_font,
+    HILITE, INK_ON_YELLOW, LINE, TITLE_FONT, YELLOW, card_shadow,
     ACCENT, APP_NAME, APP_TITLE, AWAKE_EVERY, BG, BLACK_OFF_TEXT, BOLD_OFF_TEXT, BRUSH_W, CLEAN_ALL_TEXT, CLEAN_ISSUE_TEXT, COLOUR_OFF_TEXT,
     CONV_ALL_TEXT, CONV_EVERY_TEXT, CONV_TEXT, DISABLED_FG, DND_FILES, DOTS_OFF_TEXT, ERASER_OFF_TEXT, FG, FINAL_AUTO_TEXT, FINAL_TEXT,
     FIX_OFF_TEXT, FMT_LABELS, FMT_VALUES, FOLDER_WELCOME, FONT, GROUP_TIPS, HINT_WRAP_TALL, KEEPCOL_OFF_TEXT, KEEP_OFF_TEXT, LOOK_HINT,
@@ -270,13 +270,13 @@ class App(PagesPart, FinishPart, OpenPart, StepsPart, ToolsPart, PaintPart, Undo
             for x_ in range(4, 2600, 9):
                 dots.create_rectangle(x_, y_, x_ + 1, y_ + 1, fill="#dbb600", outline="")
         tk.Frame(self, bg="#111111", height=4).pack(fill="x")
-        tk.Label(top, text="%s " % APP_NAME, font=comic_font(self, 24), bg=YELLOW, fg="#111111", bd=0, pady=0).pack(side="left")
+        tk.Label(top, text="%s " % APP_NAME, font=TITLE_FONT + "Big", bg=YELLOW, fg="#111111", bd=0, pady=0).pack(side="left")
         tk.Label(top, text="v%s" % cc.__version__, font=("Segoe UI", 9, "bold"), bg="#111111", fg=YELLOW, padx=6, pady=2).pack(side="left", padx=(4, 14))
         self.lbl_update = ttk.Label(top, text="", background=YELLOW, foreground="#b3001f", cursor="hand2", font=("Segoe UI", 10, "bold"))   # shown only when a newer version is out
         self._update = None
         self.lbl_folder = ttk.Label(top, text=FOLDER_WELCOME, background=YELLOW, foreground="#111111")
         self._folder_full = FOLDER_WELCOME
-        self.btn_issues = ttk.Menubutton(top, text="Issues")              # v0.37.7: the issues open, each with its pages (shown with 2 or more)
+        self.btn_issues = ttk.Menubutton(top, text="Issues", style="Head.TMenubutton")              # v0.37.7: the issues open, each with its pages (shown with 2 or more)
         self._issue_list_menu = tk.Menu(self.btn_issues, tearoff=0, postcommand=lambda: self._issues_menu())
         self.btn_issues.configure(menu=self._issue_list_menu)
         self._icons = []
@@ -353,11 +353,11 @@ class App(PagesPart, FinishPart, OpenPart, StepsPart, ToolsPart, PaintPart, Undo
         lcol.rowconfigure(0, weight=1, uniform="lcol")                        # (the two halves of the column)
         lcol.rowconfigure(1, weight=1, uniform="lcol")
         lcol.columnconfigure(0, weight=1)
-        self.belt_todo.grid(row=0, column=0, sticky="nsew")
+        self.belt_todo.grid(row=0, column=0, sticky="nsew", padx=(0, 5))
         self.belt_done = Belt(lcol, "NEEDS REVIEW", self._activate_page, "left", on_select=self._strip_select,   # (v0.37.15: was CLEANED - 'how about Needs Review')
                               empty="Cleaned pages wait here for your OK", title_fg=STATE_COLOURS["flag"], cap=REVIEW_SLOTS,   # (v0.37.18: red; v0.37.23: 4 slots)
                               extra_below=True, vertical=True)                 # v0.37.28: under QUEUE, the pages one above the other
-        self.belt_done.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
+        self.belt_done.grid(row=1, column=0, sticky="nsew", padx=(0, 5), pady=(10, 5))
         self.belt_done.canvas.configure(height=1, width=1)
         self._lcol, self._rcol = self.belt_todo, self.belt_done
         self._acts = ttk.Frame(ccol)                                         # this page's own buttons, under the picture
@@ -381,7 +381,7 @@ class App(PagesPart, FinishPart, OpenPart, StepsPart, ToolsPart, PaintPart, Undo
                                                                             # during a run, under the picture: how far, Pause / Resume, Stop
         # v0.37.23 #2 ('Completed right strip with top/bottom paging arrows ... clicking loads the page'): the count on top, the saved pages under it
         comp = PagedStrip(line, "COMPLETED", self._activate_page, width=COMP_W, empty="Saved pages show here")
-        comp.grid(row=0, column=6, rowspan=4, padx=(8, 0), sticky="nsew")    # (v0.37.6: right of the step list, the window's height)
+        comp.grid(row=0, column=6, rowspan=4, padx=(10, 5), pady=(0, 5), sticky="nsew")    # (v0.37.6: right of the step list, the window's height)
         self.comp_box = comp
         comp_in = tk.Frame(comp.head, bg=BELT_BG, cursor="hand2")
         comp_in.pack()
@@ -398,7 +398,7 @@ class App(PagesPart, FinishPart, OpenPart, StepsPart, ToolsPart, PaintPart, Undo
         line.bind("<Configure>", lambda e: self._fit_centre())
         self._ltools.bind("<Configure>", lambda e: self.after_idle(self._fit_centre), add="+")   # v0.37.23: a tool's own controls widen the card
         self._details = tk.Frame(line, width=300, height=200, bg=BG, highlightbackground=CARD_EDGE, highlightthickness=3)   # (v0.37.6: down the right side)
-        self._details.grid(row=0, column=5, rowspan=4, sticky="nsew", padx=(10, 0))   # (v0.37.2: a card like the others)                          # (packed under the summary line, below; v0.37.0: taller - the tools left the bottom)
+        self._details.grid(row=0, column=5, rowspan=4, sticky="nsew", padx=(10, 0), pady=(0, 5))   # (v0.37.2: a card like the others)                          # (packed under the summary line, below; v0.37.0: taller - the tools left the bottom)
         self._details.pack_propagate(False)
         panes = ttk.Frame(centre)
         panes.pack(fill="both", expand=True)
@@ -449,7 +449,7 @@ class App(PagesPart, FinishPart, OpenPart, StepsPart, ToolsPart, PaintPart, Undo
         # v0.37.2 ('How can we better utilize this space?' - the empty space above CLEANED; the owner chose 'a THIS PAGE panel, mirroring FIX TOOLS'):
         # the page on screen in one card - where it stands, why it is flagged and what to do, what the cleaner did (one item a line), and its buttons
         pc = tk.Frame(self._rtools, bg=BG, highlightbackground=CARD_EDGE, highlightthickness=3)
-        pc.pack(fill="x")
+        pc.pack(fill="x", padx=(0, 5), pady=(0, 5))
         self._page_card = pc
         for card_ in (pc, self.belt_todo, self.belt_done, comp, self._details):
             card_shadow(card_)
@@ -510,6 +510,7 @@ class App(PagesPart, FinishPart, OpenPart, StepsPart, ToolsPart, PaintPart, Undo
         # FIX TOOLS; the names in one column on the left, the controls lined up in a second column, buttons of one width, longer sliders
         bar2 = tk.Frame(self._ltools, bg=BG, highlightbackground=CARD_EDGE, highlightthickness=3)   # v0.37.0: every tool above TO DO
         self._bar2 = bar2
+        card_shadow(bar2)
         bar2r = ttk.Frame(self._rtools)                                     # (v0.37.0: the right side's tool row - empty now)
         self._bar2r = bar2r
         card_head = ttk.Frame(bar2)
@@ -520,7 +521,7 @@ class App(PagesPart, FinishPart, OpenPart, StepsPart, ToolsPart, PaintPart, Undo
         self._card, self._card_rows, self._card_wide, self._card_w_wide = card, [], None, 0
         l1_, l2_, l3_, l3b_, l4_ = (ttk.Frame(card) for _ in range(5))   # the lines: Tool, Select with, Strength, Brush size, Undo (placed by _card_layout)
         if self.tools_open:
-            bar2.pack(fill="x")
+            bar2.pack(fill="x", padx=(0, 5), pady=(0, 5))
             bar2r.pack(fill="x")
         self.var_fix, self.var_keep, self.var_text = tk.BooleanVar(value=False), tk.BooleanVar(value=False), tk.BooleanVar(value=False)
         self.var_colour, self.var_specks, self.var_repair = tk.BooleanVar(value=False), tk.BooleanVar(value=False), tk.BooleanVar(value=False)
@@ -670,7 +671,7 @@ class App(PagesPart, FinishPart, OpenPart, StepsPart, ToolsPart, PaintPart, Undo
         hover_text(self.btn_why, lambda s, t=None: self.status.configure(text=s), WHY_HINT, tip=True)
         for i_, b_ in enumerate((self.btn_undo, self.btn_redo)):
             b_.grid(row=1, column=i_, sticky="ew", padx=(0 if i_ == 0 else 3, 0))
-        self.btn_restart = ttk.Button(g_undo, text="Re-clean from original", command=self.process_one, padding=(1, 5), width=1)   # v0.37.53: in sight also while a run is paused
+        self.btn_restart = ttk.Button(g_undo, text="Re-clean from original", command=self.process_one, padding=(1, 5), width=1, style="Thin.TButton")   # v0.37.53: in sight also while a run is paused
         self.btn_full.grid(row=2, column=0, sticky="ew", pady=(3, 0))
         self.btn_restart.grid(row=2, column=1, sticky="ew", padx=(3, 0), pady=(3, 0))
         hover_text(self.btn_restart, lambda s, t=None: self.status.configure(text=s),

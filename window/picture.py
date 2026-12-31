@@ -9,7 +9,7 @@ import numpy as np
 from PIL import Image, ImageTk
 
 import comic_cleaner as cc
-from window.basics import BRUSH_W, CLICK_SLOP, FG, FIT_MARGIN, MAX_PREVIEW_ZOOM, VIEW_BG, ZOOM_STEP, _TEXT_OWNERS
+from window.basics import BRUSH_W, CLICK_SLOP, FIT_MARGIN, MAX_PREVIEW_ZOOM, VIEW_BG, ZOOM_STEP, _TEXT_OWNERS
 from window.strips import brush_radius_clamped, brush_ring_colour
 from window.work import shift_held
 

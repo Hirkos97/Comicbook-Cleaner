@@ -10,7 +10,7 @@ from tkinter import ttk
 
 from PIL import Image, ImageTk
 
-from window.basics import ACCENT, BG, EMPTY_THUMB, INK, LINE, FG, MUTED, PAGE_MENU_TEXT, PANEL, hover_text, tip_position
+from window.basics import ACCENT, BG, EMPTY_THUMB, INK, LINE, TITLE_FONT, FG, MUTED, PAGE_MENU_TEXT, PANEL, hover_text, tip_position
 from window.edits import MARK_COLOURS, STATE_COLOURS, THUMB_H, needs_check
 
 # ==== the code ====
@@ -228,7 +228,7 @@ def review_order(ks, idx):
     ks = sorted(k for k in ks if k != idx)
     return [k for k in ks if k > idx] + [k for k in ks if k < idx]
 BELT_BG = BG            # v0.37.2: one card look for every panel - black inside (was #0f0f11 on the belts only), CARD_EDGE round it
-CARD_TITLE_FONT = ("Bangers", 15)   # v0.37.2: every panel's title (FIX TOOLS, THIS PAGE, TO DO, CLEANED, COMPLETED, WHAT WAS DONE...), grey capitals
+CARD_TITLE_FONT = TITLE_FONT   # v0.37.2: every panel's title (FIX TOOLS, THIS PAGE, TO DO, CLEANED, COMPLETED, WHAT WAS DONE...), grey capitals
 CARD_EDGE = INK
 DETAILS_SHARE, DETAILS_MIN, DETAILS_MAX = 0.28, 180, 320   # v0.37.2: the step list's height: this share of the window's, within these
 DETAILS_COL_MIN = 300          # v0.37.6: the narrowest the step list column (right of the picture) gets

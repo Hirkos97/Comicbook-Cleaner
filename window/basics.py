@@ -324,40 +324,37 @@ RECOVER_DEFAULT = 1.5    # Strength slider start for Strengthen / Recover colour
 STRENGTH_MIN, STRENGTH_MAX = 0.5, 2.5
 
 # The look of the Ink & Order Toolkit: comic yellow, black ink, a red shadow under every card, Bangers for the titles.
+# (v0.37.74: always dark; the page itself stays on neutral grey, VIEW_BG)
 YELLOW, RED, INK_ON_YELLOW = "#ffd400", "#e4002b", "#111111"
-LOOK = os.environ.get("CPC_LOOK", "dark")
-if LOOK == "light":
-    BG, PANEL, FG, MUTED = "#ffffff", "#ffffff", "#111111", "#555555"
-    LINE, ACCENT, BTN, BTN_HOT, OFF = "#c4c4c4", "#e4002b", "#ffffff", "#fff3b0", "#767676"
-    TAGS = {"on": "#17692e", "off": "#666666", "warn": "#9a5b00", "run": "#0b57b0"}
-    INK, GOOD, BAD, HILITE = "#111111", "#17692e", "#b3261e", "#9a5b00"
-    ROW_HEAD, ROW_SEL, EMPTY_THUMB = "#eeeeee", "#fff3b0", "#dddddd"
-else:
-    BG, PANEL, FG, MUTED = "#121212", "#1c1c1c", "#f4f4f4", "#b4b4b4"
-    LINE, ACCENT, BTN, BTN_HOT, OFF = "#4a4a4a", "#ffd400", "#1c1c1c", "#343434", "#7c7c7c"
-    TAGS = {"on": "#7fd896", "off": "#a0a0a0", "warn": "#ffb454", "run": "#8cc4ff"}
-    INK, GOOD, BAD, HILITE = "#f4f4f4", "#7fd896", "#ff8a80", "#ffd400"
-    ROW_HEAD, ROW_SEL, EMPTY_THUMB = "#262626", "#3a3410", "#2a2a2a"
+BG, PANEL, FG, MUTED = "#121212", "#1c1c1c", "#f4f4f4", "#b4b4b4"
+LINE, ACCENT, BTN, BTN_HOT, OFF = "#4a4a4a", "#ffd400", "#1c1c1c", "#343434", "#7c7c7c"
+TAGS = {"on": "#7fd896", "off": "#a0a0a0", "warn": "#ffb454", "run": "#8cc4ff"}
+INK, GOOD, BAD, HILITE = "#f4f4f4", "#7fd896", "#ff8a80", "#ffd400"
+ROW_HEAD, ROW_SEL, EMPTY_THUMB = "#262626", "#3a3410", "#2a2a2a"
 VIEW_BG = "#c8c8c8"          # light grey behind the page images: black borders and other flaws stand out
 FIT_MARGIN = 14              # v0.37.0 ('Add a gray box behind the large image to better see edges needing cleaning'): grey shown round a fitted page (px)
 FONT, FONT_B = ("Segoe UI", 10), ("Segoe UI", 10, "bold")
-# 0.36.25 (interface review), all measured against the black window: SELECT is the fill behind white text on a lit tool or a pressed button
-# (4.6:1; ACCENT gave 3.8:1), EDGE outlines buttons and boxes (4.1:1; LINE gave 1.9:1), DISABLED_FG is greyed text (5.5:1 on a disabled
-# button; OFF gave 3.5:1), FOCUS is the outline that shows which control the keyboard is on (it used to be hidden).
-SELECT, EDGE, DISABLED_FG, FOCUS = YELLOW, INK, "#8c8c8c" if LOOK != "light" else "#767676", RED
+# SELECT fills a lit tool (its text is INK_ON_YELLOW, 13:1), EDGE is the outline of buttons and boxes, DISABLED_FG is greyed text (5:1),
+# FOCUS is the outline that shows which control the keyboard is on.
+SELECT, EDGE, DISABLED_FG, FOCUS = YELLOW, INK, "#8c8c8c", RED
 
 
-def comic_font(root, size):
-    """The toolkit's title lettering (Bangers, window/Bangers.ttf); the ordinary bold font where it cannot be loaded."""
+TITLE_FONT = "ComicTitle"       # the title of a card (QUEUE, FIX TOOLS...); made in comic_fonts
+
+
+def comic_fonts(root):
+    """v0.37.74: the toolkit's title lettering (Bangers, window/Bangers.ttf, free to pass on: Bangers-OFL.txt), for this program only - nothing is
+    installed. Where it cannot be loaded the titles are in the window's own bold font."""
     import tkinter.font as tkfont
-    if not getattr(comic_font, "tried", False):
-        comic_font.tried = True
-        try:
-            import ctypes
-            ctypes.windll.gdi32.AddFontResourceExW(str(Path(__file__).with_name("Bangers.ttf")), 0x10, 0)      # for this program only, nothing is installed
-        except Exception:
-            pass
-    return ("Bangers", size) if "Bangers" in tkfont.families(root) else ("Segoe UI", max(9, size - 4), "bold")
+    try:
+        import ctypes
+        ctypes.windll.gdi32.AddFontResourceExW(str(Path(__file__).with_name("Bangers.ttf")), 0x10, 0)
+    except Exception:
+        pass                                                                # (not Windows, or the file is missing)
+    there = "Bangers" in tkfont.families(root)
+    root._title_fonts = [tkfont.Font(root, name=n, exists=False, family="Bangers" if there else FONT[0], size=z if there else z2, weight="normal" if there else "bold")
+                         for n, z, z2 in ((TITLE_FONT, 15, 10), (TITLE_FONT + "Big", 24, 13))]
+    return there
 
 
 def ink_box(fill, edge, shade, back, down=False):
@@ -383,18 +380,20 @@ def ink_buttons(root, st):
         keep.extend(pics + [lit_, foc])
         states = [("disabled", pics[1]), ("pressed", pics[2])] + ([("selected", lit_)] if lit_ else []) + [("active", pics[3]), ("focus", foc)]
         el = style.replace(".", "") + "Ink.box"
-        st.element_create(el, "image", pics[0], *states, border=6, sticky="nsew")
+        st.element_create(el, "image", pics[0], *states, border=6, padding=3, sticky="nsew")
         inner = [("Button.padding", {"sticky": "nsew", "children": ([("Menubutton.indicator", {"side": "right", "sticky": ""})] if base == "Menubutton" else [])
                                      + [("Button.label", {"sticky": "nsew", "side": "left" if base == "Menubutton" else "top", "expand": 1})]})]
         st.layout(style, [(el, {"sticky": "nsew", "children": inner})])
         st.configure(style, foreground=fg, background=fill, padding=pad, anchor="center", arrowcolor=fg, font=FONT_B if base != "Tool" else FONT)
         st.map(style, foreground=[("disabled", DISABLED_FG)] + ([("selected", INK_ON_YELLOW)] if lit else []), background=[("disabled", PANEL), ("pressed", hot)] + ([("selected", lit)] if lit else []) + [("active", hot)])
     kind("TButton", BTN, FG, BTN_HOT, INK)
+    kind("Thin.TButton", BTN, FG, BTN_HOT, INK, base="Tool")                    # (a long name in a narrow place: not bold)
     for name in ("Main.TButton", "Save.TButton", "Sel.TButton", "Book.TButton"):
         kind(name, YELLOW if name != "Book.TButton" else BTN, INK_ON_YELLOW if name != "Book.TButton" else FG, "#ffe14d" if name != "Book.TButton" else BTN_HOT, INK if name != "Book.TButton" else RED)
     kind("Stop.TButton", BTN, BAD, BTN_HOT, RED)
     kind("TMenubutton", BTN, FG, BTN_HOT, INK, base="Menubutton")
     kind("Toolbutton", BTN, FG, BTN_HOT, None, base="Tool", lit=YELLOW, pad=(6, 2))
+    kind("Head.TMenubutton", "#ffffff", "#111111", "#fff3b0", "#111111", base="Menubutton", back=YELLOW, edge="#111111")
     kind("Head.TButton", "#ffffff", "#111111", "#fff3b0", "#111111", back=YELLOW, edge="#111111")
 
 
@@ -428,6 +427,7 @@ def apply_dark_theme(root):
     for sb_ in ("TScrollbar", "Vertical.TScrollbar", "Horizontal.TScrollbar"):      # v0.37.53: a bar with nothing to scroll turned white
         st.configure(sb_, background=MUTED, troughcolor=BG, bordercolor=LINE, arrowcolor=BG)
         st.map(sb_, background=[("disabled", BG)], arrowcolor=[("disabled", BG)], bordercolor=[("disabled", BG)], lightcolor=[("disabled", BG)], darkcolor=[("disabled", BG)])
+    comic_fonts(root)
     ink_buttons(root, st)
     st.configure("TCheckbutton", background=BG, indicatorbackground=PANEL, indicatorforeground="#ffffff")
     st.map("TCheckbutton", background=[("active", BG)],

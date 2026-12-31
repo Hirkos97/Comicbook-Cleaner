@@ -36,7 +36,7 @@ jobs:
       - run: echo "APPVER=$(python make_version_file.py)" >> $env:GITHUB_ENV
       - run: >
           pyinstaller --noconfirm --clean --onefile --windowed --collect-all tkinterdnd2 --name ComicPageCleaner-v$env:APPVER --version-file version_info.txt
-          --exclude-module matplotlib --exclude-module scipy --exclude-module skimage
+          --add-data "window/Bangers.ttf;window" --exclude-module matplotlib --exclude-module scipy --exclude-module skimage
           comic_cleaner_gui.py
       - uses: actions/upload-artifact@v4
         with:

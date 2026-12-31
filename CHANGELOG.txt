@@ -1,3 +1,20 @@
+0.37.74 THE LOOK OF THE INK & ORDER TOOLKIT (DARK).
+        1. WHY ('Let's match the style from Ink & Order to the Comic Page Cleaner'; dark, chosen from two pictures of the real window).
+        2. WHAT. A yellow band with dots at the top, comic lettering (the font Bangers) for the program's name and the titles of the cards, white ink
+           outlines and hard shadows on the buttons, a red shadow under every card. What is chosen or on is yellow with black text (was blue);
+           Push to Completed is yellow (was green). The windows that open over it have the same buttons, lists and tick boxes.
+        3. HOW. All colours are at one place in window/basics.py; the buttons are drawn there (ink_buttons) and so is the shadow (card_shadow). The font
+           is window/Bangers.ttf, free to pass on (Bangers-OFL.txt), used by this program only: nothing is installed on the PC. Every way to build
+           the program takes it along.
+        4. WHAT IS NOT CHANGED. The cleaning, where every button is, the keys, and the neutral grey behind the page, so colours can be judged.
+        5. LIMITS. If Windows cannot load the font, the titles are in the ordinary bold font. The menus that drop down and the Windows windows
+           (choose a folder) keep the look of Windows. There is no light version.
+        6. TESTS. edge_tools_tests.py v170_the_toolkits_look (3 broken copies that fail): every text readable on its ground, the font in every
+           build, no button style that is not made. The window check measures the tools column (360 px at most) as before.
+        7. RESULTS. edge_tools_tests ALL PASS (2359 checks), session_tests, tools_tests, cover_tests and fuzz_tools pass, the window check passes (32 of 32
+           steps), also with a finished one-file program (on Linux). Five older tests looked for the old colours or places and were updated. The
+           cleaning steps did not change, so the golden set was not run. Nothing was run on Windows.
+
 0.37.73 ADD COLOUR HAS A LIST OF SKIN COLOURS.
         1. WHY ('It would be amazing to have pre-defined common skin colors to preselect from. Could be a drop down').
         2. WHAT. Colour > Add colour has a button "Skin colours": 25 colours in four groups (1940s to 1980s, Brown, Modern comics, Monsters and aliens), each
