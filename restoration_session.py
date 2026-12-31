@@ -74,10 +74,8 @@ OPTIONAL_STEPS = (("thin_text", "Thin blobby lettering (heavy small text)", 0.4)
                   ("stain_spot", "Blend away a small isolated blotch on skin", 1.0),
                   ("cool_fringe", "Ease the blue cast on line fringes and halftone greys", 1.0))
 
-AUTO_KEYS = [k for k, _, _ in AUTO_STEPS]
 AUTO_OFF = {k: off for k, _, off in AUTO_STEPS}
 AUTO_LABEL = {k: lab for k, lab, _ in AUTO_STEPS}
-OPT_KEYS = [k for k, _, _ in OPTIONAL_STEPS]
 OPT_ON = {k: on for k, _, on in OPTIONAL_STEPS}
 OPT_LABEL = {k: lab for k, lab, _ in OPTIONAL_STEPS}
 

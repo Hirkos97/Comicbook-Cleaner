@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.67"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.68"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import collections
@@ -507,7 +507,6 @@ def _save_image(rgb_u8: np.ndarray, dst: Path, meta: dict, quality: int, into: P
     else:
         im.save(into, format=Image.registered_extensions().get(ext) or ext.lstrip(".").upper(), **kw)
         return ext.lstrip(".")
-    return ""
 
 
 def same_file_type(a, b) -> bool:
@@ -3365,7 +3364,6 @@ REVIEW_STAIN_PRINTED = 0.45  # v0.36.48: ... and from this depth the flag says i
 REVIEW_INK_GAIN = 1.35      # ...by at least this much
 REVIEW_INK_AREA = 0.25      # ...or where stain was removed from printed colour over this much of the page...
 REVIEW_PAPER_DEPTH = 0.30   # ...or whose paper is still this uneven after cleaning (the cleaning did not level it)
-FIX_FAMILY_DE = 30.0        # 'fix this spot' only touches colours within this dE of the sample ink
 INK_MIN_AREA = 0.004      # fraction of the page that must actually change, otherwise do nothing
 
 
@@ -4943,8 +4941,6 @@ def estimate_noise(rgb: np.ndarray, info):
     return float(1.4826 * np.median(np.abs(r)) / 6.0 * 255.0), "global"
 
 
-FORCE_KEYS = ("deskew", "fix_frame", "crop_cover", "color", "edge_paper", "ink_fix", "levels", "denoise", "deblur", "palette", "black_anchor",
-              "deep_black", "enrich", "paper_tone", "remove_smudges", "blend_colour", "centre_art")   # v0.36.97: the steps a hand tick can force on
 FORCE_MIN_NOISE = 2.0          # a forced Reduce noise works as if the page had at least this much noise (sigma, 0-255)
 FORCE_MIN_BLUR = 0.6           # a forced Sharpen / deblur sharpens at least this much (sigma, px)
 FORCE_MIN_ANGLE = 0.05         # a forced Straighten turns the page from this tilt on (degrees)
@@ -8359,7 +8355,6 @@ COMIC_PALETTE = {
     "Y100 R100 B75": (19.8, 38.0, 16.2),
     "Y100 R100 B100": (21.2, 1.6, -2.6),
 }
-GOLDEN_PALETTE = COMIC_PALETTE      # earlier name
 
 
 _PAL_LAB = np.array(list(COMIC_PALETTE.values()), np.float32)
@@ -8632,16 +8627,6 @@ def apply_black_anchor(rgb: np.ndarray, info, strength: float = 1.0, relax: floa
     out = np.clip((f - bp) / (1.0 - bp), 0.0, 1.0).astype(rgb.dtype)
     core_after = np.clip((core - bp) / (1.0 - bp), 0.0, 1.0)              # what the page's black reads as after the move (its remaining tint)
     return out, {"bp": [round(float(v), 3) for v in bp], "from": info["from"], "black": [round(float(v), 4) for v in core_after]}
-
-
-def lettering_black_anchor(rgb: np.ndarray, strength: float = 1.0):
-    """Measure the page's black (lettering + balloon outlines) and set the black point to it in one go."""
-    if strength <= 0 or rgb.ndim != 3:
-        return rgb, None
-    info = black_ink_core(rgb)
-    if info is None or info.get("coloured"):
-        return rgb, {"skipped": "no lettering or balloon outline dark enough to read the page's black from" if info is None else BLACK_COLOURED_SKIP}
-    return apply_black_anchor(rgb, info, strength)
 
 
 DEEP_BLACK_TINT_MIN = 12.0       # the page's own black counts as 'tinted' from this chroma
@@ -11319,15 +11304,6 @@ def cover_edge_text(info: dict) -> str:
         elif e.get("parts"):
             out.append("%s %s" % (side, " + ".join(e["parts"])))
     return "; ".join(out)
-
-
-def trim_cover_margin(rgb: np.ndarray, max_frac: float = 0.08):
-    """Crop a cover's scan margin (see trim_cover_edges). Returns (image, (left, top, right, bottom) pixels cut)."""
-    (l, t, r, b), _info = trim_cover_edges(rgb, max_frac)
-    H, W = rgb.shape[:2]
-    if not (l or t or r or b):
-        return rgb, (0, 0, 0, 0)
-    return np.ascontiguousarray(rgb[t:H - b, l:W - r]), (l, t, r, b)
 
 
 TRIM_ADD_MAX = 0.30   # v0.37.29: Trim / rotate - a negative side adds at most this share of the side's length as plain paper
