@@ -434,6 +434,11 @@ class WindowCheck:
             app.update_idletasks()
             if app._ltools.winfo_reqwidth() > 360:                          # v0.37.27: the tall card stays narrow with a tool's own controls shown
                 card_out.append("tools column %d px wide with Add colour on" % app._ltools.winfo_reqwidth())
+            app.var_tex.set(True)                                            # v0.37.73: a colour from the Skin colours list, chosen in the list itself
+            app._skin_menu.invoke(1)
+            if app.pencil_rgb != (0xF8, 0xC5, 0xB0) or app.var_tex.get() or app.lbl_pencil.cget("text") != "#F8C5B0":
+                card_out.append("Skin colours: the first one gave %s" % (app.pencil_rgb,))
+            app.pencil_rgb = None
             app.pick_sub("tone")
             self.pump((lambda t: lambda: time.time() - t > 0.3)(time.time()))
             c0 = dict(app._tone)

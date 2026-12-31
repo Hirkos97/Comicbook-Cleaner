@@ -1,3 +1,17 @@
+0.37.73 ADD COLOUR HAS A LIST OF SKIN COLOURS.
+        1. WHY ('It would be amazing to have pre-defined common skin colors to preselect from. Could be a drop down').
+        2. WHAT. Colour > Add colour has a button "Skin colours": 25 colours in four groups (1940s to 1980s, Brown, Modern comics, Monsters and aliens), each
+           with its colour beside the name. A click makes it the colour to paint with: flat (Texture goes off), with Add colour on. It then works like
+           any other colour: Brush, Box or Fill area, black lines left alone, and it is kept under Recent once used.
+        3. WHERE THE COLOURS COME FROM. 15 are the inks of old comics, from the ink chart already in the program (light flesh is 25 % yellow and 25 % red
+           dots); 2 were measured on cleaned pages; 8 are mixed by eye for this list (pale flesh, the light, dark and deep browns, modern comics).
+        4. WHAT IS NOT CHANGED. The cleaning, and the other ways to choose a colour (Pick, Paper, Hex, Recent).
+        5. LIMITS. Old paper and ink differ from book to book, so a colour from the list can be a little off beside a face on the page; Alt + click
+           on that face matches it exactly. The colour is flat, without printing dots. The list cannot be changed or added to.
+        6. TESTS. edge_tools_tests.py v169_skin_colours (a wrong ink and a broken copy that fail); the window check chooses one from the real list.
+        7. RESULTS. edge_tools_tests ALL PASS (2352 checks), session_tests, tools_tests, cover_tests and fuzz_tools pass, the window check passes (32 of 32
+           steps). Tried on one real page. The cleaning steps did not change, so the golden set was not run. Nothing was run on Windows.
+
 0.37.72 PAPER ADDED WITH TRIM / ROTATE IS ONE COLOUR, THE PAGE'S OWN.
         1. WHAT WAS WRONG ('When I extend the edges using the trim (putting in a negative value). It works well, but often pulls colors into the edge').
            The added strip was filled row by row with the colour found at the page's edge. Where a picture, a dark scan edge or a stain touches the
