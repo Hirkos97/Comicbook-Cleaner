@@ -5332,7 +5332,7 @@ def v129_page_belt_and_tools():
                     '        self.btn_back.configure(text=PUSH_DONE_TEXT, style="Save.TButton",'))
     check("belt (mutant): always 'Push to Completed' in green, even when nothing is saved - noticed", push_side(m, J(state="pending")) != (t2, s2))
     check("belt: the right button pushes (Enter), the left pulls from the queue; Right / Left arrow keys pull",
-          'show_text=PUSH_DONE_TEXT)' in gui and '"Push to Completed  (Enter)", self.accept' in gui and "self.pull_queue, self._icons, px=22, show_text=PULL_QUEUE_TEXT" in gui
+          'show_text=PUSH_DONE_TEXT, ink=INK_ON_YELLOW)' in gui and '"Push to Completed  (Enter)", self.accept' in gui and "self.pull_queue, self._icons, px=22, show_text=PULL_QUEUE_TEXT" in gui
           and 'self.bind("<Right>", hk(self.pull_queue' in gui and 'self.bind("<Left>", hk(self.pull_completed' in gui and 'self.bind("<Return>", hk(self.accept))' in gui)
 
     # the FIX TOOLS card: only the lines that apply
@@ -7056,7 +7056,7 @@ def v111_busy_words_red_tools():
     check("run: the page being cleaned says Cleaning (Converting for a converted page)", '"Converting" if j.conv else "Cleaning"), False)' in gui)
     check("small pages: Cleaning / Converting on a second line, other words cut to the number",
           'BELT_BUSY_WORDS = ("Cleaning", "Converting")' in gui and 'word = ("%s\\n%s" % (num_, what_)) if what_ in BELT_BUSY_WORDS else num_' in gui)
-    check("NEEDS REVIEW is red", 'title_fg=STATE_COLOURS["flag"], cap=REVIEW_SLOTS,' in gui and "fg=title_fg or MUTED" in gui)
+    check("NEEDS REVIEW is red", 'title_fg=STATE_COLOURS["flag"], cap=REVIEW_SLOTS,' in gui and "fg=title_fg or FG" in gui)
     check("v0.37.19: no Flagged button on NEEDS REVIEW; its title line counts the flagged pages",
           'self.btn_review.pack(side="right")' not in gui and '"  \\u00b7  %d flagged" % nflag_ if nflag_ else ""' in gui)
     check("moving to another page switches the fix tool off",
@@ -7593,9 +7593,9 @@ def v102_fewer_counts():
                        ('lcol.grid(row=0, column=0, rowspan=4, sticky="nsew"', "QUEUE down the left side (v0.37.23; v0.37.28 over NEEDS REVIEW)"),
                        ("self.lbl_run = ttk.Label(self.lbl_acts_run,", "the run's progress, Pause and Stop under the picture (v0.37.5)"),
                        ('if job.resave or (job.state == "pending" and self._cleaning_shown(job)):', "a page being cleaned says so (not 'waiting')"),
-                       ('st.configure("Main.TButton", background="#2f7d52"', "green = go (Finish remaining images)"),
-                       ('style="Sel.TButton" if slider else "TButton"', "blue = the view that is on"),
-                       ('st.map("Toolbutton", background=[("disabled", PANEL), ("selected", SELECT)', "a greyed choice is never lit blue"),
+                       ('kind(name, YELLOW if name != "Book.TButton"', "yellow = go, as in the toolkit (Push to Completed; v0.37.74, was green)"),
+                       ('style="Sel.TButton" if slider else "TButton"', "yellow = the view that is on (v0.37.74, was blue)"),
+                       ('states = [("disabled", pics[1]), ("pressed", pics[2])] + ([("selected", lit_)]', "a greyed choice is never lit yellow (greyed comes first)"),
                        ('if word == "Waiting":', "TO DO pages show their number only")):
         check("design review: " + what, txt_ in gui)
 
@@ -8017,7 +8017,7 @@ def v95_construction_line():
                       ("self.btn_next.grid(row=0, column=0, sticky=\"ew\"", "Return to Queue under the picture, left (v0.37.53)"),
                       ("ccol.grid(row=1, column=3, rowspan=3", "the picture's column in the middle (v0.37.6)"),
                       ("self.btn_back.grid(row=0, column=1, sticky=\"ew\"", "Push to Completed under the picture, right (v0.37.53)"),
-                      ("self.belt_done.grid(row=1, column=0, sticky=\"nsew\", pady=(8, 0))", "NEEDS REVIEW under QUEUE (v0.37.28)"),
+                      ("self.belt_done.grid(row=1, column=0, sticky=\"nsew\", padx=(0, 5), pady=(10, 5))", "NEEDS REVIEW under QUEUE (v0.37.28)"),
                       ('self._rtools.pack(side="bottom", fill="x"', "THIS PAGE under the picture (v0.37.6)"),
                       ("comp.grid(row=0, column=6, rowspan=4", "COMPLETED at the right end, the window's height (v0.37.6)"),
                       ("self._details.grid(row=0, column=5, rowspan=4", "the step list down the right side (v0.37.6)"),
@@ -13183,9 +13183,46 @@ def v169_skin_colours():
     check("v169 (mutant): Texture stays on, so the colour is never used - noticed", not choose(m))
 
 
+def v170_the_toolkits_look():
+    """v0.37.74 'Let's match the style from Ink & Order to the Comic Page Cleaner' (dark): readable colours, the lettering font goes along, no style name without a style."""
+    import re
+    gm = gui_mutant()
+    if gm is None:
+        print("  skipped: tkinter is not installed"); return
+    here = Path(__file__).resolve().parent
+
+    def lum(h):
+        v = [int(h[i:i + 2], 16) / 255.0 for i in (1, 3, 5)]
+        v = [x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in v]
+        return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]
+
+    def ratio(a, b):
+        a, b = sorted((lum(a), lum(b)), reverse=True)
+        return (a + 0.05) / (b + 0.05)
+
+    def readable(g):
+        pairs = [(g.FG, g.BG), (g.FG, g.BTN), (g.FG, g.BTN_HOT), (g.MUTED, g.BG), (g.DISABLED_FG, g.PANEL), (g.INK_ON_YELLOW, g.SELECT), (g.GOOD, g.BG), (g.BAD, g.BG), (g.GOOD, g.ROW_SEL), (g.FG, g.ROW_HEAD), (g.HILITE, g.BG)]
+        return [(a, b, round(ratio(a, b), 1)) for a, b in pairs if ratio(a, b) < 4.5] + [(g.EDGE, g.BG)] * (ratio(g.EDGE, g.BG) < 3)
+    check("v170 every text is readable on its ground (4.5 to 1), outlines 3 to 1", not readable(gm), readable(gm))
+    check("v170 (mutant): white on the yellow - noticed", bool(readable(gui_mutant(('YELLOW, RED, INK_ON_YELLOW = "#ffd400", "#e4002b", "#111111"', 'YELLOW, RED, INK_ON_YELLOW = "#ffd400", "#e4002b", "#ffffff"')))))
+    font = here / "window" / "Bangers.ttf"
+    check("v170 the lettering font and its licence are there", font.is_file() and font.read_bytes()[:4] == bytes((0, 1, 0, 0)) and "Open Font License" in (here / "window" / "Bangers-OFL.txt").read_text(encoding="utf-8"))
+    recipes = [here / "build_windows.bat"] + sorted((here / ".github" / "workflows").glob("*.yml"))
+    recipes = [(f.name, f.read_text(encoding="utf-8")) for f in recipes if f.is_file() and "pyinstaller --noconfirm" in f.read_text(encoding="utf-8")]
+    lost = lambda rs: [n for n, x in rs if not re.search(r'--add-data "window.Bangers.ttf;window"', x)]
+    check("v170 every way to build the program takes the font along (%d)" % len(recipes), recipes and not lost(recipes), lost(recipes))
+    check("v170 (broken): a recipe without it - noticed", lost([("x", recipes[0][1].replace("--add-data", ""))]) == ["x"])
+    code = gui_source()
+    used = set(re.findall(r'"([A-Z][A-Za-z]*\.T[A-Za-z]+)"', code))
+    made = set(re.findall(r'(?:kind|configure)\("([A-Za-z.]+)"', code)) | set(re.findall(r'"([A-Za-z]+\.TButton)"', code[code.index("def ink_buttons"):code.index("def card_shadow")]))
+    unknown = lambda u: sorted(x for x in u if x not in made and x.split(".")[0] not in ("Vertical", "Horizontal"))
+    check("v170 every button style that is used is made (%d)" % len(used), len(used) >= 6 and not unknown(used), unknown(used))
+    check("v170 (broken): a style nobody makes - noticed", unknown(used | {"Nobody.TButton"}) == ["Nobody.TButton"])
+
+
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (v169_skin_colours, v168_added_trim_is_plain_paper, v167_the_parts_of_the_cleaning, v166_skin_printed_in_pink, v165_the_parts_of_the_window, v164_hand_edits_not_saved, batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v153_fix_tools_apart_from_cleaning, v154_remove_tint, v155_change_a_fix, v156_aim, v157_find_and_share, v158_printed_tint_is_not_paper, v159_black_ink_page, v160_finished_issue_left_alone, v161_stain_down_to_the_paper, v162_convert_cuts_the_website_banner, v163_the_tint_in_the_box_and_nothing_else, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (v170_the_toolkits_look, v169_skin_colours, v168_added_trim_is_plain_paper, v167_the_parts_of_the_cleaning, v166_skin_printed_in_pink, v165_the_parts_of_the_window, v164_hand_edits_not_saved, batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v153_fix_tools_apart_from_cleaning, v154_remove_tint, v155_change_a_fix, v156_aim, v157_find_and_share, v158_printed_tint_is_not_paper, v159_black_ink_page, v160_finished_issue_left_alone, v161_stain_down_to_the_paper, v162_convert_cuts_the_website_banner, v163_the_tint_in_the_box_and_nothing_else, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

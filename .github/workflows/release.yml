@@ -67,7 +67,7 @@ jobs:
         run: |
           python make_version_file.py
           pyinstaller --noconfirm --clean --onefile --windowed --collect-all tkinterdnd2 --name "ComicPageCleaner-v${{ steps.ver.outputs.v }}" \
-            --version-file version_info.txt --exclude-module matplotlib --exclude-module scipy --exclude-module skimage comic_cleaner_gui.py
+            --version-file version_info.txt --add-data "window/Bangers.ttf;window" --exclude-module matplotlib --exclude-module scipy --exclude-module skimage comic_cleaner_gui.py
       - name: Install NSIS
         shell: pwsh
         run: |

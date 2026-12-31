@@ -323,17 +323,94 @@ TUNE_TIP = "  [Mouse wheel or Shift+click: stronger by 10%.  Ctrl+click: weaker 
 RECOVER_DEFAULT = 1.5    # Strength slider start for Strengthen / Recover colour (0.5 = gentle ... 2.5 = strongest)
 STRENGTH_MIN, STRENGTH_MAX = 0.5, 2.5
 
-# Dark theme: black background, white text.
-BG, PANEL, FG, MUTED = "#000000", "#141414", "#ffffff", "#b4b4b4"
-LINE, ACCENT, BTN, BTN_HOT, OFF = "#3a3a3a", "#2f81f7", "#1f1f1f", "#343434", "#6b6b6b"
-TAGS = {"on": "#5fd37a", "off": "#a0a0a0", "warn": "#ffb454", "run": "#6cb2ff"}
+# The look of the Ink & Order Toolkit: comic yellow, black ink, a red shadow under every card, Bangers for the titles.
+# (v0.37.74: always dark; the page itself stays on neutral grey, VIEW_BG)
+YELLOW, RED, INK_ON_YELLOW = "#ffd400", "#e4002b", "#111111"
+BG, PANEL, FG, MUTED = "#121212", "#1c1c1c", "#f4f4f4", "#b4b4b4"
+LINE, ACCENT, BTN, BTN_HOT, OFF = "#4a4a4a", "#ffd400", "#1c1c1c", "#343434", "#7c7c7c"
+TAGS = {"on": "#7fd896", "off": "#a0a0a0", "warn": "#ffb454", "run": "#8cc4ff"}
+INK, GOOD, BAD, HILITE = "#f4f4f4", "#7fd896", "#ff8a80", "#ffd400"
+ROW_HEAD, ROW_SEL, EMPTY_THUMB = "#262626", "#3a3410", "#2a2a2a"
 VIEW_BG = "#c8c8c8"          # light grey behind the page images: black borders and other flaws stand out
 FIT_MARGIN = 14              # v0.37.0 ('Add a gray box behind the large image to better see edges needing cleaning'): grey shown round a fitted page (px)
 FONT, FONT_B = ("Segoe UI", 10), ("Segoe UI", 10, "bold")
-# 0.36.25 (interface review), all measured against the black window: SELECT is the fill behind white text on a lit tool or a pressed button
-# (4.6:1; ACCENT gave 3.8:1), EDGE outlines buttons and boxes (4.1:1; LINE gave 1.9:1), DISABLED_FG is greyed text (5.5:1 on a disabled
-# button; OFF gave 3.5:1), FOCUS is the outline that shows which control the keyboard is on (it used to be hidden).
-SELECT, EDGE, DISABLED_FG, FOCUS = "#1f6feb", "#6e6e6e", "#8c8c8c", "#ffd60a"
+# SELECT fills a lit tool (its text is INK_ON_YELLOW, 13:1), EDGE is the outline of buttons and boxes, DISABLED_FG is greyed text (5:1),
+# FOCUS is the outline that shows which control the keyboard is on.
+SELECT, EDGE, DISABLED_FG, FOCUS = YELLOW, INK, "#8c8c8c", RED
+
+
+TITLE_FONT = "ComicTitle"       # the title of a card (QUEUE, FIX TOOLS...); made in comic_fonts
+
+
+def comic_fonts(root):
+    """v0.37.74: the toolkit's title lettering (Bangers, window/Bangers.ttf, free to pass on: Bangers-OFL.txt), for this program only - nothing is
+    installed. Where it cannot be loaded the titles are in the window's own bold font."""
+    import tkinter.font as tkfont
+    try:
+        import ctypes
+        ctypes.windll.gdi32.AddFontResourceExW(str(Path(__file__).with_name("Bangers.ttf")), 0x10, 0)
+    except Exception:
+        pass                                                                # (not Windows, or the file is missing)
+    there = "Bangers" in tkfont.families(root)
+    root._title_fonts = [tkfont.Font(root, name=n, exists=False, family="Bangers" if there else FONT[0], size=z if there else z2, weight="normal" if there else "bold")
+                         for n, z, z2 in ((TITLE_FONT, 15, 10), (TITLE_FONT + "Big", 24, 13))]
+    return there
+
+
+def ink_box(fill, edge, shade, back, down=False):
+    """A square button with an ink outline and a hard shadow, as a picture that ttk stretches."""
+    from PIL import ImageDraw
+    im = Image.new("RGB", (24, 24), back)
+    d, o = ImageDraw.Draw(im), 1 if down else 0
+    if shade:
+        d.rectangle((2, 2, 23, 23), fill=shade)
+    d.rectangle((o, o, 20 + o + (0 if shade else 3), 20 + o + (0 if shade else 3)), fill=edge)
+    d.rectangle((o + 2, o + 2, 18 + o + (0 if shade else 3), 18 + o + (0 if shade else 3)), fill=fill)
+    return ImageTk.PhotoImage(im)
+
+
+def ink_buttons(root, st):
+    keep = root._ink = []
+
+    def kind(style, fill, fg, hot, shade, base="Button", lit=None, back=None, pad=(8, 3), edge=None):
+        edge, back = edge or INK, back or BG
+        pics = [ink_box(fill, edge, shade, back), ink_box(PANEL, OFF, None, back), ink_box(hot, edge, shade, back, True), ink_box(hot, edge, shade, back)]
+        lit_ = ink_box(lit, edge, shade, back) if lit else None
+        foc = ink_box(fill, RED, shade, back)
+        keep.extend(pics + [lit_, foc])
+        states = [("disabled", pics[1]), ("pressed", pics[2])] + ([("selected", lit_)] if lit_ else []) + [("active", pics[3]), ("focus", foc)]
+        el = style.replace(".", "") + "Ink.box"
+        st.element_create(el, "image", pics[0], *states, border=6, padding=3, sticky="nsew")
+        inner = [("Button.padding", {"sticky": "nsew", "children": ([("Menubutton.indicator", {"side": "right", "sticky": ""})] if base == "Menubutton" else [])
+                                     + [("Button.label", {"sticky": "nsew", "side": "left" if base == "Menubutton" else "top", "expand": 1})]})]
+        st.layout(style, [(el, {"sticky": "nsew", "children": inner})])
+        st.configure(style, foreground=fg, background=fill, padding=pad, anchor="center", arrowcolor=fg, font=FONT_B if base != "Tool" else FONT)
+        st.map(style, foreground=[("disabled", DISABLED_FG)] + ([("selected", INK_ON_YELLOW)] if lit else []), background=[("disabled", PANEL), ("pressed", hot)] + ([("selected", lit)] if lit else []) + [("active", hot)])
+    kind("TButton", BTN, FG, BTN_HOT, INK)
+    kind("Thin.TButton", BTN, FG, BTN_HOT, INK, base="Tool")                    # (a long name in a narrow place: not bold)
+    for name in ("Main.TButton", "Save.TButton", "Sel.TButton", "Book.TButton"):
+        kind(name, YELLOW if name != "Book.TButton" else BTN, INK_ON_YELLOW if name != "Book.TButton" else FG, "#ffe14d" if name != "Book.TButton" else BTN_HOT, INK if name != "Book.TButton" else RED)
+    kind("Stop.TButton", BTN, BAD, BTN_HOT, RED)
+    kind("TMenubutton", BTN, FG, BTN_HOT, INK, base="Menubutton")
+    kind("Toolbutton", BTN, FG, BTN_HOT, None, base="Tool", lit=YELLOW, pad=(6, 2))
+    kind("Head.TMenubutton", "#ffffff", "#111111", "#fff3b0", "#111111", base="Menubutton", back=YELLOW, edge="#111111")
+    kind("Head.TButton", "#ffffff", "#111111", "#fff3b0", "#111111", back=YELLOW, edge="#111111")
+
+
+def card_shadow(card, by=5):
+    """The red shadow under a card, as in the toolkit: a plain frame that follows it."""
+    sh = tk.Frame(card.master, bg=RED, bd=0, highlightthickness=0)
+
+    def follow(_e=None):
+        if card.winfo_ismapped() and card.winfo_width() > 9:
+            sh.place(x=card.winfo_x() + by, y=card.winfo_y() + by, width=card.winfo_width(), height=card.winfo_height(), bordermode="outside")
+            sh.lower(card)
+        else:
+            sh.place_forget()
+    card.bind("<Configure>", follow, add="+")
+    card.bind("<Map>", follow, add="+")
+    card.bind("<Unmap>", follow, add="+")
+    return sh
 
 
 def apply_dark_theme(root):
@@ -347,38 +424,25 @@ def apply_dark_theme(root):
     st.configure(".", background=BG, foreground=FG, fieldbackground=PANEL, bordercolor=LINE, lightcolor=BG,
                  darkcolor=BG, troughcolor=PANEL, focuscolor=FOCUS, insertcolor=FG, font=FONT)
     st.map(".", foreground=[("disabled", DISABLED_FG)])
-    st.configure("TButton", background=BTN, foreground=FG, bordercolor=EDGE, padding=(10, 4))
     for sb_ in ("TScrollbar", "Vertical.TScrollbar", "Horizontal.TScrollbar"):      # v0.37.53: a bar with nothing to scroll turned white
+        st.configure(sb_, background=MUTED, troughcolor=BG, bordercolor=LINE, arrowcolor=BG)
         st.map(sb_, background=[("disabled", BG)], arrowcolor=[("disabled", BG)], bordercolor=[("disabled", BG)], lightcolor=[("disabled", BG)], darkcolor=[("disabled", BG)])
-    st.map("TButton", background=[("disabled", PANEL), ("pressed", SELECT), ("active", BTN_HOT)])
-    # v0.37.2 (design review: one meaning per colour): green = go / save (Main: Finish remaining images, Clean now; Save: Save & next), blue = what is
-    # selected or on (Sel: the view in use; Toolbutton when selected), red = Stop and flagged pages
-    st.configure("Main.TButton", background="#2f7d52", foreground=FG, bordercolor="#2f7d52", padding=(10, 4))     # the main go button (v0.36.71; green 0.37.2)
-    st.map("Main.TButton", background=[("disabled", PANEL), ("pressed", "#25643f"), ("active", "#3a9563")])
-    st.configure("Book.TButton", background="#10203c", foreground="#dfe9ff", bordercolor="#2f6fe8", padding=(10, 4))   # v0.37.36: Clean all
-    st.map("Book.TButton", background=[("disabled", PANEL), ("pressed", "#0c1830"), ("active", "#1a2f55")])          # (blue: only Push to Completed is green)
-    st.configure("Sel.TButton", background=SELECT, foreground=FG, bordercolor=SELECT, padding=(10, 4))             # v0.37.2: a choice that is on (View)
-    st.map("Sel.TButton", background=[("disabled", PANEL), ("pressed", BTN_HOT), ("active", ACCENT)])
-    st.configure("Save.TButton", background="#2f7d52", foreground=FG, bordercolor="#2f7d52", padding=(10, 4))      # v0.36.94: Save & next (green)
-    st.map("Save.TButton", background=[("disabled", PANEL), ("pressed", "#25643f"), ("active", "#3a9563")])
-    st.configure("Stop.TButton", background=BTN, foreground="#ff8a80", bordercolor="#8a3b36", padding=(10, 4))     # v0.36.94: Stop (red text)
-    st.map("Stop.TButton", background=[("disabled", PANEL), ("active", BTN_HOT)])
-    st.configure("TMenubutton", background=BTN, foreground=FG, bordercolor=EDGE, arrowcolor=FG, padding=(8, 4))
-    st.map("TMenubutton", background=[("disabled", PANEL), ("active", BTN_HOT)])
-    st.configure("Toolbutton", background=BTN, foreground=FG, bordercolor=EDGE, padding=(8, 2))
-    st.map("Toolbutton", background=[("disabled", PANEL), ("selected", SELECT), ("active", BTN_HOT)])   # (v0.37.2: a greyed choice is never lit blue)
-    st.configure("TCheckbutton", background=BG, indicatorbackground=PANEL, indicatorforeground=FG)
+    comic_fonts(root)
+    ink_buttons(root, st)
+    st.configure("TCheckbutton", background=BG, indicatorbackground=PANEL, indicatorforeground="#ffffff")
     st.map("TCheckbutton", background=[("active", BG)],
-           indicatorbackground=[("selected", SELECT), ("disabled", PANEL)])
+           indicatorbackground=[("selected", RED), ("disabled", PANEL)])
+    st.configure("TRadiobutton", background=BG, indicatorbackground=PANEL, indicatorforeground=RED)
+    st.map("TRadiobutton", background=[("active", BG)], indicatorbackground=[("selected", "#ffffff")], indicatorforeground=[("selected", RED)])
     st.configure("TCombobox", fieldbackground=PANEL, background=BTN, foreground=FG, arrowcolor=FG, bordercolor=EDGE)
     st.map("TCombobox", fieldbackground=[("readonly", PANEL)], foreground=[("readonly", FG)],
            background=[("active", BTN_HOT)])
     st.configure("TEntry", fieldbackground=PANEL, foreground=FG, bordercolor=EDGE)
     st.configure("Horizontal.TScale", background=BTN_HOT, troughcolor=PANEL)
-    st.configure("Horizontal.TProgressbar", background=ACCENT, troughcolor=PANEL, bordercolor=LINE)
+    st.configure("Horizontal.TProgressbar", background=RED, troughcolor=PANEL, bordercolor=LINE)
     st.configure("TSeparator", background=LINE)
     st.configure("TPanedwindow", background=LINE)
-    for opt, val in (("background", PANEL), ("foreground", FG), ("selectBackground", SELECT), ("selectForeground", FG)):
+    for opt, val in (("background", PANEL), ("foreground", FG), ("selectBackground", SELECT), ("selectForeground", INK_ON_YELLOW)):
         root.option_add("*TCombobox*Listbox." + opt, val)
 
 
@@ -584,10 +648,10 @@ def draw_icon(kind, px=ICON_PX, color=(255, 255, 255, 255)):
     return im.resize((px, px), Image.LANCZOS)
 
 
-def make_icon(kind, px=ICON_PX):
+def make_icon(kind, px=ICON_PX, ink=None):
     """A PhotoImage for the toolbar, or None when images cannot be made (the button then shows its text)."""
     try:
-        return ImageTk.PhotoImage(draw_icon(kind, px))
+        return ImageTk.PhotoImage(draw_icon(kind, px, tuple(int((ink or FG)[i:i + 2], 16) for i in (1, 3, 5)) + (255,)))
     except Exception:
         return None
 
@@ -602,10 +666,10 @@ def _dim_icon(kind, px, keep):
     return dim
 
 
-def icon_button(parent, kind, text, command, keep, px=ICON_PX, show_text=None, **kw):
+def icon_button(parent, kind, text, command, keep, px=ICON_PX, show_text=None, ink=None, **kw):
     """Button showing an icon (text only if the icon cannot be made). `keep` is a list that holds the image.
     show_text: a short word shown beside the icon, because an icon alone is easy to miss."""
-    img = make_icon(kind, px)
+    img = make_icon(kind, px, ink)
     if img is None:
         return ttk.Button(parent, text=show_text or text, command=command, **kw)
     keep.append(img)                                          # tkinter drops images that nothing refers to
@@ -640,7 +704,9 @@ def group_button(parent, kind, text, var, value, command, keep, px=28):
     img = make_icon(kind, px)
     if img is not None:
         keep.append(img)
-        kw.update(image=img, compound="top")
+        lit = make_icon(kind, px, INK_ON_YELLOW)
+        keep.append(lit)
+        kw.update(image=(img, "selected", lit), compound="top")
     return ttk.Radiobutton(parent, **kw)
 
 
@@ -688,7 +754,7 @@ def hover_text(widget, setter, text, tip=False):
             tw = tk.Toplevel(widget)
             tw.wm_overrideredirect(True)
             tw.configure(bg=EDGE)
-            tk.Label(tw, text=text, bg="#1a1a1a", fg=FG, font=("Segoe UI", 9), justify="left", wraplength=380,
+            tk.Label(tw, text=text, bg=PANEL, fg=FG, font=("Segoe UI", 9), justify="left", wraplength=380,
                      padx=8, pady=5).pack(padx=1, pady=1)
             tw.update_idletasks()
             w_, h_ = tw.winfo_reqwidth(), tw.winfo_reqheight()

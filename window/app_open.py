@@ -220,7 +220,7 @@ class OpenPart:
         are shown - called when a tool comes on."""
         self.tools_open = True
         if not self._bar2.winfo_manager():
-            self._bar2.pack(fill="x")
+            self._bar2.pack(fill="x", padx=(0, 5), pady=(0, 5))
         if not self._bar2r.winfo_manager():
             self._bar2r.pack(fill="x")
         self._tools_head_text()

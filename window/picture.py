@@ -9,7 +9,7 @@ import numpy as np
 from PIL import Image, ImageTk
 
 import comic_cleaner as cc
-from window.basics import BRUSH_W, CLICK_SLOP, FG, FIT_MARGIN, MAX_PREVIEW_ZOOM, VIEW_BG, ZOOM_STEP, _TEXT_OWNERS
+from window.basics import BRUSH_W, CLICK_SLOP, FIT_MARGIN, MAX_PREVIEW_ZOOM, VIEW_BG, ZOOM_STEP, _TEXT_OWNERS
 from window.strips import brush_radius_clamped, brush_ring_colour
 from window.work import shift_held
 
@@ -142,7 +142,7 @@ class ImagePane(tk.Canvas):
 
     def _draw_title(self):
         """The ORIGINAL / CLEANED badge: a dark plate that is exactly as wide as the text (measured, not guessed)."""
-        txt = self.create_text(13, 16, text=self.title, fill=FG, anchor="w", font=("Segoe UI", 9, "bold"))
+        txt = self.create_text(13, 16, text=self.title, fill="#ffffff", anchor="w", font=("Segoe UI", 9, "bold"))
         try:
             right = self.bbox(txt)[2] + 7
         except Exception:

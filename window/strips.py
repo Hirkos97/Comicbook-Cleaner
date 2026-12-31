@@ -10,7 +10,7 @@ from tkinter import ttk
 
 from PIL import Image, ImageTk
 
-from window.basics import ACCENT, BG, FG, MUTED, PAGE_MENU_TEXT, PANEL, hover_text, tip_position
+from window.basics import ACCENT, BG, EMPTY_THUMB, INK, LINE, TITLE_FONT, FG, MUTED, PAGE_MENU_TEXT, PANEL, hover_text, tip_position
 from window.edits import MARK_COLOURS, STATE_COLOURS, THUMB_H, needs_check
 
 # ==== the code ====
@@ -52,7 +52,7 @@ class ThumbMaker(threading.Thread):
 
 STRIP_BAR_H = 22                 # v0.36.81: the bar under the thumbnails (the plain scrollbar was too thin to grab)
 STRIP_HANDLE_MIN = 60            # its handle never gets narrower than this, however many pages are open
-STRIP_HANDLE, STRIP_HANDLE_HOT = ACCENT, "#5aa2ff"
+STRIP_HANDLE, STRIP_HANDLE_HOT = ACCENT, "#ffe14d"
 
 
 def strip_handle(lo, hi, width, min_px=STRIP_HANDLE_MIN):
@@ -227,9 +227,9 @@ def review_order(ks, idx):
     """v0.37.23: NEEDS REVIEW's pages in slot order - the ones after the page on screen first, then the ones before it (page order both)."""
     ks = sorted(k for k in ks if k != idx)
     return [k for k in ks if k > idx] + [k for k in ks if k < idx]
-BELT_BG = "#000000"            # v0.37.2: one card look for every panel - black inside (was #0f0f11 on the belts only), CARD_EDGE round it
-CARD_TITLE_FONT = ("Segoe UI", 9)   # v0.37.2: every panel's title (FIX TOOLS, THIS PAGE, TO DO, CLEANED, COMPLETED, WHAT WAS DONE...), grey capitals
-CARD_EDGE = "#3a3a42"
+BELT_BG = BG            # v0.37.2: one card look for every panel - black inside (was #0f0f11 on the belts only), CARD_EDGE round it
+CARD_TITLE_FONT = TITLE_FONT   # v0.37.2: every panel's title (FIX TOOLS, THIS PAGE, TO DO, CLEANED, COMPLETED, WHAT WAS DONE...), grey capitals
+CARD_EDGE = INK
 DETAILS_SHARE, DETAILS_MIN, DETAILS_MAX = 0.28, 180, 320   # v0.37.2: the step list's height: this share of the window's, within these
 DETAILS_COL_MIN = 300          # v0.37.6: the narrowest the step list column (right of the picture) gets
 PC_INFO_LINES = 6              # v0.37.2: the most lines of 'What the cleaner did' THIS PAGE shows          # v0.37.1: the edge of the FIX TOOLS card
@@ -321,13 +321,13 @@ class Belt(tk.Frame):
     Thumbnails get smaller away from the picture. Click a page to open it; Ctrl / Shift + click pick pages as in the old strip."""
 
     def __init__(self, master, title, on_pick, side, on_select=None, empty="", extra_below=False, title_fg=None, cap=None, vertical=False):
-        super().__init__(master, bg=BELT_BG, highlightbackground=CARD_EDGE, highlightthickness=1)
+        super().__init__(master, bg=BELT_BG, highlightbackground=CARD_EDGE, highlightthickness=3)
         self.on_pick, self.on_select, self.side, self.empty = on_pick, on_select, side, empty
         self.cap = cap                                       # v0.37.23: NEEDS REVIEW shows exactly `cap` slots (4), one row
         self.vertical = vertical                             # v0.37.28: ... or one above the other, as many as fit (at most `cap`), in a narrow column
         head = tk.Frame(self, bg=BELT_BG)
         head.pack(fill="x", padx=4 if vertical else 10, pady=(6, 2))
-        tk.Label(head, text=title, bg=BELT_BG, fg=title_fg or MUTED, font=CARD_TITLE_FONT if not title_fg else (CARD_TITLE_FONT[0], CARD_TITLE_FONT[1], "bold")).pack(
+        tk.Label(head, text=title, bg=BELT_BG, fg=title_fg or FG, font=CARD_TITLE_FONT if not title_fg else CARD_TITLE_FONT).pack(
             side="top" if vertical else "left")
         self.lbl_sub = tk.Label(head, text="", bg=BELT_BG, fg=FG, font=("Segoe UI", 9), wraplength=110 if vertical else 0, justify="center")
         self.lbl_sub.pack(side="top" if vertical else "left", padx=(0 if vertical else 8, 0))
@@ -376,7 +376,7 @@ class Belt(tk.Frame):
         total = max([W] + [cx + cw + 12 for *_r, cx, cw, _h, _rw in cells])
         for r_ in range(row + 1):
             y_mid = top + r_ * row_h + bh // 2
-            c.create_line(0, y_mid, total, y_mid, fill="#2d2d33", width=4, dash=(14, 8))     # the belt (one per row)
+            c.create_line(0, y_mid, total, y_mid, fill=LINE, width=4, dash=(14, 8))     # the belt (one per row)
         for k, img, col, word, picked, x0, w, h, r_ in cells:
             if self.side == "left":                                  # nearest at the right end
                 x0 = total - x0 - w
@@ -385,7 +385,7 @@ class Belt(tk.Frame):
             if img is not None:
                 c.create_image(x0, y0, image=strip_photo(self._photos, img, w, h, 600), anchor="nw", tags=tag)
             else:
-                c.create_rectangle(x0, y0, x0 + w, y0 + h, fill="#1c1c20", outline="", tags=tag)
+                c.create_rectangle(x0, y0, x0 + w, y0 + h, fill=EMPTY_THUMB, outline="", tags=tag)
             c.create_rectangle(x0 - 1, y0 - 1, x0 + w + 1, y0 + h + 1, outline=ACCENT if picked else col, width=3 if picked else 2, tags=tag)
             if w < 76 and "\u00b7" in word:                         # v0.37.2: a small page shows its number only (the words ran into each other)
                 num_, what_ = (t.strip() for t in word.split("\u00b7", 1))
@@ -435,7 +435,7 @@ class Belt(tk.Frame):
                 if top + sh > Hc and s_ > 0:
                     break
             if s_ >= len(self.items):
-                c.create_rectangle(x0, top, x0 + sw, top + sh, outline="#2d2d33", width=1, dash=(4, 4))
+                c.create_rectangle(x0, top, x0 + sw, top + sh, outline=LINE, width=1, dash=(4, 4))
                 continue
             k, img, col, word, picked = self.items[s_]
             tag = "b%d" % k
@@ -447,7 +447,7 @@ class Belt(tk.Frame):
             if img is not None:
                 c.create_image(xi, yi, image=strip_photo(self._photos, img, w, h, 600), anchor="nw", tags=tag)
             else:
-                c.create_rectangle(xi, yi, xi + w, yi + h, fill="#1c1c20", outline="", tags=tag)
+                c.create_rectangle(xi, yi, xi + w, yi + h, fill=EMPTY_THUMB, outline="", tags=tag)
             c.create_rectangle(xi - 1, yi - 1, xi + w + 1, yi + h + 1, outline=ACCENT if picked else col, width=3 if picked else 2, tags=tag)
             c.create_text(x0 + sw // 2, top + sh + 12, text=word.split("\u00b7")[0].strip() if sw < 76 else word, fill=col if col not in ("#3a3a3c",) else MUTED,
                           font=("Segoe UI", 9), tags=tag)
@@ -519,12 +519,12 @@ class PagedStrip(tk.Frame):
     the first / last screenful). The same redraw(items, sub) as a Belt; `active` marks the page open in the big picture."""
 
     def __init__(self, master, title, on_pick, width=110, empty="", title_fg=None, head=None):
-        super().__init__(master, bg=BELT_BG, highlightbackground=CARD_EDGE, highlightthickness=1, width=width)
+        super().__init__(master, bg=BELT_BG, highlightbackground=CARD_EDGE, highlightthickness=3, width=width)
         self.on_pick, self.empty, self.start, self.per_page = on_pick, empty, 0, 1
         self.items, self.shown, self._photos, self.active = [], [], {}, None
         top = tk.Frame(self, bg=BELT_BG)
         top.pack(fill="x", padx=6, pady=(6, 0))
-        tk.Label(top, text=title, bg=BELT_BG, fg=title_fg or MUTED, font=CARD_TITLE_FONT).pack()
+        tk.Label(top, text=title, bg=BELT_BG, fg=title_fg or FG, font=CARD_TITLE_FONT).pack()
         self.lbl_sub = tk.Label(top, text="", bg=BELT_BG, fg=FG, font=("Segoe UI", 9), justify="center")
         self.lbl_sub.pack()
         self.head = tk.Frame(self, bg=BELT_BG)                 # (COMPLETED puts its count here)
@@ -572,7 +572,7 @@ class PagedStrip(tk.Frame):
             if img is not None:
                 c.create_image(x0, y0, image=strip_photo(self._photos, img, w, h, 400), anchor="nw", tags=tag)
             else:
-                c.create_rectangle(x0, y0, x0 + w, y0 + h, fill="#1c1c20", outline="", tags=tag)
+                c.create_rectangle(x0, y0, x0 + w, y0 + h, fill=EMPTY_THUMB, outline="", tags=tag)
             hot = picked or k == self.active
             c.create_rectangle(x0 - 1, y0 - 1, x0 + w + 1, y0 + h + 1, outline=ACCENT if hot else col, width=3 if hot else 2, tags=tag)
             num_, _sep, what_ = word.partition("\u00b7")

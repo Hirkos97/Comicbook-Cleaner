@@ -16,7 +16,8 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageTk
 
 import comic_cleaner as cc
-from window.basics import APP_NAME, APP_TITLE, BG, FG, FMT_LABELS, FONT, FONT_B, MUTED, PANEL, bind_wheel, log_error
+from window.basics import (
+    APP_NAME, APP_TITLE, BG, FG, FMT_LABELS, FONT, FONT_B, INK_ON_YELLOW, LINE, MUTED, PANEL, SELECT, bind_wheel, log_error)
 from window.edits import KIND_SHORT, after_thumb, geometry_text
 from window.strips import DONE_NO, DONE_QUESTION, DONE_YES
 
@@ -483,7 +484,7 @@ class FoldersDialog(tk.Toplevel):
         self.lbl_total.pack(side="left")
         body = ttk.Frame(self, padding=(14, 0, 14, 0))
         body.pack(fill="both", expand=True)
-        self.box = tk.Listbox(body, selectmode="extended", width=84, height=12, activestyle="none")
+        self.box = tk.Listbox(body, selectmode="extended", width=84, height=12, activestyle="none", bg=PANEL, fg=FG, selectbackground=SELECT, selectforeground=INK_ON_YELLOW, highlightthickness=1, highlightbackground=LINE)
         sb = ttk.Scrollbar(body, orient="vertical", command=self.box.yview)
         self.box.configure(yscrollcommand=sb.set)
         self.box.pack(side="left", fill="both", expand=True)
@@ -714,7 +715,7 @@ class RecipesDialog(tk.Toplevel):
         ttk.Label(self, foreground=MUTED, padding=(14, 0, 14, 8), wraplength=520, justify="left",
                   text="A comic you open whose name is of one of these series (its name without the issue number) starts from its recipe: "
                        "the settings, file type and page types. Make one with More > Save as book recipe.").pack(anchor="w")
-        self.lst = tk.Listbox(self, height=10, width=60, bg="#1c1c1e", fg="#f2f2f7", selectbackground="#0a84ff", highlightthickness=0)
+        self.lst = tk.Listbox(self, height=10, width=60, bg=PANEL, fg=FG, selectbackground=SELECT, selectforeground=INK_ON_YELLOW, highlightthickness=0)
         self.lst.pack(fill="both", expand=True, padx=14)
         self.lbl = ttk.Label(self, text="", foreground=MUTED, padding=(14, 6, 14, 0), wraplength=520, justify="left")
         self.lbl.pack(anchor="w")

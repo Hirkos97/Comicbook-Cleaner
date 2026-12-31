@@ -49,7 +49,7 @@ jobs:
           v=$(python make_version_file.py | tr -d '\r')
           echo "V=$v" >> "$GITHUB_ENV"
           pyinstaller --noconfirm --clean --onefile --windowed --collect-all tkinterdnd2 --name "ComicPageCleaner-v$v" \
-            --version-file version_info.txt --exclude-module matplotlib --exclude-module scipy --exclude-module skimage comic_cleaner_gui.py
+            --version-file version_info.txt --add-data "window/Bangers.ttf;window" --exclude-module matplotlib --exclude-module scipy --exclude-module skimage comic_cleaner_gui.py
       - name: Install NSIS
         shell: pwsh
         run: |
