@@ -79,11 +79,14 @@ def load_edits() -> dict:
         return {}
 
 
-def save_edits(db: dict) -> None:
+def save_edits(db: dict) -> str:
+    """Returns "" when they are saved, or why not (v0.37.68: it used to say nothing). Never raises."""
     try:
         cc.write_json_atomic(_edits_file(), db)
-    except Exception:
-        pass
+        return ""
+    except Exception as e:
+        log_error("the hand edits could not be saved in %s: %s: %s" % (_edits_file(), type(e).__name__, e))
+        return getattr(e, "strerror", None) or str(e) or type(e).__name__
 
 APP_NAME = "Comic Page Cleaner"
 EDGE_LABELS = {"pad": "Nothing cut off (trim blank edges)", "crop": "Crop the corners", "same": "Keep the page size"}
@@ -91,6 +94,8 @@ EDGE_VALUES = {v: k for k, v in EDGE_LABELS.items()}
 FMT_LABELS = {"webp": "WebP (small files)", "webp-lossless": "WebP (lossless)", "png": "PNG (exact, large)", "jpg": "JPG",
               "same": "Same as the original"}                         # what the "Save as" list shows; the saved setting keeps the short name
 FMT_VALUES = {v: k for k, v in FMT_LABELS.items()}
+EDITS_UNSAVED_TEXT = ("Your hand edits can't be remembered for later right now.\n\nReason: %s\nFile: %s\n\nYou can keep working: the edits are on your pages and Finalize saves them. "
+                      "But if you close the program before you finalize, they are lost.\n\nCheck that the drive isn't full and that you may write in that folder.")   # v0.37.68
 FOLDER_WELCOME = "Choose a folder or images to begin"
 APP_TITLE = "%s v%s" % (APP_NAME, cc.__version__)
 UPDATE_REPO = "Hirkos97/Comicbook-Cleaner"     # where new versions are published (GitHub Releases)
@@ -130,7 +135,7 @@ def latest_release(current, token, opener=None):
     except Exception:
         pass
     return None
-PROCESS_TEXT, STOP_BATCH_TEXT = "Process images", "Stop processing"
+STOP_BATCH_TEXT = "Stop processing"
 KEPT_GB, KEPT_FREE_GB = 4.0, 5.0   # v0.37.52: the pictures the fix tools need, kept in the temporary folder: at most this much, and never the disk's last 5 GB
 CONV_AHEAD = 4                 # v0.37.13: converted pages handed to the saver at a time (the rest wait in the queue, so Pause / Stop can hold them)
 QUICK_AHEAD = 3                # v0.37.51: of the JPG pages that are saved quickly (cc.jpeg_to_webp): this many for each writer, so none runs dry
@@ -219,7 +224,6 @@ TOOL_BANNER = {"pencil": "Alt + click to pick a colour, then paint", "eraser": "
                "repair": "paint along the tear or crease", "redraw": "drag a box round the caption, then type its words",
                "tape": "drag a box just round the smudge", "pen": "drag a box round the pen or pencil mark", "dots": "drag a box round the area with white dots",
                "black": "click a spot that should be true black", "bold": "drag a box round the lettering to make bolder", "tint": "mark the tint; it goes, nothing else", "protect": "mark what no tool may change"}
-TONE_OFF_TEXT, TONE_ON_TEXT = "Contrast / light  (Q)", "Contrast / light on - click to stop  (Q)"
 TONE_HINT = ("Contrast / light: set Contrast and Light in the row under the tools, then drag a box or click inside an area (or press Apply to whole "
              "page). Contrast deepens the darks and cleans the lights (or the reverse); Light makes it lighter or darker. The paper stays paper colour "
              "and black stays black. Z undoes, V compares. Right-drag pans.")
@@ -294,7 +298,6 @@ SUB_HINT = {"fix": "the stain is replaced with the clean colour of the same ink 
             "bold": "the letters inside are made darker and a little thicker; balloon outlines, frames and drawn art stay as they are.",
             "redraw": "drag a box round a damaged caption, then type its words.",
             "keep": "hand fixes inside are undone (or the original scan is shown there)."}
-LASSO_BANNER = "draw round the area - a rough outline is fine, nothing outside it changes"
 FILL_BANNER = "click - it works inside the blue area"   # v0.37.27
 MOVE_BANNER = "Move: drag to move the picture (H to work again)"   # v0.37.29
 WHY_BANNER = "Why? click a spot to see what changed it (Y to stop)"   # v0.37.31
@@ -313,7 +316,6 @@ BLACK_HINT = ("Set true black: click a spot that should be pure black. If it rea
               "(paper, highlights and light colours are not touched, and the shift is limited so shadows are not crushed). If it is a dark BLUE, "
               "purple or brown that should be black ink, that ink - the connected area of the same hue, as dark or darker - is turned black. "
               "A spot that is not dark is refused. You can also drag a small box. Z undoes, V compares. Right-drag pans.")
-TRIM_HINT = ("Trim / rotate: cut a strip off any side (left, top, right, bottom) and straighten or turn the page. Z undoes.")
 TAPE_OFF_TEXT, TAPE_ON_TEXT = "Remove tape smudge  (G)", "Removing tape smudge - click to stop  (G)"
 TAPE_HINT = ("Remove tape smudge: drag a box just round the smudge, with a little clean art around it. The brown / yellow stain is found "
              "and rebuilt from the clean artwork or paper next to it (halftone dots included); ink lines that cross it stay. It never "
@@ -823,14 +825,6 @@ def tip_position(x_root, y_root, w, h, bounds):
     return x, y
 
 
-# Cleaning strength shown on the main screen: a three-position slide.
-PRESET_ORDER = ["light", "normal", "strong"]
-PRESET_LABELS = {"light": "Gentle", "normal": "Normal", "strong": "Strong"}
-PRESET_HELP = {
-    "light": "Gentle: lighter noise reduction and sharpening, softer colour and lighting changes.",
-    "normal": "Normal: the recommended balance.",
-    "strong": "Strong: firmer noise reduction, sharpening, lighting and stain removal; allows more rotation.",
-}
 STRENGTH_FIELDS = ("denoise", "deblur", "color_strength", "light_strength", "max_angle", "max_gain")
 
 CANVAS_LABELS = {"off": "Off (each page keeps its own size)", "auto": "Auto (tell the age from the pages)", "golden": "Golden Age  2325 x 3150",
@@ -850,7 +844,6 @@ def canvas_row(ci):
 
 # Changes the cleaner can recommend for a page, each with the option value that switches it off.
 REC_STEPS = rs.AUTO_STEPS        # (key, label, Options that switch it off): the table lives in restoration_session.py (v0.36.46)
-REC_KEYS = [k for k, _, _ in REC_STEPS]
 # Extra changes that are never recommended automatically but can be switched on for a page.
 STEP_HELP = {
     "deskew": "Rotates the page so panels and lettering are level. Nothing is cut off: the corners are padded with paper, then any empty paper left along a side is trimmed off again and the art is centred in its margins, so the page keeps close to its original size (a border stays only where the tilt needs one). Covers are handled separately.",
@@ -1924,7 +1917,6 @@ REVIEW_SLOTS = 4               # v0.37.23 #6: NEEDS REVIEW shows this many pages
 CARD_TALL = True               # v0.37.26 ('Move the image further left ... Make the Cleaning tools expand vertically'): the narrow, tall FIX TOOLS card
 PICTURE_SHARE = 0.75           # v0.37.25 ('Make the big picture 25% smaller and give the space to the What was done column')
 REVIEW_MIN_H = 64              # v0.37.28: NEEDS REVIEW's pages (under QUEUE) get smaller to fit, but not under this height
-REVIEW_H = 150                 # v0.37.25: the height of NEEDS REVIEW's row of pages (it no longer takes all the height under the tools)
 
 
 COVER_WORDS = ("cover", "fc", "front")
@@ -1974,7 +1966,6 @@ def review_order(ks, idx):
 BELT_BG = "#000000"            # v0.37.2: one card look for every panel - black inside (was #0f0f11 on the belts only), CARD_EDGE round it
 CARD_TITLE_FONT = ("Segoe UI", 9)   # v0.37.2: every panel's title (FIX TOOLS, THIS PAGE, TO DO, CLEANED, COMPLETED, WHAT WAS DONE...), grey capitals
 CARD_EDGE = "#3a3a42"
-PC_INFO_LINES_SHORT = 3        # v0.37.2: ... in a window under 1000 px high
 DETAILS_SHARE, DETAILS_MIN, DETAILS_MAX = 0.28, 180, 320   # v0.37.2: the step list's height: this share of the window's, within these
 DETAILS_COL_MIN = 300          # v0.37.6: the narrowest the step list column (right of the picture) gets
 PC_INFO_LINES = 6              # v0.37.2: the most lines of 'What the cleaner did' THIS PAGE shows          # v0.37.1: the edge of the FIX TOOLS card
@@ -4494,12 +4485,6 @@ class Cleaner(threading.Thread):
                 self._active.pop("manual", None)
             else:
                 self._active["manual"] = (job, time.time())
-
-    @property
-    def current_since(self):
-        with self._alock:
-            best = max(self._active.values(), key=lambda v: v[1], default=None)
-        return best[1] if best else 0.0
 
     def is_active(self, job):
         with self._alock:
@@ -8116,10 +8101,6 @@ class App(_TkBase):
         elif self.btn_issues.winfo_manager():
             self.btn_issues.pack_forget()
 
-    def toggle_conv_all(self):
-        """'Convert all': tick every page, or untick every page when all are ticked (kept for the tests and older calls)."""
-        self._set_conv(list(self.jobs), "all")
-
     def _set_conv(self, pages, what):
         if not pages or self._busy_now():
             self._sync_counts()
@@ -8770,16 +8751,6 @@ class App(_TkBase):
         self.lbl_page.configure(text="%s   [%s]" % (job.rel, self.save_status(job)))
         self._sync_page_card()
 
-    def _fit_details(self):
-        """v0.37.2: the step list's height follows the window's (DETAILS_SHARE of it, between DETAILS_MIN and DETAILS_MAX), so a short window keeps room
-        for the belts; THIS PAGE shows fewer of the cleaner's notes in a short window."""
-        if True:                                       # v0.37.6: the step list is a full-height column beside the picture: its height follows the window by itself
-            pass
-        lines = PC_INFO_LINES if self.winfo_height() >= 1000 else PC_INFO_LINES_SHORT
-        if lines != getattr(self, "_pc_lines", PC_INFO_LINES):
-            self._pc_lines = lines
-            self._set_info(self._info_full)
-
     def _cleaning_shown(self, job):
         """v0.37.2: this page is on screen and its picture is the 'CLEANING...' stand-in (the cleaner is on it)."""
         return (0 <= self.idx < len(self.jobs) and self.jobs[self.idx] is job and getattr(self.pane_c, "title", "") == "CLEANING..."
@@ -9330,7 +9301,7 @@ class App(_TkBase):
         if not lost and not self.auto_accept:
             return True
         shown = ", ".join(str(self.jobs.index(j) + 1) for j in lost[:10]) + (", ..." if len(lost) > 10 else "")
-        what = ("%d cleaned page(s) are not saved yet (page %s). They are lost unless you click %s first; hand fixes are remembered for the next time you process these pages." % (len(lost), shown, FINAL_TEXT)
+        what = ("%d cleaned page(s) are not saved yet (page %s). They are lost unless you click %s first; %s" % (len(lost), shown, FINAL_TEXT, self._edits_promise())
                 if lost else "Pages are still being processed. That stops, and what is not saved is lost.")
         return ask_choice(self, APP_TITLE, "%s\n\n%s\n\nPages already saved stay saved." % (title, what), [(go, "yes"), ("Keep working", "no")], default=1, cancel="no") == "yes"
 
@@ -12905,9 +12876,24 @@ class App(_TkBase):
                     [{"kind": PROTECT_MARK, "areas": job.protect}] if getattr(job, "protect", None) else []) + edits]
             else:
                 self._edits_db.pop(key, None)
-            save_edits(self._edits_db)
-        except Exception:
-            pass
+            why = save_edits(self._edits_db)
+        except Exception as e:
+            log_error("the hand edits of a page could not be kept: %s" % traceback.format_exc())
+            why = "%s: %s" % (type(e).__name__, e)
+        self._edits_told(why)
+
+    def _edits_promise(self):
+        """What happens to the hand fixes of pages that are let go of before they are saved."""
+        why = getattr(self, "_edits_unsaved", "")
+        return "your hand fixes are lost too, because they can't be remembered right now (%s)." % why if why else "hand fixes are remembered for the next time you process these pages."
+
+    def _edits_told(self, why):
+        """v0.37.68: hand edits that can't be kept for later are told once, in a window, and once more when it works again. The edits on the screen are fine either way."""
+        was, self._edits_unsaved = getattr(self, "_edits_unsaved", ""), why
+        if why and not was:
+            self.after(50, lambda: messagebox.showwarning(APP_TITLE, EDITS_UNSAVED_TEXT % (why, _edits_file()), parent=self))
+        elif was and not why:
+            self.status.configure(text="Your hand edits are being remembered again.")
 
     def _strip_hover(self, k):
         if k is None or not (0 <= k < len(self.jobs)):
@@ -13612,14 +13598,6 @@ class App(_TkBase):
             self._fresh_work()
         return self._work / (job.work + "_o.png")
 
-    def _ref_image(self):
-        job = self._cur()
-        if job is None or job.ref is None:
-            return None
-        if getattr(job, "_ref_img", None) is None or job._ref_img.size != (job.ref.shape[1], job.ref.shape[0]):
-            job._ref_img = Image.fromarray(job.ref)
-        return job._ref_img
-
     def remove_edit(self, i):
         """Take one hand edit off the page (any one, not only the latest): the page is rebuilt without it."""
         if self._convert_blocks():
@@ -14224,9 +14202,9 @@ class App(_TkBase):
             self._stash(self._page())
         lost = self._unfinal()
         if (lost or self.auto_accept) and ask_choice(
-                self, APP_TITLE, ("Quit without saving?\n\n%d cleaned page(s) are not saved yet (page %s%s). They are lost if you quit now; hand fixes are remembered for the next time "
-                                  "you process these pages.\n\nTo keep them, go back and click More \u25be > %s (at the bottom, beside WHOLE BOOK)." % (
-                                      len(lost), ", ".join(str(self.jobs.index(j) + 1) for j in lost[:8]), ", ..." if len(lost) > 8 else "", FINAL_TEXT)) if lost else
+                self, APP_TITLE, ("Quit without saving?\n\n%d cleaned page(s) are not saved yet (page %s%s). They are lost if you quit now; %s\n\nTo keep them, go back and click More \u25be > %s (at the bottom, beside WHOLE BOOK)." % (
+                                      len(lost), ", ".join(str(self.jobs.index(j) + 1) for j in lost[:8]), ", ..." if len(lost) > 8 else "",
+                                      self._edits_promise(), FINAL_TEXT)) if lost else
                 "Quit while pages are being processed?\n\nNothing has been saved yet.",
                 [("Quit anyway", "yes"), ("Keep working", "no")], default=1, cancel="no") != "yes":
             return

@@ -19,7 +19,6 @@ Python (OpenCV, Pillow, numpy, tkinter) tool that cleans scanned comic pages. Co
 - `python lint.py`-style syntax/lint check (not in repo; `python -m pyflakes` or `python -m py_compile` works).
 - `python session_tests.py`, `python edge_tools_tests.py` (run from this folder: real-page tests read `regress_pages/` next to the file), `python tools_tests.py`,
   `python cover_tests.py`, `python fuzz_tools.py`, `python comic_cleaner_gui.py --window-check` (real window, needs a display).
-  `gui_smoke.py` tests the flow from before 0.36.71 and no longer runs (see the note at its top).
 - Golden check (v0.37.32): pages whose code did not change since they last passed are not cleaned again (golden/expected/<id>.uses.json); `--all` cleans all.
 - Golden set (v0.37.24, the person's choice: 'Limit golden tests. I can do them on the pc'): do NOT run the golden set here by default; the person runs it on their PC. At most check a few named pages with `--only <ids>` when a change touches the cleaning and a page needs a look. Older note: the QUICK set is `python golden_tests.py --quick --jobs 1` (26 pages, about 8 minutes);
   run ALL pages, `python golden_tests.py --jobs 1` (80 pages, about 25-35 minutes; --jobs 2 can run out of memory on the big scans), once before a version goes to GitHub. Rebuilt in 0.36.76 from 80 of the person's own pages

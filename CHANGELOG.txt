@@ -1,3 +1,23 @@
+0.37.68 A WARNING WHEN HAND EDITS CAN'T BE REMEMBERED; LEFTOVERS REMOVED (part 1 of splitting the two big files).
+        1. WHAT WAS WRONG. Hand edits of pages that are not saved yet are written to hand_edits.json, so they are there after a restart. When that
+           failed (a full disk, a folder that may not be written), the program said nothing, and Quit and Start over still promised 'hand fixes
+           are remembered for the next time you process these pages'. Found in an audit of the code, not by the owner.
+        2. THE FIX. comic_cleaner_gui.py: save_edits returns the reason, _edits_told shows it in a window - once, not at every stroke - with the
+           file and what to do, and the status line says so when it works again. Quit and Start over tell what is true at that moment
+           (_edits_promise). The reason also goes to error.log.
+        3. LEFTOVERS. Nothing used these any more, so they are gone: lettering_black_anchor, trim_cover_margin, FORCE_KEYS, FIX_FAMILY_DE and
+           GOLDEN_PALETTE in comic_cleaner.py; four methods of the window and eleven texts and numbers in comic_cleaner_gui.py; two lists in
+           restoration_session.py; and gui_smoke.py, a test for the way of working before 0.36.71 that no longer ran (it is still in the
+           history on GitHub).
+        4. WHAT IS NOT CHANGED. How a page is cleaned, and the fix tools: every function that is left in comic_cleaner.py is the same, letter for
+           letter, except _save_image, which lost one line that was never reached.
+        5. LIMITS. The warning does not bring anything back: with a full disk the edits are on the pages on screen only, until Finalize. Unused
+           names inside cleaning functions were left, because removing them would make the golden check clean those pages again for nothing.
+        6. TESTS. edge_tools_tests.py v164_hand_edits_not_saved (2 mutants that fail).
+        7. RESULTS. edge_tools_tests: 2312 checks pass. In the full run one group (v156_aim) stopped, because its stand-in window lacked the new
+           _edits_told; the stand-in was corrected and that group passes, run by itself. session_tests, tools_tests, cover_tests and fuzz_tools
+           pass, the window check passes (32 of 32 steps). The private sample pages were not here, so those checks say "skipped", and the golden
+           set was not run. Nothing was run on Windows.
 0.37.67 REMOVE TINT TAKES OUT THE TINT IN THE BOX AND NOTHING ELSE.
         1. WHAT WAS WRONG ('want to remove the color tint predominantly captured in the box but nothing else'). Known tints (yellow, tan, pink, blue) were laid on eight
            of the owner's clean pages, taken out with the tool, and compared with the page as it was:

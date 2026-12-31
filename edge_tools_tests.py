@@ -1261,7 +1261,7 @@ def paper_tone():
 def split_and_sheet():
     """v0.36.36: 'After processing, the split does not work. Also the full sheet of originals and cleaned did not pop up.' After a batch every page is shown from its saved copy (its pictures
     are let go of); Split compare needs the original beside it, so it said 'not available', and it also stayed switched on (or off) from the page before. The sheet only opened after a
-    run that used 'Accept all remaining', and could open behind the window or fail without a word. Checked from the interface source (the behaviour is in gui_smoke.py)."""
+    run that used 'Accept all remaining', and could open behind the window or fail without a word. Checked from the interface source."""
     import ast
     src = Path(__file__).resolve().parent / "comic_cleaner_gui.py"
     if not src.exists():
@@ -6177,7 +6177,7 @@ def v64_column_fit():
 
 
 def v63_saved_steps_and_deferred_clean():
-    """v0.36.63: a change on a saved page gets the page ready first; ticking boxes does not clean after each click (the behaviour itself is in gui_smoke.py)."""
+    """v0.36.63: a change on a saved page gets the page ready first; ticking boxes does not clean after each click."""
     here = Path(__file__).resolve().parent
     if (here / "CHANGELOG.txt").exists():
         txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
@@ -6186,12 +6186,10 @@ def v63_saved_steps_and_deferred_clean():
     gui = (here / "comic_cleaner_gui.py").read_text(encoding="utf-8")
     check("saved page: the step handlers wait for the tools first (_after_ready)", "def _after_ready" in gui and gui.count("@_after_ready") >= 6, None)
     check("deferred clean: no quick automatic clean (the pause is an hour, a safety net) and a Clean now button counts the waiting changes", "STEP_RERUN_MS = 3600000" in gui and "def _apply_now" in gui and "def set_pending" in gui and "Reprocess  (%d change" in gui, None)
-    sm = (here / "gui_smoke.py").read_text(encoding="utf-8")
-    check("the behaviour tests exist in gui_smoke.py", "saved page: untick a step, then Save changes ok" in sm and "_apply_now()" in sm, None)
 
 
 def v62_skip_and_columns():
-    """v0.36.62: Skip keeps the original (the behaviour itself is in gui_smoke.py: a real window with real pages); the middle column now holds the change rows and the report is behind a button."""
+    """v0.36.62: Skip keeps the original; the middle column now holds the change rows and the report is behind a button."""
     here = Path(__file__).resolve().parent
     if (here / "CHANGELOG.txt").exists():
         txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
@@ -12682,7 +12680,7 @@ def v156_aim():
     check("v156 Apply to similar pages does not take this page's protected areas along", "safe" not in g.copyable_choices(tone)[1][0])
     db = {}
     w = types.SimpleNamespace(_edits_db=db, _due=lambda j: True); real, g.save_edits = g.save_edits, lambda d: None
-    job = page(g, [kinds[1]]); win(g, job).protect_marked((.3, .15, .6, .35)); g.App._persist_edits(w, job); g.save_edits = real
+    job = page(g, [kinds[1]]); win(g, job).protect_marked((.3, .15, .6, .35)); w._edits_told = lambda why: None; g.App._persist_edits(w, job); g.save_edits = real
     kept = next(iter(db.values()), [])
     check("v156 kept with the page's fixes if the program is closed", [x["kind"] for x in kept] == [g.PROTECT_MARK, "tone"] and kept[0]["areas"][0]["rings"] and 'e["kind"] not in (RAW_MARK, PROTECT_MARK)' in gui, kept and [x["kind"] for x in kept])
 
@@ -12879,9 +12877,55 @@ def v157_find_and_share():
     check("v157 no method of the window is there twice or covered by a value of the same name", not twice and not fields, (twice, fields))
 
 
+def v164_hand_edits_not_saved():
+    """v0.37.68: hand edits that could not be kept for later said nothing, while Quit promised that they were remembered."""
+    import tempfile
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+
+    def run(mod, fail_first, then_works=True):
+        said, status = [], []
+        with tempfile.TemporaryDirectory() as td_:
+            td = Path(td_); page = td / "p.png"; page.write_bytes(b"x")
+            mod._edits_file = lambda: td / "hand_edits.json"
+            mod.log_error = lambda t: None
+            mod.messagebox = type("M", (), {"showwarning": staticmethod(lambda t, m, **k: said.append(m))})
+            real = mod.cc.write_json_atomic
+            full = lambda *a, **k: (_ for _ in ()).throw(OSError(28, "No space left on device"))
+            a = type("A", (), {})()
+            for n in ("_persist_edits", "_edits_told", "_edits_promise"):
+                setattr(a, n, getattr(mod.App, n).__get__(a))
+            a._edits_db, a._due = {}, lambda j: False
+            a.after = lambda ms, f: f()
+            a.status = type("S", (), {"configure": lambda self, text: status.append(text)})()
+            job = type("J", (), {"path": page, "edits": [{"kind": "spot"}], "conv": False, "state": "ready"})()
+            try:
+                mod.cc.write_json_atomic = full
+                for _ in range(fail_first):
+                    a._persist_edits(job)
+                promise = a._edits_promise()
+                mod.cc.write_json_atomic = real
+                if then_works:
+                    a._persist_edits(job)
+                return said, promise, status, a._edits_promise(), mod.load_edits()
+            finally:
+                mod.cc.write_json_atomic = real
+    said, promise, status, after, kept = run(g, 3)
+    check("v164 hand edits that can't be saved are told, once, with the reason (%d)" % len(said), len(said) == 1 and "No space left on device" in said[0] and "hand_edits.json" in said[0], said)
+    check("v164 Quit and Start over don't promise what isn't so", "lost too" in promise and "No space left" in promise, promise)
+    check("v164 it says so when they are remembered again, and they are", len(status) == 1 and "again" in status[0] and "remembered for the next time" in after and list(kept.values()) == [[{"kind": "spot"}]], (status, after, kept))
+    said, promise, status, after, kept = run(gui_mutant(), 0)
+    check("v164 nothing is said when all is well", not said and not status and "remembered for the next time" in promise and len(kept) == 1, (said, status))
+    m = gui_mutant(("            why = save_edits(self._edits_db)\n", '            save_edits(self._edits_db); why = ""\n'))
+    check("v164 (mutant): the old way, nothing said - noticed", not run(m, 1)[0])
+    m = gui_mutant(("        if why and not was:\n", "        if why:\n"))
+    check("v164 (mutant): said at every stroke - noticed", len(run(m, 3)[0]) == 3)
+
+
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v153_fix_tools_apart_from_cleaning, v154_remove_tint, v155_change_a_fix, v156_aim, v157_find_and_share, v158_printed_tint_is_not_paper, v159_black_ink_page, v160_finished_issue_left_alone, v161_stain_down_to_the_paper, v162_convert_cuts_the_website_banner, v163_the_tint_in_the_box_and_nothing_else, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (v164_hand_edits_not_saved, batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v153_fix_tools_apart_from_cleaning, v154_remove_tint, v155_change_a_fix, v156_aim, v157_find_and_share, v158_printed_tint_is_not_paper, v159_black_ink_page, v160_finished_issue_left_alone, v161_stain_down_to_the_paper, v162_convert_cuts_the_website_banner, v163_the_tint_in_the_box_and_nothing_else, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
