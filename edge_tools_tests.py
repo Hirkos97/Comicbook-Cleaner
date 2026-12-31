@@ -13009,9 +13009,53 @@ def v164_hand_edits_not_saved():
     check("v164 (mutant): said at every stroke - noticed", len(run(m, 3)[0]) == 3)
 
 
+def v166_skin_printed_in_pink():
+    """v0.37.70 'skin is turning much too red': skin printed in pink dots (Lab hue about -26 to 5) got the full lift of the colour enrichment, because only peach skin counted as skin."""
+    def colour(L, C, h):
+        r = np.deg2rad(h)
+        return np.array(lab_rgb(L, C * np.cos(r), C * np.sin(r)), np.float32)
+
+    def flat(L, C, h):
+        return np.tile(np.clip(colour(L, C, h), 0, 1), (120, 120, 1)).astype(np.float32)
+
+    def dots():                                                                         # a face as it is printed: magenta dots on near-white
+        yy, xx = np.mgrid[0:240, 0:240]
+        d = ((xx % 6 - 2.5) ** 2 + (yy % 6 - 2.5) ** 2 < 5.0)[..., None]
+        return cv2.GaussianBlur(np.where(d, colour(60, 48, -4), colour(88, 9, 0)).astype(np.float32), (0, 0), 1.0)
+
+    def mean(im):
+        L, a, b = to_lab(im)[30:-30, 30:-30].reshape(-1, 3).mean(0)
+        return float(L), float(np.hypot(a, b)), float(np.degrees(np.arctan2(b, a)))
+
+    def lift(mod, im, **kw):
+        i, o = mean(im), mean(mod.enrich_colour(im, 1.0, **kw)[0])
+        return o[1] / i[1], i[0] - o[0]
+
+    off = mutant(("    skin_area = np.maximum(skin_area, pink)\n", ""))
+    faces = [("dots", dots())] + [("hue %d" % h, flat(74, 22, h)) for h in (-20, -10, 0, 10)]
+    got = [(n,) + lift(cc, im) for n, im in faces]
+    check("v166 pink skin keeps its strength (at most a quarter more) and its lightness", all(k < 1.27 and d < 2.0 for _, k, d in got), got)
+    was = [(n,) + lift(off, im) for n, im in faces]
+    check("v166 (mutant): without the rule pink skin turns red - noticed", all(k > 1.4 for _, k, d in was[:4]), was)
+    same = [flat(74, 24, 50), flat(70, 30, 35), flat(74, 22, -50), flat(55, 60, 30), flat(50, 60, -5), flat(50, 45, -90), flat(80, 60, 90), flat(35, 30, 0)]
+    check("v166 peach skin, lilac, strong red and pink, blue, yellow and dark red come out exactly as before", all(np.array_equal(cc.enrich_colour(x, 1.0)[0], off.enrich_colour(x, 1.0)[0]) or
+          np.abs(to_lab(cc.enrich_colour(x, 1.0)[0]) - to_lab(off.enrich_colour(x, 1.0)[0])).max() < 0.6 for x in same),
+          [float(np.abs(cc.enrich_colour(x, 1.0)[0] - off.enrich_colour(x, 1.0)[0]).max()) for x in same])
+    check("v166 a cover keeps the enrichment it had", np.array_equal(cc.enrich_colour(dots(), 1.0, flesh_areas=False)[0], off.enrich_colour(dots(), 1.0, flesh_areas=False)[0]))
+
+    def steepest(mod):                                                                  # a pink sky of uneven strength: how fast the result climbs with the strength
+        c = np.arange(26.0, 54.0, 2.0)
+        o = [mean(mod.enrich_colour(flat(60, x, -5), 1.0)[0])[1] for x in c]
+        return float(np.diff(o).max() / 2.0), float(np.diff(o).min())
+    s1, lo = steepest(cc)
+    check("v166 a pink sky does not come out in blotches (climbs %.1f times as fast at most)" % s1, s1 < 3.0 and lo > 0, (s1, lo))
+    s2, _ = steepest(mutant(("ENRICH_PINK_SKIN_C = (28.0, 50.0)", "ENRICH_PINK_SKIN_C = (36.0, 40.0)")))
+    check("v166 (mutant): a sharp limit - noticed (%.1f)" % s2, s2 >= 3.0)
+
+
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (v165_the_parts_of_the_window, v164_hand_edits_not_saved, batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v153_fix_tools_apart_from_cleaning, v154_remove_tint, v155_change_a_fix, v156_aim, v157_find_and_share, v158_printed_tint_is_not_paper, v159_black_ink_page, v160_finished_issue_left_alone, v161_stain_down_to_the_paper, v162_convert_cuts_the_website_banner, v163_the_tint_in_the_box_and_nothing_else, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (v166_skin_printed_in_pink, v165_the_parts_of_the_window, v164_hand_edits_not_saved, batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v153_fix_tools_apart_from_cleaning, v154_remove_tint, v155_change_a_fix, v156_aim, v157_find_and_share, v158_printed_tint_is_not_paper, v159_black_ink_page, v160_finished_issue_left_alone, v161_stain_down_to_the_paper, v162_convert_cuts_the_website_banner, v163_the_tint_in_the_box_and_nothing_else, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

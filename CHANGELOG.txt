@@ -1,3 +1,21 @@
+0.37.70 SKIN PRINTED IN PINK NO LONGER TURNS RED.
+        1. WHAT WAS WRONG ('It works but I am noticing that skin is turning much too red', Girls' Love Stories 21, two pages). Followed step by step: the
+           strength of the skin's colour stays about right (chroma 16 - 28) until Colour enrichment, which nearly doubled it (to 28 - 47) and made it
+           darker by 3 to 6. That step holds back on skin, but it knew peach skin only. These books print skin in pink dots with hardly any yellow
+           (Lab hue about -26 to 5), so it was taken for a pale colour that needed the full lift.
+        2. THE FIX. enrich_colour: a pale pink area is skin as well (ENRICH_PINK_SKIN_HUE, ENRICH_PINK_SKIN_C). On the 14 faces, arms and hands measured on
+           the two pages the strength is now 20 - 32 after that step. The protection fades out slowly between chroma 28 and 50: with a sharp limit
+           a pink sunset cloud on the same page came out half pale and half hot pink.
+        3. WHAT IS NOT CHANGED. Peach skin, strong reds and pinks, blues, yellows and lilac come out as before. Covers (they keep the enrichment they
+           were approved with), and every other step.
+        4. LIMITS. The program goes by colour: a pale pink dress, flower or sky is held back like skin, so it stays closer to the scan and is less rich than
+           before. Pages that are cleaned already change only when they are cleaned again.
+        5. TESTS. edge_tools_tests.py v166_skin_printed_in_pink (2 mutants that fail).
+        6. RESULTS. edge_tools_tests ALL PASS (2326 checks), session_tests, tools_tests, cover_tests and fuzz_tools pass, the window check passes (32 of
+           32 steps). 19 golden pages of other comics were cleaned with 0.37.69 and with this version: on 18 at most 1 % of the page moves by more
+           than 8 of 255; the other (secrom022_013) comes out 1 pixel narrower, with small changes in its pale pink. So the golden check can
+           report a few pages; nothing was accepted. The full golden set was not run, and nothing was run on Windows.
+
 0.37.69 THE WINDOW'S PROGRAM IS IN PARTS (part 2 of splitting the two big files). NOTHING CHANGES ON SCREEN.
         1. WHY. comic_cleaner_gui.py had grown to 15,420 lines, so a small change meant finding the way in one very long file.
         2. WHAT. The new folder "window" holds 18 parts: basics (texts, colours, icons), edits (what a fix does, no windows), strips (the rows of small
