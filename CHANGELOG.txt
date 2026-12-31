@@ -1,3 +1,19 @@
+0.37.72 PAPER ADDED WITH TRIM / ROTATE IS ONE COLOUR, THE PAGE'S OWN.
+        1. WHAT WAS WRONG ('When I extend the edges using the trim (putting in a negative value). It works well, but often pulls colors into the edge').
+           The added strip was filled row by row with the colour found at the page's edge. Where a picture, a dark scan edge or a stain touches the
+           edge, that colour ran on through the whole strip.
+        2. THE FIX. geometry_edit: everything added is one single colour, the page's paper (page_paper_colour: the bare paper of balloons, gutters
+           and margins, taken from the margin itself when that shows it, so that it matches). The strip that 'Fill the cut strip with plain paper'
+           puts back is made the same way. The preview in the window shows that colour too.
+        3. FOUND ON THE WAY: a protected area that reaches the edge no longer grows into the added strip.
+        4. WHAT IS NOT CHANGED. The page itself, cutting, straightening, the most that can be added (30 %), and the narrow margin the cleaning
+           itself gives back after taking off a black scan edge. A page already trimmed keeps what it has until the page is cleaned or trimmed again.
+        5. LIMITS. A page printed to its edges with no paper anywhere gets white. On a yellowed margin that is uneven, the strip has the margin's
+           typical colour, so a faint line can show where they meet.
+        6. TESTS. edge_tools_tests.py v168_added_trim_is_plain_paper (3 broken copies that fail). Tried on 25 real pages: each strip is one colour.
+        7. RESULTS. edge_tools_tests ALL PASS (2346 checks), session_tests, tools_tests, cover_tests and fuzz_tools pass, the window check passes (32 of
+           32 steps). The cleaning steps did not change, so the golden set was not run. Nothing was run on Windows.
+
 0.37.71 THE CLEANING PROGRAM IS IN PARTS (part 3, the last, of splitting the two big files). NOTHING CHANGES ON A PAGE.
         1. WHY. comic_cleaner.py had grown to 14,650 lines, so a small change meant finding the way in one very long file.
         2. WHAT. The new folder "cleaning" holds 26 parts: basics (the choices for a page, small sums, the version), files, settings, paper, pagekind,

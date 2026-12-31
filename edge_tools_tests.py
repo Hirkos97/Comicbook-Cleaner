@@ -8849,7 +8849,7 @@ def v122_trim_adds_paper():
               np.allclose(o[100:300, 30 + 80:30 + 220], a[100:300, 80:220], atol=1e-6))
     check("trim: only additions is still a change (not refused)", cc.geometry_edit(a, {"kind": "trim", "frac": [0, -0.05, 0, 0]}) is not None)
     check("trim: more than the most it adds is refused", cc.geometry_edit(a, {"kind": "trim", "frac": [-0.5, 0, 0, 0]}) is None)
-    m = mutant(("        if al or at or ar or ab:\n            out = extend_page(out, (al, at, ar, ab))", "        pass"))
+    m = mutant(("            out = cv2.copyMakeBorder(out, at, ab, al, ar, cv2.BORDER_CONSTANT, value=[float(v) for v in paper])", "            pass"))
     o2 = m.geometry_edit(a, e)
     check("trim (mutant): the paper never added - noticed", o2 is None or o2.shape != (480, 315, 3))
     eff = rs.trim_effective({"kind": "trim", "frac": (-0.1, 0, 0.05, -0.2), "pad": 5}, (300, 400))
@@ -13100,9 +13100,61 @@ def v167_the_parts_of_the_cleaning():
     check("v167 golden and regress_pages are looked for beside comic_cleaner.py", cc.golden_dir() == here / "golden" and cc.program_folder() == here)
 
 
+def v168_added_trim_is_plain_paper():
+    """v0.37.72 'It works well, but often pulls colors into the edge. The trim that is added is always be 100% page color': the added strip took its colour row by row from the
+    page's edge, so art touching the edge ran on into it. Now it is one colour, the page's paper."""
+    cream = (241, 234, 216)
+    a = np.full((900, 600, 3), cream, np.uint8)
+    a[60:840, 60:540] = (120, 60, 150)
+    for y in range(100, 800, 180): a[y:y + 90, 100:360] = cream                          # balloons
+    a[200:420, 540:] = (200, 30, 30)                                                    # art that runs to the right edge
+    a[500:700, :60] = (20, 40, 160)                                                     # ... to the left edge
+    a[:60, 250:400] = (250, 220, 40)                                                    # ... to the top
+    bleed = np.zeros((900, 600, 3), np.uint8); bleed[:, :300] = (30, 90, 160); bleed[:, 300:] = (160, 30, 40)     # no paper anywhere
+    e = {"kind": "trim", "frac": [-0.1, -0.1, -0.1, -0.1], "keep": False}
+
+    def strip(o, l=60, t=90, r=60, b=90):
+        H, W = o.shape[:2]
+        return np.concatenate([x.reshape(-1, 3) for x in (o[:t], o[H - b:], o[:, :l], o[:, W - r:])]).astype(int)
+
+    def plain(mod):
+        o = mod.geometry_edit(a, e)
+        return o.shape == (1080, 720, 3) and bool((strip(o) == strip(o)[0]).all()) and int(np.abs(strip(o)[0] - cream).max()) <= 1 and np.array_equal(o[90:990, 60:660], a)
+    check("v168 added trim is one colour, the page's paper, and the page itself is untouched", plain(cc), strip(cc.geometry_edit(a, e))[0])
+    old = mutant(("            out = cv2.copyMakeBorder(out, at, ab, al, ar, cv2.BORDER_CONSTANT, value=[float(v) for v in paper])", "            out = extend_page(out, (al, at, ar, ab))"))
+    check("v168 (mutant): filled from the page's edge, as it was - noticed", not plain(old))
+    f = cc.geometry_edit(a.astype(np.float32) / 255.0, e)
+    check("v168 the same for a page in fractions (0..1)", f.dtype == np.float32 and float(np.abs(strip(f * 255.0 + 0.5) - cream).max()) <= 1)
+    o = cc.geometry_edit(a, {"kind": "trim", "frac": [0.05, 0.0, 0.05, 0.0], "keep": True})
+    check("v168 'keeps page size': the cut strips are plain paper as well", o.shape == a.shape and int(np.abs(strip(o, 30, 0, 30, 0) - cream).max()) <= 1)
+    keepless = mutant(("            al, at, ar, ab = al + l, at + t, ar + r, ab + b", "            pass"))
+    check("v168 (mutant): page size not kept - noticed", keepless.geometry_edit(a, {"kind": "trim", "frac": [0.05, 0.0, 0.05, 0.0], "keep": True}).shape != a.shape)
+    o = cc.geometry_edit(bleed, e)
+    check("v168 a page with no paper on it gets white", bool((strip(o) == 255).all()))
+    aged = np.clip(a.astype(int) - (0, 20, 50), 0, 255).astype(np.uint8)
+    aged[70:90, 200:300] = 255
+    got = strip(cc.geometry_edit(aged, e))[0]
+    check("v168 an aged margin with something white on the page: the paper of the margin, not white", int(np.abs(got - (241, 214, 166)).max()) <= 1, got)
+    # a protected area moved by a trim must not grow into the added strip
+    gm = gui_mutant()
+    if gm is None:
+        print("  skipped: tkinter is not installed"); return
+
+    def widest(mod):                                                                    # protected up to the page's right edge, then a tenth added there
+        e = {"id": 2, "kind": "trim", "frac": [0.0, 0.0, -0.1, 0.0], "keep": False}
+        area = {"id": 1, "kind": "protect", "shape": [900, 600], "geo": [], "rings": [[(0.7, 0.3), (1.0, 0.3), (1.0, 0.5), (0.7, 0.5)]]}
+        job = type("J", (), {"edits": [e], "clean": np.zeros((900, 660, 3), np.uint8), "protect": [area]})()
+        rings, n = mod.protect_rings(job)
+        return max(x for r in rings for x, _y in r) * 660 if n else None
+    w = widest(gm)
+    check("v168 a protected area does not grow into the added strip (ends at %s of 600)" % w, w is not None and 595 <= w <= 601, w)
+    w = widest(gui_mutant((", ee, fill=(0, 0, 0)) if ee", ", ee) if ee")))
+    check("v168 (mutant): the strip filled as paper there too, so it counts as protected - noticed", w is not None and w > 620, w)
+
+
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (v167_the_parts_of_the_cleaning, v166_skin_printed_in_pink, v165_the_parts_of_the_window, v164_hand_edits_not_saved, batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v153_fix_tools_apart_from_cleaning, v154_remove_tint, v155_change_a_fix, v156_aim, v157_find_and_share, v158_printed_tint_is_not_paper, v159_black_ink_page, v160_finished_issue_left_alone, v161_stain_down_to_the_paper, v162_convert_cuts_the_website_banner, v163_the_tint_in_the_box_and_nothing_else, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (v168_added_trim_is_plain_paper, v167_the_parts_of_the_cleaning, v166_skin_printed_in_pink, v165_the_parts_of_the_window, v164_hand_edits_not_saved, batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v153_fix_tools_apart_from_cleaning, v154_remove_tint, v155_change_a_fix, v156_aim, v157_find_and_share, v158_printed_tint_is_not_paper, v159_black_ink_page, v160_finished_issue_left_alone, v161_stain_down_to_the_paper, v162_convert_cuts_the_website_banner, v163_the_tint_in_the_box_and_nothing_else, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
