@@ -32,7 +32,7 @@ Examples
 """
 from __future__ import annotations
 
-__version__ = "0.37.69"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.70"   # bump on every iteration; add a line to CHANGELOG.txt
 
 import argparse
 import collections
@@ -6207,6 +6207,8 @@ ENRICH_SKIN_KEEP = 0.5            # share of the lift and deepening a flesh-colo
 ENRICH_SKIN_AREA_KEEP = 0.85      # ... and a flesh-coloured AREA (v0.36.40: a halftone face is pale flesh with red dots; each dot alone is 'red' and went crimson)
 ENRICH_SKIN_AREA_C = 44.0         # an area is flesh while its average chroma is below this (a salmon-red ground is above it)
 ENRICH_SKIN_AREA_L = 44.0         # ... and its average lightness above this (ramp of 8)
+ENRICH_PINK_SKIN_HUE = (-35.0, -20.0, 25.0, 40.0)   # v0.37.70: skin printed in PINK dots (magenta with little yellow; Lab hue about -26 to 5 on Girls' Love Stories 21): from, full from, full to, to
+ENRICH_PINK_SKIN_C = (28.0, 50.0)  # ... average chroma: full protection up to the first, none from the second (wide on purpose: a pink sky at 33 - 45 would come out in blotches at a sharp limit)
 ENRICH_BLUE_LIFT_KEEP = 0.30     # share of the chroma lift a blue does NOT get (the lift made blues electric; v0.36.39)
 ENRICH_YELLOW_KEEP = 0.75        # share of the deepening a light yellow does NOT get (v0.36.34)
 VIVID_CHROMA = 55.0              # a printed colour this strong (Lab chroma) is already as rich as fresh ink (v0.36.33)
@@ -7264,6 +7266,13 @@ def enrich_colour(rgb: np.ndarray, amount: float = 0.7, yellow_keep: float = 0.0
     ha = np.degrees(np.arctan2(ba, aa))
     skin_area = (np.clip(np.minimum((ha + 5.0) / 30.0, (75.0 - ha) / 20.0), 0, 1) * np.clip((La - ENRICH_SKIN_AREA_L) / 8.0, 0, 1)
                  * np.clip((ENRICH_SKIN_AREA_C - Ca) / 6.0, 0, 1) * np.clip((Ca - 10.0) / 6.0, 0, 1))
+    # v0.37.70 'skin is turning much too red': old romance comics print skin in pink dots with hardly any yellow (hue about -26 to 5), which the hue range above does not reach, so it got the
+    # full lift (chroma 20 -> 40). Pale pink areas are flesh as well. The larger of the two counts: what was protected before is protected as before.
+    h0, h1, h2, h3 = ENRICH_PINK_SKIN_HUE
+    c1, c2 = ENRICH_PINK_SKIN_C
+    pink = (np.clip(np.minimum((ha - h0) / (h1 - h0), (h3 - ha) / (h3 - h2)), 0, 1) * np.clip((La - ENRICH_SKIN_AREA_L) / 8.0, 0, 1)
+            * np.clip((c2 - Ca) / (c2 - c1), 0, 1) * np.clip((Ca - 10.0) / 6.0, 0, 1))
+    skin_area = np.maximum(skin_area, pink)
     prot = np.maximum(ENRICH_SKIN_KEEP * skin, (ENRICH_SKIN_AREA_KEEP if flesh_areas else 0.0) * skin_area)       # (flesh_areas False: a cover keeps the enrichment it was approved with, flesh included)
     gain = 1.0 + amount * 1.3 * (1.0 - np.clip(C / 95.0, 0, 1)) * (1.0 - prot) * gate
     gain = np.minimum(gain, 1.0 + 1.1 * amount)
