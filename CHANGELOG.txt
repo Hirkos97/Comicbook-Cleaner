@@ -1,3 +1,22 @@
+0.37.69 THE WINDOW'S PROGRAM IS IN PARTS (part 2 of splitting the two big files). NOTHING CHANGES ON SCREEN.
+        1. WHY. comic_cleaner_gui.py had grown to 15,420 lines, so a small change meant finding the way in one very long file.
+        2. WHAT. The new folder "window" holds 18 parts: basics (texts, colours, icons), edits (what a fix does, no windows), strips (the rows of small
+           pages), dialogs, work (the threads that clean and save), picture, panels (Settings, the list of changes), app and nine app_ files (the main
+           window: one class, App, whose parts are named after what they do) and check (--window-check). comic_cleaner_gui.py only starts the
+           program. A part only uses the parts before it in the list in window/__init__.py, so there are no circles.
+        3. HOW IT WAS CHECKED. The file was cut by a small program, not by hand. The parts joined again are the old file letter for letter, apart
+           from the pieces named here: edit_sig is a function of its own, because the cleaning thread needs it as well (App._edit_sig calls it);
+           the window check puts its stand-in for the test sample dialog where the window looks for it; nine small functions about fixes, and
+           _after_ready, moved to the part they belong to.
+        4. WHAT IS NOT CHANGED. How a page is cleaned (comic_cleaner.py: only the version), every text and button, settings, the way the program is
+           started and built. build_windows.bat takes the parts along by itself, but the folder "window" has to be beside comic_cleaner_gui.py.
+        5. TESTS. gui_source() in edge_tools_tests.py joins the parts, so the tests and their broken copies work as before. New:
+           v165_the_parts_of_the_window looks at the real files: no part lacks a name it uses, no circles, no method twice (2 broken copies that
+           must fail).
+        6. RESULTS. edge_tools_tests ALL PASS (2320 checks), session_tests, tools_tests, cover_tests and fuzz_tools pass, the window check passes (32 of 32
+           steps), also with a finished one-file program built from the parts (on Linux). The private sample pages were not here, so those
+           checks say "skipped", and the golden set was not run. Nothing was run on Windows.
+
 0.37.68 A WARNING WHEN HAND EDITS CAN'T BE REMEMBERED; LEFTOVERS REMOVED (part 1 of splitting the two big files).
         1. WHAT WAS WRONG. Hand edits of pages that are not saved yet are written to hand_edits.json, so they are there after a restart. When that
            failed (a full disk, a folder that may not be written), the program said nothing, and Quit and Start over still promised 'hand fixes

@@ -1263,7 +1263,7 @@ def split_and_sheet():
     are let go of); Split compare needs the original beside it, so it said 'not available', and it also stayed switched on (or off) from the page before. The sheet only opened after a
     run that used 'Accept all remaining', and could open behind the window or fail without a word. Checked from the interface source."""
     import ast
-    src = Path(__file__).resolve().parent / "comic_cleaner_gui.py"
+    src = GuiText()
     if not src.exists():
         check("split and sheet: (skipped - the interface file is not here)", True)
         return
@@ -1287,7 +1287,7 @@ def show_all_button():
     have a button to bring the images back up.' The 'Show all pages (A)' button (it existed, far right, easy to miss) is now beside Back / Next, always shown, with the A key,
     and picking a page on the sheet says how to get the sheet back. Checked from the interface source (no window needed)."""
     import ast
-    src = Path(__file__).resolve().parent / "comic_cleaner_gui.py"
+    src = GuiText()
     if not src.exists():
         check("show all pages: (skipped - the interface file is not here)", True)
         return
@@ -1310,7 +1310,7 @@ def done_question():
     """v0.36.31: the final before / after sheet asks 'Are you done with these images?' (Yes clears the deck, No keeps editing). Checked from the
     interface source (no window needed), so removing or unplugging it is caught."""
     import ast
-    src = (Path(__file__).resolve().parent / "comic_cleaner_gui.py")
+    src = GuiText()
     if not src.exists():
         check("done question: (skipped - the interface file is not here)", True)
         return
@@ -1337,7 +1337,7 @@ def tools_on_demand():
     """v0.36.31: opening a page that is already saved must not clean it again just to get the fix tools ready (it made paging through finished pages
     slow, and the next few pages were cleaned ahead of time too). The tools are got ready when a tool is clicked. Checked from the interface source."""
     import ast
-    src = Path(__file__).resolve().parent / "comic_cleaner_gui.py"
+    src = GuiText()
     if not src.exists():
         check("tools on demand: (skipped - the interface file is not here)", True)
         return
@@ -2599,7 +2599,7 @@ def v42_auto_sample_cli():
 
 def v42_auto_sample_gui():
     """v0.36.42: the window side (checked in the program text, as for the other window features; its behaviour is exercised by the smoke test)."""
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     def seg(name, nxt):
         a = gui.index(name); return gui[a:gui.index(nxt, a)]
     need = ['text="Auto-save a test sample for flagged pages"', 'self.auto_sample = bool(cfg.get("auto_sample"))', 'cc.save_config({"auto_sample": on})',
@@ -2624,7 +2624,7 @@ def v43_navigation():
     """v0.36.43 'stop full re-cleans on already-cleaned saved pages': the window side. The decisions are checked in the program text (as for the other window features) and the Saver's
     per-file busy count is run for real (the class is taken out of the program text, so a stub toolkit is enough); the page-by-page behaviour is exercised by the stub-window script."""
     import threading, queue, traceback, types, time
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     def seg(name, nxt):
         a = gui.index(name); return gui[a:gui.index(nxt, a)]
     settled = seg("    def _settled(", "    def _saved_in_memory(")
@@ -3030,7 +3030,7 @@ def v43_face_tone():
     rm, im = m.balance_faces(two.copy())
     check("faces (mutant): without the peer count a pair of faces is compared and the redder one changed", im is not None and not np.array_equal(rm, two), im)
     # -- the window / report side
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     src = Path(cc.__file__).read_text(encoding="utf-8")
     check("faces: the page report records face tone and neutral black, the window lists both in the Changes list",
           'rep["face_tone"]' in src and 'rep["neutral_dark"]' in src and '"Face tone"' in gui and '"Neutral black"' in gui, None)
@@ -3080,7 +3080,7 @@ def v43_pipeline():
 
 def v43_window():
     """v0.36.43 window / report text: the Changes list rows, the help, the version."""
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     src = Path(cc.__file__).read_text(encoding="utf-8")
     need = ['"Neutral black"', '"Face tone"', "side_lines", "int(cc.FACE_MAX_DC)"]
     miss = [n for n in need if n not in gui]
@@ -3364,7 +3364,7 @@ def v44_canvas_cli():
 def v44_canvas_saver():
     """v0.36.44: the window's Saver thread (its real class, taken from the source): the canvas is put on as the page is written, Undo / Reset / Trim-rotate work on the page on screen, and an off / failing canvas leaves the save as it was."""
     import ast, tempfile, threading, queue, traceback, os, time
-    gui_src = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui_src = gui_source()
     tree = ast.parse(gui_src)
     node = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Saver")
     ns = {"threading": threading, "queue": queue, "os": os, "traceback": traceback, "cc": cc, "Path": Path}
@@ -3826,7 +3826,7 @@ def v44_passes_pipeline():
 
 def v44_window():
     """v0.36.44 window: the three passes are Undo / Keep-colour friendly tick boxes (page assistant + settings), their rows are in the Changes list, the canvas never reaches the tools."""
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     src = Path(cc.__file__).read_text(encoding="utf-8")
     rs_src = (Path(__file__).resolve().parent / "restoration_session.py").read_text(encoding="utf-8")       # v0.36.46: the step tables moved there
     gui_all = gui + rs_src
@@ -3842,7 +3842,7 @@ def v44_window():
 
 def v44_auto_sample_spec():
     """v0.36.44 item 2: the automatic test sample for flagged pages is the 0.36.42 feature - checked here against the request, line by line (its full tests are v42_auto_sample*)."""
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     ap = cc.build_parser()
     check("auto sample (spec): a toggle in the window's Settings (off by default, remembered) and a CLI option (--auto-sample / --no-auto-sample)",
           "Auto-save a test sample for flagged pages" in gui and "self.auto_sample = bool(cfg.get(\"auto_sample\"))" in gui and "cc.save_config({\"auto_sample\": on})" in gui and ap.parse_args(["x"]).auto_sample is None and ap.parse_args(["x", "--auto-sample"]).auto_sample is True)
@@ -4404,7 +4404,7 @@ def v46_window():
     import numpy as np
     check("version: the program says 0.36.46 or later", tuple(int(x) for x in cc.__version__.split(".")) >= (0, 36, 46), cc.__version__)
     here = Path(__file__).resolve().parent
-    gui = (here / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     gone = [t for t in ("strength_var", "apply_strength_all", "set_page_strength", "reset_page_strength", "set_strength_all", "_sync_strength", "Use this strength for all pages") if t in gui]
     check("window (v0.36.46): the Gentle / Normal / Strong slide, its buttons and its handlers are gone%s" % (" (still there: %s)" % gone if gone else ""), not gone, gone)
     check("window (v0.36.46): the window's step tables ARE the model's (one list: the window and the model cannot drift apart)", "REC_STEPS = rs.AUTO_STEPS" in gui and "OPTIONAL_STEPS = rs.OPTIONAL_STEPS" in gui and "import restoration_session as rs" in gui)
@@ -4808,7 +4808,7 @@ def v40_limits():
     fl = cc.FREEDOM_LOG; sf = cc.SAFETY_FLOOR
     check("limits: the freedom log (%d rows) and the safety floor (%d lines) are recorded in the program" % (len(fl), len(sf)),
           len(fl) >= 10 and all(len(r) == 3 and all(isinstance(t, str) and t for t in r) for r in fl) and len({r[0] for r in fl}) == len(fl) and len(sf) >= 4 and all(isinstance(t, str) and t for t in sf))
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     need = ['("remove_smudges",', '("blend_colour",', '("centre_art",', '"remove_smudges": tk.BooleanVar', '"blend_colour": tk.BooleanVar', '"centre_art": tk.BooleanVar', 'art was changed a lot', 'Art changed a lot',
             'remove_smudges=v["remove_smudges"].get()', 'blend_colour=1.0 if v["blend_colour"].get() else 0.0']
     miss = [n for n in need if n not in gui]
@@ -5160,11 +5160,50 @@ def v74_pencil_eraser():
             ("an eraser that ignores the recorded paper colour", "    if paper is None:\n        k = max(", "    if True:\n        k = max("),
             ("no size limit", "    if area == 0 or area > BRUSH_MAX_SHARE * H * W or (rgb is None and src is None):", "    if area == 0 or (rgb is None and src is None):")):
         check("pencil / eraser (mutant): %s is caught" % name, run(mutant((old, new))) != want)
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("pencil / eraser: strokes are recorded and replayed (with the colour / spot / paper colour used), keys I O U [ ], Alt + click picks",
           '{"kind": "eraser", "pts":' in gui and 'if k == "pencil":' in gui and 'if k == "eraser":' in gui and 'paper=e.get("paper")' in gui
           and '("i", self.toggle_pencil_mode)' in gui and '("o", self.toggle_eraser_mode)' in gui and '("u", self.toggle_pencil_texture)' in gui
           and '"bracketleft"' in gui and '"<Alt-Button-1>"' in gui)
+
+
+class GuiText:
+    """Stands in for the path of the window's program where a test wants a file to read."""
+    exists = lambda self: True
+    read_text = lambda self, **k: gui_source()
+
+
+GUI_MARK = "# ==== the code ====\n"
+
+
+def gui_source(only=None):
+    """v0.37.69: the window's program as the one text it was before it was split: the parts of the folder window, in their order, and
+    comic_cleaner_gui.py, each from GUI_MARK on, with the parts of App put back into the one class. The tests read this and build their broken copies
+    from it. only: the text of one part, as it is in its file."""
+    here = Path(__file__).resolve().parent
+    import ast, re
+    from window import PARTS
+    read = lambda n: (here / "window" / (n + ".py")).read_text(encoding="utf-8")
+    if only:
+        return read(only)
+    files = {n: read(n) for n in PARTS}
+    files["main"] = (here / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    imports, code = [], {}
+    for n, t in files.items():
+        assert t.count(GUI_MARK) == 1, n
+        head, code[n] = t.split(GUI_MARK)
+        code[n] = code[n].strip("\n")
+        for node in ast.parse(head).body:
+            if isinstance(node, (ast.Import, ast.ImportFrom)) and not (getattr(node, "module", None) or "").startswith(("window.", "__future__")):
+                line = ast.unparse(node)
+                if line not in imports: imports.append(line)
+    app = re.sub(r"(?m)^class App\(.*, _TkBase\):$", "class App(_TkBase):", code["app"])
+    assert app != code["app"]
+    for n in PARTS:
+        if n.startswith("app_"):
+            app += "\n\n" + re.sub(r'^class \w+:\n    """[^"]*"""\n\n', "", code[n])
+    body = [app if n == "app" else c for n, c in code.items() if not n.startswith("app_")]
+    return "from __future__ import annotations\n" + "\n".join(imports) + "\n\n" + GUI_MARK + "\n\n" + "\n\n\n".join(body) + "\n"
 
 
 def gui_mutant(*pairs):
@@ -5174,7 +5213,7 @@ def gui_mutant(*pairs):
         import tkinter  # noqa: F401
     except Exception:
         return None
-    src = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    src = gui_source()
     for old, new in pairs:
         assert src.count(old) == 1, old
         src = src.replace(old, new)
@@ -5190,7 +5229,7 @@ def v129_page_belt_and_tools():
     back'), a COMPLETED page comes back by a click or the Left arrow key (the last one saved first); the FIX TOOLS card shows only the lines
     that apply; the two rows under the picture are labelled and the page's rare choices are in Page; Start over is in More. Broken copies
     must fail."""
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     gm = gui_mutant()
     if gm is None:
         print("  skipped: tkinter is not installed"); return
@@ -5389,7 +5428,7 @@ def v81_strip_bar():
                     "    return max(0.0, min(1.0, page_left / strip_width)) * bar_width\n"))
     check("bar (mutant): marking the page's left edge puts the mark off its middle (%.0f)" % m.strip_marker(100, 140, 1000, 500),
           abs(m.strip_marker(100, 140, 1000, 500) - 60) > 5)
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("window: the strip uses the new bar, says which page is on screen, and the window check presses it",
           "self.sb = StripBar(self, command=self.canvas.xview)" in gui and '"Page %d of %d" % (idx + 1, len(jobs))' in gui
           and 'self.step("layout: QUEUE over NEEDS REVIEW | tools | picture, buttons, THIS PAGE | step list | COMPLETED", line)' in gui)     # (v0.36.95: the strip gave way to the belts; the window check presses those)
@@ -5478,7 +5517,7 @@ def v79_paint_box_tools():
     _b, (_x0, my0, _x1, my1) = boxed(mutant(("PAINT_PAD = 1.0 ", "PAINT_PAD = 0.0 ")))
     check("stroke box (mutant): with no room the box is only the stroke (%.0f px high)" % (my1 - my0), my1 - my0 < 14, (my0, my1))
     check("stroke box: nothing marked, no box", cc.stroke_box((H, W), [[]], width) is None)
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("window: a painted edit replays under its stroke; live edits go through the same limit; Keep colour is not guarded; Tab switches",
           "r = _apply_edit_box(clean, ref, base, e, aux)" in gui and "cc.limit_to_strokes(" in gui and "new, edit = self._painted(job.clean, new, edit)" in gui
           and 'PAINT_UNGUARDED = {"keepcol", "protect"}' in gui and 'self.bind("<Tab>", self._tab_mark)' in gui and "cc.stroke_box(job.clean.shape" in gui)
@@ -5603,7 +5642,7 @@ def v77_finalize_box():
     """v0.36.77: a box counts the pages while Finalize saves them ("Saving cleaned page 3 of 20", "Converting page 1 of 10"). The wording rule is taken out
     of the program text and run; broken copies must fail. (--window-check clicks Finalize on 7 cleaned and 1 converted page and reads the box.)"""
     import ast
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
 
     def rule(text):
         node = next(n for n in ast.parse(text).body if isinstance(n, ast.FunctionDef) and n.name == "finalize_lines")
@@ -5633,7 +5672,7 @@ def v73_slider_view():
     of the program text and run on a stand-in window; broken copies must fail. (--window-check and a real-window script drag it for real.)"""
     import ast, tempfile, types
     from PIL import Image
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
 
     def methods(text):
         app = next(n for n in ast.parse(text).body if isinstance(n, ast.ClassDef) and any(isinstance(m, ast.FunctionDef) and m.name == "toggle_view" for m in n.body))
@@ -5680,7 +5719,7 @@ def v73_slider_view():
 def v72_pick_pages():
     """v0.36.72: Ctrl + click and Shift + click in the thumbnail strip pick pages, as in Windows Explorer. The picking rule is taken out of the program text and run; a broken copy must fail."""
     import ast
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
 
     def rule(text):
         node = next(n for n in ast.parse(text).body if isinstance(n, ast.FunctionDef) and n.name == "strip_select")
@@ -5707,7 +5746,7 @@ def v71_process_then_finalize():
     program text and run for real (no screen needed; --window-check does the same steps in the real window). Broken copies must fail."""
     import ast, os, queue, tempfile, threading, time, traceback, types
     from PIL import Image
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     rng = np.random.default_rng(5)
     px = rng.integers(0, 256, (90, 60, 3), np.uint8)
     ls = lambda d: sorted(p.name for p in Path(d).iterdir()) if Path(d).exists() else []
@@ -5715,7 +5754,7 @@ def v71_process_then_finalize():
     def ns_of(text):
         tree = ast.parse(text)
         ns = {"sys": sys, "threading": threading, "queue": queue, "traceback": traceback, "os": os, "Path": Path, "cc": cc, "time": time, "log_error": lambda *_a: None, "shutil": __import__("shutil"),
-              "tempfile": tempfile, "WORK_PREFIX": "ComicPageCleaner_work_", "WORK_LOCK": "in_use.lock", "json": __import__("json"), "job_sig": lambda j: j.sig}
+              "tempfile": tempfile, "WORK_PREFIX": "ComicPageCleaner_work_", "WORK_LOCK": "in_use.lock", "json": __import__("json"), "job_sig": lambda j: j.sig, "edit_sig": lambda j: __import__("json").dumps([j.edits, j.sig], default=str, sort_keys=True)}
         want = {"Saver", "needs_check", "drop_work", "clear_old_work"}
         app = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "App")
         keep = {"_final_key", "_due", "_unready", "_unfinal", "_mark", "_out", "_dst", "_prefetch", "_settled", "_saved_on_demand", "_saved_in_memory", "_changed_since_save", "_edit_sig",
@@ -5814,7 +5853,7 @@ def v70_pick_folders():
     """v0.36.70: Open folder takes several folders at once (Windows' own folder window). Here: what happens with the answer, the start folder and the fall-back; on Windows also the
     real window, opened and closed again."""
     import tempfile, threading, time, os, types
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
 
     def part(text, a, b):
         i = text.index(a)
@@ -5887,7 +5926,7 @@ def v70_replace_old_copies():
     original, never when the new file is not there, never when two originals share the name, and an older save never removes a newer one. Broken copies must fail."""
     import subprocess, tempfile, threading, queue, traceback, time, os
     from PIL import Image
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     ls = lambda d: sorted(p.name for p in Path(d).iterdir())
 
     def fresh(td, name, originals=("p1.jpg",), outs=("p1.webp", "p1.png")):
@@ -6005,7 +6044,7 @@ def v68_update_and_release():
     publishes after the tests and the setup test pass. A broken copy of the check (one that also offers the same version) must fail."""
     import ast, io, re, json as _json
     root = Path(__file__).resolve().parent
-    src = root / "comic_cleaner_gui.py"
+    src = GuiText()
     if not src.exists():
         check("update: (skipped - the interface file is not here)", True)
         return
@@ -6160,7 +6199,7 @@ def v65_no_quick_clean():
         txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
         sec = txt.split("0.36.65 NO QUICK")[1].split("0.36.64 THE MIDDLE")[0]
         check("changelog: 0.36.65 names the complaint, the fix, the limits and what is unchanged", all(t in sec for t in ("quickly cleans", "Clean now", "Save and Next page", "LIMITS", "NOT CHANGED")), None)
-    gui = (here / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("undo: step changes are remembered (snapshot per change) and Undo takes them back newest first, in order with the hand fixes", "def _step_snapshot" in gui and "def _step_restore" in gui and "job.step_undo.append" in gui and "step_undo[-1][\"hist\"] == len(job.history)" in gui and "UNDO. \"Undo should revert" in txt if (here / "CHANGELOG.txt").exists() else True, None)
     check("no quick clean: the status line no longer promises a timer and the safety net is an hour", "STEP_RERUN_MS = 3600000" in gui and "seconds after your last change" not in gui, None)
 
@@ -6172,7 +6211,7 @@ def v64_column_fit():
         txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
         sec = txt.split("0.36.64 THE MIDDLE")[1].split("0.36.63 A SAVED")[0]
         check("changelog: 0.36.64 names what was seen, the fix, the real-window check, the limits and what is unchanged", all(t in sec for t in ("480", "Clean now", "real window", "LIMITS", "NOT CHANGED")), None)
-    gui = (here / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("column: 480 px wide, hint on its own line, Clean now full width", "WIDTH = 480" in gui and "self.lbl_tune.pack(fill=\"x\", pady=(0, 2))" in gui and "self.btn_apply.pack(fill=\"x\", pady=(4, 0))" in gui, None)
 
 
@@ -6183,7 +6222,7 @@ def v63_saved_steps_and_deferred_clean():
         txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
         sec = txt.split("0.36.63 A SAVED")[1].split("0.36.62 SKIP")[0]
         check("changelog: 0.36.63 names both changes, Clean now, the 3 seconds, the limits and what is unchanged", all(t in sec for t in ("Save changes", "Clean now", "3 seconds", "LIMITS", "NOT CHANGED")), None)
-    gui = (here / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("saved page: the step handlers wait for the tools first (_after_ready)", "def _after_ready" in gui and gui.count("@_after_ready") >= 6, None)
     check("deferred clean: no quick automatic clean (the pause is an hour, a safety net) and a Clean now button counts the waiting changes", "STEP_RERUN_MS = 3600000" in gui and "def _apply_now" in gui and "def set_pending" in gui and "Reprocess  (%d change" in gui, None)
 
@@ -6195,7 +6234,7 @@ def v62_skip_and_columns():
         txt = (here / "CHANGELOG.txt").read_text(encoding="utf-8", errors="replace")
         sec = txt.split("0.36.62 SKIP")[1].split("0.36.61 PARCHMENT")[0]
         check("changelog: 0.36.62 names the copy, the types, the failure case, the new middle column and the limits", all(t in sec for t in ("plain", "converted", "could NOT be copied", "Report...", "LIMITS", "NOT CHANGED")), None)
-    gui = (here / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("skip (v0.36.71): the Skip button is gone; Convert only does its job (byte copy for the same type, converted otherwise)",
           "def skip(" not in gui and "def _write_original" not in gui and '"copy_from": job.path} if conv and cc.same_file_type(job.path, out)' in gui and 'load="original" if conv' in gui, None)
     i = gui.index("class AssistantPanel")
@@ -6937,7 +6976,7 @@ def v113_next_flagged():
     r.jobs[3].reviewed = False
     m = gui_mutant(("    def _next_unsaved(self, after, review=True, back=True):", "    def _next_unsaved(self, after, review=False, back=True):"))
     check("mutant: flagged saved pages not counted - Save & next stays put - noticed", m.App._next_unsaved(r, 1) is None)
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("the summary check passes review=False", "self._next_unsaved(-1, review=False) is None" in gui)
 
 
@@ -7012,7 +7051,7 @@ def v111_busy_words_red_tools():
                     "        return []"))
     r._conv_batch = list(r.jobs)
     check("converting (mutant): no page marked - noticed", m.App._converting_now(r) == [])
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("run: the page being cleaned says Cleaning (Converting for a converted page)", '"Converting" if j.conv else "Cleaning"), False)' in gui)
     check("small pages: Cleaning / Converting on a second line, other words cut to the number",
           'BELT_BUSY_WORDS = ("Cleaning", "Converting")' in gui and 'word = ("%s\\n%s" % (num_, what_)) if what_ in BELT_BUSY_WORDS else num_' in gui)
@@ -7059,7 +7098,7 @@ def v110_reprocess_when_asked():
     check("saved page (mutant): cleaning the page at the first change - noticed", rm.prepared == [1] and ran == [])
     job.state = "pending"
     check("a page not saved yet is not taken this way (it is cleaned by Finish remaining / Clean this page)", g.App._lazy_step_job(r) is None)
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("the button reads 'Reprocess (n changes)' and the status line says to make all the choices first",
           '"Reprocess  (%d change%s)"' in gui and "make all your choices, then press 'Reprocess'" in gui and "STEP_RERUN_MS = 3600000" in gui)
 
@@ -7121,7 +7160,7 @@ def v109_run_slider():
     vb.auto_accept = False
     g.App._sync_view_box(vb)
     check("run (v0.37.26): the Slider / Side by side buttons are hidden while processing, back after", off and bool(packed))
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("run: the copy is made when a page is done, dropped for a converted page and when the run ends",
           "self._run_ref = Image.fromarray(job.ref) if ok_ else None" in gui and gui.count("self._run_ref = None") >= 2)
 
@@ -7188,7 +7227,7 @@ def v108_convert_pause_stop():
     g.App._set_conv(r3, r3.jobs, "all")
     check("a second Convert click while saving is refused (nothing unticked) (%r)" % r3.status.cget("text"),
           all(j.conv for j in r3.jobs) and "Stop in the save window first" in r3.status.cget("text"), r3.status.opts)
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("converted pages go to the saver CONV_AHEAD (4) at a time (v0.37.51: more of the quick JPG pages, see v145), none while paused",
           "CONV_AHEAD = 4" in gui and 'if getattr(self, "_conv_paused", False) or sum(1 for j_, _k, _o in self._direct if j_.conv and self._quick_page(j_) == quick) '
           '>= self._conv_ahead(quick):' in gui)
@@ -7297,7 +7336,7 @@ def v106_saving_shown():
     check("save window: all written - 'All 4 converted page(s) are saved', the batch ends (%r)" % r._save_lbl.opts.get("text"),
           r._save_lbl.opts.get("text") == "All 4 converted page(s) are saved" and r._conv_batch == [], r._save_lbl.opts)
     check("v0.37.12: the status line says they are saved, and where", "All 4 converted page(s) are saved as originals in" in r.status.opts.get("text", ""), r.status.opts)
-    gui_ = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui_ = gui_source()
     check("v0.37.12: a Convert all button beside Convert issue when 2 or more issues are open",
           "([self.btn_conv_every] if many else []) + [self.btn_more])" in gui_ and "many = self._many_issues()" in gui_   # (v0.37.36: labelled, More last)
           and "command=self.toggle_conv_every" in gui_)
@@ -7306,7 +7345,7 @@ def v106_saving_shown():
     rm = fake(m, written={0}, writing={1, 2, 3})
     check("save window (mutant): counting pages handed over as saved shows '4 of 4' too early - noticed (%r)" % rm._save_lbl.opts.get("text"),
           rm._save_lbl.opts.get("text") != "1 of 4 pages converted", rm._save_lbl.opts)
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("COMPLETED counts written files only, the ones being written as 'N being saved...' (v0.37.50: not the converted pages still waiting)",
           "written = sum(1 for k in done_now if self._saved_now(self.jobs[k]) and not self._saving(self.jobs[k]))" in gui
           and "self.lbl_comp.configure(text=str(written))" in gui and '"%d being saved..." % busy' in gui
@@ -7444,7 +7483,7 @@ def v104_clean_only_when_asked():
     finally:
         put()
     check("mutant: the 0.37.4 way (clean on Enter) is noticed (%s)" % r2.log, ("clean", 0) in r2.log and ("goto", 1) not in r2.log, r2.log)
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("show(): the clean-on-open is behind CLEAN_ON_OPEN", "        if CLEAN_ON_OPEN and self.walk and not self.auto_accept:" in gui)
     check("Enter on a waiting page reads 'Next  (Enter)'", 'text = "Clean this page  (Enter)" if CLEAN_ON_OPEN else "Next  (Enter)"' in gui)
 
@@ -7523,7 +7562,7 @@ def v102_fewer_counts():
     r._paused = False
     txt_m = m.App._run_text(r)
     check("running line (mutant): the old count comes back and the check sees it (%r)" % txt_m.split("\n")[0], "71" in txt_m)
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     for txt_, what in (('self.lbl_page.configure(text="%s   [%s]" % (job.rel, self.save_status(job)))', "the page's name without 'Page 7 of 108'"),
                        ("self.btn_all.configure(text=CLEAN_ALL_TEXT, state=", "Finish remaining images without a count"),
                        ("self.btn_conv_all.configure(text=CONV_ISSUE_TEXT if self._many_issues() else CONV_ALL_TEXT,", "Convert issue / Convert all without '(3 of 8)'"),
@@ -7730,7 +7769,7 @@ def v98_white_gap():
     check("spots: the fix is replayed the same way when the page is cleaned again", r is not None and np.abs(r[0].astype(int) - direct.astype(int)).max() <= 1)
     m = gui_mutant(("    out, n2 = cc.fill_white_dots(out, box, dots_params(s), di)", "    n2, di = 0, {}"))
     check("spots (mutant): Spots that only removes specks is noticed - the check can fail", m.spots_fix(sp, box)[0][410, 311].min() > 0.95)
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("spots: the Clean group is Stain, Spots, Eraser; D opens Spots (v0.37.29: H is Move)",
           [t for t, _l, _k in g.GROUP_TOOLS["clean"]] == ["fix", "specks", "eraser", "tint"] and g.TOOL_LABEL["specks"] == "Spots"
           and '("h", self.toggle_move)' in gui and '("d", self.toggle_specks_mode)' in gui)
@@ -7823,7 +7862,7 @@ def v96_one_list():
     --window-check ('one list of every step')."""
     import ast
     here = Path(__file__).resolve().parent
-    gui = (here / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
 
     def entries(text):
         tree = ast.parse(text)
@@ -7935,7 +7974,7 @@ def v95_construction_line():
     if g is None:
         print("  skipped: tkinter is not installed"); return
     here = Path(__file__).resolve().parent
-    gui = (here / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     on = lambda ks, n=10: [(k, k in ks) for k in range(n)]
     check("order: TO DO starts with the page after the one on screen, then the later ones, then any skipped before it",
           g.belt_order(on({1, 5, 6, 8}), 4, True) == [5, 6, 8, 1], g.belt_order(on({1, 5, 6, 8}), 4, True))
@@ -8006,7 +8045,7 @@ def v94_bottom_row():
     if g is None:
         print("  skipped: tkinter is not installed"); return
     here = Path(__file__).resolve().parent
-    gui = (here / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     t0 = 1000.0
     even = [t0 + 10 * k for k in range(1, 5)]                       # 4 pages, 10 s each
     check("time left: 24 pages at 10 s a page reads 'about 4 min left (10 s a page)'", g.run_time_left(even, t0, 24) == "about 4 min left (10 s a page)", g.run_time_left(even, t0, 24))
@@ -8112,7 +8151,7 @@ def v91_clean_all_direct():
         r.status = types.SimpleNamespace(configure=lambda **k: None)
         r.clean_all_remaining()
         return r.went, r.ran, r._batch_save
-    gui = (here / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("clean all: one click with 3 books open and nothing saved starts the run at once (no pages to look at first)", run(gui) == ([], [False], True))
     try:
         old = subprocess.run(["git", "show", "4934d8d:comic_cleaner_gui.py"], cwd=here, capture_output=True, text=True, encoding="utf-8").stdout
@@ -8132,7 +8171,7 @@ def v91_clean_all_direct():
     if g is not None:
         named = lambda m: m.CLEAN_ALL_TEXT == "Clean all"
         check("finish: the button is called Clean all, like Convert all beside it (v0.37.56; was Process remaining images)", named(g))
-        src_ = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+        src_ = gui_source()
         check("finish: no message or hover text says the old name (v0.37.56)", src_.count("Process remaining images") == 1 and 'was "Process remaining images"' in src_ and g.CONV_ALL_TEXT == "Convert all")
         check("finish (mutant): the old name is noticed - the check can fail", not named(gui_mutant(('"Clean all", "Push to Completed', '"Process remaining images", "Push to Completed'))))
         src = gui
@@ -8269,7 +8308,7 @@ def v88_next_unsaved():
     looked for the next page not saved starting AT the page on screen, so it found that page again. start_walk is taken out of the program text and run
     with stand-ins; a broken copy (the old search) must fail."""
     import ast, types
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
 
     def run(text, walk, idx, unsaved):
         tree = ast.parse(text)
@@ -8324,7 +8363,7 @@ def v85_tools_fold():
     """v0.36.85 folded the fix tools with F; v0.37.22 ('Fix tools are permanently static. Remove the Hide (F) button/label, the F keyboard shortcut
     binding, and any unused visibility/toggle state'): the tools are always open; F is not bound to folding; the fold is not remembered.
     Broken copies must fail."""
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("no 'hide (F)' label on the FIX TOOLS card", 'text="hide  (F)"' not in gui)
     check("F is not bound to folding the tools", '("f", self.toggle_tools_section)' not in gui)
     check("the tools are always open, not read from the settings", "self.tools_open = True                                    # v0.37.22" in gui
@@ -8389,7 +8428,7 @@ def v115_layout_queue_review_completed():
     m4 = gui_mutant(("    return (STRIP_W, DETAILS_COL_MIN) if W >= WIDE_WINDOW else (STRIP_W_NARROW, DETAILS_COL_MIN_NARROW)",
                      "    return (STRIP_W, DETAILS_COL_MIN)"))
     check("1560 px (mutant): no narrowing is noticed", m4.strip_widths(1544) != (g.STRIP_W_NARROW, g.DETAILS_COL_MIN_NARROW))
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     for txt_, what in (('self.belt_todo = PagedStrip(lcol, "QUEUE"', "QUEUE is a paged column"),
                        ('comp = PagedStrip(line, "COMPLETED"', "COMPLETED is a paged column"),
                        ("cap=REVIEW_SLOTS,", "NEEDS REVIEW capped"),
@@ -8546,7 +8585,7 @@ def v118_banner_edge_and_tall_tools():
     check("banner edge: part of the band in colour - not a banner", cc.find_footer_banner(b) == 0)
     c = page(); c[-83:, ::7] = 120
     check("banner edge: grey stripes in the band (not black and white) - not a banner", cc.find_footer_banner(c) < 80)
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("tools: the tall card in every window (CARD_TALL)", "CARD_TALL = True " in gui and "self._card_layout(not CARD_TALL and W" in gui)
     check("tools: the five groups on one line (v0.37.36), names above their controls, Undo / Reset page at the foot",
           "b_.grid(row=0, column=k_, padx=(0, 3)" in gui and 'fr.grid(row=r_, column=0, columnspan=2, sticky="w"' in gui and "self._undo_box.pack(side=\"bottom\"" in gui)
@@ -8648,7 +8687,7 @@ def v119_fill_area_slider_enrich():
     check("fill: one outline (Free-form's kind) still works as before", cc.poly_mask(a.shape, [(0.1, 0.1), (0.5, 0.1), (0.5, 0.5)])[60, 200] > 0)
     # the window: Fill area in place of Free-form
     check("fill: every tool that had Free-form has Fill area", all("lasso" not in v for v in g.TOOL_MODES.values()) and "fill" in g.TOOL_MODES["specks"])
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("fill: the button is called Fill area and a saved Free-form choice becomes Fill area",
           'text="Fill area", width=8, value="fill"' in gui and '_mw = {"lasso": "fill"}.get(cfg.get("mark_with")' in gui)
     check("fill: the Brush size line is Colour match while Fill area is on", 'self.lbl_size_name.configure(text="Colour match" if fill else "Brush size")' in gui)
@@ -9191,7 +9230,7 @@ def v130_pen_marks():
             bad = "error %s" % ex
         check("pen / pencil mark mutant (%s) fails" % name, bad is not True, str(bad))
 
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("pen tool: in Repair with key K", '("pen", "Pen / pencil", "K")' in gui and '("k", self.toggle_pen_mode)' in gui)
     gm = gui_mutant()
     if gm is not None:
@@ -9299,7 +9338,7 @@ def v131_apply_choices_to_similar():
     m = gui_mutant(('            for k_, v_ in ov.items():\n                self._set_override(j, k_, v_)', '            pass'))
     _n, d2, _w, _a = run(m)
     check("similar choices (mutant): options not given - noticed", d2.overrides != ov)
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("similar choices: a button in FIX TOOLS (v0.37.53; Shift+M)", 'PageButtons(' in gui and '5: "Similar pages..."' in gui and "(5, lambda: self.apply_to_similar())" in gui)
     check("similar choices: from Trim / rotate only the trim / rotate goes", "ov, tone = ({}, []) if own_only else copyable_choices(job)" in gui)
 
@@ -9417,7 +9456,7 @@ def v132_cbz_in_and_out():
         (out / "Folder" / "1.webp").write_bytes(b"x")
         b.jobs = [type("J", (), {"rel": Path("Folder") / "1.jpg", "path": plain / "1.jpg"})()]
         check("cbz: a comic opened as a folder is not packed", gm.App._pack_cbz_comics(b) == [])
-        gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+        gui = gui_source()
         check("cbz: the Open files window offers .cbz", '("Comics (.cbz)", "*.cbz")' in gui and "self._cbz_made = self._pack_cbz_comics()" in gui)
 
     import os
@@ -9502,7 +9541,7 @@ def v133_book_recipes():
           used == "Terry-Toons" and a.opts.vibrance == 1.3 and a.set_to is a.opts and a.fmt_to == "png" and a.jobs[0].overrides.get("page_kind") == "cover"
           and a.jobs[1].want_sig == "sig")
     check("recipes: comics of two series, or another series, use none", none_ is None and b.opts is base and other is None and c.fmt_to is None)
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("recipes: in More (save, list), and used when a comic is opened", 'label="Save as book recipe..."' in gui and 'label="Book recipes..."' in gui
           and "used = self._use_recipe(folders)" in gui)
 
@@ -9571,7 +9610,7 @@ def v134_find_damage():
               n == 1 and app.made and app.made[0]["kind"] == "pen" and app.made[0].get("found") and float(Lm[180:330, 140:270].min()) > 35)
         other = type("J", (), {"clean": a8})()
         check("find damage: nothing is fixed when another page is on screen", gm.App._fix_damage(app, other, sug) == 0)
-        gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+        gui = gui_source()
         check("find damage: a button in FIX TOOLS (v0.37.53), and F", '6: "Find damage  (F)"' in gui and "(6, lambda: self.find_damage())" in gui and '("f", self.find_damage)' in gui)
 
     src = Path(__file__).resolve().parent / "regress_pages" / "terrytoons066_pen" / "original.jpg"
@@ -9591,7 +9630,7 @@ def v135_steady_page_row_and_move():
     move when the words or the page change; Move (H) is a button over the picture, there with or without a tool, and picking a tool ends it.
     The real window is checked by --window-check ('Move button over the picture; THIS PAGE buttons keep their place')."""
     import ast as _ast
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
 
     def build(src):
         app = next(n for n in _ast.parse(src).body if isinstance(n, _ast.ClassDef) and n.name == "App")
@@ -9678,7 +9717,7 @@ def v128_harden():
     import tempfile
     import threading
     import time as _t
-    import comic_cleaner_gui as g
+    g = gui_mutant()
     import contextlib
     import shutil
     from PIL import Image
@@ -9803,7 +9842,7 @@ def v128_harden():
     check("harden: the second big page waits for the first; one bigger than the whole budget runs alone (%s)" % order,
           order[:2] == ["A+", "A-"] and order[-2:] == ["C+", "C-"])
     import types
-    gsrc = Path(g.__file__).read_text(encoding="utf-8")
+    gsrc = gui_source()
     old4 = "            while self.n and self.used + gb > self.budget:"
     assert gsrc.count(old4) == 1
     i4, j4 = gsrc.index("class MemoryGate:"), gsrc.index("MEMORY_GATE = MemoryGate()")
@@ -9945,7 +9984,7 @@ def v124_apply_similar_why_golden():
     src_g = (Path(__file__).resolve().parent / "golden_tests.py").read_text(encoding="utf-8")
     check("golden: a new page is listed, not failed, and --accept makes it an ordinary page",
           'new = [s for s in missing if man["samples"][s].get("new")]' in src_g and 'man["samples"][s].pop("new", None)' in src_g and hasattr(gt, "main"))
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("golden: the tick box is off unless chosen before, and only where the golden pages are",
           'cc.load_config().get("sample_to_golden", False)' in gui and "self.var_gold = tk.BooleanVar(value=keep and has_gold)" in gui)
 
@@ -10076,7 +10115,7 @@ def v117_bold_text_and_layout():
     r = g.apply_edit(a8, None, None, {"kind": "bold", "box": (0, 0, 1, 1), "strength": 1.0})
     check("bold: a recorded Bold text edit is replayed when the page is cleaned again", r is not None and r[1].get("bold_boxes") == 1 and np.abs(r[0].astype(int) - a8.astype(int)).max() > 10)
     check("bold: its line in the hand-fix list reads 'Lettering made bolder'", "Lettering made bolder" in g.edit_label({"kind": "bold", "box": (0, 0, 1, 1)}))
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("bold: J switches it on, the box / brush / free-form all reach it, and it has a Strength", '("j", self.toggle_bold_mode)' in gui and '"bold": "bold_marked"' in gui
           and "self.bold_marked((x0, y0, x1, y1))" in gui and g.STRENGTH_UI.get("bold") == (30, 170, "strength") and g.PAINTABLE.get("bold") == "bold")
     check("bold: it is an edit like the others (Z undoes it, Reset page takes it off)", 'self._commit_edit(out, "bold_boxes"' in gui)
@@ -10113,7 +10152,7 @@ def v114_hex_brush_letters():
     mb = gui_mutant(("    t = 0.35 + 0.65 * min(max(float(level), 0.0), 1.0)", "    t = 1.0"))
     check("brush (mutant): a colour that does not follow the strength - noticed", mb.brush_ring_colour("#ff3b30", 0.0) == "#ff3b30")
     check("Letters: the group button fits (7 letters) and keeps its key and action", ("letter", "Letters", "clean_text") in g.TOOL_GROUPS)
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("keys: number keys, Z / V / L and 0 stand aside while typing in a text box",
           "row_key = hk(lambda n=_n: self.assistant.toggle_row_number(n))" in gui and "win.bind(key, hk(fn))" in gui and 'self.bind("0", hk(self.fit))' in gui)
     check("brush outline: a dark ring under the coloured one and the clamp", 'outline="#000000", width=3, tags="brushcur"' in gui
@@ -10126,7 +10165,7 @@ def v84_review_flow():
     program text and run (no screen needed; --window-check presses the real buttons). Broken copies must fail."""
     import ast, os, queue, tempfile, threading, time, traceback, types
     from PIL import Image
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     px = np.random.default_rng(8).integers(0, 256, (90, 60, 3), np.uint8)
     keep = {"_final_key", "_due", "_out", "_dst", "_dst_o", "_changed_since_save", "_edit_sig", "_submit_final", "_saved_copy", "_saved_now", "_saving", "_left_to_clean",
             "_next_unsaved", "_walk_clean", "_walk_prepare", "_save_converts", "_queue_save", "_needs_reclean", "_reclean", "_drop_stage", "_direct_poll",
@@ -10135,7 +10174,7 @@ def v84_review_flow():
     def ns_of(text):
         tree = ast.parse(text)
         ns = {"threading": threading, "queue": queue, "traceback": types.SimpleNamespace(print_exc=lambda: None), "os": os, "Path": Path, "cc": cc, "time": time,
-              "log_error": lambda *_a: None, "json": __import__("json"), "job_sig": lambda j: j.sig, "Image": Image,
+              "log_error": lambda *_a: None, "json": __import__("json"), "job_sig": lambda j: j.sig, "edit_sig": lambda j: __import__("json").dumps([j.edits, j.sig], default=str, sort_keys=True), "Image": Image,
               "needs_check": lambda j: bool(getattr(j, "review", None) and not getattr(j, "reviewed", False) and not getattr(j, "conv", False))}   # (v0.37.21: _next_unsaved counts pages waiting for an OK)
         app = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "App")
         cls = ast.ClassDef(name="Rules", bases=[], keywords=[], body=[m for m in app.body if isinstance(m, ast.FunctionDef) and m.name in keep], decorator_list=[], type_params=[])
@@ -10464,7 +10503,7 @@ def v138_right_thumbnail():
     for _i in range(30):
         m.strip_photo(cache, Image.new("RGB", (8, 8)), 4, 4, 10)
     check("v138 the kept pictures stay within their limit", len(cache) <= 10, len(cache))
-    src = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    src = gui_source()
     check("v138 every strip uses it", src.count("strip_photo(self._photos, ") == 4 and "self._photos[key]" not in src)
 
 
@@ -10584,7 +10623,7 @@ def v140_remove_typing():
     g = gui_mutant()
     if g is None:
         return
-    src = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    src = gui_source()
     check("v140 Typing is in Repair, and both choices are buttons in FIX TOOLS (v0.37.53)", ("typing", "Typing...", "") in g.GROUP_TOOLS["repair"]
           and "(7, lambda: self.remove_ia())" in src and "(8, lambda: self.open_typing())" in src and g.PageButtons.TEXT[7] == "Remove Internet Archive logo")
 
@@ -10688,7 +10727,7 @@ def v142_no_page_open():
     check("v142 (mutant): the last page not opening again - noticed", a.went == [])
     m = gui_mutant(("        if getattr(self, \"_finished\", False) and not self.auto_accept:\n            return None", "        if False:\n            return None"))
     check("v142 (mutant): Z working on a page you cannot see - noticed", m.App._cur(stub(m, True)) is not None)
-    src = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    src = gui_source()
     q = src[src.index("    def _quit(self):"):]
     q = q[:q.index("\n    def ", 10)]
     check("v142 the warning at Quit says where the button is now", "More \\u25be > %s" in q and "TO DO belt" not in q)
@@ -10837,7 +10876,7 @@ def v144_queue_while_converting():
     # not touched: a page ticked by hand (not by Convert issue) and saved on its own, and cleaning
     r = draw(g, n=4, written=(0,), writing=(1,), batch=(), asked=(), plain=(2, 3), idx=2)
     check("v144 one page pushed as original leaves the line at once, as before", said(r) == ("1 to do", "1", "1 being saved...") and r.comp_box.ks == [0, 1], (said(r), r.comp_box.ks))
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("v144 pages handed over are drawn as Converting at once", "handed = handed or job.conv" in gui and "        if handed:" in gui)
     check("v144 Convert issue marks its pages; a tick by hand does not", "j.conv = j.conv_asked = on" in gui and "j.conv = on\n            j.conv_asked = False" in gui)
     def untick(mod):                                              # the page's own Convert only box, clicked while a convert is going on
@@ -11097,7 +11136,7 @@ def v146_clean_issue():
         except Exception:
             seen = True
         check("v146 (mutant): %s - noticed" % what, seen)
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("v146 the button shows only with 2 or more issues open, before Convert issue", "([self.btn_clean_issue] if many else []) + [self.btn_conv_all]" in gui and g.CLEAN_ISSUE_TEXT == "Clean issue")
 
 
@@ -11341,7 +11380,7 @@ def v148_pulled_back_page():
     check("v148 the summary names what was done, by type (%r)" % said, said == "Your fixes:  1 hand fix\nPaper & stains:  Stain & Foxing\nColour:  Spot Color\nBlack ink & light:  Auto lighting", said)
     m = gui_mutant(("groups.setdefault(where.get(key, OTHER_CHANGES), [])", "groups.setdefault(OTHER_CHANGES, [])"))
     check("v148 (mutant): everything in one heap - noticed", len(seen(m)[0]) != 4)
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("v148 Return to Queue / Push to Completed share the row under the picture, half each",
           "self._nav_row = ttk.Frame(ccol)" in gui and 'icon_button(self._nav_row, "next"' in gui and 'icon_button(self._nav_row, "back"' in gui and 'uniform="nav"' in gui)
 
@@ -11497,7 +11536,7 @@ def v149_tools_and_flows():
               and g.App._ok_to_drop(w, "a", "b") is True, asked)
     finally:
         g.ask_choice = real
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     q = gui[gui.index('            if ans == "wait":'):][:420]
     check("v149 Wait, then quit goes on with a paused conversion", 'if getattr(self, "_conv_paused", False):' in q and "self._conv_pause()" in q)
 
@@ -11569,7 +11608,7 @@ def v150_one_ok_button():
     g = gui_mutant()
     if g is None:
         print("  skipped: tkinter is not installed"); return
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("v150 there is no Approve button", "btn_approve" not in gui and "approve_page" not in gui and 'text="Approve"' not in gui)
 
     def flagged(k):
@@ -11710,7 +11749,7 @@ def v151_queue_and_wrong_colour():
         return w.pane_c._split_drawn, w.pane_c.split, w.tool, "drag the yellow handle" in w.said
     check("v151 Slider clicked while a fix tool is on: the tool goes off and the slider is there", slider(gg) == (True, 0.5, None, True) == slider(gg, "side"), slider(gg))
     check("v151 ... a handle left at the edge comes back to the middle", slider(gg, split=0.02)[1] == 0.5, slider(gg, split=0.02))
-    check("v151 ... the button does that", "command=self.show_slider," in (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8"))
+    check("v151 ... the button does that", "command=self.show_slider," in gui_source())
     m = gui_mutant(("        if self._cur_tool() is not None or self.why_mode:\n            self._tools_off()\n", ""))
     check("v151 (mutant): the tool stays on and nothing shows - noticed", slider(m)[0] is False, slider(m))
 
@@ -11830,7 +11869,7 @@ def v152_white_letters_on_covers():
     src = Path(cc.__file__).read_text(encoding="utf-8")
     k = src.index("out, bf = whiten_bare_paper(out, _refb)")
     check("v152 the automatic step is for covers only", "if opts.cover and opts.color and not analyze_only" in src[k - 1400:k])
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("v152 the window gives Stain the original scan, when it is marked and when the page is cleaned again", gui.count("cc.fix_spot(") == 2 and gui.count(", orig=") == 2)
 
 
@@ -12378,7 +12417,7 @@ def v154_remove_tint():
     if g is None:
         print("  skipped: tkinter is not installed"); return
     # the panel
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     check("v154 Remove tint (R) is in the Clean group, with Brush, Box and Fill area and a Strength", ("tint", "Remove tint", "R") in g.GROUP_TOOLS["clean"] and g.TOOL_MODES["tint"] == g.TOOL_MODES["fix"]
           and g.STRENGTH_UI["tint"] == (10, 100, "strength") and g.PAINTABLE["tint"] == "untint" and '("r", self.toggle_tint_mode)' in gui)
 
@@ -12447,7 +12486,7 @@ def v155_change_a_fix():
     g = gui_mutant()
     if g is None:
         print("  skipped: tkinter is not installed"); return
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     rng = np.random.default_rng(6)
     pg = np.full((700, 520, 3), 240, np.uint8); pg[80:300, 60:460] = (214, 190, 120); pg[380:620, 60:460] = (70, 110, 180)
     for y in range(100, 280, 30):
@@ -12614,7 +12653,7 @@ def v156_aim():
     g = gui_mutant()
     if g is None:
         print("  skipped: tkinter is not installed"); return
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     rng = np.random.default_rng(8)
     pg = np.full((700, 520, 3), 240, np.uint8); pg[80:300, 60:460] = (214, 190, 120); pg[380:620, 60:460] = (70, 110, 180)
     pg = np.clip(pg + rng.integers(-3, 4, pg.shape[:2] + (1,)), 0, 255).astype(np.uint8)
@@ -12777,7 +12816,7 @@ def v157_find_and_share():
     g = gui_mutant()
     if g is None:
         print("  skipped: tkinter is not installed"); return
-    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    gui = gui_source()
     rng = np.random.default_rng(3)
     H, W = 1500, 1050
     page = np.empty((H, W, 3), np.float32); page[:] = (226, 208, 170); page *= np.linspace(1.0, .93, W, dtype=np.float32)[None, :, None]            # yellowed, darker to one side
@@ -12877,6 +12916,53 @@ def v157_find_and_share():
     check("v157 no method of the window is there twice or covered by a value of the same name", not twice and not fields, (twice, fields))
 
 
+def v165_the_parts_of_the_window():
+    """v0.37.69: the window is in parts (the folder window). The other tests join them into one text, so a part that lacks a name it uses, or two parts of App
+    with a method of the same name, would only show in the program itself. This looks at the real files."""
+    try:
+        import tkinter  # noqa: F401
+    except Exception:
+        print("  skipped: tkinter is not installed"); return
+    import ast, builtins, importlib, symtable
+    from window import PARTS
+    here = Path(__file__).resolve().parent
+    files = sorted(q.stem for q in (here / "window").glob("*.py") if q.stem != "__init__")
+    check("v165 the list names every part that is there, once", files == sorted(PARTS), (files, PARTS))
+
+    def lacks(text):
+        """Names a part uses that it neither has nor imports."""
+        top = symtable.symtable(text, "part", "exec")
+        have, out = {n.get_name() for n in top.get_symbols() if n.is_assigned() or n.is_imported() or n.is_namespace()}, set()
+
+        def walk(t):
+            for n in t.get_symbols():
+                if n.is_global() and n.is_referenced() and n.get_name() not in have and not hasattr(builtins, n.get_name()): out.add(n.get_name())
+            for c in t.get_children(): walk(c)
+        walk(top)
+        return sorted(out | {n.get_name() for n in top.get_symbols() if n.is_referenced() and n.get_name() not in have and not hasattr(builtins, n.get_name())} - {"__file__", "__name__"})
+
+    def later(name, text):
+        """Parts after this one in the list that it imports from: the start of a circle."""
+        return [n.module for n in ast.walk(ast.parse(text)) if isinstance(n, ast.ImportFrom) and (n.module or "").startswith("window.") and PARTS.index(n.module[7:]) >= PARTS.index(name)]
+    texts = {n: gui_source(n) for n in PARTS}
+    check("v165 every part has the names it uses", not any(lacks(t) for t in texts.values()), {n: lacks(t) for n, t in texts.items() if lacks(t)})
+    check("v165 ... also the file that starts the program", not lacks((here / "comic_cleaner_gui.py").read_text(encoding="utf-8")))
+    check("v165 a part only uses the parts before it", not any(later(n, t) for n, t in texts.items()))
+    broken = texts["app_tools"].replace("WhyPopup\n", "ContactSheet\n", 1)
+    check("v165 (mutant): a name that is not imported - noticed", broken != texts["app_tools"] and lacks(broken) == ["WhyPopup"], lacks(broken))
+    check("v165 (mutant): an import of a later part - noticed", later("strips", "from window.app import App\n") == ["window.app"])
+    app = importlib.import_module("window.app").App
+    seen, twice = {}, []
+    for c in app.__mro__:
+        if c.__module__.startswith("window."):
+            for k in vars(c):
+                if not (k.startswith("__") and k != "__init__") and k in seen: twice.append((k, seen[k], c.__name__))
+                seen.setdefault(k, c.__name__)
+    check("v165 no two parts of App have the same method", not twice and len(seen) > 350, twice)
+    import comic_cleaner_gui as g
+    check("v165 comic_cleaner_gui still answers for its parts, and only for them", g.ImagePane is importlib.import_module("window.picture").ImagePane and not hasattr(g, "no_such_thing"))
+
+
 def v164_hand_edits_not_saved():
     """v0.37.68: hand edits that could not be kept for later said nothing, while Quit promised that they were remembered."""
     import tempfile
@@ -12925,7 +13011,7 @@ def v164_hand_edits_not_saved():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (v164_hand_edits_not_saved, batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v153_fix_tools_apart_from_cleaning, v154_remove_tint, v155_change_a_fix, v156_aim, v157_find_and_share, v158_printed_tint_is_not_paper, v159_black_ink_page, v160_finished_issue_left_alone, v161_stain_down_to_the_paper, v162_convert_cuts_the_website_banner, v163_the_tint_in_the_box_and_nothing_else, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (v165_the_parts_of_the_window, v164_hand_edits_not_saved, batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v153_fix_tools_apart_from_cleaning, v154_remove_tint, v155_change_a_fix, v156_aim, v157_find_and_share, v158_printed_tint_is_not_paper, v159_black_ink_page, v160_finished_issue_left_alone, v161_stain_down_to_the_paper, v162_convert_cuts_the_website_banner, v163_the_tint_in_the_box_and_nothing_else, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:
