@@ -406,6 +406,18 @@ def dots_params(sens):
 
 
 RECENT_COLOURS, RECENT_BOOKS = 8, 60       # v0.37.63: colours shown for a book; books remembered
+# v0.37.73 ('pre-defined common skin colors to preselect from'): Add colour's Skin colours list. The third value says where a colour comes from: the dots of yellow, red
+# and blue it was printed with (cc.COMIC_PALETTE), "page" (measured on cleaned pages) or "" (mixed by eye for this list).
+SKIN_COLOURS = (
+    ("1940s to 1980s", (("Light flesh (the usual one)", "#F8C5B0", "Y25 R25 B0"), ("Pale flesh", "#FAE0D3", ""), ("Peach, on cream paper", "#EFCAA5", "page"),
+                        ("Faded flesh", "#E4B6A2", "page"), ("Pink flesh (romance comics)", "#F4C8DB", "Y0 R25 B0"), ("Golden tan", "#FBC189", "Y50 R25 B0"),
+                        ("Sunburned or flushed", "#F39374", "Y50 R50 B0"), ("Flesh in shadow", "#C08679", "Y50 R50 B25"))),
+    ("Brown", (("Light brown", "#D9A37B", ""), ("Golden brown", "#B7885B", "Y75 R50 B25"), ("Reddish brown", "#B5604F", "Y75 R75 B25"),
+               ("Brown", "#8F594E", "Y75 R75 B50"), ("Dark brown", "#6B4433", ""), ("Deep brown", "#4A2E24", ""))),
+    ("Modern comics", (("Fair", "#F3D5C3", ""), ("Medium", "#E0AC87", ""), ("Olive", "#C99A6B", ""), ("Tan", "#B5794F", ""))),
+    ("Monsters and aliens", (("Zombie green", "#87A188", "Y50 R25 B50"), ("Pale gray", "#BEB2B2", "Y25 R25 B25"), ("Green", "#80C79A", "Y50 R0 B50"), ("Bright green", "#8AC23E", "Y100 R0 B50"),
+                             ("Blue", "#6DCBF3", "Y0 R0 B50"), ("Purple", "#857FBD", "Y0 R50 B50"), ("Red", "#ED1244", "Y75 R100 B0"))),
+)
 PROTECT_MARK = "protected"    # v0.37.62: with a page's remembered fixes: its protected areas
 
 

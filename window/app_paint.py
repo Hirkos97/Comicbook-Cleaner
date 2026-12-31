@@ -372,6 +372,15 @@ class PaintPart:
             self._show_pencil()
         self.status.configure(text="%s. Mark where." % hx)
 
+    def take_skin(self, name, hx):
+        """v0.37.73: a colour from the Skin colours list is the colour of Add colour, painted flat (Texture copies from a spot on the page, and there is none)."""
+        self.pencil_rgb, self.pencil_src = tuple(int(hx[i:i + 2], 16) for i in (1, 3, 5)), None
+        self.var_tex.set(False)
+        if not self.pencil_mode:
+            self._toggle_tool("pencil")
+        self._show_pencil()
+        self.status.configure(text="%s, %s. Mark where." % (name, hx))
+
     def _show_pencil(self):
         hx = self._pencil_hex()
         try:

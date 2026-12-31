@@ -21,7 +21,7 @@ from window.basics import (
     TAPE_OFF_TEXT, TEXT_OFF_TEXT, TINT_OFF_TEXT, TOOL_GROUPS, TUNE_TIP, VIEW_BG, WHY_HINT, ZOOM_HINT, _TkBase, apply_dark_theme, group_button,
     hover_text, icon_button, latest_release, load_edits, log_error, tool_button, update_token
 )
-from window.edits import RECENT_COLOURS, STATE_COLOURS
+from window.edits import RECENT_COLOURS, SKIN_COLOURS, STATE_COLOURS
 from window.strips import (
     BELT_BG, Belt, CARD_EDGE, CARD_TALL, CARD_TITLE_FONT, COMP_W, PageButtons, PagedStrip, REVIEW_SLOTS, SHEET_BUTTON_TEXT, SHEET_BUTTON_TIP,
     STRIP_W, ThumbMaker, ThumbStrip
@@ -726,6 +726,21 @@ class App(PagesPart, FinishPart, OpenPart, StepsPart, ToolsPart, PaintPart, Undo
         self.ent_hex.bind("<<Paste>>", lambda e: self.after(10, lambda: self._hex_typed(final=True)), add="+")
         hover_text(self.ent_hex, lambda s: self.status.configure(text=s),
                    "Type or paste a colour as #RRGGBB or RRGGBB (Enter). The pencil paints with it; Pick or Alt + click takes one from the page.", tip=True)
+        pen_s = ttk.Frame(self.pencil_box)                                     # v0.37.73: skin colours to choose from
+        pen_s.pack(anchor="w", pady=(6, 0), before=pen_b)
+        self.btn_skin = ttk.Menubutton(pen_s, text="Skin colours", padding=(8, 2))
+        self.btn_skin.pack(side="left")
+        self._skin_menu, self._skin_pics = tk.Menu(self.btn_skin, tearoff=0), []
+        for g_, (title_, rows_) in enumerate(SKIN_COLOURS):
+            self._skin_menu.add_command(label=title_, state="disabled", columnbreak=(g_ == 2))      # (two columns: the list fits on a small screen)
+            for name_, hx_, _from in rows_:
+                pic_ = tk.PhotoImage(master=self, width=30, height=16)
+                pic_.put("#808080", to=(0, 0, 30, 16))
+                pic_.put(hx_, to=(1, 1, 29, 15))
+                self._skin_pics.append(pic_)                                    # (Tk does not keep a picture by itself)
+                self._skin_menu.add_command(label="  " + name_, image=pic_, compound="left", command=lambda n=name_, h=hx_: self.take_skin(n, h))
+        self.btn_skin.configure(menu=self._skin_menu)
+        hover_text(self.btn_skin, lambda s: self.status.configure(text=s), "Skin colours of old and new comics: choose one and paint with it. To match a face on this page exactly, Alt + click that face.", tip=True)
         self.var_tex = tk.BooleanVar(value=False)
         ttk.Radiobutton(pen_b, text="Flat colour", value=False, variable=self.var_tex, command=self._tex_changed).pack(side="left")
         ttk.Radiobutton(pen_b, text="Texture  (U)", value=True, variable=self.var_tex, command=self._tex_changed).pack(side="left", padx=(14, 0))
