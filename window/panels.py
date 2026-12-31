@@ -7,7 +7,7 @@ from tkinter import filedialog, ttk
 
 import comic_cleaner as cc
 import restoration_session as rs
-from window.basics import ACCENT, BG, EDGE_LABELS, EDGE_VALUES, FG, FONT, FONT_B, LINE, MUTED, OFF, TAGS, bind_wheel, hover_text
+from window.basics import ACCENT, BAD, BG, GOOD, PANEL, ROW_HEAD, ROW_SEL, EDGE_LABELS, EDGE_VALUES, FG, FONT, FONT_B, LINE, MUTED, OFF, TAGS, bind_wheel, hover_text
 from window.edits import CANVAS_LABELS, CANVAS_VALUES, CHANGED_DOT, ROW_OFF, ROW_ON, STEP_HELP, badge_words
 from window.strips import CARD_TITLE_FONT
 
@@ -548,16 +548,16 @@ class AssistantPanel(ttk.Frame):
         box.columnconfigure(0, weight=1)
 
         def note(e):
-            ttk.Label(col, text=("\u26a0 " if e["on"] == "warn" else "\u2022 ") + e["name"] + "  " + e["detail"], foreground="#ffb340" if e["on"] == "warn" else MUTED,
+            ttk.Label(col, text=("\u26a0 " if e["on"] == "warn" else "\u2022 ") + e["name"] + "  " + e["detail"], foreground=TAGS["warn"] if e["on"] == "warn" else MUTED,
                       wraplength=max(200, box.winfo_width() - 12), justify="left").pack(anchor="w")   # (v0.37.6: the narrow column)
         for e in notes:
             if e["on"] == "warn":                                         # (a warning is never folded away)
                 note(e)
         for t, lines in used:
-            head = tk.Frame(col, bg="#1c1c1f")
+            head = tk.Frame(col, bg=ROW_HEAD)
             head.pack(fill="x", pady=(8, 2))
-            tk.Label(head, text=t, bg="#1c1c1f", fg=FG, font=("Segoe UI", 10, "bold"), anchor="w").pack(side="left", padx=(6, 0), pady=2)
-            tk.Label(head, text=change_count(lines), bg="#1c1c1f", fg="#6fd39a", font=("Segoe UI", 9), anchor="e").pack(side="right", padx=(0, 8))
+            tk.Label(head, text=t, bg=ROW_HEAD, fg=FG, font=("Segoe UI", 10, "bold"), anchor="w").pack(side="left", padx=(6, 0), pady=2)
+            tk.Label(head, text=change_count(lines), bg=ROW_HEAD, fg=GOOD, font=("Segoe UI", 9), anchor="e").pack(side="right", padx=(0, 8))
             for e in lines:
                 self._m_line(col, e)
         self._m_fold(col, "unused", "Not needed on this page (%d)" % len(unused), unused, lambda e: self._m_line(col, e), "  -  open to force one")
@@ -584,19 +584,19 @@ class AssistantPanel(ttk.Frame):
 
     def _m_line(self, parent, e):
         on, en = bool(e["on"]), self.enabled
-        bg = "#1a2233" if e.get("changed") else BG
+        bg = ROW_SEL if e.get("changed") else BG
         fr = tk.Frame(parent, bg=bg, highlightthickness=2 if e["flag"] or e.get("picked") else 0, highlightbackground="#ffc800" if e.get("picked") else CHANGED_DOT)
         fr.pack(fill="x", pady=1, padx=(22 if e["kind"] == "edit" else 0, 0))
         if e["kind"] == "edit":
             e["w_line"] = fr
         clickable = en and e["act"] is not None
         mark = "\u25a3" if e["partial"] else ("\u2611" if on else "\u2610")
-        tick = tk.Label(fr, text=mark, bg=bg, fg="#3fa66b" if on else MUTED, font=("Segoe UI", 13), width=2, cursor="hand2" if clickable else "arrow")
+        tick = tk.Label(fr, text=mark, bg=bg, fg=GOOD if on else MUTED, font=("Segoe UI", 13), width=2, cursor="hand2" if clickable else "arrow")
         tick.pack(side="left")
         e["w_tick"] = tick                                            # (the window check clicks it)
         kids = [fr, tick]
         if e["kind"] == "edit" and e.get("remove") is not None:
-            x = tk.Label(fr, text="\u2716", bg=bg, fg="#ff6b6b", font=("Segoe UI", 9, "bold"), cursor="hand2" if en else "arrow")
+            x = tk.Label(fr, text="\u2716", bg=bg, fg=BAD, font=("Segoe UI", 9, "bold"), cursor="hand2" if en else "arrow")
             x.pack(side="right", padx=4)
             if en:
                 x.bind("<Button-1>", lambda ev, i=e["remove"]: self.on_remove_edit and self.on_remove_edit(i))
@@ -608,7 +608,7 @@ class AssistantPanel(ttk.Frame):
         txt.pack(side="left", fill="x", expand=True, pady=1)
         name = tk.Label(txt, text=e["name"], bg=bg, fg=FG if on else MUTED, font=("Segoe UI", 9, "bold"), anchor="w", justify="left")
         name.pack(fill="x")
-        det = tk.Label(txt, text=e["detail"], bg=bg, fg="#6fd39a" if on else "#7c7c85", font=("Segoe UI", 9), anchor="w", justify="left")
+        det = tk.Label(txt, text=e["detail"], bg=bg, fg=GOOD if on else MUTED, font=("Segoe UI", 9), anchor="w", justify="left")
         if e["detail"]:
             det.pack(fill="x")
         kids += [txt, name, det]
@@ -769,7 +769,7 @@ class AssistantPanel(ttk.Frame):
             tag = "x%d" % i
             for t in (self.txt, self.txt2):
                 try:
-                    t.tag_configure(tag, foreground="#ff6b6b", font=("Segoe UI", 10, "bold"))
+                    t.tag_configure(tag, foreground=BAD, font=("Segoe UI", 10, "bold"))
                     t.tag_bind(tag, "<Button-1>", lambda e, i=i: self.on_remove_edit and self.on_remove_edit(i))
                     t.tag_bind(tag, "<Enter>", lambda e, t=t: t.configure(cursor="hand2"))
                     t.tag_bind(tag, "<Leave>", lambda e, t=t: t.configure(cursor=""))
@@ -911,13 +911,13 @@ class AssistantPanel(ttk.Frame):
             self._box_row(r, b, bg)
 
     def _box_row(self, r, b, row_bg):
-        bg = "#101a14" if b["on"] else "#141414"
+        bg = PANEL
         fr = tk.Frame(self.box, bg=bg, highlightthickness=2 if b["selected"] else 1,
                       highlightbackground=ACCENT if b["selected"] else LINE, cursor="hand2" if self.enabled else "arrow")
         fr.pack(fill="x", padx=(26, 0), pady=(0, 1))
         tick = tk.Label(fr, text="☑" if b["on"] else "☐", bg=bg, fg=FG if b["on"] else MUTED, font=("Segoe UI", 12), width=2)
         tick.pack(side="left", padx=(4, 2))
-        x = tk.Label(fr, text="✖", bg=bg, fg="#ff6b6b", font=("Segoe UI", 10, "bold"), cursor="hand2" if self.enabled else "arrow")
+        x = tk.Label(fr, text="✖", bg=bg, fg=BAD, font=("Segoe UI", 10, "bold"), cursor="hand2" if self.enabled else "arrow")
         x.pack(side="right", padx=6)
         badge = ""
         if b.get("pct") is not None:

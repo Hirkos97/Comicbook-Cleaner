@@ -13,6 +13,7 @@ from tkinter import ttk
 
 import comic_cleaner as cc
 from window.basics import (
+    HILITE, INK_ON_YELLOW, LINE, PANEL, YELLOW, card_shadow, comic_font,
     ACCENT, APP_NAME, APP_TITLE, AWAKE_EVERY, BG, BLACK_OFF_TEXT, BOLD_OFF_TEXT, BRUSH_W, CLEAN_ALL_TEXT, CLEAN_ISSUE_TEXT, COLOUR_OFF_TEXT,
     CONV_ALL_TEXT, CONV_EVERY_TEXT, CONV_TEXT, DISABLED_FG, DND_FILES, DOTS_OFF_TEXT, ERASER_OFF_TEXT, FG, FINAL_AUTO_TEXT, FINAL_TEXT,
     FIX_OFF_TEXT, FMT_LABELS, FMT_VALUES, FOLDER_WELCOME, FONT, GROUP_TIPS, HINT_WRAP_TALL, KEEPCOL_OFF_TEXT, KEEP_OFF_TEXT, LOOK_HINT,
@@ -261,27 +262,33 @@ class App(PagesPart, FinishPart, OpenPart, StepsPart, ToolsPart, PaintPart, Undo
 
     # -- UI
     def _build_ui(self):
-        top = ttk.Frame(self, padding=(8, 6))
+        top = tk.Frame(self, bg=YELLOW, padx=14, pady=6)
         top.pack(fill="x")
-        ttk.Label(top, text="%s" % APP_NAME, font=("Segoe UI", 11, "bold")).pack(side="left")
-        ttk.Label(top, text=" v%s" % cc.__version__, font=("Segoe UI", 9), foreground=MUTED).pack(side="left", padx=(0, 14))
-        self.lbl_update = ttk.Label(top, text="", foreground="#E8B923", cursor="hand2")   # shown only when a newer version is out
+        dots = tk.Canvas(top, bg=YELLOW, highlightthickness=0)                 # the printed dots of the toolkit's yellow band
+        dots.place(x=-14, y=-6, relwidth=1, width=28, relheight=1, height=12)
+        for y_ in range(4, 60, 9):
+            for x_ in range(4, 2600, 9):
+                dots.create_rectangle(x_, y_, x_ + 1, y_ + 1, fill="#dbb600", outline="")
+        tk.Frame(self, bg="#111111", height=4).pack(fill="x")
+        tk.Label(top, text="%s " % APP_NAME, font=comic_font(self, 24), bg=YELLOW, fg="#111111", bd=0, pady=0).pack(side="left")
+        tk.Label(top, text="v%s" % cc.__version__, font=("Segoe UI", 9, "bold"), bg="#111111", fg=YELLOW, padx=6, pady=2).pack(side="left", padx=(4, 14))
+        self.lbl_update = ttk.Label(top, text="", background=YELLOW, foreground="#b3001f", cursor="hand2", font=("Segoe UI", 10, "bold"))   # shown only when a newer version is out
         self._update = None
-        self.lbl_folder = ttk.Label(top, text=FOLDER_WELCOME)
+        self.lbl_folder = ttk.Label(top, text=FOLDER_WELCOME, background=YELLOW, foreground="#111111")
         self._folder_full = FOLDER_WELCOME
         self.btn_issues = ttk.Menubutton(top, text="Issues")              # v0.37.7: the issues open, each with its pages (shown with 2 or more)
         self._issue_list_menu = tk.Menu(self.btn_issues, tearoff=0, postcommand=lambda: self._issues_menu())
         self.btn_issues.configure(menu=self._issue_list_menu)
         self._icons = []
-        b_folder = icon_button(top, "folder", "Open folder(s)...", self.choose_folder, self._icons, show_text="Open folder")
-        b_add = icon_button(top, "add_image", "Add images...", self.choose_files, self._icons, show_text="Add images")
-        b_set = icon_button(top, "gear", "Settings...", self.open_settings, self._icons, show_text="Settings")
+        b_folder = icon_button(top, "folder", "Open folder(s)...", self.choose_folder, self._icons, show_text="Open folder", ink="#111111", style="Head.TButton")
+        b_add = icon_button(top, "add_image", "Add images...", self.choose_files, self._icons, show_text="Add images", ink="#111111", style="Head.TButton")
+        b_set = icon_button(top, "gear", "Settings...", self.open_settings, self._icons, show_text="Settings", ink="#111111", style="Head.TButton")
         # Right-hand end, left to right: Start over, Add images, Open folder, "Save as" box, Settings (packed from the right)
         b_set.pack(side="right")
         cb_fmt = ttk.Combobox(top, textvariable=self.fmt_label, values=list(FMT_LABELS.values()), state="readonly", width=19, font=FONT)   # (v0.37.2: the window's one text size)
         cb_fmt.bind("<<ComboboxSelected>>", lambda e: self.fmt.set(FMT_VALUES.get(self.fmt_label.get(), "webp")))
         cb_fmt.pack(side="right", padx=(0, 14))
-        ttk.Label(top, text="Save as:").pack(side="right", padx=(0, 4))
+        ttk.Label(top, text="Save as:", background=YELLOW, foreground="#111111").pack(side="right", padx=(0, 4))
         b_folder.pack(side="right", padx=(6, 18))
         b_add.pack(side="right", padx=(18, 0))
         self.btn_startover = ttk.Button(top, text="Start over", command=self.start_over, padding=(8, 4))   # (v0.37.36: not shown - More \u25be has it,
@@ -390,7 +397,7 @@ class App(PagesPart, FinishPart, OpenPart, StepsPart, ToolsPart, PaintPart, Undo
             w_.bind("<Button-1>", lambda e: self.open_contact_sheet())
         line.bind("<Configure>", lambda e: self._fit_centre())
         self._ltools.bind("<Configure>", lambda e: self.after_idle(self._fit_centre), add="+")   # v0.37.23: a tool's own controls widen the card
-        self._details = tk.Frame(line, width=300, height=200, bg=BG, highlightbackground=CARD_EDGE, highlightthickness=1)   # (v0.37.6: down the right side)
+        self._details = tk.Frame(line, width=300, height=200, bg=BG, highlightbackground=CARD_EDGE, highlightthickness=3)   # (v0.37.6: down the right side)
         self._details.grid(row=0, column=5, rowspan=4, sticky="nsew", padx=(10, 0))   # (v0.37.2: a card like the others)                          # (packed under the summary line, below; v0.37.0: taller - the tools left the bottom)
         self._details.pack_propagate(False)
         panes = ttk.Frame(centre)
@@ -425,7 +432,7 @@ class App(PagesPart, FinishPart, OpenPart, StepsPart, ToolsPart, PaintPart, Undo
         self.pane_c.on_pick = self.pick_colour
         self.assistant.on_remove_edit = self.remove_edit
         self.assistant.on_apply = self._apply_now
-        self.lbl_busy = tk.Label(self.pane_c, text="", bg="#1a1a1a", fg=FG, font=("Segoe UI", 14), wraplength=420, justify="center", padx=14, pady=8)
+        self.lbl_busy = tk.Label(self.pane_c, text="", bg=PANEL, fg=FG, font=("Segoe UI", 14), wraplength=420, justify="center", padx=14, pady=8)
 
         info = self._pic_head                                                # v0.36.95: the page's name over the picture
         self.lbl_page = ttk.Label(info, text="", font=("Segoe UI", 10, "bold"))
@@ -436,17 +443,19 @@ class App(PagesPart, FinishPart, OpenPart, StepsPart, ToolsPart, PaintPart, Undo
         self.btn_view_side = ttk.Button(self._view_box, text="Side by side", command=lambda: self.set_view("side"), padding=(6, 1))
         self.btn_view_slider.pack(side="left")
         self.btn_view_side.pack(side="left", padx=(4, 0))
-        self._divider = tk.Frame(self, height=2, bg="#4a4a52")         # v0.37.0: 'Draw a line between the images and the what was done area'
+        self._divider = tk.Frame(self, height=2, bg=LINE)         # v0.37.0: 'Draw a line between the images and the what was done area'
         about = ttk.Frame(self, padding=(8, 4, 8, 2))                        # the summary line (v0.37.2: not shown - its text and buttons are in THIS PAGE)
         self._about = about
         # v0.37.2 ('How can we better utilize this space?' - the empty space above CLEANED; the owner chose 'a THIS PAGE panel, mirroring FIX TOOLS'):
         # the page on screen in one card - where it stands, why it is flagged and what to do, what the cleaner did (one item a line), and its buttons
-        pc = tk.Frame(self._rtools, bg=BG, highlightbackground=CARD_EDGE, highlightthickness=1)
+        pc = tk.Frame(self._rtools, bg=BG, highlightbackground=CARD_EDGE, highlightthickness=3)
         pc.pack(fill="x")
         self._page_card = pc
+        for card_ in (pc, self.belt_todo, self.belt_done, comp, self._details):
+            card_shadow(card_)
         pc_head = ttk.Frame(pc)                                             # v0.37.6 ('This page can be shorter'): line 1 - THIS PAGE, where it stands, page n
         pc_head.pack(fill="x", padx=10, pady=(5, 3))
-        ttk.Label(pc_head, text="THIS PAGE", foreground=MUTED, font=CARD_TITLE_FONT).pack(side="left")
+        ttk.Label(pc_head, text="THIS PAGE", foreground=FG, font=CARD_TITLE_FONT).pack(side="left")
         self.lbl_pc_num = ttk.Label(pc_head, text="", foreground=DISABLED_FG, font=CARD_TITLE_FONT)
         self.lbl_pc_num.pack(side="right")
         self.lbl_pc_state = ttk.Label(pc_head, text="No page open", font=("Segoe UI", 10, "bold"), justify="left", wraplength=300)
@@ -499,13 +508,13 @@ class App(PagesPart, FinishPart, OpenPart, StepsPart, ToolsPart, PaintPart, Undo
         hover_text(self.btn_tools, lambda s_: self.status.configure(text=s_), "Show or hide the fix tools (F). Hidden, the pictures are bigger; pressing a tool key shows them again.", tip=True)
         # v0.37.1 ('make the tool buttons look better and more aesthetic in their new location'): one card with a border like the belts, titled
         # FIX TOOLS; the names in one column on the left, the controls lined up in a second column, buttons of one width, longer sliders
-        bar2 = tk.Frame(self._ltools, bg=BG, highlightbackground=CARD_EDGE, highlightthickness=1)   # v0.37.0: every tool above TO DO
+        bar2 = tk.Frame(self._ltools, bg=BG, highlightbackground=CARD_EDGE, highlightthickness=3)   # v0.37.0: every tool above TO DO
         self._bar2 = bar2
         bar2r = ttk.Frame(self._rtools)                                     # (v0.37.0: the right side's tool row - empty now)
         self._bar2r = bar2r
         card_head = ttk.Frame(bar2)
         card_head.pack(fill="x", padx=10, pady=(6, 2))
-        ttk.Label(card_head, text="FIX TOOLS", foreground=MUTED, font=CARD_TITLE_FONT).pack(side="left")
+        ttk.Label(card_head, text="FIX TOOLS", foreground=FG, font=CARD_TITLE_FONT).pack(side="left")
         card = ttk.Frame(bar2)
         card.pack(padx=12, pady=(0, 10))                                   # (the grid centred in the card)
         self._card, self._card_rows, self._card_wide, self._card_w_wide = card, [], None, 0
@@ -577,9 +586,9 @@ class App(PagesPart, FinishPart, OpenPart, StepsPart, ToolsPart, PaintPart, Undo
                    "Strength of the tool that is on (100% = as it always worked). For Stain, Keep colour, True black and Clean text: how much of the fix is "
                    "kept; Strengthen / Recover: how strong the colour gets; Spots, Tape smudge, Tear / crease: how faint or big a mark still "
                    "counts; Add colour: coverage. Each tool remembers its own.", tip=True)
-        self.lbl_live = tk.Label(self._card_rows[-1][0], text="\u25cf changes the last fix  \u2716", bg=BG, fg="#ffc800", font=("Segoe UI", 9), cursor="hand2")   # v0.37.61
+        self.lbl_live = tk.Label(self._card_rows[-1][0], text="\u25cf changes the last fix  \u2716", bg=BG, fg=HILITE, font=("Segoe UI", 9), cursor="hand2")   # v0.37.61
         g_size = group("Brush size", l3b_, "( [ ] )")
-        self.lbl_live_match = tk.Label(self._card_rows[-1][0], text="\u25cf changes the last fix", bg=BG, fg="#ffc800", font=("Segoe UI", 9), cursor="hand2")
+        self.lbl_live_match = tk.Label(self._card_rows[-1][0], text="\u25cf changes the last fix", bg=BG, fg=HILITE, font=("Segoe UI", 9), cursor="hand2")
         for l_ in (self.lbl_live, self.lbl_live_match):
             l_.bind("<Button-1>", lambda e: self._live_off())
             hover_text(l_, lambda s_: self.status.configure(text=s_), "These sliders change the fix you just made. Mark somewhere new, switch tools or click here, and they are for the next one.", tip=True)
@@ -846,7 +855,7 @@ class App(PagesPart, FinishPart, OpenPart, StepsPart, ToolsPart, PaintPart, Undo
             return row, lab
 
         g_move, _l = group("MOVE AROUND")
-        self.btn_back = icon_button(self._nav_row, "next", "Push to Completed  (Enter)", self.accept, self._icons, px=22, show_text=PUSH_DONE_TEXT)
+        self.btn_back = icon_button(self._nav_row, "next", "Push to Completed  (Enter)", self.accept, self._icons, px=22, show_text=PUSH_DONE_TEXT, ink=INK_ON_YELLOW)
         self.lbl_pos = ttk.Label(g_move, text="", padding=(10, 0), width=16, anchor="center")
         self.btn_next = icon_button(self._nav_row, "back", "Return to Queue", self.pull_queue, self._icons, px=22, show_text=PULL_QUEUE_TEXT)
         self.btn_next.configure(compound="left", width=1, padding=(6, 5))   # (width 1: the row decides - half the picture each; v0.37.36: the page

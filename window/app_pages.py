@@ -225,7 +225,7 @@ class PagesPart:
         c.delete("all")
         n = len(self.jobs)
         w, h = max(1, c.winfo_width()), max(1, c.winfo_height())
-        c.create_rectangle(0, 0, w, h, fill="#1d1d21", width=0)
+        c.create_rectangle(0, 0, w, h, fill="#888888", width=0)
         if not n:
             self.lbl_counts.configure(text="")
             return

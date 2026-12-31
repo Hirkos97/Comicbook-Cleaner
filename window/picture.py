@@ -142,7 +142,7 @@ class ImagePane(tk.Canvas):
 
     def _draw_title(self):
         """The ORIGINAL / CLEANED badge: a dark plate that is exactly as wide as the text (measured, not guessed)."""
-        txt = self.create_text(13, 16, text=self.title, fill=FG, anchor="w", font=("Segoe UI", 9, "bold"))
+        txt = self.create_text(13, 16, text=self.title, fill="#ffffff", anchor="w", font=("Segoe UI", 9, "bold"))
         try:
             right = self.bbox(txt)[2] + 7
         except Exception:
