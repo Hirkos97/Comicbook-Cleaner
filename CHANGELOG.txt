@@ -1,3 +1,26 @@
+0.37.71 THE CLEANING PROGRAM IS IN PARTS (part 3, the last, of splitting the two big files). NOTHING CHANGES ON A PAGE.
+        1. WHY. comic_cleaner.py had grown to 14,650 lines, so a small change meant finding the way in one very long file.
+        2. WHAT. The new folder "cleaning" holds 26 parts: basics (the choices for a page, small sums, the version), files, settings, paper, pagekind,
+           colour, straighten, specks, blend, stains, lettering, blacks, sharpen, damage, guard, edges, typing, covers, tools (the fix tools),
+           clean_page (clean_array, whole: one page from start to finish), book, canvas, samples, cbz, batch and command (the command line).
+           comic_cleaner.py puts them together and is still what the window, the tests and the command line use. A part only uses the parts
+           before it in the list in cleaning/__init__.py, so there are no circles.
+        3. THE VERSION is now in cleaning/basics.py.
+        4. HOW IT WAS CHECKED. Cut by a small program, not by hand. All 939 pieces (functions, classes, numbers) of the old file are in exactly one
+           part, letter for letter, apart from three: golden_dir and make_regress_page (they look for their folder beside comic_cleaner.py, not
+           inside "cleaning") and build_parser (the examples of --help have a name of their own). 22 pages cleaned by 0.37.70 and by this version are
+           the same to the last bit; so are the files of a command-line run of two pages at a time, and --help.
+        5. WHAT IS NOT CHANGED. How a page is cleaned, the window, settings, the way the program is started and built. The folder "cleaning" has to be
+           beside comic_cleaner.py, like the folder "window".
+        6. GOLDEN CHECK. golden_tests.py reads the parts as the one program they are (program_text), so what it wrote down about each function stays
+           valid. The head of the file did change, so the first check after this cleans all pages once.
+        7. TESTS. The tests and their broken copies work as before, on the joined text. New: v167_the_parts_of_the_cleaning looks at the real
+           files: no part lacks a name it uses, no circles, no name made twice, and a number set from outside counts in every part (2 broken copies
+           that must fail).
+        8. RESULTS. edge_tools_tests ALL PASS (2337 checks), session_tests, tools_tests, cover_tests and fuzz_tools pass, the window check passes (32 of 32
+           steps), also with a finished one-file program built from the parts (on Linux), and takes as long as before. Eight golden pages with much
+           pink were checked: 0 changed too much. The other 72 were not run, nothing was accepted, and nothing was run on Windows.
+
 0.37.70 SKIN PRINTED IN PINK NO LONGER TURNS RED.
         1. WHAT WAS WRONG ('It works but I am noticing that skin is turning much too red', Girls' Love Stories 21, two pages). Followed step by step: the
            strength of the skin's colour stays about right (chroma 16 - 28) until Colour enrichment, which nearly doubled it (to 28 - 47) and made it

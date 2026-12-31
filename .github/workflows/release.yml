@@ -1,4 +1,4 @@
-# Publishes a GitHub Release for the version in comic_cleaner.py (__version__).
+# Publishes a GitHub Release for the version in cleaning/basics.py (__version__).
 # Start it yourself: Actions tab > Release > Run workflow.
 # It runs the tests, builds the program and its setup program on Windows, tests the setup program
 # (install, update, uninstall), then creates the release (tag vX.Y.Z) with the newest CHANGELOG entry as notes.
@@ -52,7 +52,7 @@ jobs:
           echo "Comic Page Cleaner $v"
           # A tag left behind by a deleted release is fine: the release reuses it.
           if gh release view "v$v" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            echo "::error::v$v is already released. Raise __version__ in comic_cleaner.py and add a CHANGELOG entry first."
+            echo "::error::v$v is already released. Raise __version__ in cleaning/basics.py and add a CHANGELOG entry first."
             exit 1
           fi
       - name: Run the tests

@@ -6,6 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import numpy as np, cv2
 import comic_cleaner as cc
+from golden_tests import program_text
 
 FAILS = []
 def check(name, ok, detail=""):
@@ -1359,7 +1360,7 @@ def tools_on_demand():
 def mutant(*pairs):
     """comic_cleaner with source edits applied (each old text must occur exactly once): a mutation check. A test that still passes on the broken program tests nothing."""
     import types
-    src = Path(cc.__file__).read_text(encoding="utf-8")
+    src = program_text(Path(cc.__file__).resolve().parent)
     for old, new in pairs:
         assert src.count(old) == 1, old
         src = src.replace(old, new)
@@ -2940,7 +2941,7 @@ def v43_highlights_lettering():
     resc, _sc = cc.tame_colour_highlights(out.copy(), ref, letters=False)
     dc = float(np.abs(resc[290:355, 170:800] - out[290:355, 170:800]).max())
     check("highlights: a cover keeps the older rule (letters=False: the row IS tamed, as before; change %.3f) so the approved Parade cover cannot change" % dc, dc > 0.03, dc)
-    src_ = Path(cc.__file__).read_text(encoding="utf-8")
+    src_ = program_text(Path(cc.__file__).resolve().parent)
     check("highlights: the cleaner passes letters=not opts.cover for the page and for the pictures kept beside it", src_.count("letters=not opts.cover") == 2, src_.count("letters=not opts.cover"))
     m = mutant(("        if i in lettering:\n            continue\n", ""))
     resm, _s = m.tame_colour_highlights(out.copy(), ref)
@@ -3031,7 +3032,7 @@ def v43_face_tone():
     check("faces (mutant): without the peer count a pair of faces is compared and the redder one changed", im is not None and not np.array_equal(rm, two), im)
     # -- the window / report side
     gui = gui_source()
-    src = Path(cc.__file__).read_text(encoding="utf-8")
+    src = program_text(Path(cc.__file__).resolve().parent)
     check("faces: the page report records face tone and neutral black, the window lists both in the Changes list",
           'rep["face_tone"]' in src and 'rep["neutral_dark"]' in src and '"Face tone"' in gui and '"Neutral black"' in gui, None)
     k = src.index("balance_faces(out, opts.blend_colour)")
@@ -3081,7 +3082,7 @@ def v43_pipeline():
 def v43_window():
     """v0.36.43 window / report text: the Changes list rows, the help, the version."""
     gui = gui_source()
-    src = Path(cc.__file__).read_text(encoding="utf-8")
+    src = program_text(Path(cc.__file__).resolve().parent)
     need = ['"Neutral black"', '"Face tone"', "side_lines", "int(cc.FACE_MAX_DC)"]
     miss = [n for n in need if n not in gui]
     check("window: the Changes list has the Neutral black and Face tone rows and lists a slanted edge line%s" % (" (missing: %s)" % miss if miss else ""), not miss, miss)
@@ -3827,7 +3828,7 @@ def v44_passes_pipeline():
 def v44_window():
     """v0.36.44 window: the three passes are Undo / Keep-colour friendly tick boxes (page assistant + settings), their rows are in the Changes list, the canvas never reaches the tools."""
     gui = gui_source()
-    src = Path(cc.__file__).read_text(encoding="utf-8")
+    src = program_text(Path(cc.__file__).resolve().parent)
     rs_src = (Path(__file__).resolve().parent / "restoration_session.py").read_text(encoding="utf-8")       # v0.36.46: the step tables moved there
     gui_all = gui + rs_src
     need = ['("crease_fix", "Blend away a fold across a page corner', '("stain_spot", "Blend away a small isolated blotch on skin"', '("cool_fringe", "Ease the blue cast on line fringes and halftone greys"',
@@ -3846,8 +3847,8 @@ def v44_auto_sample_spec():
     ap = cc.build_parser()
     check("auto sample (spec): a toggle in the window's Settings (off by default, remembered) and a CLI option (--auto-sample / --no-auto-sample)",
           "Auto-save a test sample for flagged pages" in gui and "self.auto_sample = bool(cfg.get(\"auto_sample\"))" in gui and "cc.save_config({\"auto_sample\": on})" in gui and ap.parse_args(["x"]).auto_sample is None and ap.parse_args(["x", "--auto-sample"]).auto_sample is True)
-    check("auto sample (spec): the bundle is the standard test-sample bundle and carries the flag reason (note.txt, info.json, changes.txt)", {"original.png", "cleaned.webp", "before_after.jpg", "report.json", "settings.json", "changes.txt", "note.txt", "info.json", "steps.jpg", "trace.json", "profile.json"} == _AUTO_FILES and "Reason:" in Path(cc.__file__).read_text(encoding="utf-8"))
-    src = Path(cc.__file__).read_text(encoding="utf-8")
+    check("auto sample (spec): the bundle is the standard test-sample bundle and carries the flag reason (note.txt, info.json, changes.txt)", {"original.png", "cleaned.webp", "before_after.jpg", "report.json", "settings.json", "changes.txt", "note.txt", "info.json", "steps.jpg", "trace.json", "profile.json"} == _AUTO_FILES and "Reason:" in program_text(Path(cc.__file__).resolve().parent))
+    src = program_text(Path(cc.__file__).resolve().parent)
     check("auto sample (spec): an unchanged re-evaluation is a 'duplicate' (same key), and a failure is a warning that never aborts a batch (status 'failed', never raised)", '"duplicate"' in src and "test sample NOT saved" in src and "sample_fingerprint" in src)
 
 
@@ -5002,7 +5003,7 @@ def v76_neutral_print():
     for name, old, new in (("any brightened page counts", "    return y >= NEUTRAL_PRINT_PAPER_Y", "    return True"),
                            ("unchanged paper counts too", "    if not pb or not pa or pb == pa or not paper_tint_kept(pb, pa):", "    if not pb or not pa or not paper_tint_kept(pb, pa):")):
         check("neutral print (mutant): %s is caught" % name, run(mutant((old, new))) != want)
-    src = Path(cc.__file__).read_text(encoding="utf-8")
+    src = program_text(Path(cc.__file__).resolve().parent)
     check("neutral print: the rule scales both the enrichment and the black point", "vib_scale *= NEUTRAL_PRINT_ENRICH" in src and "NEUTRAL_PRINT_BLACK if neutral_print_page(rep)" in src)
     d = Path(__file__).resolve().parent / "regress_pages" / "shadow_docsavage_011"
     if not (d / "original.jpg").exists():
@@ -5078,7 +5079,7 @@ def v75_muted_palette():
                            ("no ring test", "        if nr == 0 or float(fade[y0:y1, x0:x1][ring].sum()) / nr < PAPER_LEAK_SOFT:", "        if True:"),
                            ("any brightening counts as a tint", "    return float(g.max() / max(float(g.min()), 1e-3)) - 1.0 <= PAPER_TINT_KEPT", "    return False")):
         check("muted palette (mutant): %s is caught" % name, run(mutant((old, new))) != want)
-    gui_src = Path(cc.__file__).read_text(encoding="utf-8")
+    gui_src = program_text(Path(cc.__file__).resolve().parent)
     check("muted palette: Deep black ink uses the tint-kept rule", "paper_tint_kept(rep.get(\"paper_before\"), rep.get(\"paper_after\"))" in gui_src)
     # ---- the real page
     d = Path(__file__).resolve().parent / "regress_pages" / "shadow_docsavage_011"
@@ -5475,7 +5476,7 @@ def v80_cover_strip():
     check("cover strip (mutant): without the inside test the cream sky is cut (%s)" % gi, bool(gi), gi)
     gt = mutant(("STRIP_TAPER = 0.012 ", "STRIP_TAPER = 0.001 ")).cover_strip_cut(c)
     check("cover strip (mutant): with no room for a crooked edge the lid stays (%s)" % gt, "right" not in gt, gt)
-    src = (Path(__file__).resolve().parent / "comic_cleaner.py").read_text(encoding="utf-8")
+    src = program_text(Path(__file__).resolve().parent)
     check("cover strip: used by the Cover edge step, only on a side the per-edge trim held back (or did not cut), and only to cut more", "_strip = cover_strip_cut(base)" in src and "if _strip.get(_s, 0) > _cc[_k] and (_held or not _cc[_k]):" in src)
 
 
@@ -11866,7 +11867,7 @@ def v152_white_letters_on_covers():
         check("v152 a change nobody can see is not called a fix", cc.fix_spot(np.full((400, 400, 3), 0.5, np.float32), (.2, .2, .6, .6))[1]["fixed_area"] == 0)
     finally:
         cc._fix_stain = real
-    src = Path(cc.__file__).read_text(encoding="utf-8")
+    src = program_text(Path(cc.__file__).resolve().parent)
     k = src.index("out, bf = whiten_bare_paper(out, _refb)")
     check("v152 the automatic step is for covers only", "if opts.cover and opts.color and not analyze_only" in src[k - 1400:k])
     gui = gui_source()
@@ -11922,7 +11923,7 @@ def v158_printed_tint_is_not_paper():
     a0, a1, a2 = (float(np.median(to_lab(im)[150:1050, 90:160, 1])) for im in (sky, cc.even_cover_ground(sky, whitened=True)[0], cc.even_cover_ground(sky)[0]))
     check("v158 the sky beside a whitened box keeps its colour (a %.1f -> %.1f)" % (a0, a1), abs(a1 - a0) < 1.0)
     check("v158 (as in 0.37.63): counted as sky, the white pulls it to pink - noticed (%.1f)" % a2, a2 - a0 > 1.5, a2)
-    src = Path(cc.__file__).read_text(encoding="utf-8")
+    src = program_text(Path(cc.__file__).resolve().parent)
     check("v158 the cleaning tells that step when it has whitened paper", 'even_cover_ground(out, whitened=rep.get("cover_paper", 0) > 0)' in src)
 
 
@@ -12916,6 +12917,20 @@ def v157_find_and_share():
     check("v157 no method of the window is there twice or covered by a value of the same name", not twice and not fields, (twice, fields))
 
 
+def lacks(text):
+    """Names a part uses that it neither has nor imports."""
+    import builtins, symtable
+    top = symtable.symtable(text, "part", "exec")
+    have, out = {n.get_name() for n in top.get_symbols() if n.is_assigned() or n.is_imported() or n.is_namespace()}, set()
+
+    def walk(t):
+        for n in t.get_symbols():
+            if n.is_global() and n.is_referenced() and n.get_name() not in have and not hasattr(builtins, n.get_name()): out.add(n.get_name())
+        for c in t.get_children(): walk(c)
+    walk(top)
+    return sorted((out | {n.get_name() for n in top.get_symbols() if n.is_referenced() and n.get_name() not in have and not hasattr(builtins, n.get_name())}) - {"__file__", "__name__"})
+
+
 def v165_the_parts_of_the_window():
     """v0.37.69: the window is in parts (the folder window). The other tests join them into one text, so a part that lacks a name it uses, or two parts of App
     with a method of the same name, would only show in the program itself. This looks at the real files."""
@@ -12923,23 +12938,11 @@ def v165_the_parts_of_the_window():
         import tkinter  # noqa: F401
     except Exception:
         print("  skipped: tkinter is not installed"); return
-    import ast, builtins, importlib, symtable
+    import ast, importlib
     from window import PARTS
     here = Path(__file__).resolve().parent
     files = sorted(q.stem for q in (here / "window").glob("*.py") if q.stem != "__init__")
     check("v165 the list names every part that is there, once", files == sorted(PARTS), (files, PARTS))
-
-    def lacks(text):
-        """Names a part uses that it neither has nor imports."""
-        top = symtable.symtable(text, "part", "exec")
-        have, out = {n.get_name() for n in top.get_symbols() if n.is_assigned() or n.is_imported() or n.is_namespace()}, set()
-
-        def walk(t):
-            for n in t.get_symbols():
-                if n.is_global() and n.is_referenced() and n.get_name() not in have and not hasattr(builtins, n.get_name()): out.add(n.get_name())
-            for c in t.get_children(): walk(c)
-        walk(top)
-        return sorted(out | {n.get_name() for n in top.get_symbols() if n.is_referenced() and n.get_name() not in have and not hasattr(builtins, n.get_name())} - {"__file__", "__name__"})
 
     def later(name, text):
         """Parts after this one in the list that it imports from: the start of a circle."""
@@ -13053,9 +13056,53 @@ def v166_skin_printed_in_pink():
     check("v166 (mutant): a sharp limit - noticed (%.1f)" % s2, s2 >= 3.0)
 
 
+def v167_the_parts_of_the_cleaning():
+    """v0.37.71: the cleaning is in parts (the folder cleaning). As v165 for the window: the other tests join the parts into one text, so this looks at the real files,
+    and at comic_cleaner.py, which answers for all of them."""
+    import ast, re, subprocess
+    from cleaning import PARTS
+    here = Path(__file__).resolve().parent
+    files = sorted(q.stem for q in (here / "cleaning").glob("*.py") if q.stem != "__init__")
+    check("v167 the list names every part that is there, once", files == sorted(PARTS), (files, PARTS))
+    texts = {n: (here / "cleaning" / (n + ".py")).read_text(encoding="utf-8") for n in PARTS}
+    front = (here / "comic_cleaner.py").read_text(encoding="utf-8")
+    named = {a.name for n in ast.parse(front).body if isinstance(n, ast.ImportFrom) and n.module == "cleaning" for a in n.names}
+    check("v167 comic_cleaner.py names every part, so that the Windows program is built with all of them", named == set(PARTS) | {"PARTS"}, named ^ set(PARTS))
+
+    def later(name, text):
+        return [n.module for n in ast.walk(ast.parse(text)) if isinstance(n, ast.ImportFrom) and (n.module or "").startswith("cleaning.") and PARTS.index(n.module[9:]) >= PARTS.index(name)]
+    check("v167 every part has the names it uses", not any(lacks(t) for t in texts.values()) and not lacks(front), {n: lacks(t) for n, t in texts.items() if lacks(t)})
+    check("v167 a part only uses the parts before it, and none uses comic_cleaner.py", not any(later(n, t) or re.search(r"(?m)^\s*(import|from) comic_cleaner", t) for n, t in texts.items()))
+    broken = texts["blend"].replace("PAPER_AGED_C", "PAPER_AGED_D", 1)
+    check("v167 (mutant): a name that is not imported - noticed", lacks(broken) == ["PAPER_AGED_C"], lacks(broken))
+    check("v167 (mutant): an import of a later part - noticed", later("paper", "from cleaning.covers import W_ok\n") == ["cleaning.covers"])
+    made = {}
+    for n, t in texts.items():
+        for x in ast.parse(t).body:
+            if isinstance(x, (ast.FunctionDef, ast.ClassDef)): made.setdefault(x.name, []).append(n)
+            elif isinstance(x, ast.Assign):
+                for y in x.targets:
+                    for z in ast.walk(y):
+                        if isinstance(z, ast.Name): made.setdefault(z.id, []).append(n)
+    check("v167 no name is made in two parts (%d names)" % len(made), len(made) > 900 and all(len(v) == 1 for v in made.values()), {k: v for k, v in made.items() if len(v) > 1})
+    check("v167 comic_cleaner answers for all of them, and only for them", all(hasattr(cc, k) for k in made) and not hasattr(cc, "no_such_thing") and cc.clean_array.__module__ == "cleaning.clean_page")
+    # another number, set from outside, counts in every part that uses it
+    users = [m for m in cc._parts if "PAPER_AGED_C" in vars(m)]
+    was = cc.PAPER_AGED_C
+    try:
+        cc.PAPER_AGED_C = was + 1.5
+        got = [m.PAPER_AGED_C for m in users]
+    finally:
+        cc.PAPER_AGED_C = was
+    check("v167 a number set from outside is set in every part that uses it (%d)" % len(users), len(users) >= 3 and got == [was + 1.5] * len(users) and [m.PAPER_AGED_C for m in users] == [was] * len(users), got)
+    r = subprocess.run([sys.executable, str(here / "comic_cleaner.py"), "--version"], capture_output=True, text=True, timeout=120)
+    check("v167 started as a program it knows its version", r.stdout.split()[-1:] == [cc.__version__], (r.stdout, r.stderr))
+    check("v167 golden and regress_pages are looked for beside comic_cleaner.py", cc.golden_dir() == here / "golden" and cc.program_folder() == here)
+
+
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (v166_skin_printed_in_pink, v165_the_parts_of_the_window, v164_hand_edits_not_saved, batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v153_fix_tools_apart_from_cleaning, v154_remove_tint, v155_change_a_fix, v156_aim, v157_find_and_share, v158_printed_tint_is_not_paper, v159_black_ink_page, v160_finished_issue_left_alone, v161_stain_down_to_the_paper, v162_convert_cuts_the_website_banner, v163_the_tint_in_the_box_and_nothing_else, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (v167_the_parts_of_the_cleaning, v166_skin_printed_in_pink, v165_the_parts_of_the_window, v164_hand_edits_not_saved, batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v153_fix_tools_apart_from_cleaning, v154_remove_tint, v155_change_a_fix, v156_aim, v157_find_and_share, v158_printed_tint_is_not_paper, v159_black_ink_page, v160_finished_issue_left_alone, v161_stain_down_to_the_paper, v162_convert_cuts_the_website_banner, v163_the_tint_in_the_box_and_nothing_else, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

@@ -188,13 +188,40 @@ def _h(text):
     return hashlib.sha1(text.encode("utf-8", "replace")).hexdigest()[:12]
 
 
-def code_index(path):
+CODE_MARK = "# ==== the code ====\n"
+
+
+def program_text(folder):
+    """v0.37.71: the cleaning program as the one text it was before it was split: comic_cleaner.py's own description, the imports, and the code of the parts
+    of the folder cleaning in their order. A copy of the program from before the split is simply its comic_cleaner.py. The tests read this text and build
+    their broken copies from it."""
+    folder = Path(folder)
+    main = (folder / "comic_cleaner.py").read_text(encoding="utf-8")
+    if not (folder / "cleaning" / "__init__.py").exists():
+        return main
+    names = next(ast.literal_eval(n.value) for n in ast.parse((folder / "cleaning" / "__init__.py").read_text(encoding="utf-8")).body
+                 if isinstance(n, ast.Assign) and n.targets[0].id == "PARTS")
+    imports, code = [], []
+    for name in names:
+        text = (folder / "cleaning" / (name + ".py")).read_text(encoding="utf-8")
+        assert text.count(CODE_MARK) == 1, name
+        head, body = text.split(CODE_MARK)
+        code.append(body.strip("\n"))
+        for node in ast.parse(head).body:
+            if isinstance(node, (ast.Import, ast.ImportFrom)) and not (getattr(node, "module", None) or "").startswith(("cleaning.", "__future__")):
+                line = ast.unparse(node)
+                if line not in imports: imports.append(line)
+    return ("from __future__ import annotations\n" + "\n".join(imports) + "\n\n" + CODE_MARK + "\n\n" + "\n\n\n".join(code)
+            + '\n\n\nif __name__ == "__main__":\n    sys.exit(main())\n')
+
+
+def code_index(path, src=None):
     """{key: fingerprint} for one source file. Keys: 'file:qualname' for every function and method (as Python names them:
     outer.<locals>.inner, Class.method), 'file:Class.<body>' for a class body without its methods, 'file:Class.<field>.NAME' for a
     dataclass field's default, 'file:<module>' for everything outside functions and classes that is not a plain NAME = value line.
     A function's fingerprint covers its own text (decorators and defaults too) and the text of every module-level NAME = value line
     it names, so changing a constant changes every function that uses it."""
-    src = Path(path).read_text(encoding="utf-8")
+    src = Path(path).read_text(encoding="utf-8") if src is None else src
     tree = ast.parse(src)
     fn = Path(path).name
     seg = lambda n: ast.get_source_segment(src, n) or ast.dump(n)
@@ -319,7 +346,8 @@ class UsesRecorder:
     def _start(self, code, offset):
         seen = getattr(self.local, "seen", None)
         if seen is not None and os.path.normcase(code.co_filename).startswith(self.folders):
-            seen.add((Path(code.co_filename).name, code.co_qualname))
+            f = Path(code.co_filename)                       # (the parts of the cleaning count as the one program they are, see program_text)
+            seen.add(("comic_cleaner.py" if f.parent.name == "cleaning" else f.name, code.co_qualname))
         return sys.monitoring.DISABLE if self.once else None
 
     def begin_page(self):
@@ -519,7 +547,7 @@ def main(argv=None):
     indexes = {}
     for f in sorted(folder.glob("*.py")):
         try:
-            indexes[f.name] = code_index(f)
+            indexes[f.name] = code_index(f, program_text(folder) if f.name == "comic_cleaner.py" else None)
         except (SyntaxError, UnicodeDecodeError, OSError):
             pass
     tag = runtime_tag()

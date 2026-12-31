@@ -1,15 +1,18 @@
 # ComicPageCleaner - working notes for Claude
 
-Python (OpenCV, Pillow, numpy, tkinter) tool that cleans scanned comic pages. Command line: `comic_cleaner.py`. Window: `comic_cleaner_gui.py`
+Python (OpenCV, Pillow, numpy, tkinter) tool that cleans scanned comic pages. Command line: `comic_cleaner.py`
+(puts the program together) and its parts in `cleaning/` (v0.37.71; the list and the order are in `cleaning/__init__.py`). Window: `comic_cleaner_gui.py`
 (starts it) and its parts in `window/` (v0.37.69; the list and the order are in `window/__init__.py`). Hand-edit session: `restoration_session.py`. Windows exe is built by `.github/workflows` / `build_windows.bat` (pyinstaller).
 
 ## Rules that always apply
-- Every iteration bumps `__version__` in `comic_cleaner.py` and adds an entry at the TOP of `CHANGELOG.txt` (ASCII, LF line endings) plus one
+- Every iteration bumps `__version__` in `cleaning/basics.py` and adds an entry at the TOP of `CHANGELOG.txt` (ASCII, LF line endings) plus one
   "Version x.y.z note:" line at the top of that list in `README.txt`. `build_windows.bat` stays CRLF.
 - Edit the existing files; do not add new source files unless asked.
 - The window is in parts (the person asked for this split). A part only imports from the parts before it in `PARTS`. The code of a part starts at the line
   `# ==== the code ====`; `gui_source()` in `edge_tools_tests.py` joins the parts from there, and the tests read and break that joined text. A new method of the
   main window goes in the `app_` file it fits. A new name from another part has to be added to the import at the top (`v165_...` notices when it is missing).
+- The cleaning is in parts the same way (`cleaning/`): imports from earlier parts only, `clean_array` stays whole in `clean_page.py`; `program_text()` in `golden_tests.py` joins
+  them for the tests and the golden check, and `v167_...` looks at the real files. `comic_cleaner.X = value` sets X in every part that uses it (needed in tests).
 - Before starting: look at the open pull requests and all branches on GitHub, not only main, and at the newest folder in `H:\My Apps\ComicPageCleaner`.
 - The person wants short "what I am doing" status messages during long work, and short final messages. Tell them honestly what is not covered (limits).
 
