@@ -11,6 +11,7 @@ Built on comic_cleaner.py (same folder).
 """
 from __future__ import annotations
 
+import concurrent.futures
 import functools
 import heapq
 import json
@@ -26,6 +27,7 @@ import time
 import re
 import threading
 import traceback
+import types
 import zipfile
 from dataclasses import asdict, fields as dc_fields, replace
 from pathlib import Path
@@ -145,9 +147,9 @@ FINAL_TEXT, FINAL_AUTO_TEXT = "Save unsaved pages", "Finalize when done"
 CLEAN_ON_OPEN = False      # v0.37.5 ('Images are cleaned before I can tell it to clean or convert ... only clean when a clean remaining is selected' - the owner chose
                            # 'Only Finish remaining'): opening a page shows its original; nothing is cleaned on opening it or ahead of it; Enter on such a page moves on.
                            # A cleaned page is still cleaned again when one of its steps is changed (else the change could not be seen). True = the 0.36.84-0.37.4 way.
-START_TEXT, CLEAN_ALL_TEXT, SAVE_NEXT_TEXT = "Next unsaved", "Process remaining images", "Push to Completed  (Enter)"   # (v0.36.92: was "Clean all remaining";
+START_TEXT, CLEAN_ALL_TEXT, SAVE_NEXT_TEXT = "Next unsaved", "Clean all", "Push to Completed  (Enter)"   # (v0.37.56: beside "Convert all"; was "Process remaining images"; v0.36.92: was "Clean all remaining";
 #  v0.37.36: Save & next is Push to Completed - the page belt: Return to Queue (left), Push to Completed (right); only Push saves)
-PULL_QUEUE_TEXT, PUSH_DONE_TEXT = "Return to\nQueue", "Push to\nCompleted"   # v0.37.36: the buttons beside the picture (were Next / Back); the owner:
+PULL_QUEUE_TEXT, PUSH_DONE_TEXT = "Return to Queue", "Push to Completed"   # v0.37.36: the buttons beside the picture (were Next / Back); the owner:
 # 'when I click an image from the completed, it moves back into the large picture ... the button on the right should be move to completed so that
 # once the edits are made, it can be moved back' - so a COMPLETED page comes back by a click (or the Left arrow key), and Push sends it back;
 # then 'Should it be that you click an image in the scroll... it moves to the picture... then the button is return to queue?' - both buttons say
@@ -155,6 +157,8 @@ PULL_QUEUE_TEXT, PUSH_DONE_TEXT = "Return to\nQueue", "Push to\nCompleted"   # v
 # on any page in QUEUE or COMPLETED brings that page in
 PAGE_MENU_TEXT, MORE_MENU_TEXT = "Page", "More"         # v0.37.36: the page's rare choices / the book's (Start over is in More)
 WAITING_TEXT = "Not processed yet. Nothing runs until you click Process."
+AWAKE_EVERY = 5000           # v0.37.54: how often (ms) the window looks whether the computer must stay awake
+SMALLEST_BOX = 26            # v0.37.54: px of the page: a box dragged smaller than this is widened to it (the largest least-size any fix tool has is 24)
 WORK_PREFIX, WORK_LOCK = "ComicPageCleaner_work_", "in_use.lock"
 BRUSH_W = 0.0035        # repair brush width, as a fraction of the page width
 FIX_OFF_TEXT, FIX_ON_TEXT = "Fix stain on art  (X)", "Fixing stain on art - click to stop  (X)"
@@ -192,24 +196,29 @@ PENCIL_OFF_TEXT, PENCIL_ON_TEXT = "Pencil  (I)", "Pencil on - click to stop  (I)
 PENCIL_HINT = ("Pencil: Alt + click a spot on the cleaned page to take its colour (or use Pick colour), then paint. Flat colour paints that colour; "
                "Texture (U) copies the page from the picked spot as you paint, printing dots and all, so bigger fills blend in. "
                "'Leave black lines alone' keeps the linework under your paint. [ and ] change the brush size. Z undoes. Right-drag pans.")
+PROTECT_HINT = ("Protect: mark a face, a title or anything else that no fix tool may change (striped green while a tool is on). Click inside a protected area to take it "
+                "off. Press the button again to go on with the tool you had.")      # v0.37.62
+TINT_OFF_TEXT, TINT_ON_TEXT = "Remove tint  (R)", "Removing a tint - click to stop  (R)"      # v0.37.60
+TINT_HINT = ("Remove tint: drag a box over the tint (or brush, or click inside an area). The tint that covers most of it goes, nothing else. To name the colour yourself: Alt + click it, or type its code. "
+             "'Keep strong colour' leaves printed colour that is clearly stronger than the tint. Put back: mark where it took too much. Z undoes, V compares.")
 ERASER_OFF_TEXT, ERASER_ON_TEXT = "Eraser  (O)", "Eraser on - click to stop  (O)"
 ERASER_HINT = ("Eraser: rub out smudges and marks on the paper. The rubbed pixels take the cleaned paper colour from right around them. "
                "With 'Leave black lines alone' on, black linework and printed colour are kept, so only the smudge goes. "
                "[ and ] change the brush size. Z undoes. Right-drag pans.")
-PAINTABLE = {"fix": "fix", "specks": "spots", "tape": "tape", "pen": "pen", "colour": "colour", "recover": "recover", "keepcol": "keepcol", "dots": "whitedots", "bold": "bold"}
+PAINTABLE = {"fix": "fix", "specks": "spots", "tape": "tape", "pen": "pen", "colour": "colour", "recover": "recover", "keepcol": "keepcol", "dots": "whitedots", "bold": "bold", "tint": "untint", "protect": "protect"}
 """v0.36.79: the box tools that can also be painted on with the brush (Mark with: Box / Brush), and the edit kind each records."""
 PAINT_KINDS = set(PAINTABLE.values())
-PAINT_UNGUARDED = {"keepcol"}       # Keep colour brings back dark colour that turned black: 'Leave black lines alone' would keep exactly that out
+PAINT_UNGUARDED = {"keepcol", "protect"}       # Keep colour brings back dark colour that turned black: 'Leave black lines alone' would keep exactly that out
 PAINT_RING = "#5ac8fa"              # the brush circle while a box tool is painted
 
 
-PAINT_BANNER = "paint over the area (Tab: next way to select)"
-TOOL_BANNER = {"pencil": "Alt + click to pick a colour, then paint", "eraser": "rub over smudges on the paper", "fix": "drag a box round the stain (click a clean spot to pick the colour)",
+PAINT_BANNER = "paint over the area (Shift + click: a straight line)"
+TOOL_BANNER = {"pencil": "Alt + click to pick a colour, then paint", "eraser": "rub over smudges on the paper", "fix": "mark the stain (Alt + click a clean spot to pick the colour)",
                "text": "drag a box round the caption", "keep": "drag a box to undo a hand fix / show the original",
                "colour": "drag a box round pale colour", "recover": "drag a box round the washed-out area", "keepcol": "drag a box round the dark colour that turned black", "specks": "drag a box round the dust and white dots",
                "repair": "paint along the tear or crease", "redraw": "drag a box round the caption, then type its words",
                "tape": "drag a box just round the smudge", "pen": "drag a box round the pen or pencil mark", "dots": "drag a box round the area with white dots",
-               "black": "click a spot that should be true black", "bold": "drag a box round the lettering to make bolder"}
+               "black": "click a spot that should be true black", "bold": "drag a box round the lettering to make bolder", "tint": "mark the tint; it goes, nothing else", "protect": "mark what no tool may change"}
 TONE_OFF_TEXT, TONE_ON_TEXT = "Contrast / light  (Q)", "Contrast / light on - click to stop  (Q)"
 TONE_HINT = ("Contrast / light: set Contrast and Light in the row under the tools, then drag a box or click inside an area (or press Apply to whole "
              "page). Contrast deepens the darks and cleans the lights (or the reverse); Light makes it lighter or darker. The paper stays paper colour "
@@ -220,12 +229,12 @@ TOOL_BANNER["tone"] = "set Contrast / Light, then drag a box or click inside an 
 # pencil, box, or free-form selector'): the toolbar shows six groups; the row under it the tools of the group that is on (each keeps its key)
 TOOL_GROUPS = (("clean", "Clean", "fix_stain"), ("repair", "Repair", "repair"), ("colour", "Colour", "colour"),
                ("letter", "Letters", "clean_text"), ("shape", "Shape", "trim"))   # (v0.37.22: 'Letters' - 'Lettering' was cut off; v0.37.25: Revert gone)
-GROUP_TIPS = {"clean": "Clean: dirt on the page - Stain (X), Spots (D or H), Eraser (O)",
+GROUP_TIPS = {"clean": "Clean: dirt on the page - Stain (X), Spots (D or H), Eraser (O), Remove tint (R)",
               "repair": "Repair: damage to the paper - Tear / crease (B), Tape smudge (G), Pen / pencil mark (K); Typing put over the scan",
               "colour": "Colour: Strengthen (C), Recover faded (E), Keep colour (N), True black (P), Add colour (I), Contrast / light (Q)",
               "letter": "Lettering: Clean text (T), Bold text (J), Redraw (W)", "shape": "Shape: Trim / rotate (M) - opens its window",
               "revert": "Revert (R): undo hand fixes in an area, or show the original scan there"}
-GROUP_TOOLS = {"clean": (("fix", "Stain", "X"), ("specks", "Spots", "D"), ("eraser", "Eraser", "O")),   # v0.36.98: Specks + White dots = Spots (H opens it too)
+GROUP_TOOLS = {"clean": (("fix", "Stain", "X"), ("specks", "Spots", "D"), ("eraser", "Eraser", "O"), ("tint", "Remove tint", "R")),   # v0.37.60: Remove tint; v0.36.98: Specks + White dots = Spots (H opens it too)
                "repair": (("repair", "Tear / crease", "B"), ("tape", "Tape smudge", "G"), ("pen", "Pen / pencil", "K"), ("typing", "Typing...", "")),   # (v0.37.47: Typing opens its own window)
                "colour": (("colour", "Strengthen", "C"), ("recover", "Recover faded", "E"), ("keepcol", "Keep colour", "N"),
                           ("black", "True black", "P"), ("pencil", "Add colour", "I"), ("tone", "Contrast / light", "Q")),
@@ -234,16 +243,17 @@ GROUP_TOOLS = {"clean": (("fix", "Stain", "X"), ("specks", "Spots", "D"), ("eras
                }   # (v0.37.25: 'Let's get rid of Revert (R), it seems redundant' - Undo fix and Reset page remain; old Revert edits still replay)
 TOOL_GROUP = {t: g for g, ts in GROUP_TOOLS.items() for t, _l, _k in ts}
 TOOL_LABEL = {t: l for ts in GROUP_TOOLS.values() for t, l, _k in ts}
+TOOL_LABEL["protect"] = "Protect"
 _ALL_MODES = ("brush", "box", "fill")              # v0.37.27: Fill area (click inside an area) replaces Free-form ("lasso")
 TOOL_MODES = {"fix": _ALL_MODES, "specks": _ALL_MODES, "dots": _ALL_MODES, "eraser": ("brush", "fill"), "repair": ("brush", "fill"), "tape": _ALL_MODES,
               "pen": _ALL_MODES,
               "colour": _ALL_MODES, "recover": _ALL_MODES, "keepcol": _ALL_MODES, "black": (), "pencil": _ALL_MODES, "tone": ("box", "fill"),
-              "text": ("box", "fill"), "redraw": ("box",), "keep": ("box", "fill"), "bold": _ALL_MODES}
+              "text": ("box", "fill"), "redraw": ("box",), "keep": ("box", "fill"), "bold": _ALL_MODES, "tint": _ALL_MODES, "protect": _ALL_MODES}
 """v0.36.83: how each tool can be told where to work (Select with). True black is a click; it has none."""
 STRENGTH_UI = {"fix": (10, 100, "strength"), "keepcol": (10, 100, "strength"), "black": (10, 100, "strength"), "text": (10, 100, "strength"),
                "pencil": (10, 100, "coverage"), "colour": (30, 170, "strength"), "recover": (30, 170, "strength"),
                "specks": (30, 300, "sensitivity"), "dots": (30, 300, "sensitivity"), "tape": (30, 300, "sensitivity"),
-               "repair": (30, 300, "sensitivity"), "pen": (30, 300, "sensitivity"), "bold": (30, 170, "strength")}
+               "repair": (30, 300, "sensitivity"), "pen": (30, 300, "sensitivity"), "bold": (30, 170, "strength"), "tint": (10, 100, "strength")}
 """v0.36.83: the toolbar's Strength per tool (%, 100 = as the tool worked before): how much of its result is kept, the colour lift, or how faint /
 big a mark still counts. Tools not listed have none."""
 def card_rows_for(cur, mode):
@@ -251,7 +261,7 @@ def card_rows_for(cur, mode):
     (always), 'sub' the group's tools, 1 Select with, 2 Strength (only a tool that has one), 3 Brush size / Colour match (only while Brush or
     Fill area is chosen). No tool on: the groups only."""
     on = bool(cur)
-    return {0: True, "sub": on, 1: on, 2: on and cur in STRENGTH_UI, 3: on and mode in ("brush", "fill")}
+    return {0: True, "sub": on and cur != "protect", 1: on, 2: on and cur in STRENGTH_UI, 3: on and mode in ("brush", "fill")}
 
 
 def mark_choices_for(cur):
@@ -264,11 +274,13 @@ def mark_choices_for(cur):
 
 
 BLEND_KINDS = {"fix": "fix", "keepcol": "keepcol", "setblack": "black", "text": "text"}   # edit kind -> the tool whose Strength keeps that share of its result
-SUB_HINT = {"fix": "the stain is replaced with the clean colour of the same ink found next to it; lines stay. Click a clean spot to choose the colour.",
+SUB_HINT = {"fix": "the stain is replaced with the clean colour of the same ink found next to it; lines stay. Wrong colour, or a patch that is too pale: Alt + click a clean spot.",
             "specks": "dust specks (dark or light) are filled in from around them, and white dots or gaps inside coloured print take that colour - a white gap "
                       "between a black line and its colour too. Lettering, eye whites inside their outline, linework and halftone stay.",
             "dots": "tiny white dots inside coloured print are filled with the colour around them.",
             "eraser": "marks on the bare paper go back to paper colour; lines and printed colour stay.",
+            "protect": "no fix tool changes what you mark (a face, a title). Click inside a protected area to take it off. Cleaning, Trim and Reset page are not held back.",
+            "tint": "the tint that covers most of your mark is taken out; other colours and black stay. To choose it yourself: Pick, or type its code. Put back brings back what it took too much of.",
             "repair": "Brush: only what you paint is filled in from its surroundings. Fill area: the crease or tear lines inside the area clicked are found and filled.",
             "tape": "the brown / yellow stain is found and rebuilt from the clean art around it, printing dots included; lines that cross it stay.",
             "pen": "handwriting and scribbles are found and filled in from the printed colour round them; printed lines and lettering stay.",
@@ -283,7 +295,7 @@ SUB_HINT = {"fix": "the stain is replaced with the clean colour of the same ink 
             "redraw": "drag a box round a damaged caption, then type its words.",
             "keep": "hand fixes inside are undone (or the original scan is shown there)."}
 LASSO_BANNER = "draw round the area - a rough outline is fine, nothing outside it changes"
-FILL_BANNER = "click inside an area - fixed up to its black lines"   # v0.37.27
+FILL_BANNER = "click - it works inside the blue area"   # v0.37.27
 MOVE_BANNER = "Move: drag to move the picture (H to work again)"   # v0.37.29
 WHY_BANNER = "Why? click a spot to see what changed it (Y to stop)"   # v0.37.31
 WHY_HINT = ("Why? (Y): click any spot on the cleaned page to see which cleaning steps changed it, how much and which way (lighter, darker, colour), "
@@ -321,7 +333,7 @@ REDRAW_HINT = ("Redraw lettering: drag a box round the caption, then type its wo
 KEEP_HINT = ("Revert: drag a box. Where you made a hand fix it goes back to the automatic cleaning; where you did not, "
              "the ORIGINAL scan shows again (for art that cleaning lightened or changed). Z undoes. Right-drag pans.")
 FIX_HINT = ("Fix a stain: drag a box round the stain - the clean colour is found automatically. "
-            "If it is wrong, click a spot that has the correct colour. Right-drag pans.")
+            "If it is wrong, click (brush or Fill area: Alt + click) a spot that has the correct colour. Right-drag pans.")
 MAX_PREVIEW_ZOOM = 8.0
 ZOOM_HINT = ("Click the picture to zoom in on that spot, right-click to zoom out (F shows the whole page). "
              "Scroll wheel zooms too, drag pans (both views stay in sync).")
@@ -356,12 +368,14 @@ def apply_dark_theme(root):
                  darkcolor=BG, troughcolor=PANEL, focuscolor=FOCUS, insertcolor=FG, font=FONT)
     st.map(".", foreground=[("disabled", DISABLED_FG)])
     st.configure("TButton", background=BTN, foreground=FG, bordercolor=EDGE, padding=(10, 4))
+    for sb_ in ("TScrollbar", "Vertical.TScrollbar", "Horizontal.TScrollbar"):      # v0.37.53: a bar with nothing to scroll turned white
+        st.map(sb_, background=[("disabled", BG)], arrowcolor=[("disabled", BG)], bordercolor=[("disabled", BG)], lightcolor=[("disabled", BG)], darkcolor=[("disabled", BG)])
     st.map("TButton", background=[("disabled", PANEL), ("pressed", SELECT), ("active", BTN_HOT)])
     # v0.37.2 (design review: one meaning per colour): green = go / save (Main: Finish remaining images, Clean now; Save: Save & next), blue = what is
     # selected or on (Sel: the view in use; Toolbutton when selected), red = Stop and flagged pages
     st.configure("Main.TButton", background="#2f7d52", foreground=FG, bordercolor="#2f7d52", padding=(10, 4))     # the main go button (v0.36.71; green 0.37.2)
     st.map("Main.TButton", background=[("disabled", PANEL), ("pressed", "#25643f"), ("active", "#3a9563")])
-    st.configure("Book.TButton", background="#10203c", foreground="#dfe9ff", bordercolor="#2f6fe8", padding=(10, 4))   # v0.37.36: Process remaining images
+    st.configure("Book.TButton", background="#10203c", foreground="#dfe9ff", bordercolor="#2f6fe8", padding=(10, 4))   # v0.37.36: Clean all
     st.map("Book.TButton", background=[("disabled", PANEL), ("pressed", "#0c1830"), ("active", "#1a2f55")])          # (blue: only Push to Completed is green)
     st.configure("Sel.TButton", background=SELECT, foreground=FG, bordercolor=SELECT, padding=(10, 4))             # v0.37.2: a choice that is on (View)
     st.map("Sel.TButton", background=[("disabled", PANEL), ("pressed", BTN_HOT), ("active", ACCENT)])
@@ -999,6 +1013,8 @@ def describe_changes(r, opts=None):
         rows.append((True, "Colour strengthened", "%d marked area(s): colour lost in cleaning put back, then made clearly stronger (colour only; paper, white, black ink and linework unchanged; never clipped)" % r["colour_boxes"]))
     if r.get("tape_smudges"):
         rows.append((True, "Tape smudge removed", "%d marked area(s): the smudge rebuilt from the clean artwork / paper next to it (ink lines kept)" % r["tape_smudges"]))
+    if r.get("tint_boxes"):
+        rows.append((True, "Tint taken out", "%d marked area(s): the picked colour taken out (or put back); other colours and black ink unchanged" % r["tint_boxes"]))
     if r.get("dots_filled"):
         rows.append((True, "White dots filled", "%d stray white dot(s) filled with the colour printed around them" % r["dots_filled"]))
     if r.get("kept_colours"):
@@ -1087,6 +1103,8 @@ def describe_changes(r, opts=None):
     _ft = r.get("face_tone")
     if _ft and _ft.get("pulled"):
         rows.append((True, "Face tone", "%d of %d faces redder than the others on the page brought back toward the page's typical flesh tone (chroma -%s, at most %d; shading, linework and lightness kept; a face lit differently is left alone)" % (len(_ft["pulled"]), _ft.get("faces", 0), "/".join("%.0f" % p["pull"] for p in _ft["pulled"]), int(cc.FACE_MAX_DC))))
+    if r.get("black_page"):
+        rows.append((True, "Black ink page", "this page is printed in black only: the yellow and pink on its paper (%.0f%% of the paper) are stain and print showing through from the other side, taken out" % (100 * r["black_page"])))
     if r.get("colour_restored"):
         rows.append((True, "Colour strength", "faded printed colour strengthened back toward the original (%.1f%% of the page; lightness and linework unchanged)" % (100 * r["colour_restored"])))
     else:
@@ -1157,8 +1175,11 @@ def job_options(base, preset=None, overrides=None):
     return o
 
 
+RAW_MARK = "converted"        # v0.37.59: first in a page's remembered fixes: they were made on the converted page, not on a cleaned one
+
+
 def job_sig(job):
-    return repr((job.preset, sorted(job.overrides.items())))
+    return repr((job.preset, sorted(job.overrides.items()))) + (" as converted" if getattr(job, "raw", False) else "")
 
 
 # --------------------------------------------------------------------------- #
@@ -1191,7 +1212,55 @@ def dots_params(sens):
     return {"max_diam": cc.WHITE_DOT_PARAMS["max_diam"] * float(sens)}
 
 
+RECENT_COLOURS, RECENT_BOOKS = 8, 60       # v0.37.63: colours shown for a book; books remembered
+PROTECT_MARK = "protected"    # v0.37.62: with a page's remembered fixes: its protected areas
+
+
+def keep_safe(before, new8, rings):
+    """v0.37.62: the protected areas (`rings`, page fractions) of a page stay exactly as they were. Returns the new picture (uint8), or None when nothing
+    else changed."""
+    safe = cc.poly_mask(before.shape, rings) > 0
+    out = np.array(new8)
+    out[safe] = before[safe]
+    return out if (out != before).any() else None
+
+
+def protect_rings(job):
+    """The page's protected areas as outlines on the page as it is now. An area follows a trim / rotate made after it; one whose own trim was taken off
+    again has no place any more and is left out. Returns (rings, how many areas count)."""
+    areas, clean = getattr(job, "protect", None) or [], job.clean
+    if not areas or clean is None:
+        return [], 0
+    geo = [{k: v for k, v in e.items() if k not in ("id", "skipped", "enabled")} for e in job.edits if e.get("kind") in GEOM_KINDS and edit_applied(e)]
+    key = (clean.shape[:2], json.dumps([geo, [a["id"] for a in areas]], default=str))
+    if getattr(job, "_protect_was", None) and job._protect_was[0] == key:
+        return job._protect_was[1]
+    total, n = np.zeros(clean.shape[:2], np.uint8), 0
+    for a in areas:
+        if json.loads(json.dumps(geo[:len(a["geo"])], default=str)) != a["geo"]:
+            continue
+        m = cc.poly_mask(tuple(a["shape"]), a["rings"])
+        for e in geo[len(a["geo"]):]:
+            ee = rs.trim_effective(e, (m.shape[1], m.shape[0])) if e.get("kind") == "trim" else e
+            m2 = cc.geometry_edit(np.repeat(m[..., None], 3, axis=2), ee) if ee is not None else None
+            m = ((m2[..., 0] > 127) * 255).astype(np.uint8) if m2 is not None else m
+        if m.shape == total.shape:
+            total |= ((m > 0) * 255).astype(np.uint8)
+            n += 1
+    job._protect_was = (key, (cc.fill_rings(total), n))
+    return job._protect_was[1]
+
+
 def apply_edit(clean, ref, base, e, aux=None):
+    """One recorded hand edit put on a page (see _apply_edit_marked); v0.37.62: what was protected when it was made stays as it was."""
+    r = _apply_edit_marked(clean, ref, base, e, aux)
+    if r is None or not e.get("safe"):
+        return r
+    out = keep_safe(clean, r[0], e["safe"])
+    return None if out is None else (out, r[1])
+
+
+def _apply_edit_marked(clean, ref, base, e, aux=None):
     """Apply one recorded hand edit to a cleaned page (uint8 RGB). Returns (new uint8 image, {report key: amount})
     or None when the edit no longer applies (nothing found where it was made). Used for the live edit's replay after a
     page is cleaned again, so hand fixes are not lost. v0.36.79: a box tool that was painted on with the brush (the edit has
@@ -1211,12 +1280,78 @@ def apply_edit(clean, ref, base, e, aux=None):
     return (cc.to_u8(out), r[1]) if n else None
 
 
+def edit_strength(e):
+    """v0.37.61: where a recorded hand edit keeps the Strength it was made with: (tool, field, value of 1 %), or None for one that has none
+    (Eraser, a painted crease, Trim ...). Used to change the strength of a fix that is already on the page."""
+    k = e.get("kind")
+    if k in BLEND_KINDS:
+        return BLEND_KINDS[k], "pct", 1.0
+    if k in ("colour", "recover"):
+        return (k, "strength", RECOVER_DEFAULT / 100.0) if "strength" in e else None
+    if k == "untint":
+        return None if e.get("back") else ("tint", "strength", 0.01)
+    if k == "bold":
+        return "bold", "strength", 0.01
+    if k == "pencil":
+        return "pencil", "amount", 0.01
+    if k in ("spots", "specks", "whitedots", "tape", "pen") or (k == "repair" and e.get("poly")):
+        return {"spots": "specks", "whitedots": "dots"}.get(k, k), "strength" if e.get("anyway") else "sens", 0.01
+    return None
+
+
+def edit_pct(e):
+    """The strength of a hand edit in % (None: it has none)."""
+    s = edit_strength(e)
+    return None if s is None else int(round(float(e.get(s[1], 100.0 * s[2]) or 0.0) / s[2]))
+
+
+def edit_with_pct(e, pct):
+    """The same hand edit with another strength, kept within what its tool allows."""
+    tool, field, one = edit_strength(e)
+    lo, hi, _w = STRENGTH_UI[tool]
+    pct = int(min(max(pct, lo), hi))
+    return dict(e, **{field: pct if field == "pct" else round(pct * one, 4)})
+
+
+def merge_report(report, delta):
+    """The page's report with what one hand edit adds to it."""
+    rpt = dict(report)
+    for k, v in delta.items():
+        if k in ("text_fixed", "geometry_text"):
+            rpt[k] = v if k == "text_fixed" or not rpt.get(k) else rpt[k] + "; " + v
+        elif k == "redraw_text":
+            rpt[k] = (rpt.get(k, "") + (" / " if rpt.get(k) else "") + v)
+        else:
+            rpt[k] = int(rpt.get(k, 0)) + v
+    return rpt
+
+
+ALL_SAFE_TEXT = "That is a protected area (striped green): nothing was changed. Clear takes the protection off."
+
+
+INSIST_KEY = {"fix": "fixes", "text": "text_boxes", "colour": "colour_boxes", "recover": "recovered_boxes", "tape": "tape_smudges", "pen": "pen_marks", "whitedots": "dots_filled",
+              "spots": "specks_removed", "bold": "bold_boxes", "keepcol": "kept_colours", "setblack": "black_clicks", "tone": "tone_changes", "eraser": "eraser_strokes"}
+
+
+def edit_mask(shape, e):
+    """The stroke or outline an edit was made with, as a page-size mask, or None (a box, a click, the whole page)."""
+    if e.get("poly"):
+        return cc.poly_mask(shape, e["poly"])
+    if e.get("pts"):
+        return cc.stroke_mask(shape, [e["pts"]], float(e.get("width", 0.0)))[0]
+    return None
+
+
 def _apply_edit_box(clean, ref, base, e, aux=None):
     """apply_edit for one edit, as made (a box tool on its whole box)."""
     f = clean.astype(np.float32) / 255.0
     k = e["kind"]
+    if e.get("anyway"):                                       # v0.37.59: the plain version of the tool (cc.insist), as it was used
+        out, _say = cc.insist(k, f, e.get("box"), ref if ref is not None and ref.shape == clean.shape else None, float(e.get("strength", 1.0)), pt=e.get("pt"),
+                              mask=edit_mask(clean.shape, e), tone=(e.get("contrast", 0), e.get("light", 0)), paper=e.get("paper"))
+        return (cc.to_u8(out), {INSIST_KEY[k]: 1}) if out is not None else None
     if k == "fix":
-        out, st = cc.fix_spot(f, e["box"], e.get("ref"))
+        out, st = cc.fix_spot(f, e["box"], e.get("ref"), orig=ref.astype(np.float32) / 255.0 if ref is not None and ref.shape == clean.shape else None)
         return (cc.to_u8(out), {"fixes": 1}) if st.get("fixed_area") else None
     if k == "text":
         info = {}
@@ -1235,11 +1370,22 @@ def _apply_edit_box(clean, ref, base, e, aux=None):
     if k == "setblack":
         out, info = cc.set_black_point(f, pt=e.get("pt"), box=e.get("box"))
         return (cc.to_u8(out), {"black_clicks": 1}) if info.get("applied") else None
+    if k == "untint":                                         # v0.37.60: Remove tint, or Put back (the page as it was before the first of them)
+        if e.get("back"):
+            src = (aux or {}).get("pre_tint")
+            if e.get("scan"):                                                      # (only when that is what the person was given: the page had been saved without its tint)
+                src = ref
+            if src is None or src.shape != clean.shape:
+                return None
+            out, n = cc.keep_region(src.astype(np.float32) / 255.0, f, e.get("box") or (0, 0, 1, 1), feather=2.0)
+            return (cc.to_u8(out), {"tint_boxes": 1}) if n else None
+        out, share, _why = cc.remove_tint(f, e["rgb"], e.get("box"), float(e.get("strength", 1.0)), bool(e.get("strong", True)))
+        return (cc.to_u8(out), {"tint_boxes": 1}) if share > 0 else None
     if k == "tape":
         out, share = cc.remove_tape_smudge(f, e["box"], tape_params(e.get("sens")))
         return (cc.to_u8(out), {"tape_smudges": 1}) if share > 0 else None
     if k == "pen":                                            # v0.37.37: Pen / pencil mark (painted: the stroke shows the mark, so not strict)
-        out, n = cc.remove_pen_marks(f, e["box"], float(e.get("sens", 1.0)), strict=not e.get("pts"))
+        out, n = cc.remove_pen_marks(f, e["box"], float(e.get("sens", 1.0)), strict=not (e.get("pts") or e.get("poly")))
         return (cc.to_u8(out), {"pen_marks": 1}) if n else None
     if k == "whitedots":
         out, n = cc.fill_white_dots(f, e["box"], dots_params(e.get("sens")))
@@ -1305,7 +1451,7 @@ def _apply_edit_box(clean, ref, base, e, aux=None):
 
 
 
-ALIGNED = ("ref", "base", "keepcol", "plain")      # the pictures kept in the same geometry as `clean`
+ALIGNED = ("ref", "base", "keepcol", "plain", "pre_tint")      # the pictures kept in the same geometry as `clean`
 GEOM_KINDS = ("trim", "rotate")                    # hand edits that change the page's shape (they move all of those with it)
 
 
@@ -1444,9 +1590,20 @@ def copyable_choices(job) -> tuple:
     """v0.37.38 ('Apply to similar pages, for more tools'): what of this page's own choices can go to other pages - its page-only options
     (page type, colour enrichment, colour match; CHOICE_KEYS) and its whole-page Contrast / light edits. Returns (options dict, edits list)."""
     ov = {k: v for k, v in (getattr(job, "overrides", None) or {}).items() if k in CHOICE_KEYS and v is not None}
-    tone = [{k: v for k, v in e.items() if k not in ("id", "skipped", "enabled")} for e in (getattr(job, "edits", None) or [])
-            if e.get("kind") == "tone" and e.get("whole") and e.get("enabled", True) is not False]
-    return ov, tone
+    tone = [{k: v for k, v in e.items() if k not in ("id", "skipped", "enabled", "safe")} for e in (getattr(job, "edits", None) or [])
+            if (e.get("kind") == "tone" or (e.get("kind") == "untint" and not e.get("back"))) and e.get("whole") and e.get("enabled", True) is not False]
+    return ov, tone      # (v0.37.63: and its whole-page Remove tint)
+
+
+def tint_there(rgb, tints) -> float:
+    """v0.37.63: the share of a page (uint8, any size) on which the first of these Remove tint edits would change something to see."""
+    e = tints[0]
+    f = rgb[..., :3].astype(np.float32) / 255.0
+    out, _s, _w = cc.remove_tint(f, e["rgb"], None, float(e.get("strength", 1.0)), bool(e.get("strong", True)))
+    return float((np.abs(out - f).max(-1) > 5.0 / 255.0).mean())
+
+
+TINT_THERE = 0.10             # Apply to similar pages: a page with the tint on this share of it is ticked
 
 
 def choices_text(ov: dict, tone: list) -> str:
@@ -1459,6 +1616,9 @@ def choices_text(ov: dict, tone: list) -> str:
     if ov.get("colour_reach"):
         bits.append("colour matched")
     for e in tone:
+        if e.get("kind") == "untint":
+            bits.append("tint #%02X%02X%02X taken out of the whole page" % tuple(e["rgb"][:3]))
+            continue
         bits.append("contrast %+d / light %+d on the whole page" % (int(e.get("contrast", 0)), int(e.get("light", 0))))
     return ", ".join(bits)
 
@@ -1468,8 +1628,9 @@ def choice_verdict(src_job, cand_job, ov: dict, tone: list) -> tuple:
     the cleaner took for the same kind of page (cover, paper, full-bleed...) is picked; another kind, or a page not cleaned yet, is not
     (it can still be ticked). Returns (pick, why)."""
     own = [k for k in ov if (getattr(cand_job, "overrides", None) or {}).get(k) is not None]
-    if tone and any(e.get("kind") == "tone" and e.get("whole") for e in (getattr(cand_job, "edits", None) or [])):
-        own.append("contrast / light")
+    for kind_, word_ in (("tone", "contrast / light"), ("untint", "Remove tint")):
+        if any(e.get("kind") == kind_ for e in tone) and any(e.get("kind") == kind_ and e.get("whole") for e in (getattr(cand_job, "edits", None) or [])):
+            own.append(word_)
     if own:
         names = {"page_kind": "page type", "vibrance": "enrichment", "colour_reach": "colour match"}
         return False, "has its own %s already" % ", ".join(names.get(k, k) for k in own)
@@ -2057,6 +2218,47 @@ def strip_photo(cache, img, w, h, cap):
     return hit[1]
 
 
+class PageButtons:
+    """v0.37.53: the choices for the page on screen as buttons in the FIX TOOLS card (they were the Page menu under the picture). Numbered as in that menu."""
+    ROWS = ((0,), (1, 2), (5, 6), (8, 4), (7,))
+    TEXT = {0: "Page type: Automatic", 1: "Enrich colour...", 2: "Match colour...", 4: "Test sample...", 5: "Similar pages...", 6: "Find damage  (F)",
+            7: "Remove Internet Archive logo", 8: "Remove typing..."}
+    TIPS = {0: "What kind of page this is. Automatic lets the program decide; choose another to tell it (this page only).",
+            1: "Enrich colour: make the printed colour of this page, or of the whole book, stronger.",
+            2: "Match colour: give this page the paper and colours of another page of the book.",
+            4: "Test sample: save this page's original, its cleaned picture and the log of what was done, to look into a problem. During a run it pauses the run.",
+            5: "Similar pages (Shift+M): put this page's trim / rotate, page type, colour choices and whole-page contrast / light on the similar pages of the book.",
+            6: "Find damage (F): look for pen marks, stains, tape and folds on this page. Each is shown before and after; you choose which to fix.",
+            7: "Remove the Internet Archive text and logo from this page.",
+            8: "Remove typing: take out letters typed or stamped over the page."}
+
+    def __init__(self, box, hover=None):
+        ttk.Separator(box, orient="horizontal").grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        ttk.Label(box, text=PAGE_MENU_TEXT, foreground=MUTED).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 3))
+        for c in (0, 1):
+            box.columnconfigure(c, weight=1, uniform="page")
+        self.buttons = {}
+        for r, row in enumerate(self.ROWS):
+            for c, i in enumerate(row):
+                b = (ttk.Menubutton if i == 0 else ttk.Button)(box, text=self.TEXT[i], padding=(6, 3))
+                b.grid(row=2 + r, column=c, columnspan=2 if len(row) == 1 else 1, sticky="ew", padx=(3 if c else 0, 0), pady=(0, 3))
+                if hover is not None:
+                    hover_text(b, hover, self.TIPS[i], tip=True)
+                self.buttons[i] = b
+
+    def entryconfigure(self, i, label=None, state=None):
+        b = self.buttons[i]
+        for k, v in (("text", label), ("state", state)):
+            if v is not None and str(b.cget(k)) != v:
+                b.configure(**{k: v})
+
+    def entrycget(self, i, what):
+        return self.buttons[i].cget("text" if what == "label" else what)
+
+    def invoke(self, i):
+        self.buttons[i].invoke()
+
+
 class PagedStrip(tk.Frame):
     """v0.37.23 (QUEUE, left; COMPLETED, right): a column of page thumbnails, top to bottom, with up / down arrows that move one screenful at a time (greyed at
     the first / last screenful). The same redraw(items, sub) as a Belt; `active` marks the page open in the big picture."""
@@ -2400,6 +2602,47 @@ class ContactSheet(tk.Toplevel):
         self._answer(done)
 
 
+def room_for_tool(box, shape, least=SMALLEST_BOX):
+    """v0.37.54: a box dragged tightly round a small mark, zoomed in, made at least `least` px wide and high about its middle: the tools need that much to
+    see what is round the mark (smaller boxes were ignored)."""
+    out = [0.0] * 4
+    for a, size in ((0, shape[1]), (1, shape[0])):
+        lo, hi = min(box[a], box[a + 2]), max(box[a], box[a + 2])
+        half, mid = max((hi - lo) / 2.0, 0.5 * least / size), (lo + hi) / 2.0
+        mid = min(max(mid, half), 1.0 - half) if half < 0.5 else 0.5
+        out[a], out[a + 2] = (lo, hi) if (hi - lo) * size >= least else (mid - half, mid + half)
+    return tuple(out)
+
+
+def mask_at(m, x, y):
+    """Is the spot (x, y: page fractions) in the mask?"""
+    H, W = m.shape[:2]
+    return bool(m[min(max(int(y * H), 0), H - 1), min(max(int(x * W), 0), W - 1)])
+
+
+def edit_covers(e, x, y, shape):
+    """v0.37.54: is the spot (x, y: page fractions) in the area this hand edit was made on? (Why? compared the spot in pixels with boxes in page fractions,
+    so it never found the fix and said 'a hand fix'.)"""
+    if e.get("whole"):
+        return True
+    if e.get("poly"):
+        H, W = shape[:2]
+        m = cc.poly_mask(shape, e["poly"])
+        return bool(m[min(max(int(y * H), 0), H - 1), min(max(int(x * W), 0), W - 1)])
+    if e.get("pts"):
+        a = float(shape[0]) / max(shape[1], 1)                      # (the brush width is a share of the page's width)
+        ps = [(float(p[0]), float(p[1]) * a) for p in e["pts"]]
+        q, r = (x, y * a), 0.5 * float(e.get("width", 0.0))
+        for p1, p2 in zip(ps, ps[1:] or ps):
+            dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+            t = min(max(((q[0] - p1[0]) * dx + (q[1] - p1[1]) * dy) / max(dx * dx + dy * dy, 1e-12), 0.0), 1.0)
+            if math.hypot(q[0] - p1[0] - t * dx, q[1] - p1[1] - t * dy) <= r:
+                return True
+        return False
+    b = e.get("box")
+    return bool(b and len(b) == 4 and b[0] <= x <= b[2] and b[1] <= y <= b[3])
+
+
 def edit_applied(e):
     """True when a recorded hand edit is part of the page now (not switched off in the Changes list, not left out by a margin that leaves nothing to cut)."""
     return e.get("enabled", True) is not False and not e.get("skipped")
@@ -2435,9 +2678,9 @@ def _edit_label(e):
     what = {"fix": "Stain fixed", "text": "Text box cleaned", "bold": "Lettering made bolder", "colour": "Colour strengthened", "recover": "Faded colour recovered", "keepcol": "Colour kept", "specks": "Specks removed", "spots": "Spots removed",
             "repair": "Tear / crease repaired", "redraw": "Lettering redrawn", "keep": "Reverted", "eraser": "Erased to paper",
             "pencil": "Pencil, texture" if e.get("src") else "Pencil, %s" % ("#%02X%02X%02X" % tuple(e["rgb"][:3]) if e.get("rgb") else "colour"),
-            "tape": "Tape smudge removed", "pen": "Pen / pencil mark removed", "whitedots": "White dots filled", "setblack": "True black set",
+            "tape": "Tape smudge removed", "pen": "Pen / pencil mark removed", "untint": "Tint put back" if e.get("back") else "Tint %s taken out" % ("#%02X%02X%02X" % tuple(e["rgb"][:3]) if e.get("rgb") else ""), "whitedots": "White dots filled", "setblack": "True black set",
             "tone": "Contrast %+d / light %+d" % (int(e.get("contrast", 0)), int(e.get("light", 0)))}.get(k, k)
-    if k == "tone" and e.get("whole"):
+    if k in ("tone", "untint") and e.get("whole"):
         return what + " - whole page"
     if k == "redraw":
         first = (e.get("text") or "").strip().splitlines()[:1]
@@ -2938,6 +3181,9 @@ class WhyPopup(tk.Toplevel):
             pass
 
 
+DAMAGE_WORD = {"pen": "Pen mark", "stain": "Stain", "tape": "Tape", "crease": "Fold"}
+
+
 class DamageDialog(tk.Toplevel):
     """v0.37.41: what Find damage found on the page - each place before and after, ticked; Fix ticked fixes them."""
     THUMB = 220
@@ -2952,9 +3198,9 @@ class DamageDialog(tk.Toplevel):
             self.transient(app)
         except Exception:
             pass
-        ttk.Label(self, text="Possible pen / pencil marks on this page", font=FONT_B, padding=(14, 12, 14, 2)).pack(anchor="w")
+        ttk.Label(self, text="Possible damage on this page", font=FONT_B, padding=(14, 12, 14, 2)).pack(anchor="w")
         ttk.Label(self, foreground=MUTED, padding=(14, 0, 14, 8), wraplength=700, justify="left",
-                  text="Each place as it is (left) and fixed (right). Untick any that are part of the art, then Fix ticked. Each fix can be "
+                  text="Each place as it is (left, or on top) and fixed. Tick what is damage; leave what is part of the art. Each fix can be "
                        "undone on its own (Z, or the Changes list).").pack(anchor="w")
         bar = ttk.Frame(self, padding=(14, 8, 14, 14))
         bar.pack(fill="x", side="bottom")
@@ -2966,19 +3212,25 @@ class DamageDialog(tk.Toplevel):
         self.vars = []
         H, W = job.clean.shape[:2]
         for k, r in enumerate(rows):
-            v = tk.BooleanVar(value=True)
+            v = tk.BooleanVar(value=r.get("kind", "pen") == "pen")      # (v0.37.63: stains, tape and folds are less certain: you tick them)
             v.trace_add("write", lambda *a: self._count())
             self.vars.append(v)
             cell = ttk.Frame(body, padding=6)
             cell.grid(row=k // 2, column=k % 2, sticky="nw")
             x0, y0, x1, y1 = r["box"]
+            px, py = 0.25 * (x1 - x0) + 0.01, 0.25 * (y1 - y0) + 0.01        # (v0.37.63: with a little of what is round it)
+            x0, y0, x1, y1 = max(0.0, x0 - px), max(0.0, y0 - py), min(1.0, x1 + px), min(1.0, y1 + py)
             bx = (int(x0 * W), int(y0 * H), max(int(x1 * W), int(x0 * W) + 2), max(int(y1 * H), int(y0 * H) + 2))
             try:
                 a = Image.fromarray(job.clean[bx[1]:bx[3], bx[0]:bx[2]])
                 b = Image.fromarray(r["after"][bx[1]:bx[3], bx[0]:bx[2]])
-                both = Image.new("RGB", (a.width * 2 + 6, a.height), (40, 40, 42))
+                if a.width > 3 * a.height:                                # (a fold across the page: one above the other)
+                    both = Image.new("RGB", (a.width, a.height * 2 + 10), (40, 40, 42))
+                    both.paste(b, (0, a.height + 10))
+                else:
+                    both = Image.new("RGB", (a.width * 2 + 6, a.height), (40, 40, 42))
+                    both.paste(b, (a.width + 6, 0))
                 both.paste(a, (0, 0))
-                both.paste(b, (a.width + 6, 0))
                 both.thumbnail((self.THUMB * 2, self.THUMB))
                 ph = ImageTk.PhotoImage(both)
                 self._photos.append(ph)
@@ -2987,7 +3239,7 @@ class DamageDialog(tk.Toplevel):
                 lbl.bind("<Button-1>", lambda e, v=v: v.set(not v.get()))
             except Exception:
                 pass
-            ttk.Checkbutton(cell, text="Mark %d (%s %s)" % (k + 1, "top" if (y0 + y1) < 0.68 else ("bottom" if (y0 + y1) > 1.32 else "middle"),
+            ttk.Checkbutton(cell, text="%s %d (%s %s)" % (DAMAGE_WORD.get(r.get("kind"), "Mark"), k + 1, "top" if (y0 + y1) < 0.68 else ("bottom" if (y0 + y1) > 1.32 else "middle"),
                                                             "left" if (x0 + x1) < 0.68 else ("right" if (x0 + x1) > 1.32 else "centre")),
                             variable=v).pack(anchor="w")
         self._count()
@@ -3939,8 +4191,57 @@ def ask_choice(parent, title, message, choices, default=0, cancel=None):
     return dlg.result
 
 
+class Patch:
+    """v0.37.54: a picture kept as the part that a later one changed (see History)."""
+    def __init__(self, box, part):
+        self.box, self.part = box, part
+
+    def on(self, later):
+        y0, y1, x0, x1 = self.box
+        pic = later.copy()
+        pic[y0:y1, x0:x1] = self.part
+        return pic
+
+
+def patch_of(before, later):
+    """`before` as a Patch on `later`, or `before` itself when the two have other sizes or differ over most of the page."""
+    if before.shape != later.shape:
+        return before
+    diff = (before != later).any(axis=2)
+    ys, xs = np.flatnonzero(diff.any(axis=1)), np.flatnonzero(diff.any(axis=0))
+    if not len(ys):
+        return Patch((0, 0, 0, 0), before[:0, :0].copy())
+    y0, y1, x0, x1 = int(ys[0]), int(ys[-1]) + 1, int(xs[0]), int(xs[-1]) + 1
+    if (y1 - y0) * (x1 - x0) > 0.5 * diff.size:
+        return before
+    return Patch((y0, y1, x0, x1), before[y0:y1, x0:x1].copy())
+
+
+class History(list):
+    """The page as it was before each hand fix, newest last: (picture, report[, geometry]). v0.37.54: every brush stroke kept a whole page (16 MB and up:
+    100 strokes, 2 GB). Only the newest entry is a whole picture now; the older ones hold what the next fix changed, and are whole again when Undo gets there."""
+    def append(self, entry):
+        if self and isinstance(self[-1][0], np.ndarray):
+            self[-1] = (patch_of(self[-1][0], entry[0]),) + tuple(self[-1][1:])
+        super().append(entry)
+
+    def pop(self):
+        entry = super().pop()
+        if self and isinstance(self[-1][0], Patch):
+            self[-1] = (self[-1][0].on(entry[0]),) + tuple(self[-1][1:])
+        return entry
+
+
 class Job:
     """One page: original + cleaned arrays (uint8 RGB), report, state."""
+
+    @property
+    def history(self):
+        return self._history
+
+    @history.setter
+    def history(self, entries):
+        self._history = entries if isinstance(entries, History) else History(entries)
 
     def __init__(self, path: Path, rel: Path):
         self.path, self.rel = path, rel
@@ -3951,18 +4252,27 @@ class Job:
         self.generation = -1          # settings generation used for `clean`
         self.state = "pending"        # pending = waiting; saved = processed, its working copy is written (v0.36.71: NOT in the output folder yet); skipped = it could not be cleaned
         self.conv = False             # v0.36.71: 'Convert only' is ticked: Finalize saves the original in the chosen file type
+        self.raw = False              # v0.37.59: a converted page with fix tools on it: the original as it is, nothing cleaned, plus the hand fixes
+        self.baked = []               # v0.37.53: hand fixes that are part of the picture itself (the page came back from its saved file)
+        self.fetch_failed = False     # ... and its pictures could not be brought back without cleaning
         self.conv_asked = False       # v0.37.50: ... by Convert issue / Convert all: the page stays in QUEUE until its file is written
         self.work = "page"            # the name of its working copy
         self.stage_ver = 0            # how many times its working copy has been written
         self.stage_gen = None         # the settings generation that copy was cleaned with
         self.final = None             # what Finalize last wrote for this page (App._final_key), None = nothing yet
         self.mark = "Waiting"         # the word under its thumbnail (App._mark)
+        self.requeued = False         # v0.37.57: put back with Return to Queue: it stays in QUEUE until it is pushed to COMPLETED or Clean all takes it
         self.review = None            # why this page deserves a second look (from the cleaner), or None
         self.plain = None             # the cleaned page before colour enrichment (only kept while enrichment is on)
+        self.pre_tint = None          # v0.37.60: the page before the first Remove tint (for its Put back)
         self.keepcol = None           # the page as it would be without Deep black ink (for the Keep colour tool)
         self.held = False             # a batch cleaned this flagged page but did not save it: it waits for your review
         self.reviewed = False         # the person has looked at this flagged page and saved / skipped it
         self.history = []             # earlier versions of `clean` (before each manual spot fix)
+        self.protect = []             # v0.37.62: protected areas: [{"id", "rings", "geo" (the trims / turns on the page then), "shape"}]
+        self._protect_was = None
+        self.redo = []                # v0.37.61: the fixes Undo took off, newest last (see App.redo_fix)
+        self.picked = None            # v0.37.61: the id of the hand fix clicked in the list
         self.step_undo = []           # v0.36.65: the step list as it was before each change to it (tick box, - / +, Default, Reset), newest last, so Undo can take them back one by one
         self.reset_snap = None        # what Full reset took away (edits, step choices, strength, picture), so Undo can bring it back
         self._ref_img = None
@@ -3993,6 +4303,7 @@ class Job:
         self.kept = None              # v0.37.52: where the pictures of its last cleaning are put aside for the fix tools (Cleaner._keep)
         self.trace = None             # the debug log of the last cleaning: a small picture + numbers per step (goes into a test sample)
         self.profile_used = None      # the batch profile this page was matched to
+        self.earlier = False          # v0.37.54: saved in an earlier session (App._carry_on): nothing is known of how it was cleaned
         self.canvas_ref = None        # v0.36.44: what the saver was given for the 300 DPI canvas (its 'info' says what was done; None = canvas off)
 
 
@@ -4006,10 +4317,12 @@ def drop_work(folder, fh=None):
         pass
 
 
-def clear_old_work(base=None, max_age=86400.0):
-    """At start-up: processed pages that a crash left behind. Only folders with this program's name that are more than a day old and not in use (Windows refuses to delete the lock file of
-    a window that is still open). Returns how many went; never raises."""
+def clear_old_work(base=None, max_age=None):
+    """At start-up: processed pages that a crash left behind. Only folders with this program's name that are not in use (Windows refuses to delete the lock file of a window that is still
+    open) and at least 10 minutes old (elsewhere, where the lock says nothing, a day; v0.37.54: a day on Windows too before: up to several GB stayed on the disk after a crash). Returns how many went; never raises."""
     n = 0
+    if max_age is None:
+        max_age = 600.0 if sys.platform == "win32" else 86400.0
     try:
         for d in Path(base or tempfile.gettempdir()).glob(WORK_PREFIX + "*"):
             try:
@@ -4024,6 +4337,22 @@ def clear_old_work(base=None, max_age=86400.0):
     except Exception:
         pass
     return n
+
+
+def keep_awake(on, call=None):
+    """v0.37.54: ask Windows not to put the computer to sleep while pages are cleaned or saved (a long run stopped when it did); `on` False takes that back. The
+    screen may still go dark. `call`: for the tests. Returns True when Windows was asked. Never raises."""
+    try:
+        if call is None:
+            if sys.platform != "win32":
+                return False
+            import ctypes
+            call = ctypes.windll.kernel32.SetThreadExecutionState
+            call.argtypes, call.restype = [ctypes.c_uint], ctypes.c_uint
+        call(0x80000001 if on else 0x80000000)                       # ES_CONTINUOUS (| ES_SYSTEM_REQUIRED); it ends with the program by itself too
+        return True
+    except Exception:
+        return False
 
 
 def default_workers():
@@ -4144,6 +4473,7 @@ class Cleaner(threading.Thread):
         self.n_workers = default_workers()
         self.keep_path = None         # v0.37.52: called (job): the file its pictures are kept in, or None (set by the window)
         self._kept, self._klock = [], threading.Lock()   # the pages kept, oldest first: (job, file, bytes)
+        self.saved_files = None       # v0.37.53: called (job): (cleaned page's file, file of the original lined up with it or None), or None (set by the window)
         self.on_flagged = None        # v0.36.42: called (job, options, profile) when a cleaned page is flagged for review (the window saves its test sample)
         self._extra = []              # the additional worker threads
         self._revived = 0
@@ -4193,11 +4523,11 @@ class Cleaner(threading.Thread):
             self._active[threading.get_ident()] = (job, time.time())
             return True
 
-    def _finish_claim(self, job):
+    def _finish_claim(self, job, key=None):
         """Work on `job` is over. If another request for it arrived meanwhile and its result is out of date, queue it again."""
         again = False
         with self._alock:
-            self._active.pop(threading.get_ident(), None)
+            self._active.pop(threading.get_ident() if key is None else key, None)
             if any(j is job for j in self._deferred):
                 self._deferred = [j for j in self._deferred if j is not job]
                 again = job.generation != self.generation or job.done_sig != job.want_sig or (job.clean is None and not job.error)
@@ -4395,6 +4725,8 @@ class Cleaner(threading.Thread):
                 path.write_bytes(data)
                 self._kept.append((job, path, len(data)))
             job.kept = {"path": path, "sig": want, "report": dict(job.base_report), "profile": job.profile_used}
+        except FileNotFoundError:
+            pass                                               # (v0.37.54: other pages were opened meanwhile: the folder of these is gone, and so is the use of it)
         except Exception:
             log_error("Keeping a page's pictures: " + traceback.format_exc())
 
@@ -4416,11 +4748,78 @@ class Cleaner(threading.Thread):
         job.ref, job.keepcol, job.plain, job.base = pics["ref"], pics["keepcol"], pics["plain"], pics["base"]
         job.base_report, job.report, job.error = dict(kept["report"]), dict(kept["report"]), None
         job.spot_box, job.spot_ref, job.peek, job.pre_geom = None, None, False, None
+        self._unbake(job)
         self._replay(job)
         job.replay_msg = ""                                    # (nothing new: the page looks as it did)
         job.generation = job.stage_gen = gen
         job.done_sig = want
         return True
+
+    def fetch(self, job):
+        """v0.37.53 ('It should not reclean the image from scratch and the fix tools should become active immediately'): bring a finished page's
+        pictures back in a thread of its own, so it never waits for the pages being cleaned: the ones put aside when it was cleaned, or else its
+        saved file. True: they are there or on their way (job.done says when). False: the page can only be cleaned again."""
+        if job.clean is not None and job.done.is_set():
+            return True
+        if job.state != "saved" or job.conv or job.resave or job.error or job.fetch_failed:
+            return False
+        files = self.saved_files(job) if self.saved_files is not None else None
+        kept = bool(job.kept) and job.kept["sig"] == job.want_sig
+        if getattr(job, "raw", False):                         # (v0.37.59: read anew from the original, which is as quick)
+            return False
+        key = ("fetch", id(job))
+        with self._alock:
+            if any(j is job for j, _t in self._active.values()):
+                return True
+            if not kept and files is None:
+                return False
+            self._active[key] = (job, time.time())
+            job.done.clear()
+        threading.Thread(target=self._fetch, args=(job, files, key), daemon=True, name="page-fetch").start()
+        return True
+
+    def _fetch(self, job, files, key):
+        ok = False
+        try:
+            gen, want = self.generation, job.want_sig
+            ok = self._from_kept(job, gen, want) or (files is not None and self._from_saved(job, gen, want, files))
+        except Exception:
+            log_error("Bringing a finished page back: " + traceback.format_exc())
+        finally:
+            job.fetch_failed = not ok
+            job.done.set()
+            self._finish_claim(job, key)
+
+    def _from_saved(self, job, gen, want, files):
+        """v0.37.53: nothing was put aside for this page (a very long session): its saved file, as it is, is what the fix tools go on from. Its earlier hand
+        fixes are part of that picture (job.baked); when the page is cleaned again they are put back like any other."""
+        def read(p):
+            with Image.open(p) as im:
+                return np.array(im.convert("RGB"))
+        base = read(files[0])
+        rgb, meta = cc.load_rgb(job.path)
+        ref = read(files[1]) if files[1] is not None else None
+        if ref is None or ref.shape != base.shape:             # (without the lined-up original: the scan itself, when the page was not trimmed)
+            u8 = cc.to_u8(rgb)
+            ref = u8 if u8.shape == base.shape else None
+        job.orig, job.meta, job._f = cc.to_u8(rgb), meta, rgb
+        job.ref, job.keepcol, job.plain, job.pre_tint, job.base = ref, None, None, None, base
+        job.trace = job.profile_used = None
+        job.base_report = dict(job.report or {})
+        job.spot_box, job.spot_ref, job.peek, job.pre_geom, job.history = None, None, False, None, []
+        on = [e for e in job.edits if edit_applied(e)]
+        job.baked, job.edits = job.baked + on, [e for e in job.edits if not edit_applied(e)]
+        job.saved_sig = App._edit_sig(job)
+        job.clean, job.error, job.replay_msg = base, None, ""
+        job.generation = job.stage_gen = gen
+        job.done_sig = want
+        return True
+
+    @staticmethod
+    def _unbake(job):
+        """The page starts from a picture without its hand fixes again: the ones that were part of it go back on the list, before the later ones."""
+        if job.baked:
+            job.edits, job.baked = job.baked + job.edits, []
 
     def _do_page(self, job):
         if True:
@@ -4433,11 +4832,15 @@ class Cleaner(threading.Thread):
                 job.done.set()
                 return
             job.stages = []
+            if getattr(job, "raw", False):
+                self._do_raw(job, gen, want)
+                return
             try:
-                if job.orig is None:
-                    rgb, meta = cc.load_rgb(job.path)
-                    job.orig, job.meta = cc.to_u8(rgb), meta
-                    job._f = rgb
+                scan = job._f                                  # (v0.37.54: held here: the page may be let go of (Start over) while the sample pages are measured)
+                if job.orig is None or scan is None:
+                    scan, meta = cc.load_rgb(job.path)
+                    job.orig, job.meta = cc.to_u8(scan), meta
+                    job._f = scan
                 key = self._group.get(job.path)
                 got = self._ensure_profile(gen, key)
                 opts = job.opts or self.opts
@@ -4446,7 +4849,7 @@ class Cleaner(threading.Thread):
                 prof = (got if key is not None else self.profile) if opts.consistency else None
                 holder = {}
                 tr = []
-                out, rep = cc.clean_array(job._f, opts, profile=prof, ref_out=holder, trace=tr,
+                out, rep = cc.clean_array(scan, opts, profile=prof, ref_out=holder, trace=tr,
                                           progress=lambda step, detail="...", _j=job: _j.stages.append((step, detail)))
                 cc.trace_close(tr, out)
                 job.trace, job.profile_used = tr, prof
@@ -4460,6 +4863,8 @@ class Cleaner(threading.Thread):
                 job.review, job.history, job.spot_box, job.spot_ref, job.peek = rep.get("review"), [], None, None, False
                 job.pre_geom = None                            # the pictures above are fresh: no hand trim / rotate has been made on them
                 self._keep(job, want)
+                job.fetch_failed = job.earlier = False
+                self._unbake(job)
                 self._replay(job)
                 job.generation = gen
                 job.done_sig = want
@@ -4476,6 +4881,29 @@ class Cleaner(threading.Thread):
                 log_error("Cleaning %s: %s" % (job.path, traceback.format_exc()))
             job.done.set()
 
+    def _do_raw(self, job, gen, want):
+        """v0.37.59 ('Think about auto cleaning or converting as a separate process from the fix tools'): a converted page the fix tools are used on. No
+        automatic step runs: its picture is the original, pixel for pixel, with the hand fixes put on it."""
+        try:
+            scan, meta = cc.load_rgb(job.path)
+            scan, cut = cc.drop_footer_banner(scan)                        # v0.37.66: a website's banner is not part of the page
+            job.orig, job.meta, job._f = cc.to_u8(scan), meta, scan
+            job.ref, job.plain, job.keepcol, job.trace, job.profile_used = job.orig, None, None, None, None
+            job.clean = job.base = job.orig
+            job.report = {"raw": True, "notes": "", "width": job.orig.shape[1], "height": job.orig.shape[0], "raw_banner": cut}
+            job.base_report, job.error, job.review = dict(job.report), None, None
+            job.history, job.spot_box, job.spot_ref, job.peek, job.pre_geom, job._ref_img = [], None, None, False, None, None
+            job.fetch_failed = job.earlier = False
+            self._unbake(job)
+            self._replay(job)
+            job.stage_gen = gen if not job.edits else job.stage_gen
+        except Exception as e:
+            job.error = cc.friendly_error(e)
+            traceback.print_exc()
+            log_error("Opening a converted page %s: %s" % (job.path, traceback.format_exc()))
+        job.generation, job.done_sig = gen, want
+        job.done.set()
+
     @staticmethod
     def _replay(job):
         """Put the page's hand edits back on the fresh cleaning, in the order they were made."""
@@ -4484,7 +4912,7 @@ class Cleaner(threading.Thread):
             for n, v in zip(ALIGNED, job.pre_geom):
                 setattr(job, n, v)
             job.pre_geom, job._ref_img = None, None
-        job.clean, job.report, job.history = job.base, dict(job.base_report or job.report), []
+        job.clean, job.report, job.history, job.pre_tint = job.base, dict(job.base_report or job.report), [], None
         lost, inactive = 0, 0
         for e in old:
             e.pop("skipped", None)
@@ -4505,7 +4933,9 @@ class Cleaner(threading.Thread):
                     g = geometry_job(job, ee)
                     res, snap = ((g[0], g[1]), g[2]) if g else (None, None)
                 else:
-                    res = apply_edit(job.clean, job.ref, job.base, e, {"keepcol": job.keepcol})
+                    if e.get("kind") == "untint" and not e.get("back") and job.pre_tint is None:
+                        job.pre_tint = job.clean
+                    res = apply_edit(job.clean, job.ref, job.base, e, {"keepcol": job.keepcol, "pre_tint": job.pre_tint})
             except Exception:
                 traceback.print_exc()
                 res = None
@@ -4520,15 +4950,7 @@ class Cleaner(threading.Thread):
             img, delta = res
             job.history.append((job.clean, dict(job.report)) + ((snap,) if snap is not None else ()))
             job.clean = img
-            rpt = dict(job.report)
-            for k, v in delta.items():
-                if k in ("text_fixed", "geometry_text"):
-                    rpt[k] = v if k == "text_fixed" or not rpt.get(k) else rpt[k] + "; " + v
-                elif k == "redraw_text":
-                    rpt[k] = (rpt.get(k, "") + (" / " if rpt.get(k) else "") + v)
-                else:
-                    rpt[k] = int(rpt.get(k, 0)) + v
-            job.report = rpt
+            job.report = merge_report(job.report, delta)
             job.edits.append(e)
         if old:
             kept = len(old) - lost - inactive
@@ -4646,7 +5068,11 @@ class Saver(threading.Thread):
                         continue
                     with self._lock:
                         self.now[threading.get_ident()] = label
-                    if load is not None and line is not self.quick:
+                    cut = cc.footer_banner_px(src) if load == "original" and src is not None else 0      # v0.37.66: a converted page loses a website's banner too
+                    if cut and line is not self.quick:
+                        rgb, meta = cc.load_rgb(src)
+                        arr, copy_from = cc.to_u8(rgb)[:-cut], None
+                    elif load is not None and line is not self.quick:
                         if load == "original" and copy_from is not None:
                             cc.readable_quick(copy_from)                   # v0.37.20: a page already of the wanted type is copied as it is - only a light check
                             arr = None                                     # that the file is whole first, no decoding of the picture
@@ -4655,7 +5081,7 @@ class Saver(threading.Thread):
                             arr = cc.to_u8(rgb)
                         else:
                             arr = cc.read_working(load)
-                    extra = ""
+                    extra = ", website banner cut off (%d px)" % cut if cut else ""
                     if canvas and cc.canvas_choice(canvas.get("choice")) != "off":
                         # v0.36.44: the 300 DPI era canvas is put on the finished page here, as it is written: the page on screen and every fix tool (Undo, Reset page,
                         # Trim / rotate) keep working on the cleaned art itself. A failure leaves the page as it was cleaned (the reason is in canvas["info"]).
@@ -4664,8 +5090,8 @@ class Saver(threading.Thread):
                         canvas["info"] = ci
                         if ci and not ci.get("skipped"):
                             meta = cc.canvas_meta(meta)
-                            extra = ", %s canvas %dx%d" % (ci["era"], ci["canvas"][0], ci["canvas"][1])
-                    _msg = (cc.jpeg_to_webp(src, dst) if line is self.quick else
+                            extra += ", %s canvas %dx%d" % (ci["era"], ci["canvas"][0], ci["canvas"][1])
+                    _msg = (cc.jpeg_to_webp(src, dst, cut) if line is self.quick else
                             cc.copy_page(copy_from, dst) if copy_from is not None else cc.save_image(arr, dst, meta or {}, quality)) + extra
                     self.done.append((label, _msg))
                     self._note(dst, "ok", _msg)
@@ -4701,6 +5127,12 @@ class Saver(threading.Thread):
 # --------------------------------------------------------------------------- #
 # Zoom / pan image pane
 # --------------------------------------------------------------------------- #
+def shift_held(e):
+    """Shift was down during this mouse event."""
+    s = getattr(e, "state", 0)
+    return isinstance(s, int) and bool(s & 0x0001)
+
+
 class ImagePane(tk.Canvas):
     """Canvas showing one image; view state (zoom + centre) is shared via `view`."""
 
@@ -4729,6 +5161,10 @@ class ImagePane(tk.Canvas):
         self.on_box = self.on_ref = None  # set on the CLEANED pane: drag a box round a stain / click a clean sample
         self.fix_mode = False             # 'Fix a stain' on: plain drag draws the box, plain click picks the clean colour
         self.mark_box = self.mark_ref = None
+        self.mark_edit = None            # v0.37.61: the hand fix clicked in the list: outlined on the page
+        self.safe_rings = self.area_mask = None      # v0.37.62: protected areas (green stripes); the area under the mouse with Fill area on (blue)
+        self.on_over = self.line_key = None
+        self.straight, self._line_from, self._ov = False, None, []
         self._rubber = None
         self.bind("<Configure>", lambda e: self.redraw())
         self.bind("<ButtonPress-1>", self._press)
@@ -4842,9 +5278,82 @@ class ImagePane(tk.Canvas):
         iw, ih = self.img.size
         return (fx * iw - x0) * z, (fy * ih - y0) * z
 
+    def set_safe(self, rings):
+        self.safe_rings, self._safe_mask = rings, None
+        self._draw_over()
+
+    def set_area(self, mask):
+        self.area_mask = mask
+        self._draw_over()
+
+    def _draw_over(self):
+        """v0.37.62: the see-through layers over the page: blue where Fill area will work, green stripes where nothing may."""
+        self.delete("over")
+        self._ov = []
+        if self.img is None or (self.area_mask is None and not self.safe_rings):
+            return
+        iw, ih = self.img.size
+        x0, y0, z = self._map
+        cw, ch = max(self.winfo_width(), 2), max(self.winfo_height(), 2)
+        bx = (int(max(0, x0)), int(max(0, y0)), int(min(iw, math.ceil(x0 + cw / z))), int(min(ih, math.ceil(y0 + ch / z))))
+        if bx[2] <= bx[0] or bx[3] <= bx[1]:
+            return
+        size = (max(1, int(round((bx[2] - bx[0]) * z))), max(1, int(round((bx[3] - bx[1]) * z))))
+        if self.safe_rings and (self._safe_mask is None or self._safe_mask.shape != (ih, iw)):
+            self._safe_mask = cc.poly_mask((ih, iw), self.safe_rings)
+        for m, rgb, stripes in ((self.area_mask, (30, 120, 255), False), (self._safe_mask if self.safe_rings else None, (50, 205, 110), True)):
+            if m is None or m.shape[:2] != (ih, iw):
+                continue
+            part = cv2.resize(m[bx[1]:bx[3], bx[0]:bx[2]], size, interpolation=cv2.INTER_AREA if z < 1 else cv2.INTER_NEAREST)
+            on = (part > 100).astype(np.uint8)
+            if not on.any():
+                continue
+            rim = cv2.morphologyEx(np.pad(on, 1), cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))[1:-1, 1:-1] > 0
+            if stripes:
+                yy, xx = np.ogrid[:size[1], :size[0]]
+                a = np.where((on > 0) & ((xx + yy) % 12 < 2), 190, 0)
+            else:
+                a = on.astype(np.int32) * 80
+            a = np.where(rim, 235, a).astype(np.uint8)
+            pic = ImageTk.PhotoImage(Image.fromarray(np.dstack([np.full(a.shape, v, np.uint8) for v in rgb] + [a]), "RGBA"))
+            self._ov.append(pic)
+            self.create_image((bx[0] - x0) * z, (bx[1] - y0) * z, image=pic, anchor="nw", tags="over")
+        for t in ("split", "banner", "brushcur", "rubber"):
+            self.tag_raise(t)
+
+    def _draw_edit(self, e):
+        """v0.37.61: the place of a hand fix, in yellow dashes: its outline (Fill area), its stroke and the box round it (Brush), its box, or the whole page."""
+        look = dict(fill="#ffc800", width=2, dash=(6, 4))
+        rings = e.get("poly") or []
+        if rings and not isinstance(rings[0][0], (list, tuple)):
+            rings = [rings]
+        for r in rings:
+            if len(r) > 2:
+                step = max(1, len(r) // 1500)
+                pts = [self._to_canvas(*p[:2]) for p in list(r)[::step]]
+                self.create_line(*[v for p in pts + pts[:1] for v in p], **look)
+        if rings:
+            return
+        b = e.get("box")
+        if e.get("pts"):
+            ps = [self._to_canvas(*p[:2]) for p in e["pts"]]
+            r = max(4.0, 0.5 * float(e.get("width", 0.0)) * self.img.size[0] * self._map[2])
+            xs, ys = [p[0] for p in ps], [p[1] for p in ps]
+            c = (min(xs) - r, min(ys) - r, max(xs) + r, max(ys) + r)
+        elif e.get("pt") and not b:
+            x, y = self._to_canvas(*e["pt"])
+            c = (x - 12, y - 12, x + 12, y + 12)
+        else:
+            b = b or (0.0, 0.0, 1.0, 1.0)
+            c = self._to_canvas(b[0], b[1]) + self._to_canvas(b[2], b[3])
+        self.create_line(c[0], c[1], c[2], c[1], c[2], c[3], c[0], c[3], c[0], c[1], **look)
+
     def _draw_marks(self):
         if self.img is None:
             return
+        self._draw_over()
+        if self.mark_edit:
+            self._draw_edit(self.mark_edit)
         if self.mark_box:
             a, b = self._to_canvas(self.mark_box[0], self.mark_box[1]), self._to_canvas(self.mark_box[2], self.mark_box[3])
             self.create_rectangle(a[0], a[1], b[0], b[1], outline="#ff3b30", width=2, dash=(6, 3))
@@ -4870,6 +5379,14 @@ class ImagePane(tk.Canvas):
         a subtle contrast outline'): the radius is kept between BRUSH_R_MIN and BRUSH_R_MAX_SHARE of the picture area; a dark ring under the coloured
         one keeps it visible on light and dark panels; the colour runs from dim (low strength) to full (high strength); a dot marks the centre."""
         self.delete("brushcur")
+        self.delete("lineto")
+        if self.img is not None and self.fix_mode and self.fill and self.on_over and self._fill_at is None:
+            iw_, ih_ = self.img.size
+            if 0 <= self._map[0] + e.x / self._map[2] < iw_ and 0 <= self._map[1] + e.y / self._map[2] < ih_:
+                self.on_over(*self._to_img(e.x, e.y))
+        if self.brush and self.img is not None and self._stroke is None and shift_held(e) and self._line_start() is not None:
+            a = self._to_canvas(*self._line_start())                 # v0.37.62: Shift: the line a click would paint
+            self.create_line(a[0], a[1], e.x, e.y, fill="#ffd60a", width=2, dash=(6, 3), tags="lineto")
         if self.brush and self.img is not None:
             r = self.brush_w * self.img.size[0] * self._map[2] / 2.0
             r = brush_radius_clamped(r, self.winfo_width(), self.winfo_height())
@@ -4888,13 +5405,29 @@ class ImagePane(tk.Canvas):
         if not on:
             self.pick_next = False
 
+    def _line_start(self):
+        """Where a straight line starts: the end of the last stroke, made with this tool on this page."""
+        if self._line_from is None or (self.line_key and self._line_from[0] != self.line_key()):
+            return None
+        return self._line_from[1]
+
+    def _keys_back(self):
+        """v0.37.61: a click on the page takes the keyboard back from a text box (after a Hex colour was typed, Z and the tool keys went on into that box)."""
+        try:
+            if isinstance(self.focus_get(), _TEXT_OWNERS):
+                self.focus_set()
+        except Exception:
+            pass
+
     def _alt_pick(self, e):
+        self._keys_back()
         if self.img is not None and self.on_pick:
             self.pick_next = False
             self.on_pick(*self._to_img(e.x, e.y))
         return "break"
 
     def _press(self, e):
+        self._keys_back()
         if self.pick_next and self.img is not None and self.on_pick:
             self.pick_next = False                           # Pick colour: this click takes the colour
             self.on_pick(*self._to_img(e.x, e.y))
@@ -4903,8 +5436,10 @@ class ImagePane(tk.Canvas):
             self._split_drag = True                          # grab the divider (works whatever tool is on)
             return
         if self.img is not None and self.fix_mode and self.brush and self.on_stroke:
-            self._stroke = [self._to_img(e.x, e.y)]
-            self._stroke_xy = [(e.x, e.y)]
+            at = self._line_start() if shift_held(e) else None
+            self.straight = at is not None                            # v0.37.62: Shift + click: a straight line from the last click or stroke
+            self._stroke = ([at] if self.straight else []) + [self._to_img(e.x, e.y)]
+            self._stroke_xy = ([self._to_canvas(*at)] if self.straight else []) + [(e.x, e.y)]
             return
         if self.img is not None and self.fix_mode and self.fill and self.on_fill:
             self._fill_at = (e.x, e.y)                               # v0.37.27: Fill area - a click (a drag moves the page)
@@ -4941,8 +5476,11 @@ class ImagePane(tk.Canvas):
         if self._stroke is not None and self.img is not None:
             pts, self._stroke, self._stroke_xy = self._stroke, None, []
             self.delete("rubber")
+            self.delete("lineto")
             if self.on_stroke and pts:
+                self._line_from = (self.line_key() if self.line_key else None, pts[-1])
                 self.on_stroke(pts)
+            self.straight = False
             self._drag = None
             return
         if self._lasso is not None and self.img is not None:
@@ -4962,7 +5500,7 @@ class ImagePane(tk.Canvas):
             if abs(e.x - start[0]) < 5 and abs(e.y - start[1]) < 5:
                 if self.on_ref:
                     self.on_ref(*b)                                  # a click: this spot has the correct colour
-            elif abs(a[0] - b[0]) > 0.005 and abs(a[1] - b[1]) > 0.005:
+            else:                                                    # (v0.37.54: a box under half a percent of the page was dropped without a word)
                 self.on_box(min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1]))
         click, self._click, self._drag = self._click, None, None
         if click is not None and self.img is not None and abs(e.x - click[0]) <= CLICK_SLOP and abs(e.y - click[1]) <= CLICK_SLOP:
@@ -4974,6 +5512,8 @@ class ImagePane(tk.Canvas):
             self.redraw()
             return
         if self._stroke is not None:
+            if self.straight:                                         # (its end follows the mouse until the button is let go)
+                del self._stroke[1:], self._stroke_xy[1:]
             self._stroke.append(self._to_img(e.x, e.y))
             self._stroke_xy.append((e.x, e.y))
             self.delete("rubber")
@@ -5313,6 +5853,65 @@ class _StatusHint:
             pass
 
 
+# v0.37.53 ('the What was done area should be summarized by type of change enacted'): the types, in the order they are shown, and the steps of each (the
+# automatic steps by key, the change rows by the id of their tool)
+CHANGE_TYPES = (
+    ("Page shape & edges", ("shape_1", "deskew", "fix_frame", "crop_cover", "centre_art")),
+    ("Paper & stains", ("page_1", "page_2", "color", "edge_paper", "ink_fix", "consistency", "paper_tone", "stain_spot", "crease_fix", "cool_fringe")),
+    ("Colour", ("colour_1", "colour_2", "colour_4", "colour_5", "restore_colour", "palette", "enrich", "blend_colour")),
+    ("Black ink & light", ("colour_3", "black_anchor", "deep_black", "levels")),
+    ("Lettering & balloons", ("lettering_1", "lettering_2", "lettering", "remove_smudges", "thin_text")),
+    ("Noise & sharpness", ("denoise", "deblur")),
+)
+OTHER_CHANGES = "Other changes"
+OWN_FIXES = "Your fixes"          # v0.37.61: every hand fix of the page in one place, on top, in the order made
+
+
+def changes_by_type(entries):
+    """(used, unused, notes) from AssistantPanel.merged_entries. used: [(type, its lines)] - the steps that were done, or that you switched off, each with
+    your hand fixes first (OWN_FIXES); unused: the steps this page did not need and the optional ones; notes: the cleaner's remarks."""
+    where = {k: t for t, keys in CHANGE_TYPES for k in keys}
+    groups, unused, notes = {}, [], []
+    for e in entries:
+        if e["kind"] == "note":
+            notes.append(e)
+            continue
+        if e["kind"] == "edit":
+            groups.setdefault(OWN_FIXES, []).append(e)            # (v0.37.61: together; they were under their step, and those without one were not listed)
+            continue
+        act = e["act"] or ("", "")
+        key = act[1][5:] if e["kind"] == "row" and str(act[1]).startswith("step_") else act[1]
+        idle = not e["on"] and not e["partial"] and not e["flag"] and ((act[0] == "force" and act[2]) or e["detail"].startswith("optional"))
+        if idle:
+            unused.append(e)
+            continue
+        groups.setdefault(where.get(key, OTHER_CHANGES), []).append(e)
+    if OWN_FIXES in groups:
+        groups[OWN_FIXES].sort(key=lambda e: e.get("remove") if e.get("remove") is not None else -1)
+    return [(t, groups[t]) for t in [OWN_FIXES] + [t for t, _k in CHANGE_TYPES] + [OTHER_CHANGES] if t in groups], unused, notes
+
+
+def change_count(lines):
+    """'3 changes', '1 change + 2 hand fixes', 'switched off': what a type's heading says."""
+    n = sum(1 for e in lines if e["kind"] != "edit" and (e["on"] or e["partial"]))
+    h = sum(1 for e in lines if e["kind"] == "edit" and e["on"])
+    bits = ["%d change%s" % (n, "" if n == 1 else "s")] if n else []
+    bits += ["%d hand fix%s" % (h, "" if h == 1 else "es")] if h else []
+    return " + ".join(bits) or "switched off"
+
+
+def changes_summary(used):
+    """The page in a line or two: '6 changes' and one line for each type with what was done."""
+    out = []
+    for t, lines in used:
+        done = [e for e in lines if e["kind"] != "edit" and (e["on"] or e["partial"])]
+        h = sum(1 for e in lines if e["kind"] == "edit" and e["on"])
+        what = [e["name"].split(" (")[0] for e in done] + (["%d hand fix%s" % (h, "" if h == 1 else "es")] if h else [])
+        if what:
+            out.append("%s:  %s" % (t, ", ".join(what)))
+    return "\n".join(out)
+
+
 class AssistantPanel(ttk.Frame):
     """Fixed panel between the ORIGINAL and CLEANED views. TOP: what is being changed and the status, live (v0.36.46: the Gentle - Strong
     slide that used to head this panel is gone). The step list lives in its own pop-up window (button 'Changes (active/total)...'): one row
@@ -5422,7 +6021,7 @@ class AssistantPanel(ttk.Frame):
     #    can then also be used to perform and remove the setting'): one list of every step in three columns under the construction line. Ticked = done;
     #    a click on the box takes the step off (or puts it back) and the page is cleaned again; - / + on the line sets its strength. The old step rows and
     #    report are still built (hidden): the keys and the checks use them.
-    MERGED_COLS = 1                     # (v0.37.6: one column down the right side; was 3 across the bottom)
+    on_summary = None                                                 # v0.37.53: set by the App (the page's changes in a few words, by type)
     on_force = None                                                   # v0.36.97: set by the App (force a step on / back to automatic)
 
     def use_merged(self):
@@ -5451,7 +6050,7 @@ class AssistantPanel(ttk.Frame):
         self.m_scroll = ScrollFrame(mf)
         self.m_scroll.pack(fill="both", expand=True)
         self.m_live = ttk.Frame(mf)                                   # while a page is being cleaned: the live steps (the report text)
-        self.m_items = []
+        self.m_items, self.m_open = [], set()
         mf.pack(fill="both", expand=True)
         self._side.pack(in_=self.m_live, fill="both", expand=True)   # (the live steps / message text, shown while cleaning)
         self._m_show("list")
@@ -5478,8 +6077,9 @@ class AssistantPanel(ttk.Frame):
             out.append(dict(kind="row", on=bool(r["active"]), name=r["label"], detail=detail, tune=tune, act=("toggle", r["id"]),
                             flag=self._row_flag(r), partial=bool(r["partial"]), help=r["help"], sel=r["id"]))
             for b in r["boxes"]:
-                out.append(dict(kind="edit", on=bool(b["on"]), name=b.get("label", b.get("kind", "")), detail="", tune=None, act=("box", b["edit_id"]),
-                                flag=False, partial=False, help="Your hand fix. Untick to leave it out; \u2716 takes it off.", remove=b.get("index")))
+                out.append(self.fix_entry(b))
+        for b in getattr(self, "loose", None) or ():                  # v0.37.61: the hand fixes that belong to no step (Remove tint, Spots, Eraser ...)
+            out.append(self.fix_entry(b))
         for g in group or ():
             avail = g["available"]
             if g.get("owner") and avail:
@@ -5509,34 +6109,81 @@ class AssistantPanel(ttk.Frame):
                 out.append(dict(kind="note", on=on, name=name, detail=detail, tune=None, act=None, flag=on == "warn", partial=False, help=""))
         return out
 
+    @staticmethod
+    def fix_entry(b, tick=True):
+        """The line of one hand fix. v0.37.61: click its name to work on it - it is outlined on the page, and - / + change its strength."""
+        pct, picked = b.get("strength"), bool(b.get("picked"))
+        lo_hi = b.get("range") or (0, 0)
+        return dict(kind="edit", on=bool(b["on"]), name=b.get("label", b.get("kind", "")), detail="", act=("box", b["edit_id"]) if tick else None,
+                    tune=(("edit", b["edit_id"]), "%d%%" % pct, pct < lo_hi[1], pct > lo_hi[0]) if picked and pct is not None and b["on"] else None,
+                    flag=False, partial=False, remove=b.get("index"), pick=b["edit_id"], picked=picked,
+                    help="Your hand fix. Click its name to see where it is%s. %s\u2716 takes it off." % (
+                        " and change its strength with - / +" if pct is not None else "", "Untick to leave it out; " if tick else ""))
+
+    def show_fixes(self, boxes):
+        """v0.37.61: a page with hand fixes but no list of steps (a converted page): the fixes alone, to click, change or take off."""
+        if not getattr(self, "merged_on", False) or not boxes:
+            return
+        self.enabled = True
+        self._m_build([self.fix_entry(b, tick=False) for b in boxes])
+        self._m_show("list")
+
     def _m_build(self, entries):
         box = self.m_scroll.inner
         for w in box.winfo_children():
             w.destroy()
         self.m_items = entries
+        used, unused, notes = changes_by_type(entries)                     # v0.37.53: by type of change
+        if self.on_summary is not None:
+            self.on_summary(changes_summary(used))
         if not entries:
             return
-        cols = [ttk.Frame(box) for _ in range(self.MERGED_COLS)]
-        for k, c in enumerate(cols):
-            c.grid(row=0, column=k, sticky="new", padx=(0 if k == 0 else 14, 0))
-            box.columnconfigure(k, weight=1, uniform="m")
-        main = [e for e in entries if e["kind"] != "note"]
-        per = max(1, -(-len(main) // self.MERGED_COLS))
-        for n, e in enumerate(main):
-            self._m_line(cols[min(n // per, self.MERGED_COLS - 1)], e)
-        notes = [e for e in entries if e["kind"] == "note"]
-        if notes:
-            nf = ttk.Frame(box)
-            nf.grid(row=1, column=0, columnspan=self.MERGED_COLS, sticky="w", pady=(6, 0))
-            for e in notes:
-                ttk.Label(nf, text=("\u26a0 " if e["on"] == "warn" else "\u2022 ") + e["name"] + "  " + e["detail"], foreground="#ffb340" if e["on"] == "warn" else MUTED,
-                          wraplength=max(200, box.winfo_width() - 12), justify="left").pack(anchor="w")   # (v0.37.6: the narrow column)
+        col = ttk.Frame(box)
+        col.grid(row=0, column=0, sticky="new")
+        box.columnconfigure(0, weight=1)
+
+        def note(e):
+            ttk.Label(col, text=("\u26a0 " if e["on"] == "warn" else "\u2022 ") + e["name"] + "  " + e["detail"], foreground="#ffb340" if e["on"] == "warn" else MUTED,
+                      wraplength=max(200, box.winfo_width() - 12), justify="left").pack(anchor="w")   # (v0.37.6: the narrow column)
+        for e in notes:
+            if e["on"] == "warn":                                         # (a warning is never folded away)
+                note(e)
+        for t, lines in used:
+            head = tk.Frame(col, bg="#1c1c1f")
+            head.pack(fill="x", pady=(8, 2))
+            tk.Label(head, text=t, bg="#1c1c1f", fg=FG, font=("Segoe UI", 10, "bold"), anchor="w").pack(side="left", padx=(6, 0), pady=2)
+            tk.Label(head, text=change_count(lines), bg="#1c1c1f", fg="#6fd39a", font=("Segoe UI", 9), anchor="e").pack(side="right", padx=(0, 8))
+            for e in lines:
+                self._m_line(col, e)
+        self._m_fold(col, "unused", "Not needed on this page (%d)" % len(unused), unused, lambda e: self._m_line(col, e), "  -  open to force one")
+        rest = [e for e in notes if e["on"] != "warn"]
+        self._m_fold(col, "notes", "The cleaner's notes (%d)" % len(rest), rest, note)
+
+    def _m_fold(self, col, key, title, lines, draw, more=""):
+        """v0.37.53: a heading that opens and closes the lines under it (closed at first; it stays as you left it from page to page)."""
+        if not lines:
+            return
+        is_open = key in self.m_open
+        lb = tk.Label(col, text=("\u25be  " if is_open else "\u25b8  ") + title + ("" if is_open else more), bg=BG, fg=MUTED, font=("Segoe UI", 9, "bold"), anchor="w", cursor="hand2")
+        lb.pack(fill="x", pady=(10, 2))
+        lb.bind("<Button-1>", lambda ev: self.m_fold(key))
+        if is_open:
+            for e in lines:
+                draw(e)
+
+    def m_fold(self, key, show=None):
+        """Open / close 'unused' or 'notes' (`show`: which; None: the other way round)."""
+        show = (key not in self.m_open) if show is None else show
+        (self.m_open.add if show else self.m_open.discard)(key)
+        self._m_build(self.m_items)
 
     def _m_line(self, parent, e):
         on, en = bool(e["on"]), self.enabled
         bg = "#1a2233" if e.get("changed") else BG
-        fr = tk.Frame(parent, bg=bg, highlightthickness=2 if e["flag"] else 0, highlightbackground=CHANGED_DOT)
+        fr = tk.Frame(parent, bg=bg, highlightthickness=2 if e["flag"] or e.get("picked") else 0, highlightbackground="#ffc800" if e.get("picked") else CHANGED_DOT)
         fr.pack(fill="x", pady=1, padx=(22 if e["kind"] == "edit" else 0, 0))
+        if e["kind"] == "edit":
+            e["w_line"] = fr
         clickable = en and e["act"] is not None
         mark = "\u25a3" if e["partial"] else ("\u2611" if on else "\u2610")
         tick = tk.Label(fr, text=mark, bg=bg, fg="#3fa66b" if on else MUTED, font=("Segoe UI", 13), width=2, cursor="hand2" if clickable else "arrow")
@@ -5576,6 +6223,11 @@ class AssistantPanel(ttk.Frame):
             else:
                 do = lambda ev, k=a[1], v=a[2]: self.on_switch(k, v)
             tick.bind("<Button-1>", do)
+        if en and e.get("pick") is not None:                          # v0.37.61
+            for w in (fr, txt, name, det):
+                w.configure(cursor="hand2")
+                w.bind("<Button-1>", lambda ev, i=e["pick"]: self.on_box("pick", i))
+        if clickable:
             if e.get("sel"):
                 for w in (name, det):
                     w.bind("<Button-1>", lambda ev, i=e["sel"]: self.on_select(i))
@@ -6011,6 +6663,7 @@ class App(_TkBase):
         self.sampler.start()
         self._sample0 = 0
         self.cleaner.on_flagged = self._auto_sample_job
+        self.cleaner.saved_files = self._saved_files
         self.cleaner.keep_path = lambda job: self._work / ("%s_%x.kept" % (job.work, id(job))) if self._work is not None else None   # v0.37.52
         #                        (id: a page of the folder open before, still being cleaned, must not write over a page of this one)
         self.opts = self.cleaner.opts
@@ -6032,6 +6685,7 @@ class App(_TkBase):
         self._run = None                   # v0.36.94: the run's clock: {"t0", "times" (when each page was done), "done", "total"} for 'about N min left'
         self.walk = False                  # v0.36.84: Start cleaning is on (each page is cleaned when shown, Enter saves it)
         self._want_save, self._direct, self._direct_after = [], [], None    # v0.36.84: pages to save at once [(page, picture or None)], and the ones being written [(page, key, file)]
+        self._conv_batch, self._conv_paused = [], False    # v0.37.13: the pages of Convert issue / Convert all being saved (made at the first one before 0.37.54)
         self._batch_save = False           # v0.36.84: a Clean all remaining run: each page goes to the output folder as soon as it is cleaned
         self._work, self._work_fh = None, None     # v0.36.71: where processed pages wait for Finalize (a temporary folder, made when first needed)
         self._final = []                   # what Finalize is writing: [(page, key, file)]
@@ -6044,13 +6698,16 @@ class App(_TkBase):
             self.view_mode = "slider"
         self._split_pos = 0.5              # where the slider is (it starts in the middle and stays put from page to page)
         self.sel, self._anchor = set(), None     # v0.36.72: pages picked in the strip (Ctrl / Shift + click); empty = only the page on screen
-        clear_old_work()
+        threading.Thread(target=clear_old_work, daemon=True, name="old-work").start()   # (v0.37.54: beside the window: several GB took a while to go)
         self.fix_mode = False              # 'Fix stain on art' tool on?
         self.keep_mode = False             # 'Keep as is' tool on?
         self.text_mode = False             # 'Clean text box' tool on?
         self.colour_mode = self.specks_mode = self.repair_mode = self.redraw_mode = self.recover_mode = self.keepcol_mode = False   # Strengthen colour / Remove specks / Repair
         self.tape_mode = self.dots_mode = self.pen_mode = False                                                                                 # Remove tape smudge / Fill white dots
         self.black_mode = False                                                                                                 # Set true black (click)
+        self.protect_mode, self._before_protect = False, None        # v0.37.62
+        self.tint_mode, self.tint_rgb = False, None        # v0.37.60 Remove tint: the colour to take out (r, g, b 0..255); v0.37.67: None = the tint that covers most of the mark
+        self.tint_found = None                             # ... and that tint, as found in the last mark (shown in the colour box)
         self.pencil_mode = self.eraser_mode = False                                                                             # v0.36.74 Pencil / Eraser
         self.tone_mode = False                                                                                                  # v0.36.83 Contrast / light
         self.bold_mode = False                                                                                                  # v0.37.25 Bold text
@@ -6110,7 +6767,7 @@ class App(_TkBase):
                         ("d", self.toggle_specks_mode), ("b", self.toggle_repair_mode), ("w", self.toggle_redraw_mode),
                         ("g", self.toggle_tape_mode), ("k", self.toggle_pen_mode), ("f", self.find_damage), ("h", self.toggle_move), ("p", self.toggle_black_mode),   # (v0.37.29: H is Move; Spots is D)
                         ("m", self.open_trim_rotate), ("s", self.toggle_view), ("a", self.open_contact_sheet),
-                        ("i", self.toggle_pencil_mode), ("o", self.toggle_eraser_mode), ("u", self.toggle_pencil_texture), ("q", self.toggle_tone_mode), ("j", self.toggle_bold_mode),
+                        ("i", self.toggle_pencil_mode), ("o", self.toggle_eraser_mode), ("r", self.toggle_tint_mode), ("u", self.toggle_pencil_texture), ("q", self.toggle_tone_mode), ("j", self.toggle_bold_mode),
                         ("bracketleft", lambda: self.brush_size(-1)), ("bracketright", lambda: self.brush_size(1))):   # (v0.37.22: no F - the tools are always open)
             self.bind(key, hk(fn))
         self.bind("<Tab>", self._tab_mark)                     # v0.36.79: Box / Brush for the box tool that is on
@@ -6129,7 +6786,11 @@ class App(_TkBase):
             self.bind(str(_n), row_key)
         self.bind("y", hk(self.toggle_why))                       # v0.37.31: Why? - what changed the spot you click
         self.bind("M", hk(self.apply_to_similar))                 # v0.37.31: Shift+M - this page's trim / rotate onto the similar pages of the book
-        self.bind("f", hk(self.fit))                              # keyboard only: back to the whole page (there is no Fit button) (v0.37.22: not while typing)
+        self.bind("0", hk(self.fit))                              # keyboard only: back to the whole page (there is no Fit button) (v0.37.22: not while typing)
+        # (v0.37.61: it was F, which took the key away from Find damage (F) - the button's own key never worked)
+        for win in (self, pop):                                   # v0.37.61: Redo (Y alone is Why?)
+            for k_ in ("<Control-y>", "<Control-Y>"):
+                win.bind(k_, hk(self.redo_fix))
         for key, direction in (("plus", 1), ("equal", 1), ("KP_Add", 1), ("minus", -1), ("KP_Subtract", -1)):
             self.bind(key, lambda e, d=direction: self.pane_c.step_zoom(d))
         try:                                    # reopen the changes window where it was last time
@@ -6144,6 +6805,7 @@ class App(_TkBase):
             pass
         self._set_controls(False)
         self._start_update_check()
+        self.after(AWAKE_EVERY, self._awake_tick)
 
     # -- update notice (a new version on GitHub)
     def _start_update_check(self):
@@ -6282,6 +6944,12 @@ class App(_TkBase):
         self._todo_row = ttk.Frame(ccol)                                     # v0.37.23: the TO DO buttons (... Convert issue, Convert all, Finish remaining)
         self._todo_row.pack(side="bottom", pady=(6, 0))
         self._acts.pack(side="bottom", pady=(6, 0))
+        # v0.37.53 ('Put the return to and move to Below the picture ... use the extra space on the sides to widen the fields to the left and right'):
+        # Return to Queue / Push to Completed right under the picture, half its width each; the step list got the room beside it
+        self._nav_row = ttk.Frame(ccol)
+        self._nav_row.pack(side="bottom", fill="x", pady=(6, 0))
+        for c_ in (0, 1):
+            self._nav_row.columnconfigure(c_, weight=1, uniform="nav")
         centre = ttk.Frame(ccol, width=520)
         centre.pack(side="top", fill="y", expand=True)
         centre.pack_propagate(False)
@@ -6336,6 +7004,8 @@ class App(_TkBase):
         self.apply_view()
         panes.bind("<Configure>", lambda e: self._fit_report())
         self.pane_c.on_box, self.pane_c.on_ref = self._set_box, self._set_ref
+        self.pane_c.on_over = self._area_hover                       # v0.37.62
+        self.pane_c.line_key = lambda: (id(self._cur()), self._cur_tool())
         self.pane_c.on_stroke = self._brush_stroke
         self.pane_c.on_lasso = self._lasso_done                         # v0.36.83: free-form outline
         self.pane_c.on_fill = self._fill_done                           # v0.37.27: Fill area
@@ -6349,7 +7019,7 @@ class App(_TkBase):
         self.lbl_page.pack(side="top", anchor="w")                          # (v0.37.36: the view buttons go on the line under it)
         # v0.37.23 #11 ('Move Side by side next to the Slider toggle ... right next to the active image, and only appear when an image is loaded')
         self._view_box = ttk.Frame(info)                                     # (packed by _sync_view_box)
-        self.btn_view_slider = ttk.Button(self._view_box, text="\u25d0 Slider", command=lambda: self.set_view("slider"), padding=(6, 1))
+        self.btn_view_slider = ttk.Button(self._view_box, text="\u25d0 Slider", command=self.show_slider, padding=(6, 1))
         self.btn_view_side = ttk.Button(self._view_box, text="Side by side", command=lambda: self.set_view("side"), padding=(6, 1))
         self.btn_view_slider.pack(side="left")
         self.btn_view_side.pack(side="left", padx=(4, 0))
@@ -6389,6 +7059,7 @@ class App(_TkBase):
         info_box.bind("<Configure>", lambda e: self.lbl_pc_info.configure(wraplength=max(160, e.width - 8)), add="+")
         self.assistant.pack(fill="both", expand=True, padx=(8, 4), pady=(2, 6))   # (v0.37.6: a margin inside its card)
         self.assistant.use_merged()                                          # v0.36.96: one list of every step, done or not
+        self.assistant.on_summary = self._changes_said                       # v0.37.53
         self.assistant.on_force = self.force_toggled                         # v0.36.97: tick a 'not needed' step to force it on
         self.btn_match = ttk.Button(self._pc_btns, text="Match...", command=self.open_colour_match, padding=(6, 2))
         self.btn_enrich = ttk.Button(self._pc_btns, text="Enrich...", command=self.open_colour_enrich, padding=(6, 2))
@@ -6493,7 +7164,12 @@ class App(_TkBase):
                    "Strength of the tool that is on (100% = as it always worked). For Stain, Keep colour, True black and Clean text: how much of the fix is "
                    "kept; Strengthen / Recover: how strong the colour gets; Spots, Tape smudge, Tear / crease: how faint or big a mark still "
                    "counts; Add colour: coverage. Each tool remembers its own.", tip=True)
+        self.lbl_live = tk.Label(self._card_rows[-1][0], text="\u25cf changes the last fix  \u2716", bg=BG, fg="#ffc800", font=("Segoe UI", 9), cursor="hand2")   # v0.37.61
         g_size = group("Brush size", l3b_, "( [ ] )")
+        self.lbl_live_match = tk.Label(self._card_rows[-1][0], text="\u25cf changes the last fix", bg=BG, fg="#ffc800", font=("Segoe UI", 9), cursor="hand2")
+        for l_ in (self.lbl_live, self.lbl_live_match):
+            l_.bind("<Button-1>", lambda e: self._live_off())
+            hover_text(l_, lambda s_: self.status.configure(text=s_), "These sliders change the fix you just made. Mark somewhere new, switch tools or click here, and they are for the next one.", tip=True)
         self.lbl_size_name = self._card_rows[-1][1][0]                  # (v0.37.27: 'Colour match' while Fill area is on)
         self.var_match = tk.DoubleVar(value=float(min(max(float(cc.load_config().get("fill_match", cc.FILL_TOL) or cc.FILL_TOL), MATCH_RANGE[0]), MATCH_RANGE[1])))
         self.brush_box = ttk.Frame(g_size)
@@ -6523,6 +7199,8 @@ class App(_TkBase):
         self.var_pencil, self.var_eraser = tk.BooleanVar(value=False), tk.BooleanVar(value=False)
         self.btn_pencil = tool_button(g_page, "pencil", PENCIL_OFF_TEXT, self.toggle_pencil_mode, self.var_pencil, self._icons)
         self.btn_eraser = tool_button(g_page, "eraser", ERASER_OFF_TEXT, self.toggle_eraser_mode, self.var_eraser, self._icons)
+        self.var_tint = tk.BooleanVar(value=False)
+        self.btn_tint = tool_button(g_page, "fix_stain", TINT_OFF_TEXT, self.toggle_tint_mode, self.var_tint, self._icons)   # (not shown: the card's row has it)
         self.btn_text = tool_button(g_text, "clean_text", TEXT_OFF_TEXT, self.toggle_text_mode, self.var_text, self._icons)
         self.btn_redraw = tool_button(g_text, "redraw", REDRAW_OFF_TEXT, self.toggle_redraw_mode, self.var_redraw, self._icons)
         self.btn_bold = tool_button(g_text, "clean_text", BOLD_OFF_TEXT, self.toggle_bold_mode, self.var_bold, self._icons)   # (not shown: the row under the toolbar has it)
@@ -6557,6 +7235,8 @@ class App(_TkBase):
         for key_, b_ in tunable_keys:
             self._bind_tuning(key_, b_)
         self.btn_undo = ttk.Button(g_undo, text="Undo fix (Z)", command=self.undo_fix)
+        self.btn_redo = ttk.Button(g_undo, text="Redo (Ctrl+Y)", command=self.redo_fix)      # v0.37.61
+        hover_text(self.btn_redo, lambda s, t=None: self.status.configure(text=s), "Redo (Ctrl + Y): put the fix that Undo just took off back on. A new fix or another change ends it.", tip=True)
         self.btn_full = ttk.Button(g_undo, text="Reset page", command=self.full_reset)
         hover_text(self.btn_full, lambda s, t=None: self.status.configure(text=s),
                    "Reset page: take every hand fix and every step / strength change off this page and show it as first cleaned. "
@@ -6566,8 +7246,13 @@ class App(_TkBase):
         self.why_mode, self.var_why = False, tk.BooleanVar(value=False)       # v0.37.31: 'Why did it do that?'
         self.btn_why = ttk.Checkbutton(self._view_box, text="Why?", style="Toolbutton", variable=self.var_why, command=self.toggle_why, padding=(6, 1))
         hover_text(self.btn_why, lambda s, t=None: self.status.configure(text=s), WHY_HINT, tip=True)
-        for i_, b_ in enumerate((self.btn_undo, self.btn_full)):
+        for i_, b_ in enumerate((self.btn_undo, self.btn_redo)):
             b_.grid(row=1, column=i_, sticky="ew", padx=(0 if i_ == 0 else 3, 0))
+        self.btn_restart = ttk.Button(g_undo, text="Re-clean from original", command=self.process_one, padding=(1, 5), width=1)   # v0.37.53: in sight also while a run is paused
+        self.btn_full.grid(row=2, column=0, sticky="ew", pady=(3, 0))
+        self.btn_restart.grid(row=2, column=1, sticky="ew", padx=(3, 0), pady=(3, 0))
+        hover_text(self.btn_restart, lambda s, t=None: self.status.configure(text=s),
+                   "Re-clean: start this page again from the original scan, with the present settings. Its hand fixes are taken off; Undo (Z) puts them back.", tip=True)
         # v0.37.42 ('In the fix tools I need a selector option. When I zoom in on the picture, I can't move it around without enacting a
         # cleaning'): Move (H) over the picture, always there - on, dragging only moves the picture and no tool works on it
         self.var_look = tk.BooleanVar(value=False)
@@ -6623,7 +7308,7 @@ class App(_TkBase):
                                 highlightthickness=1, highlightbackground=CARD_EDGE, highlightcolor=CARD_EDGE)
         self.ent_hex.pack(side="left")
         self.ent_hex.bind("<KeyRelease>", lambda e: self._hex_typed(final=False), add="+")
-        self.ent_hex.bind("<Return>", lambda e: (self._hex_typed(final=True), "break")[1], add="+")
+        self.ent_hex.bind("<Return>", lambda e: (self._hex_typed(final=True), self.pane_c.focus_set(), "break")[2], add="+")
         self.ent_hex.bind("<FocusOut>", lambda e: self._hex_typed(final=True), add="+")
         self.ent_hex.bind("<<Paste>>", lambda e: self.after(10, lambda: self._hex_typed(final=True)), add="+")
         hover_text(self.ent_hex, lambda s: self.status.configure(text=s),
@@ -6631,6 +7316,67 @@ class App(_TkBase):
         self.var_tex = tk.BooleanVar(value=False)
         ttk.Radiobutton(pen_b, text="Flat colour", value=False, variable=self.var_tex, command=self._tex_changed).pack(side="left")
         ttk.Radiobutton(pen_b, text="Texture  (U)", value=True, variable=self.var_tex, command=self._tex_changed).pack(side="left", padx=(14, 0))
+        # v0.37.60 ('I would prefer a picker box like we use for color'): Remove tint's colour, chosen as Add colour's is
+        # v0.37.62: protected areas, above the tool's own controls
+        self._area_shown = self._area_id = self._area_want = self._area_at = self._area_job = None
+        self._area_cache = {}                                             # (used by the pool's one thread only)
+        self._area_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        self.protect_box = ttk.Frame(self.brush_row)
+        self.lbl_protect = ttk.Label(self.protect_box, text="Protected areas: none", foreground=MUTED, font=("Segoe UI", 9))
+        self.lbl_protect.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 3))
+        self.btn_protect = ttk.Button(self.protect_box, text="Protect an area", command=self.toggle_protect_mode, padding=(6, 1), width=16)
+        self.btn_protect.grid(row=1, column=0, sticky="w")
+        self.btn_unprotect = ttk.Button(self.protect_box, text="Clear", command=self.clear_protect, padding=(6, 1), width=7)
+        self.btn_unprotect.grid(row=1, column=1, sticky="w", padx=(4, 0))
+        hover_text(self.btn_protect, lambda s: self.status.configure(text=s), PROTECT_HINT, tip=True)
+        hover_text(self.btn_unprotect, lambda s: self.status.configure(text=s), "Clear: nothing on this page is protected any more. Fixes already made stay as they are.", tip=True)
+        self.protect_box.pack(side="top", anchor="w", pady=(0, 8))
+        self.tint_box = ttk.Frame(self.brush_row)
+        tin_a, tin_h, tin_m = (ttk.Frame(self.tint_box) for _i in range(3))
+        for i_, w_ in enumerate((tin_a, tin_h, tin_m)):
+            w_.pack(anchor="w", pady=(0 if i_ == 0 else 6, 0))
+        self.tint_swatch = tk.Label(tin_a, width=3, bg=VIEW_BG, relief="solid", bd=1)
+        self.tint_swatch.pack(side="left")
+        self.lbl_tint = ttk.Label(tin_a, text="auto", foreground=MUTED, width=8)
+        self.lbl_tint.pack(side="left", padx=(6, 6))
+        ttk.Button(tin_a, text="Pick  (Alt + click)", command=self.start_pick, padding=(6, 1)).pack(side="left")
+        ttk.Label(tin_h, text="Hex", foreground=MUTED).pack(side="left", padx=(0, 4))
+        self.var_tint_hex = tk.StringVar(value="")
+        self.ent_tint = tk.Entry(tin_h, textvariable=self.var_tint_hex, width=9, bg=PANEL, fg=FG, insertbackground=FG, relief="solid", bd=1,
+                                 highlightthickness=1, highlightbackground=CARD_EDGE, highlightcolor=CARD_EDGE)
+        self.ent_tint.pack(side="left")
+        self.ent_tint.bind("<KeyRelease>", lambda e: self._tint_typed(final=False), add="+")
+        self.ent_tint.bind("<Return>", lambda e: (self._tint_typed(final=True), self.pane_c.focus_set(), "break")[2], add="+")
+        self.ent_tint.bind("<FocusOut>", lambda e: self._tint_typed(final=True), add="+")
+        self.ent_tint.bind("<<Paste>>", lambda e: self.after(10, lambda: self._tint_typed(final=True)), add="+")
+        hover_text(self.ent_tint, lambda s: self.status.configure(text=s), "Empty: the tint that covers most of your mark is taken out. Or type or paste a colour as #RRGGBB (Enter); Pick or Alt + click takes one from the page.", tip=True)
+        self._recent_rows, self._recent_drawn = [], []              # v0.37.63: recent colours, in Remove tint and in Add colour
+        for home_ in (self.tint_box, self.pencil_box):
+            box_ = ttk.Frame(home_)
+            ttk.Label(box_, text="Recent", foreground=MUTED).pack(side="left", padx=(0, 6))
+            cells_ = []
+            for _k in range(RECENT_COLOURS):
+                c_ = tk.Label(box_, width=2, bg=VIEW_BG, relief="solid", bd=1, cursor="hand2")
+                c_.hex_ = "#000000"
+                c_.bind("<Button-1>", lambda e, c=c_: self._take_recent(c.hex_))
+                hover_text(c_, lambda s: self.status.configure(text=s), "A colour used in this book: click to use it again.", tip=True)
+                cells_.append(c_)
+            self._recent_rows.append((box_, cells_))
+        self.var_tint_back = tk.BooleanVar(value=False)
+        ttk.Radiobutton(tin_m, text="Take out", value=False, variable=self.var_tint_back).pack(side="left")
+        rb_ = ttk.Radiobutton(tin_m, text="Put back", value=True, variable=self.var_tint_back)
+        rb_.pack(side="left", padx=(14, 0))
+        hover_text(rb_, lambda s: self.status.configure(text=s), "Put back: mark where Remove tint took too much; the page is as before there, printing dots and all.", tip=True)
+        self.var_tint_strong = tk.BooleanVar(value=True)
+        self.chk_strong = ttk.Checkbutton(self.tint_box, text="Keep strong colour", variable=self.var_tint_strong)
+        self.chk_strong.pack(anchor="w", pady=(6, 0))
+        hover_text(self.chk_strong, lambda s: self.status.configure(text=s), "On: printed colour clearly stronger than the tint stays (a yellow title). Off: all of that colour goes.", tip=True)
+        tin_w = ttk.Frame(self.tint_box)
+        tin_w.pack(anchor="w", pady=(6, 0))
+        ttk.Button(tin_w, text="Apply to whole page", command=lambda: self.tint_marked(None), padding=(6, 1)).pack(side="left")
+        self.btn_tint_more = ttk.Button(tin_w, text="Similar pages...", command=self.tint_similar, padding=(6, 1))
+        self.btn_tint_more.pack(side="left", padx=(4, 0))
+        hover_text(self.btn_tint_more, lambda s: self.status.configure(text=s), "Similar pages: take the same tint out of other pages of this book. You see the pages and tick them first; each can undo it.", tip=True)
         self.var_guard = tk.BooleanVar(value=True)
         self.chk_guard = ttk.Checkbutton(self.brush_row, text="Leave black lines alone", variable=self.var_guard)
         hover_text(self.chk_guard, lambda s: self.status.configure(text=s),
@@ -6672,21 +7418,20 @@ class App(_TkBase):
             return row, lab
 
         g_move, _l = group("MOVE AROUND")
-        self.btn_back = icon_button(self._line, "next", "Push to Completed  (Enter)", self.accept, self._icons, px=30, show_text=PUSH_DONE_TEXT)
+        self.btn_back = icon_button(self._nav_row, "next", "Push to Completed  (Enter)", self.accept, self._icons, px=22, show_text=PUSH_DONE_TEXT)
         self.lbl_pos = ttk.Label(g_move, text="", padding=(10, 0), width=16, anchor="center")
-        self.btn_next = icon_button(self._line, "back", "Return to Queue", self.pull_queue, self._icons, px=30, show_text=PULL_QUEUE_TEXT)
-        self.btn_back.configure(compound="top", width=11, padding=(1, 8))  # (v0.37.44: 9 -> 11, 'Completed' was cut off on Windows)
-        #                                                                     (v0.37.36: the page belt - both pull a page onto the
-        self.btn_next.configure(compound="top", width=9, padding=(1, 8))   #  picture and neither saves; Push to Completed saves)
-        self.btn_next.grid(row=1, column=2, rowspan=3, padx=(8, 4))         # (v0.37.0: Next beside TO DO, its arrow into the picture; v0.37.2: at the
-        self.btn_back.grid(row=1, column=4, rowspan=3, padx=(4, 8))         #  picture's middle, so it does not move when the tools open)
+        self.btn_next = icon_button(self._nav_row, "back", "Return to Queue", self.pull_queue, self._icons, px=22, show_text=PULL_QUEUE_TEXT)
+        self.btn_next.configure(compound="left", width=1, padding=(6, 5))   # (width 1: the row decides - half the picture each; v0.37.36: the page
+        self.btn_back.configure(compound="right", width=1, padding=(6, 5))  #  belt - both pull a page onto the picture, only Push to Completed saves)
+        self.btn_next.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        self.btn_back.grid(row=0, column=1, sticky="ew", padx=(4, 0))
         self.btn_first = icon_button(self._spare, "first", "|\u25c0\u25c0", self.go_first, self._icons, px=26)      # (Home / End keys; not shown)
         self.btn_last = icon_button(self._spare, "last", "\u25b6\u25b6|", self.go_last, self._icons, px=26)
         hover_text(self.btn_first, lambda s: self.status.configure(text=s), "First page  (Home)", tip=True)
         hover_text(self.btn_last, lambda s: self.status.configure(text=s), "Last page  (End)", tip=True)
         hover_text(self.btn_back, lambda s: self.status.configure(text=s), "Push to Completed  (Enter): save this page as you see it and bring in the next "
-                   "page waiting. To edit a saved page again, click it in COMPLETED (the Left arrow key brings back the last one saved).", tip=True)
-        hover_text(self.btn_next, lambda s: self.status.configure(text=s), "Return to Queue  (Right arrow key): this page goes back to the queue, not saved, "
+                   "page waiting. On a page in NEEDS REVIEW it is your OK. To edit a saved page again, click it in COMPLETED (the Left arrow key brings back the last one saved).", tip=True)
+        hover_text(self.btn_next, lambda s: self.status.configure(text=s), "Return to Queue  (Right arrow key): this page goes to QUEUE with everything done to it, "
                    "and the next page waiting comes in. Push to Completed (Enter) saves it instead. A click on a page in QUEUE brings that page in.", tip=True)
         self.btn_start = ttk.Button(g_move, text=START_TEXT, command=self.start_walk)
         self.review_var = tk.BooleanVar(value=False)
@@ -6706,31 +7451,24 @@ class App(_TkBase):
         self.btn_accept = ttk.Button(g_page, text=SAVE_NEXT_TEXT, command=self.accept, style="Save.TButton")
         self.var_conv = tk.BooleanVar(value=False)                               # v0.36.71: for the page on screen (kept in job.conv); v0.36.94: in THIS PAGE
         self.btn_conv = ttk.Checkbutton(g_page, text=CONV_TEXT, variable=self.var_conv, command=self.toggle_conv)
-        self.btn_one = ttk.Button(g_page, text="Clean again", command=self.process_one, width=SLOT_W)
+        self.btn_one = ttk.Button(g_page, text="Re-clean", command=self.process_one, width=SLOT_W)
         self.btn_conv.configure(width=SLOT_W)                         # (v0.37.42: a tick box: its box takes the rest of the slot)
-        self._slot_gap = [ttk.Label(g_page, text="", width=SLOT_W) for _i in range(2)]   # v0.37.42: an empty slot keeps the others in place
+        self._slot_gap = [ttk.Label(g_page, text="", width=SLOT_W) for _i in range(1)]   # v0.37.42: an empty slot keeps the others in place
         # v0.37.36 (design review, the owner's choice): the two rows under the picture say what they act on, and the page's rare choices are one menu
         self.lbl_row_page = ttk.Label(g_page, text="THIS PAGE", foreground=MUTED, font=("Segoe UI", 8), width=13)
         self.lbl_row_book = ttk.Label(self._todo_row, text="WHOLE BOOK", foreground=MUTED, font=("Segoe UI", 8), width=13)
-        self.btn_page = ttk.Menubutton(g_page, text=PAGE_MENU_TEXT, width=5)   # (its own arrow says it opens)
-        self._page_menu = tk.Menu(self.btn_page, tearoff=0)
-        self._page_kind_menu = tk.Menu(self._page_menu, tearoff=0)
-        self._page_menu.add_cascade(label="Page type: Automatic", menu=self._page_kind_menu)          # (entry 0)
-        self._page_menu.add_command(label="Enrich colour...", command=lambda: self.open_colour_enrich())  # (entry 1)
-        self._page_menu.add_command(label="Match colour to another page...", command=lambda: self.open_colour_match())   # (entry 2)
-        self._page_menu.add_separator()                                                                  # (entry 3)
-        self._page_menu.add_command(label="Save a test sample...", command=lambda: self.open_test_sample())   # (entry 4)
-        self._page_menu.add_command(label="Apply to similar pages...  (Shift+M)", command=lambda: self.apply_to_similar())   # (entry 5, v0.37.38)
-        self._page_menu.add_command(label="Find damage...  (F)", command=lambda: self.find_damage())                         # (entry 6, v0.37.41)
-        self._page_menu.add_command(label="Remove Internet Archive text and logo", command=lambda: self.remove_ia())          # (entry 7, v0.37.47)
-        self._page_menu.add_command(label="Remove typing...", command=lambda: self.open_typing())                             # (entry 8, v0.37.47)
-        self.btn_page.configure(menu=self._page_menu)
-        self._page_menu.configure(postcommand=self._page_menu_states)     # v0.37.44: during a run only the test sample can be picked
-        hover_text(self.btn_page, lambda s: self.status.configure(text=s), "Page: this page's type, Enrich colour, Match colour to another page, "
-                   "and Save a test sample.", tip=True)
-        # v0.37.23 #17: a page waiting for your OK gets Approve / Clean / Original in place of the usual buttons
-        self.btn_approve = ttk.Button(g_page, text="Approve", command=self.approve_page, style="Save.TButton", width=SLOT_W)
-        self.btn_reclean = ttk.Button(g_page, text="Clean", command=self.process_one, width=SLOT_W)
+        # v0.37.53 ('The page drop-down should be expanded and placed in the box with the fix tools'): every choice of the Page menu is a button in FIX TOOLS
+        self.page_box = ttk.Frame(self._bar2, padding=(12, 0, 12, 10))
+        self.page_box.pack(side="bottom", fill="x", before=self._undo_box)      # (under Undo fix / Reset page)
+        self._page_menu = PageButtons(self.page_box, hover=lambda s: self.status.configure(text=s))
+        self._page_kind_menu = tk.Menu(self._page_menu.buttons[0], tearoff=0)
+        self._page_menu.buttons[0].configure(menu=self._page_kind_menu)
+        for i_, fn_ in ((1, lambda: self.open_colour_enrich()), (2, lambda: self.open_colour_match()), (4, lambda: self.open_test_sample()),
+                        (5, lambda: self.apply_to_similar()), (6, lambda: self.find_damage()), (7, lambda: self.remove_ia()), (8, lambda: self.open_typing())):
+            self._page_menu.buttons[i_].configure(command=fn_)
+        # v0.37.23 #17: a page waiting for your OK gets Re-clean / Original in place of the usual buttons (v0.37.55: Approve is gone - it did just
+        # what the green Push to Completed under the picture does: 'What is the difference between approve and push to completed?')
+        self.btn_reclean = ttk.Button(g_page, text="Re-clean", command=self.process_one, width=SLOT_W)
         self.btn_original = ttk.Button(g_page, text="Original", command=self.original_page, width=SLOT_W)
         g_book = self._todo_row                                             # v0.37.23: under the picture (was on the TO DO belt)
         self.btn_more = ttk.Menubutton(g_book, text=MORE_MENU_TEXT, width=5)             # v0.37.36: 'More' says what it is (was \u22ef)
@@ -6753,11 +7491,11 @@ class App(_TkBase):
         self.btn_pause.pack(side="left")
         self.btn_stop.pack(side="left", padx=(8, 0))
         self.lbl_run.configure(font=("Segoe UI", 10))
-        self.lbl_run.bind("<Enter>", lambda e: self.status.configure(text="Process remaining images: " + (getattr(self, "_run_rate", "") or "the time left shows after the first page is done")))
+        self.lbl_run.bind("<Enter>", lambda e: self.status.configure(text="Clean all: " + (getattr(self, "_run_rate", "") or "the time left shows after the first page is done")))
         self.lbl_run.bind("<Leave>", lambda e: self.status.configure(text=""))
         zoom = tk.Frame(about, bg=BG)                                            # v0.36.95: Page type on the summary line
         hover_text(self.btn_conv, lambda s: self.status.configure(text=s), "Convert only: this page is saved as its original (in the \"Save as\" file type), not cleaned. A cleaned version is kept in case you untick it.", tip=True)
-        hover_text(self.btn_one, lambda s: self.status.configure(text=s), "Clean this page again (or the pages picked in the strip with Ctrl / Shift + click) with the present settings.", tip=True)
+        hover_text(self.btn_one, lambda s: self.status.configure(text=s), "Clean this page, or start it again from the original scan with the present settings (its hand fixes go; Undo puts them back). Also the pages picked with Ctrl / Shift + click.", tip=True)
         self._kind_var = tk.StringVar(value="auto")                              # v0.36.49: what kind of page this is (the program's guess, or the person's word)
         self.btn_kind = ttk.Menubutton(self._pc_btns, text="Page type: Automatic", padding=(8, 2))   # (v0.37.2: in THIS PAGE)
         self._kind_menu = tk.Menu(self.btn_kind, tearoff=0)
@@ -6779,17 +7517,17 @@ class App(_TkBase):
         self.btn_conv_every = ttk.Checkbutton(g_book, text=CONV_ALL_TEXT, variable=self.var_conv_every, command=self.toggle_conv_every,
                                               style="Toolbutton", padding=(10, 4))   # v0.37.12 ('a Convert All option to convert everything in the entire queue')
         hover_text(self.btn_conv_every, lambda s: self.status.configure(text=s),
-                   "Convert all: every page of every issue open is saved as the original (only the file type changes); nothing is cleaned.", tip=True)
+                   "Convert all: every page still waiting, in every issue open, is saved as the original (only the file type changes). Pages already cleaned or converted are left alone.", tip=True)
         self._pack_book()
         for b_, t_ in ((self.btn_start, "Next unsaved: go to the next page not saved yet (it is cleaned for you to look at). Enter saves the page on screen and goes on."),
-                       (self.btn_all, "Process remaining images: the Convert only pages are saved first, then every other page not saved yet is cleaned and saved, in every book open, without stopping (Stop processing stops it)."),
-                       (self.btn_clean_issue, "Clean issue: clean and save every page of the issue on screen that is not saved yet. The other issues wait."),
+                       (self.btn_all, "Clean all: the Convert only pages are saved first, then every other page not saved yet is cleaned and saved, in every book open, without stopping (Stop processing stops it)."),
+                       (self.btn_clean_issue, "Clean issue: clean and save every page of the issue on screen that is not saved yet. The other issues wait. On a converted issue it asks first."),
                        (self.btn_final, "Save unsaved pages: save every page that is cleaned (or ticked Convert only) but not in the output folder as it is now."),
                        (self.btn_auto, "Finalize when done: save by itself as soon as Process images has finished."),
-                       (self.btn_conv_all, "Convert all: tick (or untick) Convert only on every loaded page."),
+                       (self.btn_conv_all, "Convert: every page still waiting here is saved as the original; nothing is cleaned. When all are done already it asks before changing any."),
                        (self.btn_more, "More: before / after sheet of all pages (A), keep all as originals, save unsaved pages, start over."),
                        (self.btn_pause, "Pause: stop after the page being cleaned. Resume carries on where it stopped."),
-                       (self.btn_stop, "Stop: end the run. Pages already saved stay saved; Process remaining images carries on later.")):
+                       (self.btn_stop, "Stop: end the run. Pages already saved stay saved; Clean all carries on later.")):
             hover_text(b_, lambda s: self.status.configure(text=s), t_, tip=True)
         self.btn_sheet = ttk.Button(self._spare, text=SHEET_BUTTON_TEXT, command=self.open_contact_sheet)       # (v0.36.94: in the ... menu, key A)
         hover_text(self.btn_sheet, lambda s: self.status.configure(text=s), SHEET_BUTTON_TIP, tip=True)
@@ -6813,6 +7551,55 @@ class App(_TkBase):
         if not quiet:
             self.status.configure(text="This page is set to Convert only, so it is not changed. Untick \"%s\" (under the picture) to clean or fix it." % CONV_TEXT)
         return True
+
+    def _fix_converted(self, then):
+        """v0.37.59: a fix tool (`then`: its name, or what to do when the page is ready) on a page that is converted, not cleaned. True: the page is being
+        opened for it. Converting and cleaning are the automatic part; the fix tools work on whatever picture is there after it."""
+        job = self._page()
+        if job is None or not job.conv or getattr(self, "_finished", False):
+            return False
+        if self.auto_accept or self._conv_locked() or self._saving(job):
+            self.status.configure(text="This page is still being converted. The fix tools can be used on it as soon as its file is written.")
+            return True
+        if job.edits or job.baked:                                    # a cleaned version with fixes of its own is kept under it
+            if not job.raw:
+                self.status.configure(text="This page also has a cleaned version with your fixes. Untick \"%s\" (under the picture) to go on with that one." % CONV_TEXT)
+                return True
+        self._tools_off()
+        job.raw, job.conv, job.conv_asked = True, False, False
+        job.state, job.error, job.resave, job.resave_asked = "saved", None, False, False
+        job.preset, job.overrides, job.steps, job.opts, job.step_undo, job.reset_snap = None, {}, None, None, [], None
+        job.want_sig, job.generation, job.kept = job_sig(job), -1, None
+        job.clean = job.base = None
+        if not job.edits:
+            job.saved_sig = self._edit_sig(job)
+        self._shown = job
+        self._sync_counts()
+        self._prepare_tools(then)
+        return True
+
+    def _unraw(self, job):
+        """v0.37.59: a converted page that was opened for the fix tools and has no fix on it is just a converted page again."""
+        if job is None or not getattr(job, "raw", False) or job.edits or job.baked:
+            return
+        job.raw, job.conv, job.state = False, True, "pending"
+        job.clean = job.base = job.ref = job._ref_img = job.thumb_clean = job.kept = None
+        job.history, job.report, job.base_report, job.saved_sig = [], {}, {}, None
+        job.want_sig, job.generation, job.stage_gone = job_sig(job), -1, False
+        self._persist_edits(job)
+
+    def _raw_blocks(self, quiet=False):
+        """v0.37.59: True on a converted page with fixes: the automatic steps and settings do not touch it."""
+        job = self._page()
+        if job is None or not getattr(job, "raw", False):
+            return False
+        if not quiet:
+            self.status.configure(text="This page is converted, not cleaned: only your fixes are on it. Re-clean runs the automatic cleaning on the original.")
+        return True
+
+    def _done_title(self):
+        job = self._page()
+        return "CONVERTED + YOUR FIXES" if job is not None and getattr(job, "raw", False) else "CLEANED"
 
     def _fresh_work(self):
         """A new, empty place for processed pages. The old one goes once nothing is being read from it any more."""
@@ -6845,7 +7632,7 @@ class App(_TkBase):
     def _final_key(self, job):
         """What Finalize would write for this page now, or None when it is not ready (neither processed nor ticked). Compared with job.final it tells whether the saved file is up to date."""
         fmt = getattr(self, "_fmt_now", None) or self.fmt.get()
-        if job.conv:
+        if job.conv or (getattr(job, "raw", False) and not job.edits and not job.baked):
             return ("converted", str(self._out(job)), fmt)
         if job.state != "saved":
             return None
@@ -6895,6 +7682,12 @@ class App(_TkBase):
         n, conv = len(self.jobs), sum(1 for j in self.jobs if j.conv)
         for j in self.jobs:
             j.mark = self._mark(j)
+        if self.auto_accept or getattr(self, "_page_live_was", False):     # v0.37.53: the page choices in FIX TOOLS follow a run's start and end
+            self._page_live_was = bool(self.auto_accept)
+            if self.auto_accept:
+                self._page_menu_live()
+            else:
+                self._set_fix_buttons()
         left = len(self._left_to_clean())
         to_finish = left + sum(1 for j in self.jobs if j.conv and self._due(j) and not self._saving(j))   # v0.36.92: the Convert only pages count too
         if self.auto_accept:
@@ -6911,7 +7704,7 @@ class App(_TkBase):
         self.btn_conv_every.configure(state="normal" if n and not self._busy_now() else "disabled")
         mine = {id(j) for j in issue}
         self.btn_clean_issue.configure(state="normal" if not self._busy_now() and (any(id(j) in mine for j in self._left_to_clean()) or any(
-            j.conv and self._due(j) and not self._saving(j) for j in issue)) else "disabled")
+            j.conv and not self._saving(j) for j in issue)) else "disabled")   # (v0.37.66: a converted issue too: it asks)
         self._pack_book()                                         # (v0.37.12: Convert all shows beside Convert issue when 2 or more issues are open)
         self.btn_conv_all.configure(text=CONV_ISSUE_TEXT if self._many_issues() else CONV_ALL_TEXT,   # (v0.37.5: one issue open - just 'Convert all')                 # (v0.37.2: no '(3 of 8)' - the ticked pages show on the belt)
                                     state="normal" if n and not self._busy_now() else "disabled")   # (v0.37.0: on the TO DO belt: short unless only some pages are ticked)
@@ -6927,9 +7720,22 @@ class App(_TkBase):
         except Exception:
             pass
 
+    def _working(self):
+        """Pages are being cleaned, converted or saved (and the run is not paused)."""
+        return bool(self.auto_accept or self._finalizing or self._direct or (self._want_save and not getattr(self, "_conv_paused", False))
+                    or any(j.resave for j in self.jobs))
+
+    def _awake_tick(self):
+        """Every AWAKE_EVERY ms: keep the computer awake while there is work, let it sleep when there is none."""
+        on = self._working()
+        if on != getattr(self, "_awake", False):
+            self._awake = on
+            keep_awake(on)
+        self.after(AWAKE_EVERY, self._awake_tick)
+
     def _counts(self):
         """v0.36.94: (saved, waiting, flagged) for the progress line."""
-        saved = sum(1 for j in self.jobs if self._saved_now(j))
+        saved = sum(1 for j in self.jobs if self._saved_now(j) and not getattr(j, "requeued", False))
         return saved, len(self.jobs) - saved, len(self.flagged_pending())
 
     def _draw_progress(self):
@@ -6952,7 +7758,7 @@ class App(_TkBase):
         self.lbl_counts.configure(text="Saved %d   \u00b7   Waiting %d%s" % (saved, waiting, ("   \u00b7   Flagged %d" % flagged) if flagged else ""))
 
     def _pack_book(self):
-        """v0.36.94: WHOLE BOOK shows ... and Process remaining images, or - while a run goes on or is paused - how far it is, Pause / Resume and Stop."""
+        """v0.36.94: WHOLE BOOK shows ... and Clean all, or - while a run goes on or is paused - how far it is, Pause / Resume and Stop."""
         running = bool(self.auto_accept and self._batch_save) or self._paused
         many = self._many_issues()
         want = [] if running else ([self.lbl_row_book, self.btn_all] + ([self.btn_clean_issue] if many else []) + [self.btn_conv_all] +
@@ -6967,23 +7773,23 @@ class App(_TkBase):
 
     def _place_acts(self, running=None):
         """v0.36.95 / 0.36.99: the page's buttons under the picture: Save & next, Convert only, and Clean again / Clean selected (only when it differs
-        from what Enter does); during Process remaining images a note instead."""
+        from what Enter does); during Clean all a note instead."""
         if running is None:
             running = bool(self.auto_accept and self._batch_save) or self._paused
         jobs_, idx_ = getattr(self, "jobs", []), getattr(self, "idx", -1)
         job = jobs_[idx_] if 0 <= idx_ < len(jobs_) else None
         if running:
-            want = [self.lbl_acts_run, self.btn_page]                    # v0.37.44: Page stays, so a test sample can be saved during a run
+            want = [self.lbl_acts_run]                                   # (v0.37.53: Test sample, the one page choice of a run, is in FIX TOOLS)
         elif getattr(self, "_finished", False) or (job is None and jobs_):
             want = []                                                    # v0.37.23 #16: the last page is done - no page, no page buttons
         elif job is not None and needs_check(job) and job.state == "saved":
-            want = [self.lbl_row_page, self.btn_approve, self.btn_reclean, self.btn_original, self.btn_page]   # v0.37.23 #17
+            want = [self.lbl_row_page, self.btn_reclean, self.btn_original]   # v0.37.23 #17 (Push to Completed under the picture is the OK)
         else:                                                              # (v0.37.36: labelled; Push to Completed is beside the picture)
-            gap = getattr(self, "_slot_gap", None) or [None, None]       # v0.37.42: the same four slots as a page waiting for an OK, an empty
-            want = [w for w in [self.lbl_row_page, (self.btn_one if getattr(self, "_one_shown", True) else gap[0]),   # slot where a button is
-                                self.btn_conv, gap[1], self.btn_page] if w is not None]                              # not shown
-        every_ = (self.lbl_row_page, self.btn_accept, self.btn_conv, self.btn_one, self.btn_approve, self.btn_reclean,
-                  self.btn_original, self.btn_page, self.lbl_acts_run) + tuple(getattr(self, "_slot_gap", None) or ())
+            gap = (getattr(self, "_slot_gap", None) or [None])[0]        # v0.37.42: the same slots as a page waiting for an OK, an empty slot where
+            want = [w for w in [self.lbl_row_page, (self.btn_one if getattr(self, "_one_shown", True) else gap),   # slot where a button is
+                                self.btn_conv] if w is not None]         # not shown (v0.37.55: two slots, not three: Approve is gone, and its line with it)
+        every_ = (self.lbl_row_page, self.btn_accept, self.btn_conv, self.btn_one, self.btn_reclean,
+                  self.btn_original, self.lbl_acts_run) + tuple(getattr(self, "_slot_gap", None) or ())
         self._acts_want = want
         if self._wrap_into(self._acts, every_, want):
             try:
@@ -7012,6 +7818,8 @@ class App(_TkBase):
         if frame is getattr(self, "_acts", None):
             for c in range(1, 9):                                          # v0.37.44: the slots of _wrap_slots go (they left empty room beside
                 frame.columnconfigure(c, minsize=0, uniform="")            #  Pause / Stop, which pushed them off the middle)
+            for r in range(5):
+                frame.rowconfigure(r, minsize=0)
         col = {}
         for w, r in zip(want, rows):
             c = col.get(r, 0)
@@ -7022,7 +7830,7 @@ class App(_TkBase):
     def _wrap_slots(self, frame, every, want, avail):
         """v0.37.42 ('the approve button constantly shifts'): THIS PAGE as fixed slots - the label, then each button in a slot as wide as the
         widest button the row can hold, as many slots to a line as fit; so a button is in the same place whatever the words or the page."""
-        slot = max(w.winfo_reqwidth() for w in (self.btn_one, self.btn_conv, self.btn_approve, self.btn_reclean, self.btn_original))
+        slot = max(w.winfo_reqwidth() for w in (self.btn_one, self.btn_conv, self.btn_reclean, self.btn_original))
         per = max(1, (avail - want[0].winfo_reqwidth()) // (slot + 8))
         key = ("slots", tuple(id(w) for w in want), per, slot)
         if getattr(frame, "_wrap_key", None) == key:
@@ -7033,6 +7841,9 @@ class App(_TkBase):
                 w.grid_forget()
         for c in range(1, per + 1):
             frame.columnconfigure(c, minsize=slot, uniform="slot")
+        tall = max(w.winfo_reqheight() for w in (self.btn_one, self.btn_conv, self.btn_reclean, self.btn_original))
+        for r in range(5):                                                 # v0.37.53: each line as tall as a button, also with only an empty slot in it
+            frame.rowconfigure(r, minsize=(tall + (4 if r else 0)) if r <= (len(want) - 2) // per else 0)   # (or the buttons moved up and down)
         want[0].grid(row=0, column=0, padx=(0, 0), sticky="w")
         for i, w in enumerate(want[1:]):
             r, c = divmod(i, per)
@@ -7071,7 +7882,7 @@ class App(_TkBase):
         self._run = None
         self._run_issue = None
         self._sync_counts()
-        self.status.configure(text="Stopped. Pages already saved stay saved; Process remaining images carries on later.")
+        self.status.configure(text="Stopped. Pages already saved stay saved; Clean all carries on later.")
 
     def _targets(self):
         """The pages the row under the pictures acts on: the pages picked in the strip, or the page on screen."""
@@ -7093,8 +7904,9 @@ class App(_TkBase):
         elif job is not None and job.resave:
             text = "Cleaning..."
         else:
-            text = "Clean this page" if not job or job.state != "saved" else "Clean again"
+            text = "Clean this page" if not job or job.state != "saved" else "Re-clean"
         self.btn_one.configure(text=text, state="normal" if go and not self._busy_now() else "disabled")
+        self.btn_restart.configure(state="normal" if len(go) == 1 and go[0].state == "saved" and not self._busy_now() else "disabled")
         self._one_shown = text != "Clean this page" or not CLEAN_ON_OPEN   # (v0.37.5: Enter no longer cleans: the button is the way to clean one page) v0.36.99: on a page not cleaned yet Enter already says 'Clean this page': no second button
         self._place_acts()
 
@@ -7184,12 +7996,31 @@ class App(_TkBase):
             self._conv_next_issue = self._issue_key(pages[0])         # (v0.37.12: once its files are written - the pages come up one by one first)
 
     def clean_issue(self):
-        """v0.37.52 ('We have convert issue but not clean issue'): Process remaining images for the issue on screen only: its Convert only pages are
+        """v0.37.52 ('We have convert issue but not clean issue'): Clean all for the issue on screen only: its Convert only pages are
         saved, its other pages not saved yet are cleaned and saved. The other issues are not touched. Then the next issue with pages to do comes up."""
         pages = self._issue_jobs()
         if not pages or self._busy_now() or self._paused:
             return
+        waits = [j for j in pages if not self._handled(j)]
+        if not waits:                                              # v0.37.66: a finished issue is done again only when you say so here
+            back = [j for j in pages if j.conv]
+            if not back or not self._ask_redo("%d page(s) of '%s' are already converted (saved as the original).\n\nClean them now? The cleaned pages replace the "
+                                              "saved ones." % (len(back), self._issue_key(pages[0]) or "(loose pages)"), "Clean them"):
+                self._sync_counts()
+                return
+            self._stash(self._page())
+            for j in back:
+                j.conv = j.conv_asked = False
         self.clean_all_remaining(issue=self._issue_key(pages[0]))
+
+    def _handled(self, job):
+        """v0.37.66 ('the already processed issue should not be retouched unless I tell it to do so'): cleaned, converted, or being saved. A page you put
+        back in QUEUE is not: that is telling."""
+        return not getattr(job, "requeued", False) and (job.state == "saved" or bool(job.resave) or self._saving(job) or self._saved_now(job))
+
+    def _ask_redo(self, question, yes):
+        """A finished issue is to be done again: ask. Leaving it is the default."""
+        return ask_choice(self, APP_NAME, question, [("Leave as is", "no"), (yes, "yes")], default=0, cancel="no") == "yes"
 
     def _in_run(self, job):
         """v0.37.52: this page belongs to the run that is going on (every page, except for Clean issue)."""
@@ -7297,8 +8128,42 @@ class App(_TkBase):
             self.status.configure(text="Converted pages are being saved: Stop in the save window first.")   # leave it neither saved nor cleaned)
             self._sync_counts()
             return
-        on = not all(j.conv for j in pages)
         self._stash(self._page())
+        for j in pages:
+            self._unraw(j)
+        # v0.37.66 ('If I do a Convert issue or clean issue and then after do a convert all or clean all... the already processed issue should not be retouched
+        # unless I tell it to do so'): only the pages that still wait. (Every page was ticked: the original was written over each cleaned one; and a second
+        # Convert all took the tick off again, so that Clean all cleaned what had been converted.)
+        waits, every, on, done_ = [j for j in pages if not self._handled(j)], len(pages), True, 0
+        if waits:
+            pages, done_ = waits, every - len(waits)
+        else:
+            name = "All %d page(s)" % every if what == "all" else "All %d page(s) of %s" % (every, what)
+            cleaned = [j for j in pages if not j.conv]
+            if cleaned and what == "all" and self._many_issues():
+                self._sync_counts()
+                self.status.configure(text="%s are already cleaned or converted: nothing is changed. (To convert a finished issue: open it, then %s.)" % (name, CONV_ISSUE_TEXT))
+                return
+            if cleaned:
+                go = any(not j.edits and not j.baked for j in cleaned)
+                if go and not self._ask_redo("%s are already done; %d of them cleaned.\n\nConvert them instead? The originals replace the cleaned pages "
+                                             "(pages with your own fixes are left as they are)." % (name, len(cleaned)), "Convert them"):
+                    go = False
+                    self.status.configure(text="%s are left as they are." % name)
+                elif not go:
+                    self.status.configure(text="%s are already done, with your fixes on the cleaned ones: left as they are (tick \"%s\" on a page to convert it)." % (name, CONV_TEXT))
+                if not go:
+                    self._sync_counts()
+                    return
+                pages = cleaned
+            elif self._ask_redo("%s are already converted.\n\nPut them back in QUEUE to be cleaned? The saved files stay until then." % name, "Put them back"):
+                on = False
+            else:
+                self._sync_counts()
+                self.status.configure(text="%s are already converted: left as they are." % name)
+                return
+        kept_ = [j for j in pages if on and not j.conv and (j.edits or j.baked)]      # v0.37.59: converting is automatic work: it does not write over your fixes
+        pages = [j for j in pages if not any(j is k for k in kept_)]
         self._tools_off()
         for j in pages:
             j.conv = j.conv_asked = on
@@ -7306,7 +8171,7 @@ class App(_TkBase):
         if on:                                                         # v0.37.7: saved as originals now - nothing is cleaned, no run starts
             queued = []
             for j in pages:
-                if j.conv and self._due(j) and not self._saving(j):
+                if j.conv and (self._due(j) or getattr(j, "requeued", False)) and not self._saving(j):
                     self._queue_save(j)
                     queued.append(j)
             saving = len(queued)
@@ -7317,12 +8182,16 @@ class App(_TkBase):
         self._sync_counts()
         self.refresh_strip()
         if what == "all":
-            self.status.configure(text=("All %d page(s) are Convert only: %d being saved as originals, nothing is cleaned." % (len(pages), saving)) if on
+            self.status.configure(text=("%s %d page(s) are Convert only: %d being saved as originals, nothing is cleaned." % ("The other" if done_ else "All", len(pages), saving)) if on
                                   else "No page is set to Convert only (files already saved stay in the output folder).")
         else:
             self.status.configure(text=("%s: %d page(s) Convert only, %d being saved as originals, nothing is cleaned." if on else
                                         "%s: %d page(s) no longer Convert only (files already saved stay in the output folder).") % (
                                             what, len(pages), *((saving,) if on else ())))
+        if done_:
+            self.status.configure(text=self.status.cget("text") + " %d page(s) already cleaned or converted are left as they are." % done_)
+        if kept_:
+            self.status.configure(text=self.status.cget("text") + " %d page(s) with your fixes are left as they are (tick \"%s\" on the page to convert one)." % (len(kept_), CONV_TEXT))
         return on
 
     def _stash(self, job):
@@ -7350,7 +8219,11 @@ class App(_TkBase):
     def _walk_off(self):
         """Start cleaning is off again (a new folder, Start over). Saves already handed to the saver finish by themselves."""
         self.walk, self._batch_save = False, False
+        self._paused, self._run, self._run_issue = False, None, None    # v0.37.54: a paused run is about these pages (the next book opened 'Paused')
         self._want_save, self._direct = [], []
+        if getattr(self, "_conv_batch", None):                          # v0.37.54: ... and so is a conversion: its window stayed, and Next / Back were locked for good
+            self._conv_batch, self._conv_paused, self._conv_next_issue, self._conv_stopped = [], False, None, None
+            self._close_save_win(getattr(self, "_save_win", None))
         if self._direct_after is not None:
             try:
                 self.after_cancel(self._direct_after)
@@ -7369,15 +8242,17 @@ class App(_TkBase):
         return id(job) in c[2] or any(j is job for j, _k, _o in self._direct)
 
     def _left_to_clean(self):
-        """Pages Clean all remaining would clean and save: not saved, not ticked Convert only, not failed, not being saved."""
-        return [j for j in self.jobs if not j.conv and j.state != "skipped" and not self._saved_now(j) and not self._saving(j)]
+        """Pages Clean all remaining would clean and save: not saved, not ticked Convert only, not failed, not being saved; and the pages put back in QUEUE."""
+        return [j for j in self.jobs if getattr(j, "requeued", False) or not j.conv and j.state != "skipped" and not self._saved_now(j) and not self._saving(j)]
 
-    def _next_unsaved(self, after, review=True):
+    def _next_unsaved(self, after, review=True, back=True):
         """The next page to look at (wrapping round to the start), or None when every page is saved or being saved.
         v0.37.21 (the owner's recording: Save & next on a flagged page after a run said 'That was the last page not saved' with 20 pages still in
-        NEEDS REVIEW and stayed on the page): with `review`, a saved page that still waits for your OK (flagged, not looked at) counts too."""
-        ks = [k for k, j in enumerate(self.jobs) if not j.conv and j.state != "skipped" and
-              ((not self._saved_now(j) and not self._saving(j)) or (review and needs_check(j)))]
+        NEEDS REVIEW and stayed on the page): with `review`, a saved page that still waits for your OK (flagged, not looked at) counts too.
+        v0.37.57: the pages you put back in QUEUE come after all the others (`back` False: not at all)."""
+        own = {k for k, j in enumerate(self.jobs) if getattr(j, "requeued", False)}
+        ks = [k for k, j in enumerate(self.jobs) if k not in own and not j.conv and j.state != "skipped" and
+              ((not self._saved_now(j) and not self._saving(j)) or (review and needs_check(j)))] or (sorted(own) if back else [])
         return next((k for k in ks if k > after), ks[0] if ks else None)
 
     def _walk_clean(self, job, on_screen):
@@ -7428,11 +8303,6 @@ class App(_TkBase):
                               ("Page %d is being cleaned. Look it over, fix what needs it, then press Enter to save it and go on." % (k + 1) if CLEAN_ON_OPEN else
                                "Page %d is shown as it is. %s cleans the pages that wait; a cleaned page is saved with Enter." % (k + 1, CLEAN_ALL_TEXT)))
 
-    def approve_page(self):
-        """v0.37.23 #17 Approve: the page waiting for your OK is fine - it leaves NEEDS REVIEW (its saved file is kept, with any fix made on it)
-        and the next page comes up, or the main window empties after the last one."""
-        self.accept()
-
     def original_page(self):
         """v0.37.23 #17 Original: save the untouched original over this page's saved file, take it off NEEDS REVIEW and go on."""
         job = self._page()
@@ -7459,6 +8329,7 @@ class App(_TkBase):
         self._tools_off()
         self._finished = True
         self._tools_lazy = False                                        # (v0.37.48: a click on a tool must not get the page that was here ready again)
+        self._unraw(self._shown)
         self._shown = None
         self._tok += 1                                                  # (a wait still running for the page would put it back on screen)
         self._sw_tok += 1
@@ -7553,8 +8424,8 @@ class App(_TkBase):
         else:
             self._save_converts(mine)
         for j in mine:                                         # a page being cleaned ahead of time joins the run; one already cleaned (not saved) is saved now
-            if not j.conv and (j.resave or (j.state == "saved" and self._due(j))) and not self._saving(j):
-                self._queue_save(j)
+            if getattr(j, "requeued", False) or (not j.conv and (j.resave or (j.state == "saved" and self._due(j))) and not self._saving(j)):
+                self._queue_save(j)                            # (v0.37.57: a page put back in QUEUE and not changed since goes to COMPLETED as it is)
         if not any(j.state == "pending" and not j.conv for j in mine):
             self._run_issue = None
             self._sync_counts()
@@ -7596,8 +8467,11 @@ class App(_TkBase):
 
     def _queue_save(self, job, arr=None):
         """Save this page to the output folder as soon as it is ready (still being cleaned, or its working copy still being written). `arr`: its cleaned picture."""
+        if getattr(job, "raw", False):
+            self._unraw(job)                                           # (v0.37.59: opened for the fix tools, nothing done: converted as before)
         self._push_n = int(getattr(self, "_push_n", 0)) + 1            # v0.37.36: Pull from Completed brings back the last page saved first
         job.push_seq = self._push_n
+        job.requeued = False                                           # (v0.37.57: it leaves QUEUE)
         for k, (j, a) in enumerate(self._want_save):
             if j is job:
                 if arr is not None:
@@ -7716,7 +8590,16 @@ class App(_TkBase):
             self.assistant.set_pending(0)
         self._tools_off()
         cur = self._page()
+        off = 0
+        if go == [cur] and cur.state == "saved" and (cur.baked or cur.edits):   # v0.37.53 ('click re-clean to start the image from the starting point'):
+            off = len(cur.baked) + len(cur.edits)                               # the page's hand fixes go too; Undo (Z) puts them back
+            cur.reset_snap = {"edits": json.loads(json.dumps(cur.baked + cur.edits, default=list)), "overrides": dict(cur.overrides), "preset": cur.preset,
+                              "generation": None, "steps": cur.steps.to_dict() if cur.steps is not None else None, "raw": bool(cur.raw)}
+            cur.edits, cur.baked, cur.history, cur.step_undo = [], [], [], []
+            self._persist_edits(cur)
         for job in go:
+            if job.raw and job.state == "saved":               # v0.37.59: 'Re-clean' on a converted page with fixes: now the automatic cleaning runs
+                job.raw = False
             job.error, job.state = None, "pending" if job.state == "skipped" else job.state
             job.opts, job.want_sig, job.generation = self._job_opts(job), job_sig(job), -1
             job.resave, job.resave_asked = True, job is cur
@@ -7725,6 +8608,8 @@ class App(_TkBase):
         self._start_resave()
         self.show(self.idx)
         self.refresh_strip()
+        if off:
+            self.status.configure(text="Re-clean: from the original scan again. %d hand fix(es) taken off; Undo (Z) puts them back." % off)
         if len(go) > 1:
             self.status.configure(text="Processing %d page(s). Nothing is saved until you click %s." % (len(go), FINAL_TEXT))
 
@@ -7783,6 +8668,7 @@ class App(_TkBase):
         self._stage_failures()
         self._final = []
         for j in self.jobs:
+            self._unraw(j)
             if self._due(j):
                 self._final.append((j, self._final_key(j), self._out(j)))
                 self._submit_final(j)
@@ -7797,7 +8683,7 @@ class App(_TkBase):
         if getattr(self, "record_pages", False):                  # v0.36.56: the record of this page (settings, what was done, hand edits), written beside it by the saver
             try:
                 rep = dict(convert_only=True, notes="convert only: nothing cleaned") if conv else dict(job.report or {}, review=job.review)
-                rec = cc.record_data(job.path, rep, getattr(job, "opts", None) or self.opts, edits=None if conv else job.edits, overrides=None if conv else job.overrides)
+                rec = cc.record_data(job.path, rep, getattr(job, "opts", None) or self.opts, edits=None if conv else getattr(job, "baked", []) + job.edits, overrides=None if conv else job.overrides)
             except Exception:
                 rec = None
         job.canvas_ref = None if conv else self._canvas_for(job)                                # 'as is' means as scanned: no canvas
@@ -7933,17 +8819,17 @@ class App(_TkBase):
         with self.saver._lock:
             res = self.saver.result.get(str(self._out(job)))
         if not self._due(job):
-            return "saved %s (%s)" % (res[1] if res else "", key[0])
+            return "saved %s (%s)" % (res[1] if res else "before", "converted, with your fixes" if job.raw and key[0] == "cleaned" else key[0])
         if res and res[0] == "error":
             return "SAVE FAILED at %s: %s" % (res[1], res[2])
-        what = "will be converted, not cleaned" if job.conv else "cleaned"
+        what = "will be converted, not cleaned" if job.conv else "converted, with your fixes" if job.raw else "cleaned"
         if self._saving(job):                                          # v0.37.6: in a run a page is saved right away ('It is not obvious to me what it is waiting for')
             return ("converted" if job.conv else "cleaned") + ", being saved"
         return what + (", changed since it was saved" if job.final else ", not saved yet")
 
     def save_all_again(self, ask=True):
         """Every processed page is cleaned again with its present settings (v0.36.71: kept like any processed page; Finalize saves it). Returns how many pages were queued."""
-        ks = [j for j in self.jobs if j.state == "saved" and not j.conv]
+        ks = [j for j in self.jobs if j.state == "saved" and not j.conv and not j.raw]
         if not ks or self._busy_now():
             self.status.configure(text="No processed pages to clean again." if not ks else "Wait until the pages are processed or saved.")
             return 0
@@ -7977,8 +8863,8 @@ class App(_TkBase):
         self.btn_accept.configure(text=text,
                                   state="normal" if job is not None and not self.auto_accept else "disabled")
         saves = text == SAVE_NEXT_TEXT or (job is not None and job.conv and not self.review_only)   # v0.37.36: the button beside COMPLETED says the same
-        side = {SAVE_NEXT_TEXT: PUSH_DONE_TEXT, "Save original & next  (Enter)": "Push original\nto Completed",
-                "Looks good, next  (Enter)": "Looks good,\nnext", "Next  (Enter)": "Next page\n(waiting)"}.get(text, PUSH_DONE_TEXT)
+        side = {SAVE_NEXT_TEXT: PUSH_DONE_TEXT, "Save original & next  (Enter)": "Push original to Completed",
+                "Looks good, next  (Enter)": "Looks good, next", "Next  (Enter)": "Next page (waiting)"}.get(text, PUSH_DONE_TEXT)
         locked = self._conv_locked() if hasattr(self, "_conv_locked") else False
         self.btn_back.configure(text=side, style="Save.TButton" if saves else "TButton",
                                 state="normal" if job is not None and not self.auto_accept and not locked else "disabled")
@@ -8087,19 +8973,24 @@ class App(_TkBase):
         self._set_decision_buttons()
         ready = bool(job and job.state == "saved" and job.clean is not None and job.error is None) and not job.conv
         tools = ready or (bool(job) and not job.conv and bool(getattr(self, "_tools_lazy", False)))     # (a processed page shown from its working copy: clicking a tool gets them ready)
+        if job is not None and job.conv and not self.auto_accept and not self._conv_locked():     # v0.37.59: a converted page: a click opens it for the tool
+            tools = True
+        auto_ = tools and not (job is not None and (job.conv or getattr(job, "raw", False)))
         self.btn_fix.configure(state="normal" if tools or self.fix_mode else "disabled")
         self.btn_keep.configure(state="normal" if tools or self.keep_mode else "disabled")
         self.btn_text.configure(state="normal" if tools or self.text_mode else "disabled")
         self.btn_colour.configure(state="normal" if tools or self.colour_mode else "disabled")
         self.btn_recover.configure(state="normal" if tools or self.recover_mode else "disabled")
         self.btn_keepcol.configure(state="normal" if tools or self.keepcol_mode else "disabled")
-        self.btn_match.configure(state="normal" if tools else "disabled")
-        self._refresh_kind_button(job, tools or bool(job and not job.conv and job.state != "saved" and not job.resave and not self.auto_accept))      # (also before it is processed)
+        self.btn_match.configure(state="normal" if auto_ else "disabled")
+        self._refresh_kind_button(job, auto_ or bool(job and not getattr(job, "raw", False) and not job.conv and job.state != "saved" and not job.resave and not self.auto_accept))      # (also before it is processed)
         self._sync_page(job)
-        self.btn_sample.configure(state="normal" if tools else "disabled")
+        self.btn_sample.configure(state="normal" if tools and not job.conv else "disabled")
         try:                                                              # v0.37.36: the Page \u25be menu's entries follow the old buttons
             for i_, b_ in ((1, self.btn_enrich), (2, self.btn_match), (4, self.btn_sample)):
                 self._page_menu.entryconfigure(i_, state="normal" if b_.instate(["!disabled"]) else "disabled")
+            for i_ in (5, 6, 7, 8):                                       # (v0.37.53: always in sight, so off when there is no page they could work on)
+                self._page_menu.entryconfigure(i_, state="normal" if job is not None and not job.conv else "disabled")
         except Exception:
             pass
         self._page_menu_live()
@@ -8113,11 +9004,13 @@ class App(_TkBase):
         self.btn_black.configure(state="normal" if tools or self.black_mode else "disabled")
         self.btn_pencil.configure(state="normal" if tools or self.pencil_mode else "disabled")
         self.btn_eraser.configure(state="normal" if tools or self.eraser_mode else "disabled")
+        self.btn_tint.configure(state="normal" if tools or self.tint_mode else "disabled")
         self.btn_trim.configure(state="normal" if tools else "disabled")
         self.btn_undo.configure(state="normal" if ready and (job.history or job.reset_snap or job.step_undo) else "disabled")
+        self.btn_redo.configure(state="normal" if ready and self._redo_ok(job) else "disabled")
         self.btn_peek.configure(state="normal" if ready and job.history else "disabled")
         settled = ready and job.done.is_set()
-        self.btn_full.configure(state="normal" if settled and (job.edits or job.history or job.overrides or job.preset is not None) else "disabled")
+        self.btn_full.configure(state="normal" if settled and (job.edits or job.baked or job.history or job.overrides or job.preset is not None) else "disabled")
 
     def _set_nav(self):
         n = len(self.jobs)
@@ -8125,8 +9018,10 @@ class App(_TkBase):
         has_prev = bool(n) and any(k < self.idx for k in pool)
         has_next = bool(n) and any(k > self.idx for k in pool)
         locked = self._conv_locked()                           # v0.37.14 ('Next and Back to the sides of the big picture are still accessible'): greyed
-        k_ = self._next_unsaved(self.idx) if n and 0 <= self.idx < n and not self.review_only else None
+        k_ = self._next_unsaved(self.idx, back=False) if n and 0 <= self.idx < n and not self.review_only else None
         pull_ = has_next if self.review_only else (k_ is not None and k_ != self.idx)   # v0.37.36: Return to Queue has a page to bring in
+        if not self.review_only and n and 0 <= self.idx < n and not getattr(self, "_finished", False):   # v0.37.57: ... or this page to put back
+            pull_ = pull_ or self._can_requeue(self.jobs[self.idx]) or getattr(self.jobs[self.idx], "requeued", False)
         for b, on in ((self.btn_first, has_prev), (self.btn_next, pull_), (self.btn_last, has_next)):   # while converting
             b.configure(state="normal" if on and not locked else "disabled")
         self._set_decision_buttons()                           # (v0.37.36: Push to Completed, beside the picture)
@@ -8217,6 +9112,11 @@ class App(_TkBase):
                 saved = None
             if isinstance(saved, list):                 # a damaged or hand-edited file must not bring a bad edit in
                 good = [e for e in saved if isinstance(e, dict) and isinstance(e.get("kind"), str)]
+                j.raw = any(e["kind"] == RAW_MARK for e in good)      # (v0.37.59: they were made on the converted page: they go on that again)
+                j.protect = next((list(e.get("areas") or []) for e in good if e["kind"] == PROTECT_MARK), [])      # v0.37.62
+                good = [e for e in good if e["kind"] not in (RAW_MARK, PROTECT_MARK)]
+                j.raw = j.raw and bool(good)
+                j.want_sig = job_sig(j)
                 if good:
                     j.edits = good
         self.thumbs.add([j.path for j in self.jobs])
@@ -8230,13 +9130,71 @@ class App(_TkBase):
         self._sample0 = self.sampler.count()               # this run's automatic test samples are counted from here
         self._folder_parts = (desc, out)
         self._set_folder("%s   ->   %s" % (desc, out))
+        self._leave_recipe()
         used = self._use_recipe(folders)                   # v0.37.40: the series' book recipe, if one was saved
-        self.show(0)                           # v0.36.71: the original only; nothing is cleaned until Process is clicked
+        there = self._carry_on()
+        if there:
+            self.idx = next((k for k, j in enumerate(self.jobs) if j.state == "pending"), 0)
+        self.show(self.idx)                    # v0.36.71: the original only; nothing is cleaned until Process is clicked
         self.status.configure(text="%d page(s) loaded, nothing is running. %sTick %s on pages that should only change file type, then press Enter on each page, "
                                    "or click %s to do them all." % (len(self.jobs), ("Book recipe '%s' used (More > Book recipes). " % used) if used else "",
                                                                     CONV_TEXT, CLEAN_ALL_TEXT))
+        if there:
+            left = len(self.jobs) - there
+            self.status.configure(text="%d page(s) were saved before and are in COMPLETED. %s" % (there, "%s does the other %d." % (CLEAN_ALL_TEXT, left) if left else
+                                                                                                 "Click one to look at it or work on it."))
+
+    def _saved_before(self):
+        """v0.37.54: the pages that have a saved file in the output folder, of the file type chosen and newer than the page itself (for a .cbz: than the .cbz), with
+        no hand fixes that wait to be saved."""
+        out = []
+        for j in self.jobs:
+            try:
+                src = cc.cbz_source_of(j.path.parent) or j.path
+                st = self._out(j).stat()
+                if st.st_size > 0 and st.st_mtime >= src.stat().st_mtime and not j.edits:
+                    out.append(j)
+            except OSError:
+                pass
+        return out
+
+    def _carry_on(self):
+        """v0.37.54: a book that was partly done in an earlier session (or before a crash): offer to go on with the rest. Every page counted as not done, so a
+        long batch began again from page 1. Returns how many pages are taken as finished."""
+        there = self._saved_before()
+        if not there:
+            return 0
+        n, left = len(there), len(self.jobs) - len(there)
+        text = ("%d of these %d pages are already saved in the output folder, from an earlier time.\n\nCarry on leaves them as they are (they are in COMPLETED, where you "
+                "can still open one) and only the other %d are to do." % (n, len(self.jobs), left) if left else
+                "All %d pages are already saved in the output folder, from an earlier time.\n\nOpen as finished puts them in COMPLETED, where you can look at them or work "
+                "on one." % n)
+        if ask_choice(self, APP_TITLE, text + "\n\nStart again does every page anew and replaces the saved ones.",
+                      [("Carry on with the other %d" % left if left else "Open as finished", "yes"), ("Start again", "no")], default=0, cancel="no") != "yes":
+            return 0
+        for j in there:
+            j.state, j.stage_gone, j.earlier = "saved", True, True
+            j.generation, j.done_sig = self.cleaner.generation, j.want_sig
+            j.saved_sig, j.final = self._edit_sig(j), self._final_key(j)
+            if getattr(self, "canvas_era", "off") != "off":
+                j.canvas_ref = {"info": None}                        # (saved on a larger canvas: the fix tools must not go on from that file)
+            j.done.set()
+        return n
 
     # -- v0.37.40: book recipes
+    def _leave_recipe(self):
+        """v0.37.54: the settings a book recipe brought are that series' only: the next book starts from your own again (they stayed for every book after it, and
+        its file type for good). A setting changed by hand meanwhile is kept."""
+        was, self._own = getattr(self, "_own", None), None
+        if was is None:
+            return
+        opts, fmt, r_opts, r_fmt = was
+        if self.opts == r_opts and opts != r_opts:
+            self.opts = opts
+            self.cleaner.set_options(self._default_opts())
+        if self.fmt.get() == r_fmt and fmt != r_fmt:
+            self.fmt.set(fmt)
+
     def _recipes(self) -> dict:
         r = cc.load_config().get("recipes")
         return r if isinstance(r, dict) else {}
@@ -8251,6 +9209,7 @@ class App(_TkBase):
         rec = self._recipes().get(name)
         if not isinstance(rec, dict):
             return None
+        own = (self.opts, self.fmt.get())
         new = recipe_options(rec, self.opts)
         if new != self.opts:
             self.opts = new
@@ -8262,6 +9221,7 @@ class App(_TkBase):
                 if j.overrides:
                     j.opts = self._job_opts(j)
                     j.want_sig = job_sig(j)
+        self._own = own + (self.opts, self.fmt.get())
         self._recipe_used = name
         return name
 
@@ -8285,7 +9245,7 @@ class App(_TkBase):
     def find_damage(self):
         """v0.37.41 Page > Find damage (F): look for pen / pencil marks on the cleaned page on screen (cc.find_damage) and list them, each
         ticked, with the page before and after; the ticked ones are fixed (each its own Pen / pencil edit, undoable with Z), the rest left."""
-        if self._convert_blocks():
+        if self._fix_converted(self.find_damage):
             return
         if self._when_tools_ready(self.find_damage):
             return
@@ -8293,22 +9253,50 @@ class App(_TkBase):
         if job is None or job.clean is None:
             self.status.configure(text="Find damage: open a cleaned page first (it looks at the cleaned page).")
             return
-        self.status.configure(text="Looking for pen and pencil marks on this page...")
+        self.status.configure(text="Looking for pen marks, stains, tape and folds on this page...")
         self.update_idletasks()
-        sug = cc.find_damage(job.clean)
+        sug = cc.find_damage(job.clean) + cc.find_folds(job.clean) + cc.find_stains(job.clean)      # v0.37.63: more than pen marks
         if not sug:
-            self.status.configure(text="Find damage: no pen or pencil marks found on this page. For a mark it missed, use Repair > Pen / pencil (K).")
+            self.status.configure(text="Find damage: nothing found on this page. For something it missed, use Stain (X), Tape smudge (G), Tear / crease (B) or Pen / pencil (K).")
             return None
         rows = []
         for d in sug:
-            out, n = cc.remove_pen_marks(job.clean.astype(np.float32) / 255.0, d["box"])
-            if n:
-                rows.append(dict(d, after=cc.to_u8(out)))
+            got = self._damage_fix(job, d)
+            if got is not None:
+                new, edit = got
+                new = keep_safe(job.clean, cc.to_u8(new), protect_rings(job)[0]) if job.protect else cc.to_u8(new)
+                if new is not None:
+                    rows.append(dict(d, after=new, edit=edit))
         if not rows:
             self.status.configure(text="Find damage: nothing on this page could be fixed on its own.")
             return None
-        self.status.configure(text="Find damage: %d possible pen / pencil mark(s). Untick any that are art." % len(rows))
+        self.status.configure(text="Find damage: %d place(s) that may be damage. Tick the ones to fix." % len(rows))
         return DamageDialog(self, job, rows, self._fix_damage)
+
+    DAMAGE_KEY = {"pen": "pen_marks", "stain": "fixes", "tape": "tape_smudges", "crease": "repairs"}
+
+    @staticmethod
+    def _damage_fix(job, d):
+        """v0.37.63: a suggestion of Find damage fixed on the page as it is now: (picture, the edit), or None when its tool can do nothing useful there."""
+        f = job.clean.astype(np.float32) / 255.0
+        k = d["kind"]
+        if k == "pen":
+            out, n = cc.remove_pen_marks(f, d["box"])
+            return (out, {"kind": "pen", "box": tuple(d["box"]), "found": True}) if n else None
+        if k == "crease":
+            out, n = cc.repair_area(f, d["poly"], 1.0)
+            edit = {"kind": "repair", "poly": [tuple(p) for p in d["poly"]], "sens": 1.0, "found": True}
+            return (out, edit) if n and cc.seen(f, out, cc.poly_mask(f.shape, d["poly"]), 0.03) else None
+        x0, y0, x1, y1 = cc._box_px(d["box"], *f.shape[:2])
+        lit = lambda a: float(np.percentile(cv2.cvtColor(np.ascontiguousarray(a[y0:y1, x0:x1, :3]), cv2.COLOR_RGB2LAB)[..., 0], 40))
+        for kind in (("tape", "fix") if k == "tape" else ("fix",)):
+            edit = {"kind": kind, "box": tuple(d["box"]), "found": True}
+            if kind == "fix":
+                edit["ref"] = None
+            r = apply_edit(job.clean, job.ref, job.base, edit)
+            if r is not None and lit(r[0].astype(np.float32) / 255.0) > lit(f) + 1.5:      # (a stain that is lifted is lighter after it)
+                return r[0].astype(np.float32) / 255.0, edit
+        return None
 
     def _fix_damage(self, job, rows):
         """Fix the ticked suggestions on `job` (still the page on screen), each as its own Pen / pencil edit."""
@@ -8317,12 +9305,12 @@ class App(_TkBase):
             return 0
         done = 0
         for d in rows:
-            out, n = cc.remove_pen_marks(job.clean.astype(np.float32) / 255.0, d["box"])
-            if n:
-                self._commit_edit(out, "pen_marks", "Pen / pencil mark removed (found by Find damage). Z undoes, V compares.",
-                                  {"kind": "pen", "box": tuple(d["box"]), "found": True})
-                done += 1
-        self.status.configure(text="Find damage: %d mark(s) fixed. Z undoes the last one, V compares." % done)
+            got = self._damage_fix(job, d)
+            if got is not None:
+                n_ = len(job.edits)
+                self._commit_edit(got[0], self.DAMAGE_KEY[d["kind"]], "Fixed (found by Find damage). Z undoes, V compares.", got[1])
+                done += len(job.edits) > n_
+        self.status.configure(text="Find damage: %d place(s) fixed. Z undoes the last one, V compares." % done)
         return done
 
     def open_recipes(self):
@@ -8334,6 +9322,11 @@ class App(_TkBase):
         if not self._finalizing:
             self._stash(self._page())
         lost = self._unfinal()
+        conv = sum(1 for j in self.jobs if j.conv and self._saving(j))
+        if conv and not self._finalizing:                            # v0.37.54: hundreds of pages still to be converted were dropped without a word
+            return ask_choice(self, APP_TITLE, "%s\n\n%d page(s) are still being converted. That stops: the pages not written yet are NOT saved%s.\n\nPages already "
+                              "saved stay saved." % (title, conv, ", and %d cleaned page(s) not saved yet are lost" % len(lost) if lost else ""),
+                              [(go, "yes"), ("Keep working", "no")], default=1, cancel="no") == "yes"
         if not lost and not self.auto_accept:
             return True
         shown = ", ".join(str(self.jobs.index(j) + 1) for j in lost[:10]) + (", ..." if len(lost) > 10 else "")
@@ -8363,11 +9356,12 @@ class App(_TkBase):
             self._stash(self._page())
         n_lost = len(self._unfinal())
         n_edit = sum(1 for j in self.jobs if j.edits)
-        wait = self.saver.pending()
+        wait = 0 if any(j.conv and self._saving(j) for j in self.jobs) else self.saver.pending()
+        n_conv = sum(1 for j in self.jobs if j.conv and self._saving(j))
         msg = ("Start over?\n\nThis clears the %d loaded page(s) and everything done to them in this session: hand edits (%d page(s)), "
                "strengths, tick boxes (Convert only too) and colour choices. You will be back at the opening screen to choose a folder again.\n\n"
                "%sPages already saved (%d) stay saved, your original files are never changed, and your Settings are kept.%s"
-               % (n, n_edit, ("%d CLEANED PAGE(S) ARE NOT SAVED YET and would be lost. Click %s first to keep them.\n\n" % (n_lost, FINAL_TEXT)) if n_lost else "", n_saved, ("\n\n%d page(s) still being saved will finish saving first." % wait) if wait else ""))
+               % (n, n_edit, ("%d CLEANED PAGE(S) ARE NOT SAVED YET and would be lost. Click %s first to keep them.\n\n" % (n_lost, FINAL_TEXT)) if n_lost else ("%d PAGE(S) ARE STILL BEING CONVERTED. That stops: the pages not written yet are not saved.\n\n" % n_conv) if n_conv else "", n_saved, ("\n\n%d page(s) still being saved will finish saving first." % wait) if wait else ""))
         if ask_choice(self, APP_TITLE, msg, [("Start over", "yes"), ("Keep working", "no")], default=1, cancel="no") != "yes":
             return
         self._reset_everything()
@@ -8428,7 +9422,7 @@ class App(_TkBase):
         for pane in (self.pane_o, self.pane_c):
             pane.set_image(None)
         self.pane_c.set_marks(None, None)
-        self.pane_c.title = "CLEANED"
+        self.pane_c.title = self._done_title()
         self.lbl_busy.place_forget()
         self._set_folder(FOLDER_WELCOME)
         self.lbl_page.configure(text="")
@@ -8460,7 +9454,7 @@ class App(_TkBase):
             self._stash(self._page())
             self.opts = opts
             again = False
-            done = [j for j in self.jobs if j.state == "saved" and not j.conv]
+            done = [j for j in self.jobs if j.state == "saved" and not j.conv and not j.raw]
             redo = bool(done) and not self._busy_now() and ask_choice(        # v0.36.71: nothing is cleaned again without being asked for
                 self, APP_TITLE, "Use the new settings on the %d page(s) already cleaned?\n\nThey are cleaned again (your hand fixes are put back, step choices made for a single page are not). "
                                  "Pages not processed yet use the new settings in any case. Nothing is saved until you click %s." % (len(done), FINAL_TEXT),
@@ -8601,24 +9595,41 @@ class App(_TkBase):
     def pull_queue(self):
         """v0.37.36 (the page belt): Return to Queue - the page on screen goes back to the queue (not saved; it keeps its changes and waits) and
         the next page that waits (not saved, or waiting for your OK) comes onto the picture. While only the flagged pages are shown, it goes to
-        the next flagged page as before."""
+        the next flagged page as before.
+        v0.37.57 ('I hit return to queue. It went to pending review. I did this again for a second page and both disappeared'): it only moved on to
+        another page; the page itself stayed in COMPLETED, or went to NEEDS REVIEW when it had been changed. Now a cleaned page goes to QUEUE and
+        stays there; the pages you put back are not brought in by themselves, so with nothing else waiting the picture is empty."""
         if self.review_only:
             self.go(1)
             return
         if self._nav_blocked() or not self.jobs or not (0 <= self.idx < len(self.jobs)):
             return
-        k = self._next_unsaved(self.idx)
-        if k is None or k == self.idx:
+        i, job, here = self.idx, self.jobs[self.idx], not getattr(self, "_finished", False)
+        if here and self._can_requeue(job):
+            self._stash(job)                                   # a change made on the page is kept first
+            job.requeued = True
+        own = here and getattr(job, "requeued", False)
+        k = self._next_unsaved(i, back=False)
+        if own and k is None:
+            self._end_view("Page %d is in QUEUE.\nClick a page in QUEUE to work on it." % (i + 1))
+            self._sync_counts()
+        elif k is not None and k != i:
+            self._goto(k)
+        if own:
+            self.status.configure(text="Page %d is back in QUEUE, with its changes. Click it there to work on it again." % (i + 1))
+        elif k is None or k == i:
             self.status.configure(text="Nothing else waits in the queue." if k is None else
                                   "This is the only page that waits. Push to Completed (Enter) saves it.")
-            return
-        self._goto(k)
+
+    def _can_requeue(self, job):
+        """v0.37.57: a page that is cleaned (or converted) can be put back in QUEUE; one not cleaned yet is there already."""
+        return not self.auto_accept and (job.state == "saved" or bool(job.conv)) and not getattr(job, "requeued", False)
 
     def _completed_order(self):
         """v0.37.36: the pages in COMPLETED, the last one saved first (pages saved before this session, which have no push number, come after,
         the latest page first)."""
         left = set(self._converting_now() + self._convert_waiting())   # (v0.37.50: a page to convert whose file is not written yet is in QUEUE)
-        ks = [k for k, j in enumerate(self.jobs) if (self._saved_now(j) or self._saving(j)) and k not in left]
+        ks = [k for k, j in enumerate(self.jobs) if (self._saved_now(j) or self._saving(j)) and k not in left and not getattr(j, "requeued", False)]
         return sorted(ks, key=lambda k: (-int(getattr(self.jobs[k], "push_seq", 0) or 0), -k))
 
     def pull_completed(self):
@@ -8715,6 +9726,7 @@ class App(_TkBase):
         title = "Page %d of %d:  %s" % (i + 1, len(self.jobs), job.rel.name)
         w.highlight = review_help(job.review)[1] if (job.done.is_set() and job.review) else set()
         idle = not self.auto_accept and not job.resave
+        w.loose = []
         if job.conv and not self.auto_accept:
             w.show_report(title, [], "The original is saved as: %s. Nothing on the page is changed." % self.fmt_label.get(), status="Convert only: this page is not cleaned")
             w.show_steps([], [], (0, 0), enabled=False, note="Convert only. Untick to bring the cleaned version back." if job.state == "saved" else "Convert only: no steps run.")
@@ -8728,6 +9740,13 @@ class App(_TkBase):
             w.show_live(title, self.cleaner.note or "Cleaning this page...", list(job.stages))
             w.show_steps(*self._steps_view(job)[:3], enabled=False, target=self._steps_view(job)[3])
             self._shown_stages = len(job.stages)
+        elif getattr(job, "raw", False):
+            w.show_report(title, [], "The original, not cleaned, with your fixes on it. Re-clean runs the automatic cleaning.", status="Converted, with your fixes", edits=[edit_label(e) for e in job.edits])
+            w.show_steps([], [], (0, 0), enabled=False, note="Converted: no automatic steps.")
+            w.show_fixes(self._fix_lines(job))
+        elif getattr(job, "earlier", False) and not job.edits:
+            w.show_report(title, [], "Saved in an earlier session. The fix tools go on from the saved page; 'Re-clean from original' cleans it anew.", status="Saved earlier")
+            w.show_steps([], [], (0, 0), enabled=False, note="Re-clean the page to see and change its steps.")
         else:
             rows = describe_changes(job.report, self.opts)
             _ci = (getattr(job, "canvas_ref", None) or {}).get("info")
@@ -8736,7 +9755,10 @@ class App(_TkBase):
             n = sum(1 for r in rows if r[0] is True and r[1] != "Safety check")
             w.show_report(title, rows, status="Finished - %d change(s) applied" % n, edits=[edit_label(e) for e in job.edits])
             rows_, group_, counts_, target_ = self._steps_view(job)
+            w.loose = [b for b in self._fix_lines(job) if not rs.KIND_TO_ROW.get(b["kind"])]
             w.show_steps(rows_, group_, counts_, enabled=True, target=target_)
+        self._show_picked(job)
+        self._show_protect()
 
     def _note_recommended(self, job):
         """Remember every step the cleaner has recommended for this page, so a step stays listed when it is ticked off."""
@@ -8825,7 +9847,7 @@ class App(_TkBase):
 
     def _step_job(self, quiet=False):
         """The page on screen when its list may be changed (it has finished cleaning); otherwise None, with the reason in the status line."""
-        if self._convert_blocks(quiet):
+        if self._convert_blocks(quiet) or self._raw_blocks(quiet):
             return None
         job = self._cur() or self._lazy_step_job()
         if job is None or not job.done.is_set() or job.error is not None:
@@ -8858,7 +9880,238 @@ class App(_TkBase):
                 i = next((k for k, e in enumerate(job.edits) if e.get("id") == b["edit_id"]), None)
                 b["index"] = i
                 b["label"] = edit_label(job.edits[i]) if i is not None else str(b["kind"])
+                if i is not None:
+                    b.update(self._fix_facts(job, job.edits[i]))
         return rows, sess.group_view(self.opts, job.recommended, applied), sess.counts(self.opts, job.recommended), sess.target_info()
+
+    @staticmethod
+    def _fix_facts(job, e):
+        """v0.37.61: what the list needs to know of a hand fix beyond its name: clicked or not, its strength and between what it can go."""
+        s = edit_strength(e)
+        return {"picked": job.picked is not None and e.get("id") == job.picked, "strength": edit_pct(e), "range": STRENGTH_UI[s[0]][:2] if s else None}
+
+    def _fix_lines(self, job):
+        """The page's hand fixes for AssistantPanel.show_fixes."""
+        self._ensure_ids(job)
+        return [dict(edit_id=e["id"], kind=e.get("kind"), on=edit_applied(e), index=i, label=edit_label(e), **self._fix_facts(job, e)) for i, e in enumerate(job.edits)]
+
+    def _show_picked(self, job):
+        """v0.37.61: outline the fix clicked in the list, where it was made. A trim / rotate made after it moved the page under it: no outline then."""
+        i = next((k for k, e in enumerate(job.edits) if e.get("id") == job.picked), None) if job is not None and job.picked is not None else None
+        e = job.edits[i] if i is not None else None
+        if job is not None and i is None:
+            job.picked = None
+        if e is not None and (e.get("kind") in GEOM_KINDS or any(x.get("kind") in GEOM_KINDS and edit_applied(x) for x in job.edits[i + 1:])):
+            e = None
+        if e is not self.pane_c.mark_edit:
+            self.pane_c.mark_edit = e
+            self.pane_c.redraw()
+
+    def pick_fix(self, edit_id):
+        """A click on a hand fix in the list: work on it (again: done with it)."""
+        job = self._cur()
+        if job is None:
+            return
+        job.picked = None if job.picked == edit_id else edit_id
+        e = next((x for x in job.edits if x.get("id") == job.picked), None)
+        self._refresh_changes(job, self.idx)
+        if e is None:
+            self.status.configure(text="Done with that fix.")
+        elif self.pane_c.mark_edit is None:
+            self.status.configure(text="%s. The page was trimmed or turned after it, so its place is not outlined.%s" % (
+                edit_label(e), " - / + beside it changes its strength." if edit_pct(e) is not None else ""))
+        else:
+            self.status.configure(text="%s: outlined on the page.%s \u2716 takes it off; click it again when you are done." % (
+                edit_label(e), " - / + beside it changes its strength." if edit_pct(e) is not None else " It has no strength to change."))
+
+    def tune_fix(self, d, edit_id, default=False):
+        """- / + beside the clicked fix: 10 % less or more, with every later fix put on again on top of it. Undo takes the change back."""
+        job = self._cur()
+        i = next((k for k, e in enumerate(job.edits) if e.get("id") == edit_id), None) if job is not None else None
+        if i is None or edit_strength(job.edits[i]) is None or not edit_applied(job.edits[i]):
+            return
+        old = job.edits[i]
+        new = edit_with_pct(old, 100 if default else edit_pct(old) + 10 * d)
+        if edit_pct(new) == edit_pct(old):
+            return
+        self.status.configure(text="Changing that fix...")
+        self.update_idletasks()
+        u = job.step_undo[-1] if job.step_undo else {}
+        if self._change_edit(job, i, new, "%s is now at %d%%. Z puts the strength back." % (edit_label(new), edit_pct(new))):
+            if not (u.get("fix") and u["fix"].get("id") == edit_id and u["hist"] == len(job.history)):     # (several clicks: one Undo)
+                job.step_undo.append({"fix": old, "hist": len(job.history)})
+                del job.step_undo[:-40]
+            self._set_fix_buttons()
+
+    def _change_edit(self, job, i, new, said):
+        """v0.37.61: put hand edit number `i` on the page as `new` instead (another strength). The last fix: made again on the page as it was before it.
+        An older one: the page is rebuilt, the later fixes on top. When that cannot be done nothing changes. Returns True when it was changed."""
+        old, last_fix, paint = job.edits[i], job.last_fix, getattr(job, "last_paint", None)
+        last = job.history and not any(edit_applied(e) for e in job.edits[i + 1:]) and edit_applied(old)
+        ok = False
+        if last and old.get("kind") not in GEOM_KINDS:
+            before = job.history[-1]
+            res = apply_edit(before[0], job.ref, job.base, new, {"keepcol": job.keepcol, "pre_tint": job.pre_tint})
+            if res is not None:
+                job.clean, job.report, job.edits[i], ok = res[0], merge_report(before[1], res[1]), new, True
+        elif job.base is not None:
+            was, n = list(job.edits), len(job.history)
+            job.edits[i] = new
+            Cleaner._replay(job)
+            ok = len(job.edits) == len(was) and len(job.history) == n
+            if not ok:                                                # it, or a fix after it, would be lost: everything as it was
+                job.edits = was
+                Cleaner._replay(job)
+            job.replay_msg = ""
+        if not ok:
+            self.status.configure(text="At that strength there is nothing left for it to change, so the fix is kept as it was. \u2716 or Z takes it off.")
+            return False
+        if self._live and self._live["edit"] is old:
+            self._live["edit"] = new
+        self._persist_edits(job)
+        self._show_state(job, said)
+        job.last_fix, job.last_paint = last_fix, paint                # (a click for the right colour still redoes a Stain fix)
+        return True
+
+    # -- v0.37.61: Strength, Contrast / Light and Colour match change the fix just made
+    _live = None              # {"job", "edit", "tool", "at"}: the fix just made with the tool that is on
+    _live_id = None
+    _live_fill = False
+
+    def _made(self, job, edit):
+        """A fix was just made: until you mark somewhere new, switch tools or press 'last fix', its strength follows the slider."""
+        tool = self._cur_tool()
+        self._live_off(show=False)
+        if tool is not None and (edit_strength(edit) is not None or edit.get("kind") == "tone") and any(e is edit for e in job.edits):
+            self._live = {"job": job, "edit": edit, "tool": tool, "at": None}
+        self._show_live()
+
+    def _new_mark(self):
+        """You mark somewhere new: from now on the slider is for that place, also when nothing is found there."""
+        if self._live is not None and not self._refilling:
+            self._live_off(show=False)
+            self._show_live()
+
+    _refilling = False
+
+    def _live_ok(self):
+        """The fix the slider changes now, or None (another page, another tool, undone, something made after it)."""
+        v = self._live
+        if v is None or v["job"] is not self._cur() or v["tool"] != self._cur_tool() or not v["job"].history:
+            return None
+        top = next((e for e in reversed(v["job"].edits) if edit_applied(e)), None)
+        return v if top is v["edit"] else None
+
+    def _live_off(self, show=True):
+        if self._live_id is not None:
+            self.after_cancel(self._live_id)
+        self._live, self._live_id, self._live_fill = None, None, False
+        if show:
+            self._show_live()
+            self.status.configure(text="Strength is now for the next fix; the last one stays as it is.")
+
+    def _show_live(self):
+        """'changes the last fix' on the Strength line while it does."""
+        v = self._live_ok()
+        for lab, on in ((self.lbl_live, v is not None), (self.lbl_live_match, v is not None and v["at"] is not None)):
+            if on and not lab.winfo_manager():
+                lab.pack(side="left")
+            elif not on and lab.winfo_manager():
+                lab.pack_forget()
+
+    def _live_later(self, fill=False):
+        """The slider moved: the last fix is made again when it rests (LIVE_MS)."""
+        if self._live_ok() is None:
+            return
+        if self._live_id is not None:
+            self.after_cancel(self._live_id)
+        self._live_fill = self._live_fill or (fill and self._live["at"] is not None)
+        self._live_id = self.after(self.LIVE_MS, self._live_go)
+
+    LIVE_MS = 220
+
+    @safe_tool("Change the last fix")
+    def _live_go(self):
+        self._live_id = None
+        v, fill, self._live_fill = self._live_ok(), self._live_fill, False
+        if v is None:
+            return
+        job, old = v["job"], v["edit"]
+        if fill:
+            self._live_refill(job, v)
+            return
+        if old.get("kind") == "tone":
+            new = dict(old, contrast=int(self._tone["contrast"]), light=int(self._tone["light"]))
+            said = "The last fix is now Contrast %+d, Light %+d." % (new["contrast"], new["light"])
+        else:
+            new = edit_with_pct(old, self._pct_of(v["tool"]))
+            said = "The last fix is now at %d%%." % edit_pct(new)
+        if new == old or (edit_strength(old) and edit_pct(new) == edit_pct(old)):
+            return
+        self.status.configure(text="Changing the last fix...")
+        self.update_idletasks()
+        i = next(k for k, e in enumerate(job.edits) if e is old)
+        self._change_edit(job, i, new, said + " Mark somewhere new and it is for that one. Z undoes, V compares.")
+        self._show_live()
+
+    def _live_refill(self, job, v):
+        """Colour match moved after a Fill area click: the same click again with it (the area gets bigger or smaller)."""
+        x, y = v["at"]
+        first = (job.clean, job.report, list(job.edits), list(job.history), job.pre_tint, job.last_fix, getattr(job, "last_paint", None))
+        job.clean, job.report = job.history.pop()[:2]
+        del job.edits[next(k for k, e in enumerate(job.edits) if e is v["edit"])]
+        self._refilling = True
+        try:
+            self._fill_done(x, y)
+        finally:
+            self._refilling = False
+        if len(job.edits) < len(first[2]):                            # nothing was done there with it: the fix as it was
+            said = self.status.cget("text")
+            job.clean, job.report, job.edits, job.history, job.pre_tint = first[:5]
+            self._persist_edits(job)
+            self._show_state(job, "Nothing done with that Colour match, so the last fix is kept. (%s)" % said)
+            job.last_fix, job.last_paint = first[5:]
+            self._live = v
+        self._show_live()
+
+    # -- v0.37.61: Redo
+    @staticmethod
+    def _redo_ok(job):
+        """What Redo can put back is the page exactly as Undo left it: any other change since then ends it (and lets the pictures go)."""
+        if job.redo and (job.clean is None or job.clean is not job.redo[-1]["before"]):
+            job.redo = []
+        return bool(job.redo)
+
+    def redo_fix(self):
+        """Ctrl + Y: put the fix that Undo just took off back on, as it was."""
+        if self._convert_blocks():
+            return
+        job = self._cur()
+        if job is None or not job.done.is_set():
+            return
+        if not self._redo_ok(job):
+            self.status.configure(text="Nothing to redo: Redo puts back what Undo (Z) just took off.")
+            return
+        r = job.redo[-1]
+        e, snap = r["edit"], None
+        if e.get("kind") in GEOM_KINDS:                               # a trim / rotate: the aligned pictures go with it again
+            g = geometry_job(job, rs.trim_effective(e, (job.clean.shape[1], job.clean.shape[0])) if e.get("kind") == "trim" else e)
+            if g is None:
+                return
+            snap = g[2]
+        elif e.get("kind") == "untint" and not e.get("back") and not any(x.get("kind") == "untint" and not x.get("back") for x in job.edits):
+            job.pre_tint = job.clean
+        job.redo.pop()
+        job.history.append((job.clean, dict(job.report)) + ((snap,) if snap is not None else ()))
+        job.edits.append(e)
+        job.clean, job.report = r["after"], r["report"]
+        self._persist_edits(job)
+        self._show_state(job, "Put back: %s. %s" % (edit_label(e), "Ctrl + Y again for the next one." if job.redo else "Z undoes."))
+        if snap is not None:
+            try:
+                self.fit()
+            except Exception:
+                pass
 
     def _replayed(self, job, message):
         """Rebuild the page from its automatic cleaning and its hand edits (switched-off ones skipped), then show it."""
@@ -8866,7 +10119,7 @@ class App(_TkBase):
         Cleaner._replay(job)
         self._persist_edits(job)
         job.last_fix, job.peek = None, False
-        self.pane_c.title = "CLEANED"
+        self.pane_c.title = self._done_title()
         self.pane_c.set_image(Image.fromarray(job.clean))
         self.pane_c.set_marks(None, None)
         self._set_info(self._describe(job.report))
@@ -8918,14 +10171,22 @@ class App(_TkBase):
         self._after_steps(job, b_e, b_o, "%s %s." % (st.label, "is on" if new else "is off (nothing was deleted: tick it again to bring it back)"))
 
     def step_selected(self, step_id):
+        if isinstance(step_id, tuple):                                # (v0.37.61: the % of a clicked hand fix)
+            return
         job = self._step_job(quiet=True)
         if job is None:
             return
         self._sess(job).select_step(step_id)
         self._refresh_changes(job, self.idx)
 
-    @_after_ready
     def step_tuned(self, d, step_id):
+        if isinstance(step_id, tuple):                                # v0.37.61: - / + beside a clicked hand fix
+            self.tune_fix(d, step_id[1])
+            return
+        self._step_tuned(d, step_id)
+
+    @_after_ready
+    def _step_tuned(self, d, step_id):
         job = self._step_job()
         if job is None:
             return
@@ -8935,8 +10196,14 @@ class App(_TkBase):
         res = sess.tune_step(d, step_id, self.opts)
         self._after_steps(job, b_e, b_o, res.message)
 
-    @_after_ready
     def step_default(self, step_id):
+        if isinstance(step_id, tuple):
+            self.tune_fix(0, step_id[1], default=True)
+            return
+        self._step_default(step_id)
+
+    @_after_ready
+    def _step_default(self, step_id):
         job = self._step_job()
         if job is None:
             return
@@ -8970,6 +10237,9 @@ class App(_TkBase):
     def box_action(self, what, edit_id):
         if self._convert_blocks():
             return
+        if what == "pick":
+            self.pick_fix(edit_id)
+            return
         if what != "select" and self._when_tools_ready(lambda: self.box_action(what, edit_id)):
             return
         job = self._step_job()
@@ -8997,7 +10267,7 @@ class App(_TkBase):
     def _select_tool_row(self, key):
         """A toolbar tool was switched on: its row is created if absent, switched back on if it was off, and selected."""
         job = self._cur()
-        if job is None or not job.done.is_set():
+        if job is None or not job.done.is_set() or getattr(job, "raw", False):
             return
         sess = self._sess(job)
         b_e, b_o = self._edits_key(job), dict(job.overrides)
@@ -9047,6 +10317,7 @@ class App(_TkBase):
             self.after(60, lambda t_=again_, j_=job: self._shown is j_ and not getattr(self, t_ + "_mode", False) and self._toggle_tool(t_))
         if self._shown is not job:                      # v0.36.71: what was changed on the page you leave is kept by itself
             self._stash(self._shown)
+            self._unraw(self._shown)
             if self._shown is not None and any(getattr(self, t + "_mode", False) for t in self.TOOL_HINTS):
                 self._tools_off()                       # v0.37.18 ('When I move to a new image, the tools should reset ... so that I can re-activate it')
         self._shown = job
@@ -9071,7 +10342,7 @@ class App(_TkBase):
             self._wait(job, i)
             return
         self.pane_c.set_marks(job.spot_box, job.spot_ref)
-        self.pane_c.title = "CLEANED"
+        self.pane_c.title = self._done_title()
         self.pane_o.title = "ORIGINAL"
         self._slider_place()                              # (v0.36.73: the slider stays where it was; it is drawn only over a cleaned page)
         self._set_page_label(job)   # (v0.37.2: no 'Page 7 of 108')
@@ -9114,15 +10385,17 @@ class App(_TkBase):
                 self._set_page_label(job)   # (v0.37.2: one state everywhere)
         self.fit()
         if wait_save:
-            self.pane_c.title = "CLEANED"
+            self.pane_c.title = self._done_title()
             self.lbl_busy.configure(text="One moment...")
             self.lbl_busy.place(relx=0.5, rely=0.5, anchor="center")
             self.status.configure(text="This page is just being put aside; it is shown in a moment.")
             self._remember_page(i)
             self.after(150, lambda: self._saved_wait(job, i, self._sw_tok, 0))
             return
-        if self._tools_lazy:                            # a finished page, looked at: nothing is cleaned again until a fix tool is clicked
+        if self._tools_lazy:                            # a finished page: it is not cleaned again; its pictures come back by themselves (v0.37.53)
             self.lbl_busy.place_forget()
+            self._warm_tok = tok_ = getattr(self, "_warm_tok", 0) + 1
+            self.after(200, lambda: self._warm_tools(job, i, tok_))
             self.status.configure(text="Pick a fix tool: it carries on from the page as it is now.")
             self._set_fix_buttons()                     # the tool buttons can be clicked: that is what gets the tools ready
             self._refresh_changes(job, i)
@@ -9138,7 +10411,8 @@ class App(_TkBase):
         self._wait(job, i)
 
     def _clean_title(self, job):
-        return "CLEANED (SAVED)" if not self._due(job) else "CLEANED (NOT SAVED YET)"
+        what = ("CONVERTED + YOUR FIXES" if job.edits or job.baked else "CONVERTED") if getattr(job, "raw", False) else "CLEANED"
+        return what + (" (SAVED)" if not self._due(job) else " (NOT SAVED YET)")
 
     def _show_idle(self, job, i):
         """A page nothing runs on (v0.36.71): one that waits, one that is only converted, or one that could not be cleaned. The original is read from its file; no cleaning is asked for."""
@@ -9182,6 +10456,36 @@ class App(_TkBase):
             return True
         return False
 
+    def _warm_tools(self, job, i, tok, asked=False):
+        """v0.37.53 ('the fix tools should become active immediately'): the finished page on screen gets its pictures back without a click, while it is looked at.
+        A tool clicked meanwhile goes through _prepare_tools and waits for the same pictures."""
+        if tok != self._warm_tok or i != self.idx or self._shown is not job or not self._tools_lazy or self.auto_accept or self._finalizing:
+            return
+        if not asked and not self.cleaner.fetch(job):
+            return                                              # (nothing to bring back: a click on a tool gets the page ready the old way)
+        if not job.done.is_set():
+            self.after(60, lambda: self._warm_tools(job, i, tok, True))
+            return
+        if job.clean is None:
+            return
+        self._tools_lazy = False
+        self._wait(job, i)
+
+    def _saved_files(self, job):
+        """v0.37.53: where a finished page is as it looks now: (its working copy or the file in the output folder, the original lined up with it or None);
+        None when neither is that page (changed since, being written, or saved on a larger canvas)."""
+        if job.conv or job.state != "saved" or self._changed_since_save(job):
+            return None
+        p, o = self._dst(job), self._dst_o(job)
+        if not p.exists():
+            f = job.final
+            if not f or f[0] != "cleaned" or f[3] != job.stage_ver or job.canvas_ref:
+                return None
+            p = Path(f[1])
+        if self.saver.busy_for(p) or not p.exists():
+            return None
+        return p, (o if o.exists() and not self.saver.busy_for(o) else None)
+
     def _prepare_tools(self, then=None):
         """The page on screen is its saved copy and a fix tool was clicked: only now is the page cleaned again (it brings back the
         pictures the tools work on). `then` is the tool to switch on when it is ready."""
@@ -9194,11 +10498,12 @@ class App(_TkBase):
         self._saved_shown = True
         self.lbl_busy.configure(text="Getting the fix tools ready... (the cleaned page is shown)")
         self.lbl_busy.place(relx=0.5, rely=0.5, anchor="center")
-        try:
-            self.cleaner.front(job)
-        except Exception:
-            log_error("Cleaner.front: " + traceback.format_exc())
-        self.cleaner.request(job, -1)
+        if not self.cleaner.fetch(job):                     # (v0.37.53: only a page that cannot be brought back is cleaned again)
+            try:
+                self.cleaner.front(job)
+            except Exception:
+                log_error("Cleaner.front: " + traceback.format_exc())
+            self.cleaner.request(job, -1)
         self._refresh_changes(job, i)
         self._wait(job, i)
 
@@ -9236,6 +10541,8 @@ class App(_TkBase):
             if not big and job.path.stat().st_size > 60 * 2 ** 20:           # a very large scan would hold the window up: its picture comes with the cleaning
                 return None
             rgb, _meta = cc.load_rgb(job.path)
+            if job.conv or getattr(job, "raw", False):                       # v0.37.66: as it is saved
+                rgb = cc.drop_footer_banner(rgb)[0]
             return Image.fromarray(cc.to_u8(rgb))
         except Exception:
             return None
@@ -9394,7 +10701,11 @@ class App(_TkBase):
 
     @staticmethod
     def _describe(r):
-        bits = []
+        if not r:                                                    # v0.37.54: (_carry_on: how it was cleaned is not known)
+            return "saved in an earlier session; the fix tools go on from it, Re-clean starts it anew"
+        bits = ["converted, not cleaned: the original with your fixes on it"] if r.get("raw") else []
+        if r.get("raw_banner"):
+            bits.append("website banner cut off the bottom (%d px)" % r["raw_banner"])
         if r.get("angle"):
             bits.append("straightened %+.2f deg" % r["angle"])
         if r.get("paper_before") and r.get("paper_after") and r["paper_before"] != r["paper_after"]:
@@ -9428,13 +10739,13 @@ class App(_TkBase):
                   "colour": (COLOUR_HINT, "Strengthen colour"), "recover": (RECOVER_HINT, "Recover faded colour"), "keepcol": (KEEPCOL_HINT, "Keep colour"), "specks": (SPECKS_HINT, "Spots"),
                   "repair": (REPAIR_HINT, "Repair tear / crease"), "redraw": (REDRAW_HINT, "Redraw lettering"),
                   "tape": (TAPE_HINT, "Remove tape smudge"), "dots": (DOTS_HINT, "Fill white dots"), "pen": (PEN_HINT, "Pen / pencil mark"),
-                  "pencil": (PENCIL_HINT, "Add colour"), "eraser": (ERASER_HINT, "Eraser"), "tone": (TONE_HINT, "Contrast / light"),
+                  "pencil": (PENCIL_HINT, "Add colour"), "eraser": (ERASER_HINT, "Eraser"), "tint": (TINT_HINT, "Remove tint"), "protect": (PROTECT_HINT, "Protect"), "tone": (TONE_HINT, "Contrast / light"),
                   "bold": (BOLD_HINT, "Bold text")}
 
     def _toggle_tool(self, name):
         """Switch one hand-fix tool on / off (only one can be on at a time)."""
         attr = name + "_mode"
-        if not getattr(self, attr) and self._convert_blocks():
+        if not getattr(self, attr) and self._fix_converted(name):
             return
         if getattr(self, "_tools_lazy", False) and self._cur() is None and not getattr(self, attr):
             self._prepare_tools(name)                               # the saved copy is on screen: get the tools ready, then switch this one on
@@ -9593,6 +10904,7 @@ class App(_TkBase):
         self.pane_c.brush_level = (val - lo) / float(max(1, hi - lo))     # v0.37.22: the brush outline's colour follows the strength
         if cur in ("colour", "recover"):
             self.var_recover_strength.set(round(RECOVER_DEFAULT * val / 100.0, 2))
+        self._live_later()
 
     def step_strength(self, d):
         cur = self._cur_tool()
@@ -9613,6 +10925,8 @@ class App(_TkBase):
         except Exception:
             pass
         self._show_size()
+        self._live_later(fill=True)
+        self._area_again()
 
     def _show_size(self):
         if getattr(self, "_size_is_match", False):
@@ -9628,6 +10942,7 @@ class App(_TkBase):
         lb.configure(text=("%+d" % self._tone[key]) if self._tone[key] else "0")
         self.status.configure(text="Contrast %+d, Light %+d: drag a box or click inside an area to apply it (or press Apply to whole page)."
                                    % (self._tone["contrast"], self._tone["light"]))
+        self._live_later()
 
     def _sync_toolbar(self, cur, mode):
         """The six groups, the row of the group's tools, Select with, Strength and Brush size, for the tool that is on."""
@@ -9683,6 +10998,11 @@ class App(_TkBase):
             self.lbl_str.configure(text="none" if cur else "")
             self.lbl_str_name.configure(text="Strength")
             self.lbl_str_val.configure(text="")
+        self._show_live()                                            # v0.37.61
+        self._show_protect()                                         # v0.37.62
+        self._show_recent()                                          # v0.37.63
+        if self._area_shown is not None and not self._same_area(self._area_shown[0], self._area_key()):
+            self._area_off()
         fill = mode == "fill"                                        # v0.37.27: the Brush size line is Colour match while Fill area is on
         if fill != getattr(self, "_size_is_match", False):
             self._size_is_match = fill
@@ -9726,7 +11046,7 @@ class App(_TkBase):
         if cur == "tone":
             return self.tone_marked(poly=poly)
         fn = {"specks": "specks_marked", "tape": "tape_marked", "pen": "pen_marked", "colour": "colour_marked", "recover": "recover_marked", "keepcol": "keepcol_marked",
-              "dots": "dots_marked", "text": "text_marked", "keep": "keep_marked", "bold": "bold_marked"}.get(cur)
+              "dots": "dots_marked", "text": "text_marked", "keep": "keep_marked", "bold": "bold_marked", "tint": "tint_marked", "protect": "protect_marked"}.get(cur)
         if cur != "fix" and fn is None:
             return
         box = cc.poly_box(job.clean.shape, poly)
@@ -9750,7 +11070,7 @@ class App(_TkBase):
                 t = t.replace(old, new)
             self.status.configure(text=t)
 
-    @safe_tool("Fill area")
+    @safe_tool("Why?")
     def toggle_why(self):
         """v0.37.31 ('Why did it do that?' - 'Click any spot on a cleaned page and see which steps changed it and by how much'): Y or the Why? button;
         while it is on a click on the cleaned page lists what changed that spot (WhyPopup). Any tool switched on turns it off."""
@@ -9766,6 +11086,7 @@ class App(_TkBase):
             self.status.configure(text=WHY_HINT)
         self._sync_tools()
 
+    @safe_tool("Why?")
     def _why_at(self, x, y):
         job = self._cur()
         if job is None or job.clean is None:
@@ -9780,10 +11101,9 @@ class App(_TkBase):
                                   - base[max(0, py - 2):py + 3, max(0, px - 2):px + 3].astype(np.float32)).mean(axis=(0, 1)).max())
                      if base is not None else None)
             for e in job.edits:
-                b = e.get("box")
                 if e.get("enabled", True) is False or e.get("kind") in GEOM_KINDS:
                     continue
-                if b and len(b) == 4 and b[0] <= px <= b[2] and b[1] <= py <= b[3]:
+                if edit_covers(e, x, y, job.clean.shape):
                     hand.append(edit_label(e))
             if moved is not None and moved > cc.WHY_SEEN and not hand:
                 hand.append("a hand fix")
@@ -9802,6 +11122,7 @@ class App(_TkBase):
         now = [int(v) for v in job.clean[int(round(y * (job.clean.shape[0] - 1))), int(round(x * (job.clean.shape[1] - 1)))][:3]]
         return WhyPopup(self, x, y, steps, hand, now, orig, moved, bool(getattr(job, "trace", None)))
 
+    @safe_tool("Fill area")
     def _fill_done(self, x, y):
         """v0.37.27 ('replace Freeform with a function where if I click ... it will perform the cleaning task more like a coloring book section ... within
         the section that is contained by black ink or is all the same contiguous color set'): the area round the click (cc.fill_area: black ink with small
@@ -9816,12 +11137,13 @@ class App(_TkBase):
             return
         if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
             return
+        self._new_mark()
+        if getattr(self, "protect_mode", False) and self._unprotect_at(x, y):
+            return
         tol = float(self.var_match.get())
-        kc = getattr(job, "keepcol", None)
-        if cur == "keepcol" and kc is not None and kc.shape == job.clean.shape:
-            m = cc.keepcol_fill_area(kc, job.clean, x, y, tol=tol)      # v0.37.29: the dark area that turned black is the area, its outline the wall
-        else:
-            m = cc.fill_area(job.clean, x, y, tol=tol)
+        s = self._area_shown                                             # v0.37.62: the blue area on the page is the one that is taken
+        m = s[1] if s is not None and self._same_area(s[0], self._area_key()) and mask_at(s[1], x, y) else self._fill_mask(job, cur, x, y, round(tol, 1))
+        self._area_off()
         rings = cc.fill_rings(m) if m is not None else []
         if not rings:
             self.status.configure(text="That is a black line. Click inside the area next to it.")
@@ -9830,6 +11152,9 @@ class App(_TkBase):
         n0 = len(job.edits)
         self._lasso_done(rings)
         if len(job.edits) > n0:
+            if self._live_ok() is not None:                         # v0.37.61: Colour match can still change this area
+                self._live["at"] = (x, y)
+                self._show_live()
             self.status.configure(text="%s inside the area clicked (%.1f%% of the page, Colour match %d). Z undoes, V compares." % (
                 TOOL_LABEL.get(cur, cur), 100.0 * share, int(round(tol))))
         else:
@@ -9846,8 +11171,12 @@ class App(_TkBase):
         self.status.configure(text="Looking for the crease / tear lines inside the outline...")
         self.update_idletasks()
         out, n = cc.repair_area(job.clean.astype(np.float32) / 255.0, poly, sens)
+        for k_ in (1.7, 3.0):                                  # v0.37.59: fainter lines are looked for without asking you to raise Strength first
+            if not n or not self._shows(out, None):
+                sens = min(3.0, sens * k_)
+                out, n = cc.repair_area(job.clean.astype(np.float32) / 255.0, poly, sens)
         if not n:
-            self.status.configure(text="No crease or tear line found inside that outline. Raise Strength to take fainter lines, or switch to Brush and "
+            self.status.configure(text="No crease or tear line found inside that outline, not even a faint one. Switch to Brush and "
                                        "paint over it.")
             return
         self._commit_edit(out, "repairs", "Crease / tear lines found and repaired inside the outline (drawn lines kept). Z undoes, V compares.",
@@ -9860,9 +11189,8 @@ class App(_TkBase):
             return
         guard = bool(self.var_guard.get())
         out, n, paper = cc.erase_strokes(job.clean.astype(np.float32) / 255.0, [], 0.0, guard=guard, mask=cc.poly_mask(job.clean.shape, poly))
-        if not n:
-            self.status.configure(text="Nothing erased inside the outline: there was only black linework or printed colour (kept while 'Leave black lines "
-                                       "alone' is on), or the outline covers too much of the page.")
+        if not n or not self._shows(out, None):
+            self._insist("eraser", None, poly=poly, guard=guard, **({"paper": tuple(int(v) for v in paper[:3])} if paper is not None else {}))
             return
         self._commit_edit(out, "eraser_strokes", "Marks on the paper inside the outline erased to #%02X%02X%02X. Z undoes, V compares." % tuple(paper[:3]),
                           {"kind": "eraser", "poly": poly, "guard": guard, "paper": tuple(int(v) for v in paper[:3])})
@@ -9886,7 +11214,7 @@ class App(_TkBase):
         out, n = cc.pencil_strokes(job.clean.astype(np.float32) / 255.0, [], 0.0, rgb=rgb, src=src, guard=guard,
                                    mask=cc.poly_mask(job.clean.shape, poly), amount=amount)
         if not n:
-            self.status.configure(text="Nothing filled: the area was empty or covers too much of the page (more than a quarter of it).")
+            self.status.configure(text="Nothing filled: the area was empty or covers too much of the page (nearly all of it).")
             return
         edit = {"kind": "pencil", "poly": poly, "guard": guard, "amount": round(amount, 2)}
         edit.update({"src": tuple(src)} if tex else {"rgb": rgb})
@@ -9897,6 +11225,8 @@ class App(_TkBase):
         job = self._cur()
         if job is None or job.clean is None:
             return
+        if whole:
+            self._new_mark()
         c, l = int(self._tone["contrast"]), int(self._tone["light"])
         if c == 0 and l == 0:
             self.status.configure(text="Contrast and Light are both 0: set one with - / + first, then select the area (or press Apply to whole page).")
@@ -9904,8 +11234,8 @@ class App(_TkBase):
         f = job.clean.astype(np.float32) / 255.0
         area = None if whole else cc.poly_mask(f.shape, poly)
         out, share = cc.adjust_tone(f, c, l, area=area)
-        if share <= 0:
-            self.status.configure(text="Nothing to change there (only paper and black).")
+        if share <= 0 or not self._shows(out, None):
+            self._insist("tone", None, contrast=c, light=l, **({"whole": True} if whole else {"poly": poly}))
             return
         edit = {"kind": "tone", "contrast": c, "light": l}
         edit.update({"whole": True} if whole else {"poly": poly})
@@ -9966,6 +11296,9 @@ class App(_TkBase):
         """Put a hand edit on the CLEANED page (undoable with Z) and note it in the report."""
         job = self._cur()
         new, edit = self._painted(job.clean, new, edit)     # v0.36.79: a box tool painted with the brush changes the painted pixels only
+        if new is None and self.__dict__.get("_all_safe"):
+            self.status.configure(text=ALL_SAFE_TEXT)
+            return
         if new is None:
             self.status.configure(text="Nothing changed under the stroke: paint over the area itself (black lines stay as they are while 'Leave black lines alone' is on).")
             return
@@ -9976,13 +11309,53 @@ class App(_TkBase):
         job.clean = new8
         job.report = dict(job.report, **{key: int(job.report.get(key, 0)) + amount}, **(extra or {}))
         job.last_fix, job.peek = None, False
-        self.pane_c.title = "CLEANED"
+        self.pane_c.title = self._done_title()
         self.pane_c.set_image(Image.fromarray(job.clean))
         self.pane_c.set_marks(None, None)
         self._set_info(self._describe(job.report))
         self._refresh_changes(job, self.idx)
         self._set_fix_buttons()
+        self._made(job, edit)
+        if edit.get("rgb") and edit.get("kind") in ("pencil", "untint") and not self._refilling:
+            self._used_colour(edit["rgb"])
         self.status.configure(text=message)
+
+    BROAD = {"tint": 0.001, "fix": 0.004, "tape": 0.004, "colour": 0.03, "recover": 0.03, "keepcol": 0.01, "tone": 0.03}      # share of the mark that must change to count
+
+    def _shows(self, out, box):
+        """v0.37.59: the tool's result can be seen where you marked (under the stroke, inside the area, in the box): a handful of pixels under a long stroke is
+        'nothing happened' to the person who painted it."""
+        job = self._cur()
+        before = job.clean.astype(np.float32) / 255.0
+        paint = self._paint or {}
+        area = edit_mask(job.clean.shape, paint)
+        if area is None and box is not None:
+            H, W = job.clean.shape[:2]
+            area = np.zeros((H, W), np.uint8)
+            area[int(box[1] * H):int(box[3] * H) + 1, int(box[0] * W):int(box[2] * W) + 1] = 1
+        share = self.BROAD.get(self._cur_tool(), 0.0)
+        return cc.seen(before, np.asarray(out, np.float32), area, (max(share, 0.05) if share and paint else share))
+
+    def _insist(self, kind, box=None, strength=1.0, **more):
+        """v0.37.59 ('Think about auto cleaning or converting as a separate process from the fix tools'): the careful tool changed nothing that can be seen where
+        you marked: do the plain version of it there (cc.insist). Undo takes it back like any other fix. Returns True when something was done."""
+        job = self._cur()
+        paint = self._paint or {}
+        edit = {"kind": kind, "anyway": 1, "strength": round(float(strength), 2)}
+        edit.update({"box": tuple(box)} if box is not None else {})
+        edit.update(more)
+        ref = job.ref if job.ref is not None and job.ref.shape == job.clean.shape else None
+        self.update_idletasks()
+        out, say = cc.insist(kind, job.clean.astype(np.float32) / 255.0, box, ref, strength, pt=more.get("pt"), mask=edit_mask(job.clean.shape, dict(paint, **more)),
+                             tone=(more.get("contrast", 0), more.get("light", 0)), paper=more.get("paper"))
+        if out is not None and not self._shows(out, box):
+            out, say = None, "There is next to nothing to change there: it is like that already."
+        if out is None:
+            self.status.configure(text=say)
+            return False
+        n = len(job.edits)
+        self._commit_edit(out, INSIST_KEY[kind], say + " Strength sets how much; Z undoes, V compares.", edit)
+        return len(job.edits) > n
 
     @safe_tool("Clean text box")
     def text_marked(self, box):
@@ -9991,8 +11364,8 @@ class App(_TkBase):
             return
         linfo = {}
         out, n = cc.clean_text_box(job.clean.astype(np.float32) / 255.0, box, info_out=linfo)
-        if not n:
-            self.status.configure(text="Nothing to clean there: drag a larger box round the caption (it must be a light box).")
+        if not n or not self._shows(out, box):
+            self._insist("text", box)
             return
         bits = [w for k, w in (("sharpen", "sharpened"), ("thin", "thinned"), ("darken", "darkened")) if linfo.get(k, 0) > 0.05]
         self._commit_edit(out, "text_boxes", "Text box cleaned%s - the wording was not changed. Z undoes, V compares."
@@ -10023,16 +11396,11 @@ class App(_TkBase):
         cur = job.clean.astype(np.float32) / 255.0
         ref = job.ref.astype(np.float32) / 255.0 if job.ref is not None and job.ref.shape == job.clean.shape else None
         out, frac = cc.strengthen_colour(ref, cur, box, strength)
-        if frac <= 0:
-            self.status.configure(text="Nothing to strengthen in that box: it holds only paper, white, black ink or lettering. "
-                                       "Drag a box round the pale colour.")
-            return
         before, after = _box_chroma(cur, box), _box_chroma(out, box)
-        if after - before < 1.0:
-            msg = ("Colour here is already at its strongest: more would clip the colour or push it past the richest ink "
-                   "(colour strength %.0f -> %.0f). Z to undo." % (before, after))
-        else:
-            msg = "Colour strengthened (colour strength %.0f -> %.0f, colour only). Z undoes, V compares." % (before, after)
+        if frac <= 0 or after - before < 1.0 or not self._shows(out, box):        # v0.37.59: it said 'already at its strongest' and did nothing you could see
+            self._insist("colour", box, strength)
+            return
+        msg = "Colour strengthened (colour strength %.0f -> %.0f, colour only). Z undoes, V compares." % (before, after)
         self._commit_edit(out, "colour_boxes", msg, {"kind": "colour", "box": tuple(box), "strength": strength})
 
     @safe_tool("Remove tape smudge")
@@ -10046,11 +11414,12 @@ class App(_TkBase):
         info = {}
         sens = self._pct_of("tape") / 100.0
         out, share = cc.remove_tape_smudge(job.clean.astype(np.float32) / 255.0, box, tape_params(sens), info)
-        if share <= 0:
-            self.status.configure(text=info.get("message") or "No tape smudge found in that box.")
+        if share <= 0 or not self._shows(out, box):
+            self._insist("tape", box, sens)
             return
         extra = " Part of it could not be matched and was smoothed in." if info.get("smoothed_px") else ""
-        self._commit_edit(out, "tape_smudges", "Tape smudge removed and the area rebuilt from the artwork around it.%s Z undoes, V compares." % extra,
+        how = "its brown lifted off the drawing (several colours meet there)" if info.get("lifted") else "the area rebuilt from the artwork around it"
+        self._commit_edit(out, "tape_smudges", "Tape smudge removed and %s.%s Z undoes, V compares." % (how, extra),
                           dict({"kind": "tape", "box": tuple(box)}, **({"sens": round(sens, 2)} if sens != 1.0 else {})))
 
     @safe_tool("Pen / pencil mark")
@@ -10065,8 +11434,8 @@ class App(_TkBase):
         painted = getattr(self, "_paint", None) is not None
         info = {}
         out, n = cc.remove_pen_marks(job.clean.astype(np.float32) / 255.0, box, sens, info, strict=not painted)
-        if not n:
-            self.status.configure(text=info.get("message") or "No pen or pencil mark found in that box.")
+        if not n or not self._shows(out, box):
+            self._insist("pen", box, sens)
             return
         self._commit_edit(out, "pen_marks", "Pen / pencil mark removed and filled in from the printed colour round it (printed lines kept). "
                                             "Z undoes, V compares.",
@@ -10081,10 +11450,8 @@ class App(_TkBase):
         info = {}
         sens = self._pct_of("dots") / 100.0
         out, n = cc.fill_white_dots(job.clean.astype(np.float32) / 255.0, box, dots_params(sens), info)
-        if not n:
-            sk = info.get("skipped") or {}
-            why = ", ".join("%d %s" % (v, k) for k, v in sk.items() if v)
-            self.status.configure(text="No stray white dots to fill in that box%s." % ((" (left alone: " + why + ")") if why else ""))
+        if not n or not self._shows(out, box):
+            self._insist("whitedots", box, sens)
             return
         sk = info.get("skipped") or {}
         kept = sum(sk.values())
@@ -10104,9 +11471,8 @@ class App(_TkBase):
         cur = job.clean.astype(np.float32) / 255.0
         info = {}
         out, n = cc.strengthen_lettering(cur, box, strength, info_out=info)
-        if not n:
-            self.status.configure(text="No lettering found in that box: Bold text looks for rows of letters on a light ground (a balloon, a caption). "
-                                       "Drag the box round whole lines of words.")
+        if not n or not self._shows(out, box):
+            self._insist("bold", box, strength)
             return
         self._commit_edit(out, "bold_boxes", "Lettering made bolder (%d letter pixels, strength %d%%). Z undoes, V compares, Reset page takes it off."
                           % (info.get("letters_px", 0), int(round(strength * 100))), {"kind": "bold", "box": tuple(box), "strength": strength})
@@ -10116,27 +11482,18 @@ class App(_TkBase):
         """Raise washed-out printed colour inside the box toward how rich the same hue is elsewhere on the page. Needs the
         aligned original (to tell printed colour from paper); says why when it cannot run, and never touches the page then."""
         job = self._cur()
-        if job is None or job.clean is None or job.ref is None or job.ref.shape != job.clean.shape:
+        if job is None or job.clean is None:
             self.status.configure(text=self._tool_unavailable(job, "Recover faded colour"))
-            return
-        if min(job.clean.shape[:2]) < 96:
-            self.status.configure(text="Recover faded colour: this page is too small to judge its colours.")
             return
         strength = self._strength()
         cur = job.clean.astype(np.float32) / 255.0
-        out, share = cc.recover_faded_colour(job.ref.astype(np.float32) / 255.0, cur, box, strength)
-        if share <= 0:
-            self.status.configure(text="No faded colour found in that box: its colours are already as rich as the same colours "
-                                       "elsewhere on the page, or it holds only paper, black ink or lettering. Try a box round the "
-                                       "washed-out panel, or raise the Strength slider.")
-            return
+        ref = job.ref.astype(np.float32) / 255.0 if job.ref is not None and job.ref.shape == job.clean.shape else None
+        out, share = cc.recover_faded_colour(ref, cur, box, strength)
         before, after = _box_chroma(cur, box), _box_chroma(out, box)
-        if after - before < 1.5:
-            msg = ("Recovered only a slight lift here (colour strength %.0f -> %.0f): the colours in that box are already close to "
-                   "the richest of the same colour on this page. Raise the Strength slider, or Z to undo." % (before, after))
-        else:
-            msg = ("Faded colour recovered in %.0f%% of that box (colour strength %.0f -> %.0f; colour only). Z undoes, V compares, "
-                   "" % (100 * share, before, after))
+        if share <= 0 or after - before < 1.5 or not self._shows(out, box):
+            self._insist("recover", box, strength)
+            return
+        msg = "Faded colour recovered in %.0f%% of that box (colour strength %.0f -> %.0f; colour only). Z undoes, V compares." % (100 * share, before, after)
         self._commit_edit(out, "recovered_boxes", msg, {"kind": "recover", "box": tuple(box), "strength": strength})
 
     @safe_tool("Keep colour")
@@ -10149,16 +11506,10 @@ class App(_TkBase):
         if job is None or job.clean is None:
             self.status.configure(text="Keep colour: wait until the page has finished cleaning (a page you open again is cleaned again first).")
             return
-        if kc is None or kc.shape != job.clean.shape:
-            self.status.configure(text="Keep colour: nothing to undo on this page - Deep black ink did not change it "
-                                       "(or it is switched off in the Changes list).")
-            return
         cur = job.clean.astype(np.float32) / 255.0
-        out, n = cc.keep_region(kc.astype(np.float32) / 255.0, cur, box)
-        diff = float(np.abs(out - cur).max()) if n else 0.0
-        if not n or diff <= 0.004:
-            self.status.configure(text="Nothing changed there: Deep black ink did not touch it. Mark the dark area that turned black "
-                                       "(Box, Brush, or Fill area: click inside it).")
+        out, n = cc.keep_region(kc.astype(np.float32) / 255.0, cur, box) if kc is not None and kc.shape == job.clean.shape else (cur, 0)
+        if not n or not self._shows(out, box):                     # v0.37.59: no picture without Deep black ink, or it is the same there: the scan's own colour
+            self._insist("keepcol", box)
             return
         self._commit_edit(out, "kept_colours", "Colour kept there (Deep black ink is undone there). Z undoes, V compares.",
                           {"kind": "keepcol", "box": tuple(box)})
@@ -10171,8 +11522,8 @@ class App(_TkBase):
         sens = self._pct_of("specks") / 100.0
         info = {}
         out, n = spots_fix(job.clean.astype(np.float32) / 255.0, box, sens, info)
-        if not n:
-            self.status.configure(text="No spots found in that box (lettering, eye whites inside their outline, lines and halftone are left alone).")
+        if not n or not self._shows(out, box):
+            self._insist("spots", box, sens)
             return
         bits = [t % v for t, v in (("%d speck(s) removed", info.get("specks", 0)), ("%d white dot(s) filled", info.get("dots", 0)),
                                    ("%d white gap(s) beside a line filled with its colour", info.get("gaps", 0))) if v]
@@ -10231,7 +11582,7 @@ class App(_TkBase):
                 self.fix_marked()
             else:
                 getattr(self, {"specks": "specks_marked", "tape": "tape_marked", "pen": "pen_marked", "colour": "colour_marked", "recover": "recover_marked",
-                               "keepcol": "keepcol_marked", "dots": "dots_marked", "bold": "bold_marked"}[name])(box)
+                               "keepcol": "keepcol_marked", "dots": "dots_marked", "bold": "bold_marked", "tint": "tint_marked", "protect": "protect_marked"}[name])(box)
         finally:
             self._paint = None
         if len(job.edits) == n0:                                # nothing was done: the tool's own words, said for a painted stroke
@@ -10243,11 +11594,26 @@ class App(_TkBase):
             self.status.configure(text=t)
 
     def _painted(self, before, new, edit):
+        """The tool's result as it goes on the page: under the stroke or in the area only (_painted_only), and v0.37.62: not on what is protected."""
+        self._all_safe = False
+        new, edit = self._painted_only(before, new, edit)
+        job = self._cur()
+        rings = protect_rings(job)[0] if new is not None and getattr(job, "protect", None) else []
+        if not rings:
+            return new, edit
+        out = keep_safe(before, cc.to_u8(new), rings)
+        self._all_safe = out is None
+        return (None if out is None else out.astype(np.float32) / 255.0), dict(edit, safe=rings)
+
+    def _painted_only(self, before, new, edit):
         """While a painted stroke is applied (self._paint): keep `new` under the stroke only and add the stroke to `edit`.
         Returns (image, edit), or (None, edit) when the stroke changed nothing."""
         bt = BLEND_KINDS.get(edit.get("kind"))
+        step = lambda a: cc.to_u8(a).astype(np.float32) / 255.0      # v0.37.61: rounded where apply_edit rounds, so a fix put on again is the same to the last bit
+        if self._paint or (bt is not None and self._pct_of(bt) < 100):
+            new = step(new)
         if bt is not None and self._pct_of(bt) < 100:                # v0.36.83: Strength keeps that share of the tool's result
-            new = cc.blend_amount(before.astype(np.float32) / 255.0, new, self._pct_of(bt))
+            new = step(cc.blend_amount(before.astype(np.float32) / 255.0, new, self._pct_of(bt)))
             edit = dict(edit, pct=self._pct_of(bt))
         pt = self._paint
         if not pt:
@@ -10260,6 +11626,35 @@ class App(_TkBase):
 
     def _brush_stroke(self, pts):
         """A stroke was painted on the cleaned page: it goes to the brush tool that is on (Repair, Pencil or Eraser, or a box tool painted)."""
+        self._new_mark()
+        if len(pts) == 1 and self._unprotect_at(*pts[0]):
+            return
+        if self.pane_c.straight and self._line_from_dab(pts):         # v0.37.62: Shift + click after a click: one line, not a dot and a line
+            return
+        self._stroke_done(pts)
+
+    def _line_from_dab(self, pts):
+        """The first end of a straight line was a click, and that dot was already a fix: it is taken off and the line made instead. Returns True when done."""
+        job = self._cur()
+        e = job.edits[-1] if job is not None and job.edits and job.history else None
+        ps = e.get("pts") if e is not None and edit_applied(e) else None
+        if not ps or e.get("kind") != self._stroke_kind() or max(abs(p[0] - pts[0][0]) + abs(p[1] - pts[0][1]) for p in ps) > 0.004:
+            return False
+        first = (job.clean, job.report, list(job.edits), list(job.history), job.pre_tint)
+        job.clean, job.report = job.history.pop()[:2]
+        job.edits.pop()
+        self._stroke_done(pts)
+        if len(job.edits) < len(first[2]):                            # nothing done along the line: the dot stays
+            said = self.status.cget("text")
+            job.clean, job.report, job.edits, job.history, job.pre_tint = first
+            self._persist_edits(job)
+            self._show_state(job, said)
+        return True
+
+    def _stroke_kind(self):
+        return PAINTABLE.get(self._paint_tool()) or self._cur_tool()
+
+    def _stroke_done(self, pts):
         if self._paint_tool() is not None and self.var_mark.get() == "brush":
             self.paint_box_stroke(pts)
         elif self.pencil_mode:
@@ -10273,6 +11668,258 @@ class App(_TkBase):
         self._toggle_tool("pencil")
         if self.pencil_mode and self.pencil_rgb is None:
             self.status.configure(text="Pencil: first Alt + click a spot on the cleaned page to take its colour (or press Pick colour, or Paper).")
+
+    # -- v0.37.62: protected areas
+    def toggle_protect_mode(self):
+        """The Protect button: mark areas; pressed again: back to the tool that was on."""
+        if self.protect_mode:
+            back, self._before_protect = self._before_protect, None
+            self._toggle_tool("protect")
+            if back and not getattr(self, back + "_mode", False):
+                self._switch_to(back)
+            return
+        self._before_protect = self._cur_tool()
+        self._toggle_tool("protect")
+
+    @safe_tool("Protect")
+    def protect_marked(self, box=None):
+        """The marked place becomes a protected area; a click (or a tiny box) in a protected one takes that one off."""
+        job = self._cur()
+        if job is None or job.clean is None:
+            return
+        shape = job.clean.shape
+        paint = self._paint or {}
+        mask = edit_mask(shape, paint)
+        if mask is None and box is not None:
+            mask = np.zeros(shape[:2], np.uint8)
+            b = cc._box_px(box, *shape[:2])
+            mask[b[1]:b[3], b[0]:b[2]] = 255
+        rings = cc.fill_rings(mask)
+        if not rings:
+            self.status.configure(text="Protect: mark a little more than that.")
+            return
+        geo = json.loads(json.dumps([{k: v for k, v in e.items() if k not in ("id", "skipped", "enabled")} for e in job.edits if e.get("kind") in GEOM_KINDS and edit_applied(e)], default=str))
+        job.protect = job.protect + [{"id": 1 + max([a["id"] for a in job.protect] or [0]), "rings": rings, "geo": geo, "shape": list(shape[:2])}]
+        self._persist_edits(job)
+        self._show_protect()
+        self.status.configure(text="Protected (%.1f%% of the page): no fix tool changes it. Mark more, or press the button again to go on with your tool." % (100.0 * float((mask > 0).mean())))
+
+    def _unprotect_at(self, x, y):
+        """A click inside a protected area with Protect on: that area is taken off. Returns True when there was one."""
+        job = self._cur()
+        if job is None or not self.protect_mode or not job.protect:
+            return False
+        for a in reversed(job.protect):
+            one = types.SimpleNamespace(protect=[a], clean=job.clean, edits=job.edits, _protect_was=None)
+            rings = protect_rings(one)[0]
+            if rings and edit_covers({"poly": rings}, x, y, job.clean.shape):
+                job.protect = [b for b in job.protect if b is not a]
+                self._persist_edits(job)
+                self._show_protect()
+                self.status.configure(text="That area is not protected any more.")
+                return True
+        return False
+
+    def clear_protect(self):
+        job = self._cur()
+        if job is None or not job.protect:
+            self.status.configure(text="Nothing is protected on this page.")
+            return
+        job.protect = []
+        self._persist_edits(job)
+        self._show_protect()
+        self.status.configure(text="Nothing is protected on this page any more. Fixes already made stay as they are.")
+
+    def _show_protect(self):
+        """The stripes on the page (only while a tool is on, so you can look at the page without them) and the line in the card."""
+        job = self._cur()
+        rings, n = protect_rings(job) if job is not None and getattr(job, "protect", None) and job.clean is not None else ([], 0)
+        lost = len(job.protect) - n if job is not None and getattr(job, "protect", None) else 0
+        self.lbl_protect.configure(text="Protected areas: %s%s" % (n or "none", "  (%d off the page)" % lost if lost else ""))
+        self.btn_protect.configure(text="Done protecting" if self.protect_mode else "Protect an area")
+        self.btn_unprotect.configure(state="normal" if job is not None and getattr(job, "protect", None) else "disabled")
+        shown = rings if rings and self._cur_tool() is not None else None
+        if shown is not self.pane_c.safe_rings:
+            self.pane_c.set_safe(shown)
+
+    # -- v0.37.62: Fill area shows its area before the click
+    AREA_MS = 90
+
+    def _fill_mask(self, job, cur, x, y, tol, cache=None):
+        """The area Fill area takes for a click at (x, y): a mask, or None."""
+        kc = getattr(job, "keepcol", None)
+        if cur == "keepcol" and kc is not None and kc.shape == job.clean.shape:
+            return cc.keepcol_fill_area(kc, job.clean, x, y, tol=tol)      # v0.37.29: the dark area that turned black is the area, its outline the wall
+        return cc.fill_area_any(job.clean, x, y, tol, cache)
+
+    def _area_key(self):
+        """What a shown area belongs to: the picture, the tool and Colour match. None: no area is shown now."""
+        job, cur = self._cur(), self._cur_tool()
+        if job is None or job.clean is None or cur is None or self.why_mode or self.auto_accept or self._eff_mode(cur) != "fill" or getattr(job, "peek", False):
+            return None
+        return job.clean, cur, round(float(self.var_match.get()), 1)
+
+    @staticmethod
+    def _same_area(a, b):
+        return a is not None and b is not None and a[0] is b[0] and a[1:] == b[1:]
+
+    def _area_hover(self, x, y):
+        """The mouse is over the page at (x, y) while Fill area is on: show that area, once it rests there."""
+        key = self._area_key()
+        if key is None:
+            self._area_off()
+            return
+        self._area_at = (x, y)
+        s = self._area_shown
+        if s is not None and self._same_area(s[0], key) and mask_at(s[1], x, y):
+            return
+        self._area_off(keep_at=True)
+        self._area_id = self.after(self.AREA_MS, self._area_go)
+
+    def _area_off(self, keep_at=False):
+        if self._area_id is not None:
+            self.after_cancel(self._area_id)
+        self._area_id, self._area_want = None, None
+        if not keep_at:
+            self._area_at = None
+        if self._area_shown is not None:
+            self._area_shown = None
+            self.pane_c.set_area(None)
+
+    def _area_again(self):
+        """Colour match moved: the area at the last place of the mouse, with the new value."""
+        at = self._area_at
+        if at is not None and self._area_key() is not None:
+            self._area_off(keep_at=True)
+            self._area_id = self.after(self.AREA_MS, self._area_go)
+
+    def _area_go(self):
+        self._area_id = None
+        key, at = self._area_key(), self._area_at
+        if key is None or at is None:
+            return
+        job = self._cur()
+        self._area_want = want = (key, at)
+        view = types.SimpleNamespace(clean=job.clean, keepcol=getattr(job, "keepcol", None))
+        self._area_job = self._area_pool.submit(self._fill_mask, view, key[1], at[0], at[1], key[2], self._area_cache)
+        self._area_wait(want, self._area_job)
+
+    def _area_wait(self, want, fut):
+        if self._area_want is not want:
+            return                                                    # (the mouse went on)
+        if not fut.done():
+            self._area_id = self.after(30, lambda: self._area_wait(want, fut))
+            return
+        self._area_id = self._area_want = None
+        try:
+            m = fut.result()
+        except Exception:
+            m = None
+        if m is not None and self._same_area(want[0], self._area_key()):
+            self._area_shown = (want[0], m)
+            self.pane_c.set_area(m)
+
+    def toggle_tint_mode(self):
+        self._toggle_tool("tint")
+
+    def _tint_hex(self):
+        c = self.tint_rgb or getattr(self, "tint_found", None)
+        return "#%02X%02X%02X" % tuple(c[:3]) if c else None
+
+    def _show_tint(self):
+        hx = self._tint_hex()
+        self.tint_swatch.configure(bg=hx or VIEW_BG)
+        self.lbl_tint.configure(text=hx or "auto")
+        if self.tint_rgb is None:                                        # (the code box holds only what the person chose: empty = the mark decides)
+            if self.focus_get() is not self.ent_tint:
+                self.var_tint_hex.set("")
+        elif self.focus_get() is not self.ent_tint:
+            self.var_tint_hex.set(hx)
+            self.ent_tint.configure(highlightbackground=CARD_EDGE, highlightcolor=CARD_EDGE)
+        self._sync_tools()
+
+    def tint_similar(self):
+        """v0.37.63: this page's whole-page Remove tint for the other pages (Apply to similar pages, without trim or the other choices)."""
+        job = self._cur()
+        if job is None or not any(e.get("kind") == "untint" and e.get("whole") and not e.get("back") and edit_applied(e) for e in job.edits):
+            self.status.configure(text="First press Apply to whole page here, and look if it is right. Similar pages then gives the same to the pages you tick.")
+            return None
+        return self.apply_to_similar(tint_only=True)
+
+    def _tint_typed(self, final):
+        """The hex box of Remove tint (as Add colour's): a valid code is the colour at once; a wrong one is marked red when you leave the box."""
+        txt = self.var_tint_hex.get()
+        hx = normalize_hex(txt)
+        if final and not txt.strip():                                    # v0.37.67: emptied: the mark decides again
+            self.ent_tint.configure(highlightbackground=CARD_EDGE, highlightcolor=CARD_EDGE)
+            if self.tint_rgb is not None:
+                self.tint_rgb = self.tint_found = None
+                self._show_tint()
+                self.status.configure(text="Remove tint now takes out the tint that covers most of what you mark.")
+            return
+        if hx is None:
+            if final and txt.strip():
+                self.ent_tint.configure(highlightbackground=STATE_COLOURS["flag"], highlightcolor=STATE_COLOURS["flag"])
+                self.status.configure(text="%r is not a colour code: use 6 hex digits, like #F2DDA4 or F2DDA4." % txt.strip())
+            return
+        self.ent_tint.configure(highlightbackground=CARD_EDGE, highlightcolor=CARD_EDGE)
+        rgb = tuple(int(hx[i:i + 2], 16) for i in (1, 3, 5))
+        if self.tint_rgb == rgb and not final:
+            return
+        self.tint_rgb = rgb
+        if final:
+            self.var_tint_hex.set(hx)
+        self._show_tint()
+        if final:
+            self.status.configure(text="Remove tint takes out %s. Mark where, or press Apply to whole page." % hx)
+
+    @safe_tool("Remove tint")
+    def tint_marked(self, box=None):
+        """v0.37.60: Remove tint in the box / stroke / area (None: the whole page), or Put back there."""
+        job = self._cur()
+        if job is None or job.clean is None:
+            self.status.configure(text=self._tool_unavailable(job, "Remove tint"))
+            return
+        if box is None:
+            self._new_mark()
+        whole = {"whole": True} if box is None else {"box": tuple(box)}
+        cur = job.clean.astype(np.float32) / 255.0
+        if self.var_tint_back.get():
+            taken = any(e.get("kind") == "untint" and not e.get("back") for e in job.edits)
+            src, scan = (job.pre_tint if taken and job.pre_tint is not None and job.pre_tint.shape == job.clean.shape else None), {}
+            how = "as it was before Remove tint"
+            if src is None and any(e.get("kind") == "untint" for e in job.baked) and job.ref is not None and job.ref.shape == job.clean.shape:
+                src, scan, how = job.ref, {"scan": True}, "as in the original scan (this page was saved with the tint taken out)"
+            if src is None:
+                self.status.configure(text="Put back: no tint has been taken out of this page yet.")
+                return
+            out, n = cc.keep_region(src.astype(np.float32) / 255.0, cur, box or (0, 0, 1, 1), feather=2.0)
+            if not n or not self._shows(out, box):
+                self.status.configure(text="Put back: Remove tint changed nothing there.")
+                return
+            self._commit_edit(out, "tint_boxes", "Colour put back there, %s. Z undoes, V compares." % how, dict({"kind": "untint", "back": True}, **whole, **scan))
+            return
+        rgb, own = self.tint_rgb, self.tint_rgb is None
+        if own:                                                          # v0.37.67 ('remove the color tint predominantly captured in the box but nothing else')
+            rgb = cc.find_tint(cur, box, edit_mask(job.clean.shape, self._paint or {})) if box is not None or getattr(self, "tint_found", None) is None else self.tint_found
+            if rgb is None:
+                self.status.configure(text="No pale tint stands out there. If you see one, Alt + click it, then mark again.")
+                return
+        s, strong = self._pct_of("tint") / 100.0, bool(self.var_tint_strong.get())
+        self.status.configure(text="Taking the tint out...")
+        self.update_idletasks()
+        out, share, why = cc.remove_tint(cur, rgb, box, s, strong)
+        if share <= 0 or not self._shows(out, box):
+            self.status.configure(text=(why or "There is next to none of that colour there.") + ("" if own else " Or empty the Hex box: then the tint in your mark is taken."))
+            return
+        self.tint_found = tuple(rgb[:3]) if own else None
+        n, was = len(job.edits), job.clean
+        self._commit_edit(out, "tint_boxes", "%s taken out%s. Took too much somewhere? Choose Put back and mark it. Z undoes, V compares." % (
+            self._tint_hex(), " of the whole page" if box is None else " there"), dict({"kind": "untint", "rgb": tuple(int(v) for v in rgb[:3]), "strength": round(s, 2), "strong": strong}, **whole))
+        if len(job.edits) > n and not any(e.get("kind") == "untint" and not e.get("back") for e in job.edits[:n]):
+            job.pre_tint = was
+        if own:
+            self._show_tint()
 
     def toggle_eraser_mode(self):
         self._toggle_tool("eraser")
@@ -10312,6 +11959,64 @@ class App(_TkBase):
     def _pencil_hex(self):
         return "#%02x%02x%02x" % tuple(self.pencil_rgb[:3]) if self.pencil_rgb else None
 
+    # -- v0.37.63: recent colours, kept with the book
+    def _book_key(self):
+        job = self._page()
+        if job is None:
+            return ""
+        return str(job.rel.parts[0] if len(job.rel.parts) > 1 else Path(job.path).parent.name)
+
+    def _book_colours(self):
+        try:
+            got = (cc.load_config().get("recent_colours") or {}).get(self._book_key()) or []
+            return [h for h in got if normalize_hex(str(h))][:RECENT_COLOURS]
+        except Exception:
+            return []
+
+    def _used_colour(self, rgb):
+        """A colour was used in Add colour or Remove tint: it goes first in the book's row."""
+        hx = "#%02X%02X%02X" % tuple(int(v) for v in rgb[:3])
+        row = [hx] + [h for h in self._book_colours() if h != hx]
+        try:
+            books = dict(cc.load_config().get("recent_colours") or {})
+            books.pop(self._book_key(), None)
+            books[self._book_key()] = row[:RECENT_COLOURS]             # (the book used last is the last one; the oldest go)
+            cc.save_config({"recent_colours": dict(list(books.items())[-RECENT_BOOKS:])})
+        except Exception:
+            traceback.print_exc()
+        self._show_recent()
+
+    def _show_recent(self):
+        row = self._book_colours()
+        if row == self._recent_drawn:
+            return
+        self._recent_drawn = row
+        for box, cells in self._recent_rows:
+            for k, c in enumerate(cells):
+                if k < len(row):
+                    c.configure(bg=row[k])
+                    c.hex_ = row[k]
+                    if not c.winfo_manager():
+                        c.pack(side="left", padx=(0, 4))
+                elif c.winfo_manager():
+                    c.pack_forget()
+            if row and not box.winfo_manager():
+                box.pack(anchor="w", pady=(6, 0))
+            elif not row and box.winfo_manager():
+                box.pack_forget()
+
+    def _take_recent(self, hx):
+        """A click on a recent colour: it is the colour of the tool that is on."""
+        rgb = tuple(int(hx[i:i + 2], 16) for i in (1, 3, 5))
+        if self.tint_mode:
+            self.tint_rgb = rgb
+            self.var_tint_back.set(False)
+            self._show_tint()
+        else:
+            self.pencil_rgb, self.pencil_src = rgb, None
+            self._show_pencil()
+        self.status.configure(text="%s. Mark where." % hx)
+
     def _show_pencil(self):
         hx = self._pencil_hex()
         try:
@@ -10349,6 +12054,10 @@ class App(_TkBase):
 
     def start_pick(self):
         """Pick colour: the next click on the cleaned page takes the colour there (the pencil is switched on)."""
+        if self.tint_mode:                                             # v0.37.60: Remove tint has a colour box of its own
+            self.pane_c.pick_next = True
+            self.status.configure(text="Click the colour to take out (Alt + click does the same at any time).")
+            return
         if not self.pencil_mode:
             self.toggle_pencil_mode()
             if not self.pencil_mode:
@@ -10361,6 +12070,15 @@ class App(_TkBase):
         job = self._cur()
         if job is None or job.clean is None:
             self.status.configure(text="Pick colour: wait until the page is ready for hand fixes (or switch on the Pencil first).")
+            return
+        if self.fix_mode and not self.pane_c.pick_next:                # v0.37.57: with Stain on, Alt + click is its clean colour (it switched to the Pencil);
+            self._set_ref(x, y)                                        # with the brush or Fill area a plain click marks another spot, so there was no way to choose it
+            return
+        if self.tint_mode:                                             # v0.37.60
+            self.tint_rgb = tuple(int(v) for v in cc.pick_colour(job.clean, (x, y))[:3])
+            self.var_tint_back.set(False)
+            self._show_tint()
+            self.status.configure(text="Remove tint takes out %s. Mark where, or press Apply to whole page." % self._tint_hex())
             return
         self.pencil_rgb = cc.pick_colour(job.clean, (x, y))
         self.pencil_src = (min(max(x, 0.0), 1.0), min(max(y, 0.0), 1.0))
@@ -10402,7 +12120,7 @@ class App(_TkBase):
         amount = self._pct_of("pencil") / 100.0
         out, n = cc.pencil_strokes(job.clean.astype(np.float32) / 255.0, [pts], w, rgb=rgb, src=src, guard=guard, amount=amount)
         if not n:
-            self.status.configure(text="Nothing painted: the stroke was empty or covers too much of the page (more than a quarter of it).")
+            self.status.configure(text="Nothing painted: the stroke was empty or covers too much of the page (nearly all of it).")
             return
         edit = {"kind": "pencil", "pts": [tuple(p) for p in pts], "width": w, "guard": guard}
         if amount < 1.0:
@@ -10418,9 +12136,8 @@ class App(_TkBase):
             return
         guard, w = bool(self.var_guard.get()), self.pane_c.brush_w
         out, n, paper = cc.erase_strokes(job.clean.astype(np.float32) / 255.0, [pts], w, guard=guard)
-        if not n:
-            self.status.configure(text="Nothing erased: under the stroke there was only black linework or printed colour (they are kept while "
-                                       "'Leave black lines alone' is on), or the stroke covers too much of the page.")
+        if not n or not self._shows(out, None):
+            self._insist("eraser", None, pts=[tuple(p) for p in pts], width=w, guard=guard, **({"paper": tuple(int(v) for v in paper[:3])} if paper is not None else {}))
             return
         self._commit_edit(out, "eraser_strokes", "Erased to the paper colour #%02X%02X%02X%s. Z undoes, V compares."
                           % (tuple(paper[:3]) + ("" if guard else " (black lines and colour were not kept)",)),
@@ -10444,6 +12161,7 @@ class App(_TkBase):
         self.var_eraser.set(self.eraser_mode)
         self.var_tone.set(self.tone_mode)
         self.var_bold.set(self.bold_mode)
+        self.var_tint.set(self.tint_mode)
         anyon = self.fix_mode or self._other_tool()
         cur = self._cur_tool()
         mode = self._eff_mode(cur)
@@ -10473,7 +12191,7 @@ class App(_TkBase):
                 self.toggle_tools_section(True)                       # v0.36.85: a tool came on: its controls are shown
             if not self.brush_row.winfo_manager():
                 self.brush_row.pack(fill="x")                             # (v0.37.1: at the foot of the FIX TOOLS card)
-            for w_ in (self.pencil_box, self.tone_box, self.chk_guard, self.lbl_tool_hint):
+            for w_ in (self.pencil_box, self.tone_box, self.tint_box, self.chk_guard, self.lbl_tool_hint):
                 w_.pack_forget()
             # (v0.37.36: under the card's lines, top to bottom: the pencil's / Contrast's controls, Leave black lines alone, what the tool does;
             #  the group's tools are in the card, right under the groups)
@@ -10481,6 +12199,8 @@ class App(_TkBase):
                 self.tone_box.pack(side="top", anchor="w", pady=(0, 6))
             if self.pencil_mode:
                 self.pencil_box.pack(side="top", anchor="w", pady=(0, 6))
+            if self.tint_mode:
+                self.tint_box.pack(side="top", anchor="w", pady=(0, 6))
             if self.pencil_mode or self.eraser_mode or (painting and PAINTABLE[ptool] not in PAINT_UNGUARDED):
                 self.chk_guard.pack(side="top", anchor="w", pady=(0, 6))
             self.lbl_tool_hint.pack(side="top", anchor="w", pady=(2, 0))
@@ -10518,6 +12238,7 @@ class App(_TkBase):
                                    (self.btn_black, self.black_mode, BLACK_ON_TEXT, BLACK_OFF_TEXT),
                                    (self.btn_pencil, self.pencil_mode, PENCIL_ON_TEXT, PENCIL_OFF_TEXT),
                                    (self.btn_eraser, self.eraser_mode, ERASER_ON_TEXT, ERASER_OFF_TEXT),
+                                   (self.btn_tint, self.tint_mode, TINT_ON_TEXT, TINT_OFF_TEXT),
                                    (self.btn_bold, self.bold_mode, BOLD_ON_TEXT, BOLD_OFF_TEXT)):
             if not str(b.cget("image")):                   # text fallback only (no icon)
                 b.configure(text=t_on if on else t_off)
@@ -10554,7 +12275,7 @@ class App(_TkBase):
         job.clean = out8
         job.report = dict(job.report, **{key: int(job.report.get(key, 0)) + 1})
         job.last_fix, job.peek = None, False
-        self.pane_c.title = "CLEANED"
+        self.pane_c.title = self._done_title()
         self.pane_c.set_image(Image.fromarray(job.clean))
         self.pane_c.set_marks(None, None)
         self._set_info(self._describe(job.report))
@@ -10567,6 +12288,10 @@ class App(_TkBase):
         job = self._cur()
         if job is None:
             return
+        self._new_mark()
+        dragged = (x0, y0, x1, y1)
+        if not (self.pencil_mode or self.tone_mode):
+            x0, y0, x1, y1 = room_for_tool((x0, y0, x1, y1), job.clean.shape)
         if self.pencil_mode:                                         # v0.36.83: Add colour with a box fills it
             self.pencil_area_marked([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
             return
@@ -10600,6 +12325,12 @@ class App(_TkBase):
         if self.tape_mode:
             self.tape_marked((x0, y0, x1, y1))
             return
+        if self.tint_mode:
+            self.tint_marked((x0, y0, x1, y1))
+            return
+        if self.protect_mode:
+            self.protect_marked(dragged)
+            return
         if self.pen_mode:
             self.pen_marked((x0, y0, x1, y1))
             return
@@ -10616,18 +12347,23 @@ class App(_TkBase):
     def _set_ref(self, x, y):
         """A click on a spot with the correct colour: redo the fix of the last box with that colour."""
         job = self._cur()
+        if getattr(self, "protect_mode", False) and self._unprotect_at(x, y):
+            return
         if job is not None and self.black_mode:
             self.black_marked(pt=(x, y))
             return
         if job is None or self._other_tool():
             return
-        paint = None
-        if job.spot_box is None and job.last_fix is not None:        # redo the automatic fix with the chosen colour
+        paint = first = None
+        if job.spot_box is not None:                                 # v0.37.57: nothing was found under a brush stroke / in a filled area: now with this colour,
+            paint = getattr(job, "last_paint", None)                 # still only there
+        elif job.last_fix is not None:                               # redo the automatic fix with the chosen colour
             box, paint = job.last_fix, getattr(job, "last_paint", None)
+            first = (job.clean, dict(job.report), list(job.edits), list(job.history), box, paint)
             self.undo_fix()
             job.spot_box = box
         if job.spot_box is None:
-            self.status.configure(text="First drag a box round the stain, then click a spot with the correct colour if needed.")
+            self.status.configure(text="First mark the stain, then click a spot with the correct colour if needed.")
             return
         job.spot_ref = (x, y)
         self.pane_c.set_marks(job.spot_box, job.spot_ref)
@@ -10636,6 +12372,13 @@ class App(_TkBase):
             self.fix_marked()
         finally:
             self._paint = None
+        if first is not None and len(job.edits) < len(first[2]):     # v0.37.54: nothing could be done with that colour: the first fix stays (it was gone)
+            said = self.status.cget("text")
+            job.clean, job.report, job.edits, job.history = first[:4]
+            job.spot_box = job.spot_ref = None
+            self._persist_edits(job)
+            self._show_state(job, "That colour did not fit the stain, so the first fix is kept. Click another spot, or Z takes it off. (%s)" % said)
+            job.last_fix, job.last_paint = first[4], first[5]
 
     def fix_marked(self):
         """Fix the stain in the marked box (clean colour: the one clicked, else found automatically)."""
@@ -10646,22 +12389,35 @@ class App(_TkBase):
         self.status.configure(text="Fixing the stain...")
         self.update_idletasks()
         try:
-            out, st = cc.fix_spot(job.clean.astype(np.float32) / 255.0, job.spot_box, job.spot_ref)
+            orig = job.ref
+            if orig is None:                                    # (a page opened from its saved copy: the original kept for the slider)
+                pic = self._aligned()
+                orig = np.asarray(pic.convert("RGB")) if pic is not None else None
+            orig = orig.astype(np.float32) / 255.0 if orig is not None and orig.shape == job.clean.shape else None
+            out, st = cc.fix_spot(job.clean.astype(np.float32) / 255.0, job.spot_box, job.spot_ref, orig=orig)
         except Exception as e:
             traceback.print_exc()
             messagebox.showerror(APP_TITLE, "Could not fix that spot: %s" % e)
             return
+        if auto and not (st.get("fixed_area") and self._shows(out, job.spot_box)):                   # v0.37.59: you marked it, so it is done
+            box, paint = tuple(job.spot_box), self._paint
+            if self._insist("fix", box):
+                job.last_fix, job.last_paint = box, paint       # (a click for the colour redoes it, as after any automatic fix)
+                job.spot_box = job.spot_ref = None
+                self.status.configure(text=self.status.cget("text") + " Wrong colour? %s a spot that has the right one." % ("Hold Alt and click" if paint else "Click"))
+                return
+            said = self.status.cget("text")
+            st = {}
         if not st.get("fixed_area"):
+            job.last_paint = self._paint                            # (v0.37.57: a click for the colour works in this area or under this stroke)
             self.status.configure(text=(
-                "Could not find a clean spot of the same colour next to that box. Click a spot with the correct colour, "
-                "or drag a different box." if auto else
-                "Nothing in the box looked like a stained version of that colour. Click a spot of the same ink, "
-                "or drag a box closer round the stain."))
+                ("%s To give it another colour, %s a spot that has it." % (said, "hold Alt and click" if self._paint else "click")) if auto else
+                "Nothing there is close enough to that colour. Pick a spot of the same ink, or mark closer round the stain."))
             self._set_fix_buttons()
             return
         out, edit = self._painted(job.clean, out, {"kind": "fix", "box": tuple(job.spot_box), "ref": (tuple(job.spot_ref) if job.spot_ref else None)})
         if out is None:
-            self.status.configure(text="Nothing changed under the stroke: paint over the stain itself.")
+            self.status.configure(text=ALL_SAFE_TEXT if self.__dict__.get("_all_safe") else "Nothing changed under the stroke: paint over the stain itself.")
             job.spot_box = job.spot_ref = None
             self.pane_c.set_marks(None, None)
             return
@@ -10671,23 +12427,25 @@ class App(_TkBase):
         job.clean = cc.to_u8(out)
         job.report = dict(job.report, fixes=int(job.report.get("fixes", 0)) + 1)
         job.last_fix = job.spot_box if auto else None
-        job.last_paint = self._paint if auto else None          # v0.36.79: a click for the colour redoes the painted fix with the same stroke
+        job.last_paint = pt_ = self._paint if auto else None    # v0.36.79: a click for the colour redoes the painted fix with the same stroke
         job.spot_box = job.spot_ref = None
         job.peek = False
-        self.pane_c.title = "CLEANED"
+        self.pane_c.title = self._done_title()
         self.pane_c.set_image(Image.fromarray(job.clean))
         self.pane_c.set_marks(None, None)
         self._set_info(self._describe(job.report))
         self._refresh_changes(job, self.idx)
         self._set_fix_buttons()
-        self.status.configure(text=(
-            "Stain fixed with a clean colour found next to it. Wrong colour? Click a spot that has the correct one. "
-            "Z undoes, V compares." if auto else "Stain fixed with the colour you clicked. Z undoes, V compares."))
+        self._made(job, edit)
+        self.status.configure(text="Yellowed paper made white. Want another colour? %s a spot that has it. Z undoes, V compares." % (
+            "Hold Alt and click" if pt_ else "Click") if st.get("white") else (
+            "Stain fixed with a clean colour found next to it. Wrong colour? %s a spot that has the correct one. "
+            "Z undoes, V compares." % ("Hold Alt and click" if pt_ else "Click") if auto else "Stain fixed with the colour you clicked. Z undoes, V compares."))
 
     def _show_state(self, job, text):
         """Show the page's current picture and notes after a reset / undo."""
         job.last_fix, job.peek = None, False
-        self.pane_c.title = "CLEANED"
+        self.pane_c.title = self._done_title()
         self.pane_c.set_image(Image.fromarray(job.clean))
         self.pane_c.set_marks(None, None)
         self._set_info(self._describe(job.report))
@@ -10707,7 +12465,8 @@ class App(_TkBase):
         if not job.done.is_set():
             self.status.configure(text="Reset page: wait until the page has finished cleaning, then try again.")
             return
-        settings = bool(job.overrides) or job.preset is not None
+        baked = bool(job.baked)                                     # (v0.37.53: fixes that are part of the picture: only cleaning takes them off)
+        settings = bool(job.overrides) or job.preset is not None or baked
         if not (job.edits or job.history or settings or self._rerun_id is not None):
             self.status.configure(text="Nothing to reset: this page is already as first cleaned.")
             return
@@ -10721,11 +12480,12 @@ class App(_TkBase):
             setattr(self, t + "_mode", False)
         job.spot_box = job.spot_ref = None
         self._sync_tools()
-        job.reset_snap = {"edits": json.loads(json.dumps(job.edits, default=list)), "overrides": dict(job.overrides), "preset": job.preset,
-                          "clean": job.clean, "report": dict(job.report), "history": list(job.history), "step_undo": list(job.step_undo), "generation": job.generation,
+        job.reset_snap = {"edits": json.loads(json.dumps(job.baked + job.edits, default=list)), "overrides": dict(job.overrides), "preset": job.preset,
+                          "clean": job.clean, "report": dict(job.report), "history": list(job.history), "step_undo": list(job.step_undo),
+                          "generation": None if baked else job.generation,
                           "aligned": tuple(getattr(job, n) for n in ALIGNED), "pre_geom": job.pre_geom,
                           "steps": job.steps.to_dict() if job.steps is not None else None}
-        job.edits, job.history, job.step_undo = [], [], []
+        job.edits, job.baked, job.history, job.step_undo = [], [], [], []
         job.overrides, job.preset, job.steps = {}, None, None
         job.replay_msg = ""
         self._persist_edits(job)
@@ -10756,7 +12516,18 @@ class App(_TkBase):
         job.overrides, job.preset = dict(snap["overrides"]), snap["preset"]
         job.steps = (rs.RestorationSession.from_dict(snap["steps"], lambda j=job: j.edits, asdict(cc.Options())) if snap.get("steps") else None)
         job.step_undo = list(snap.get("step_undo", []))
+        if snap.get("raw"):                                         # v0.37.59: it was a converted page with fixes: that again
+            job.raw = True
+            job.want_sig = job_sig(job)
+            self._persist_edits(job)
+            self.status.configure(text="Re-clean undone: the converted page with your fixes is back.")
+            self.reprocess_current()
+            return
         self._persist_edits(job)
+        if snap["generation"] is None and job.base is not None and job.done.is_set() and job.overrides == snap["overrides"] and job.preset == snap["preset"]:
+            Cleaner._replay(job)                                    # v0.37.53: after Re-clean: the page is there without its fixes, so only they are put back
+            self._show_state(job, "Re-clean undone: %d hand fix(es) are back on the page." % len(job.edits))
+            return
         if same:
             job.clean, job.report, job.history = snap["clean"], snap["report"], list(snap["history"])
             if snap.get("aligned") is not None:
@@ -10777,10 +12548,10 @@ class App(_TkBase):
         if job is None or job.clean is None:
             self.status.configure(text=self._tool_unavailable(job, "Set true black"))
             return
+        self._new_mark()
         out, info = cc.set_black_point(job.clean.astype(np.float32) / 255.0, pt=pt, box=box)
-        if not info.get("applied"):
-            why = info.get("reason") or "nothing to change"
-            self.status.configure(text="Set true black: %s. Click a solid dark area (inside a thick black line or a dark shape)." % why)
+        if not info.get("applied") or not self._shows(out, box):
+            self._insist("setblack", box, **({"pt": (round(float(pt[0]), 5), round(float(pt[1]), 5))} if pt is not None else {}))
             return
         edit = {"kind": "setblack"}
         if box is not None:
@@ -10802,7 +12573,7 @@ class App(_TkBase):
         m = getattr(job.opts if job is not None and job.opts is not None else self.opts, "rotate_edges", "pad")
         return m if m in ("pad", "same", "crop") else "pad"
 
-    def apply_to_similar(self, edits=None):
+    def apply_to_similar(self, edits=None, tint_only=False):
         """v0.37.31 ('fix once, apply to the whole book'; first for Trim / rotate): offer the trim / rotate of the page on screen to the other pages of the same
         book that look like they need it (SimilarPagesDialog). `edits`: the ones just made (default: this page's trim / rotate edits)."""
         job = self._page()                                       # (the page on screen, also when only its saved copy is shown)
@@ -10814,16 +12585,21 @@ class App(_TkBase):
             edits = [e for e in job.edits if e.get("kind") in GEOM_KINDS and e.get("enabled", True) is not False]
         edits = [{k: v for k, v in e.items() if k not in ("id", "skipped", "enabled")} for e in edits if e.get("kind") in GEOM_KINDS]
         ov, tone = ({}, []) if own_only else copyable_choices(job)  # v0.37.38: and the page's own choices
+        if tint_only:                                               # v0.37.63: from Remove tint's own button
+            edits, ov, tone = [], {}, [e for e in tone if e.get("kind") == "untint"]
         if not edits and not ov and not tone:
             self.status.configure(text="Apply to similar pages: this page has nothing of its own to copy - no trim / rotate (M), page type, colour "
-                                       "enrichment, colour match or whole-page contrast / light.")
+                                       "enrichment, colour match, whole-page contrast / light or whole-page Remove tint.")
             return None
         src = load_small(job.path)
         if src is None:
             self.status.configure(text="Apply to similar pages: this page's scan could not be read.")
             return None
         book = job.rel.parts[0] if len(job.rel.parts) > 1 else None
-        cands = [j for j in self.jobs if j is not job and not j.conv and j.state != "skipped"
+        raw = bool(getattr(job, "raw", False))                       # v0.37.63: from a converted page to the other converted pages (only what is a fix)
+        if raw:
+            ov, edits = {}, []
+        cands = [j for j in self.jobs if j is not job and ((j.conv and not (j.edits or j.baked)) or j.raw if raw else not j.conv and not j.raw) and j.state != "skipped"
                  and (j.rel.parts[0] if len(j.rel.parts) > 1 else None) == book]
         if not cands:
             self.status.configure(text="Apply to similar pages: there are no other pages in this book.")
@@ -10841,7 +12617,19 @@ class App(_TkBase):
                 pick, mir, why = similar_verdict(src, img, edits)
                 if own:
                     pick, why = False, "has its own trim / rotate already"
-            if (ov or tone) and img is not None:
+            tints = [e for e in tone if e.get("kind") == "untint"]
+            if tints and img is not None and (raw or len(tints) == len(tone) and not ov):     # v0.37.63: is that tint on the page (as it is now)?
+                now, at_ = img, (self._dst(j) if not raw and j.state == "saved" else None)
+                try:
+                    now = np.asarray(ImageOps.contain(Image.fromarray(cc.read_working(at_)), (700, 700))) if at_ is not None and at_.exists() else img
+                except Exception:
+                    now = img
+                share = tint_there(now, tints)
+                has = any(e.get("kind") == "untint" and e.get("whole") for e in j.edits)
+                p2 = share >= TINT_THERE and not has
+                w2 = "has its own Remove tint already" if has else ("the tint is on %d%% of it" % round(100 * share) if share >= 0.01 else "that tint is not on it")
+                pick, why = (pick and p2), ("%s; %s" % (why, w2) if why else w2)
+            elif (ov or tone) and img is not None:
                 p2, w2 = choice_verdict(job, j, ov, tone)
                 pick, why = (pick and p2), ("%s; %s" % (why, w2) if why else w2)
             rows.append({"job": j, "name": j.rel.name, "pick": pick, "mirrored": mir, "why": why,
@@ -10868,6 +12656,11 @@ class App(_TkBase):
             for e in new:
                 e.pop("id", None)
                 e["copied"] = True                              # (from another page: 'Apply to similar pages')
+            if getattr(j, "conv", False):                         # v0.37.63: a converted page: the original with this fix on it (as when a fix tool is used on it)
+                j.raw, j.conv, j.conv_asked = True, False, False
+                j.state, j.error = "saved", None
+                j.preset, j.overrides, j.steps, j.opts, j.step_undo, j.reset_snap = None, {}, None, None, [], None
+                j.want_sig, j.kept, j.clean, j.base = job_sig(j), None, None, None
             j.edits.extend(new)
             self._ensure_ids(j)
             self._persist_edits(j)
@@ -10884,7 +12677,7 @@ class App(_TkBase):
         return len(rows)
 
     def open_trim_rotate(self):
-        if self._convert_blocks():
+        if self._fix_converted(self.open_trim_rotate):
             return
         if self._when_tools_ready(self.open_trim_rotate):
             return
@@ -10930,7 +12723,7 @@ class App(_TkBase):
             return False
         self._persist_edits(job)
         job.last_fix, job.peek = None, False
-        self.pane_c.title = "CLEANED"
+        self.pane_c.title = self._done_title()
         self.pane_c.set_image(Image.fromarray(job.clean))
         self.pane_c.set_marks(None, None)
         self._set_info(self._describe(job.report))
@@ -10946,7 +12739,7 @@ class App(_TkBase):
     # ---- v0.37.47: typing put over the scan
     def _typing_job(self, what, fn):
         """The page on screen, ready for `what` (its scan and cleaned page in memory), or None (the reason is in the status line, or `fn` runs when it is)."""
-        if self.auto_accept or self._convert_blocks():
+        if self.auto_accept or self._convert_blocks() or self._raw_blocks():
             return None
         if self._when_tools_ready(fn):
             return None
@@ -11014,6 +12807,12 @@ class App(_TkBase):
         job.step_undo = [u for u in job.step_undo if u["hist"] <= len(job.history)]
         if job.step_undo and job.step_undo[-1]["hist"] == len(job.history) and job.done.is_set():
             u = job.step_undo.pop()                                  # v0.36.65: the last thing done was a change to the step list: take that back first
+            if u.get("fix"):                                         # v0.37.61: ... or to the strength of one of the fixes
+                i = next((k for k, e in enumerate(job.edits) if e.get("id") == u["fix"].get("id")), None)
+                if i is not None:
+                    self._change_edit(job, i, u["fix"], "The strength of that fix is back at %d%%." % edit_pct(u["fix"]))
+                self._set_fix_buttons()
+                return
             b_e, b_o = self._edits_key(job), dict(job.overrides)
             self._step_restore(job, u["snap"])
             self._after_steps(job, b_e, b_o, "Last change to the steps undone.")
@@ -11027,6 +12826,8 @@ class App(_TkBase):
                 self._undo_full_reset(job)
             return
         entry = job.history.pop()
+        self._redo_ok(job)                                          # (what an earlier Undo took off stays only while nothing else was done)
+        undone = {"before": entry[0], "after": job.clean, "report": job.report}
         job.clean, job.report = entry[0], entry[1]
         if len(entry) > 2:                                          # the undone edit was a trim / rotate: the aligned pictures go back too
             restore_geometry(job, entry[2])
@@ -11036,16 +12837,19 @@ class App(_TkBase):
                 pass
         for k in range(len(job.edits) - 1, -1, -1):                 # the last edit that is applied (switched-off boxes have no history entry)
             if edit_applied(job.edits[k]):
-                job.edits.pop(k)
+                undone["edit"] = job.edits.pop(k)
+                if k == len(job.edits):                             # v0.37.61: Redo puts it back at the end
+                    job.redo.append(undone)
+                    del job.redo[:-20]
                 break
         self._persist_edits(job)
         job.last_fix, job.peek = None, False
-        self.pane_c.title = "CLEANED"
+        self.pane_c.title = self._done_title()
         self.pane_c.set_image(Image.fromarray(job.clean))
         self._set_info(self._describe(job.report))
         self._refresh_changes(job, self.idx)
         self._set_fix_buttons()
-        self.status.configure(text="Last fix undone.")
+        self.status.configure(text="Last fix undone. Redo (Ctrl + Y) puts it back.")
 
     def _fit_info(self, info=None):
         """The summary under the images: one line (v0.36.85; the Changes list and the report have the full detail)."""
@@ -11057,15 +12861,25 @@ class App(_TkBase):
         except Exception:
             pass
 
+    def _changes_said(self, text):
+        """v0.37.53 ('summarized by type of change enacted'): the list was drawn: its summary goes to the top of the step list."""
+        self._sum_text = text
+        self._set_info(getattr(self, "_info_full", ""))
+
     def _set_info(self, text=""):
         self._info_full = text or ""
         try:                                                     # v0.37.2: THIS PAGE shows it whole, one item a line
+            check_ = [b_.strip() for b_ in self._info_full.split("||") if b_.strip().startswith("CHECK:")]
+            said_ = getattr(self, "_sum_text", "")
             items_ = [b_.strip() for b_ in self._info_full.replace(";", "|").split("|") if b_.strip()]
             n_ = getattr(self, "_pc_lines", PC_INFO_LINES)
             more_ = len(items_) - n_
             if more_ > 1:                                        # (a long report: the rest is in the step list and Test sample)
                 items_ = items_[:n_] + ["... and %d more (see the list below)" % more_]
-            self.lbl_pc_info.configure(text="\n".join("\u2022 " + b_ for b_ in items_) or "-")
+            if said_:                                            # v0.37.53: the page's changes by type (the cleaner's own notes are at the foot of the list)
+                self.lbl_pc_info.configure(text="\n".join(check_ + [said_]))
+            else:
+                self.lbl_pc_info.configure(text="\n".join("\u2022 " + b_ for b_ in items_) or "-")
         except Exception:
             pass
         wrap = getattr(self, "_info_wrap", 600)
@@ -11085,8 +12899,10 @@ class App(_TkBase):
         """Keep a page's hand edits in a small file, so closing the app (or a crash) does not lose them."""
         try:
             key = str(job.path.resolve())
-            if job.edits and (job.conv or job.state != "saved" or self._due(job)):    # kept until they are in a file in the output folder
-                self._edits_db[key] = [json.loads(json.dumps(e)) for e in job.edits]
+            edits = getattr(job, "baked", []) + job.edits
+            if edits and (job.conv or job.state != "saved" or self._due(job)):    # kept until they are in a file in the output folder
+                self._edits_db[key] = [json.loads(json.dumps(e)) for e in ([{"kind": RAW_MARK}] if getattr(job, "raw", False) else []) + (
+                    [{"kind": PROTECT_MARK, "areas": job.protect}] if getattr(job, "protect", None) else []) + edits]
             else:
                 self._edits_db.pop(key, None)
             save_edits(self._edits_db)
@@ -11104,6 +12920,8 @@ class App(_TkBase):
     def _goto_page(self, k):
         if 0 <= k < len(self.jobs) and (k != self.idx or getattr(self, "_finished", False)) and not self.auto_accept:   # (v0.37.48: after the last page nothing is on the
             self._goto(k)                                 # picture: the page that was there last - the only one of a one-page folder - opens again too)
+        elif self.auto_accept and k != self.idx and 0 <= k < len(self.jobs):   # v0.37.53: the click did nothing, and nothing said why
+            self.status.configure(text="Pages are being cleaned: press Pause, then click page %d to work on it. Resume carries on." % (k + 1))
         elif k == self.idx:                               # a plain click on the page on screen: only that page is picked
             self._anchor = k
             self.clear_selection()
@@ -11133,20 +12951,21 @@ class App(_TkBase):
         idx = -1 if self._finished else self.idx
         conv_now, conv_wait = self._converting_now(), self._convert_waiting()
         left = set(conv_now + conv_wait)
-        done_now = [k for k, j in enumerate(self.jobs) if (self._saved_now(j) or self._saving(j)) and not needs_check(j) and k not in left]
+        own = {k for k, j in enumerate(self.jobs) if getattr(j, "requeued", False) and k not in left}   # v0.37.57: put back by hand: in QUEUE, whatever their state
+        done_now = [k for k, j in enumerate(self.jobs) if (self._saved_now(j) or self._saving(j)) and not needs_check(j) and k not in left and k not in own]
         gone = set(done_now)
-        todo = belt_order([(k, k not in gone and j.mark in ("Waiting", "Processing")) for k, j in enumerate(self.jobs)], idx, True)
+        todo = belt_order([(k, k in own or (k not in gone and j.mark in ("Waiting", "Processing"))) for k, j in enumerate(self.jobs)], idx, True)
         if self._run_view_on() and 0 <= idx < len(self.jobs) and idx not in gone:
             todo = [idx] + [k for k in todo if k != idx]            # v0.37.5: the page being cleaned, next to the picture
         if left:                                                  # v0.37.18: converted pages being written are first on TO DO, 'Converting'
             first = [idx] if self._run_view_on() and idx in todo[:1] and idx not in conv_now else []    # (a page being cleaned comes before the waiting ones)
             todo = conv_now + first + [k for k in conv_wait if k not in first] + [k for k in todo if k not in left and k not in first]
-        cleaned = belt_order([(k, k not in gone and k not in left and j.mark not in ("Waiting", "Processing")) for k, j in enumerate(self.jobs)], idx, False)
+        cleaned = belt_order([(k, k not in gone and k not in left and k not in own and j.mark not in ("Waiting", "Processing")) for k, j in enumerate(self.jobs)], idx, False)
         return todo, cleaned, done_now
 
     def _converting_now(self):
         """v0.37.18: the converted pages whose files are being written now (handed to the saver), in page order. v0.37.50: also after Stop, when
-        Process remaining images saves the rest: it hands them all over at once, and the first CONV_AHEAD of them are the ones being written."""
+        Clean all saves the rest: it hands them all over at once, and the first CONV_AHEAD of them are the ones being written."""
         mine = [d for d, *_x in self._direct if d.conv and (getattr(d, "conv_asked", False) or self._in_conv_batch(d))]
         quick = [d for d in mine if self._quick_page(d)]                                   # (v0.37.51: these are written many at once)
         busy = {id(d) for d in [d for d in mine if not self._quick_page(d)][:CONV_AHEAD] + (quick[:self.saver.n_quick] if quick else [])}
@@ -11169,7 +12988,7 @@ class App(_TkBase):
             j = self.jobs[k]
             chk = needs_check(j)
             img = j.thumb_clean if (not j.conv and j.state == "saved" and j.thumb_clean is not None) else th.get(j.path)
-            word = "Check" if chk else ("Original" if j.conv else j.mark)
+            word = "Check" if chk else ("Original" if j.conv else "Converted" if getattr(j, "raw", False) and j.mark in ("Saved", "Cleaned") else "Cleaned" if j.mark == "Saved" else j.mark)   # (v0.37.57: a saved page put back in QUEUE)
             if self._run_view_on() and k == self.idx:                # v0.37.18 ('the image being worked on should say either clean or converting')
                 return (k, img, MARK_COLOURS["Processing"], "%d  \u00b7  %s" % (k + 1, "Converting" if j.conv else "Cleaning"), False)
             if k in conv_set:
@@ -11247,9 +13066,7 @@ class App(_TkBase):
         self.status.configure(text="Done. The images are cleared and your cleaned pages are saved. Open a folder or add images for the next batch.")
 
     def _page_menu_states(self):
-        """v0.37.44: the Page menu is about to open: its entries as the page and the run allow."""
-        for i_ in (5, 6, 7, 8):
-            self._page_menu.entryconfigure(i_, state="normal")
+        """v0.37.44: the page choices as the page and the run allow."""
         self._set_fix_buttons()
 
     def _page_menu_live(self):
@@ -11257,7 +13074,6 @@ class App(_TkBase):
         the choices that change a page are off; the test sample pauses the run and takes the page in the picture."""
         try:
             live = bool(self.auto_accept)
-            self._page_menu.entryconfigure(4, label="Save a test sample...  (pauses the run)" if live else "Save a test sample...")
             if live:
                 for i_ in (0, 1, 2, 5, 6, 7, 8):
                     self._page_menu.entryconfigure(i_, state="disabled")
@@ -11281,7 +13097,7 @@ class App(_TkBase):
                 if time.time() < t_end:
                     self.after(150, go)
                 else:
-                    self.status.configure(text="The page is not ready yet. The run is paused: click the page in COMPLETED, then Page > Save a test sample.")
+                    self.status.configure(text="The page is not ready yet. The run is paused: click the page in COMPLETED, then Test sample in FIX TOOLS.")
                 return
             self._goto(next(k for k, j in enumerate(self.jobs) if j is job))
             self.after(50, lambda: self._paused and self._page() is job and self.open_test_sample())
@@ -11305,11 +13121,11 @@ class App(_TkBase):
         opts = job.opts or self.opts
         try:
             changes = ["[%s] %s: %s" % ("x" if on else " ", step, detail) for on, step, detail in describe_changes(job.report, opts)]
-            changes += ["hand edit: " + edit_label(e) for e in job.edits]
+            changes += ["hand edit: " + edit_label(e) for e in getattr(job, "baked", []) + job.edits]
             if job.review:
                 changes.append("flagged for review: %s" % job.review)
             settings = {"options": asdict(opts), "global_options": asdict(self.opts), "preset": job.preset or getattr(self, "preset_name", None),
-                        "page_overrides": dict(job.overrides), "hand_edits": [dict(e) for e in job.edits], "cover": bool(job.cover),
+                        "page_overrides": dict(job.overrides), "hand_edits": [dict(e) for e in getattr(job, "baked", []) + job.edits], "cover": bool(job.cover),
                         "page_state": job.state}
             if job.steps is not None:                               # the Changes list as the person left it (on / off, tuned values, the boxes' own settings)
                 settings["pipeline"] = job.steps.to_dict()
@@ -11398,7 +13214,7 @@ class App(_TkBase):
         return None
 
     def open_colour_enrich(self):
-        if self._convert_blocks():
+        if self._convert_blocks() or self._raw_blocks():
             return
         if self._when_tools_ready(self.open_colour_enrich):
             return
@@ -11431,7 +13247,7 @@ class App(_TkBase):
         """One click: tell the program what kind of page this is (this page only, kept in its Changes list); Automatic takes the choice back.
         The page is cleaned again with it, if it was processed already; a page that waits uses it when it is processed."""
         page = self.idx if page is None else page
-        if not (0 <= page < len(self.jobs)) or self._convert_blocks():
+        if not (0 <= page < len(self.jobs)) or self._convert_blocks() or self._raw_blocks():
             return
         j = self.jobs[page]
         kind = cc.normalise_page_kind(kind)
@@ -11503,7 +13319,7 @@ class App(_TkBase):
             self.show(self.idx)
 
     def open_colour_match(self):
-        if self._convert_blocks():
+        if self._convert_blocks() or self._raw_blocks():
             return
         if self._when_tools_ready(self.open_colour_match):
             return
@@ -11598,6 +13414,32 @@ class App(_TkBase):
         self.status.configure(text="Slider view: drag the yellow handle to compare. S switches to side by side." if mode == "slider" else
                               "Side by side: the original on the left, the cleaned page on the right. S switches to the slider.")
 
+    def show_slider(self):
+        """v0.37.57 ('when I am on an image and click slider it does not appear'): the Slider button always brings the slider up. While a fix tool was on the
+        divider stood aside, and as the view was 'slider' already a click did nothing and said nothing. The tool goes off; where there is nothing to compare
+        it says why."""
+        if self._cur_tool() is not None or self.why_mode:
+            self._tools_off()
+        self.set_view("slider")
+        pc = self.pane_c
+        if pc.split is not None and not 0.06 <= pc.split <= 0.94:      # pushed against the edge of the picture: it could hardly be seen
+            pc.split = None
+            self._split_pos = 0.5
+        self._slider_place()
+        pc.redraw()
+        job = self._page()
+        if pc._split_drawn:
+            text = "Slider: drag the yellow handle to compare. Pick a fix tool to go on with the page."
+        elif job is None or getattr(self, "_finished", False):
+            text = "Slider: open a page first."
+        elif job.conv:
+            text = "Slider: this page is converted, not cleaned - there is nothing to compare."
+        elif job.state == "pending":
+            text = "Slider: this page is not cleaned yet. It compares the original with the cleaned page."
+        else:
+            text = "Slider: one moment, the page is still being read."
+        self.status.configure(text=text)
+
     def apply_view(self):
         """Lay the pictures and the middle panel out for the present view."""
         p, slider = self._panes, self.view_mode == "slider"
@@ -11647,7 +13489,7 @@ class App(_TkBase):
         img = self.pane_c.img if self.pane_c.img is not None else self.pane_o.img
         a = (img.width / float(img.height)) if img is not None and img.height else 0.68
         pages = 1 if self.view_mode == "slider" else 2
-        extra = self._acts.winfo_reqheight() + self._rtools.winfo_reqheight() + 70   # (v0.37.6: the page's buttons and THIS PAGE are under the picture)
+        extra = self._nav_row.winfo_reqheight() + self._acts.winfo_reqheight() + self._rtools.winfo_reqheight() + 70   # (v0.37.6: the page's buttons and THIS PAGE are under the picture)
         want = int(PICTURE_SHARE * ((H - extra - 2 * FIT_MARGIN) * a * pages)) + (16 + 2 * FIT_MARGIN) * pages   # (v0.37.25: 25% smaller; the step list gets the room)
         if self._card_wide:                                            # v0.37.1: the wide FIX TOOLS card only where the picture keeps 480 px beside it
             self._card_w_wide = max(self._card_w_wide, self._bar2.winfo_reqwidth())
@@ -11664,13 +13506,13 @@ class App(_TkBase):
         # v0.37.6: the left side is as wide as its tools need; the step list (at least dmin) takes what the picture leaves
         if abs(int(self._line.grid_columnconfigure(1)["minsize"] or 0) - side) > 2:
             self._line.columnconfigure(1, minsize=side)
-        nb_ = self.btn_next.winfo_reqwidth() + self.btn_back.winfo_reqwidth() + 24   # (v0.37.36: Return to Queue / Push to Completed are wider than Next / Back)
-        room = W - side - dmin - comp_w - queue_w - nb_ - 30
+        dmin += 200 if W >= 1700 else 100 if W >= 1500 else 0           # v0.37.53: the arrow buttons are under the picture: beside a wide page (two pages in
+        room = W - side - dmin - comp_w - queue_w - 30                  # one scan) their room goes to the step list, not to the picture
         w = max(320, min(want, room))
         self._pc_rows(w)                                               # (THIS PAGE's buttons on a second line when they do not fit under the picture)
         if abs(int(self._centre.cget("width")) - w) > 2:
             self._centre.configure(width=w)
-        for fr_, every_, want_ in ((self._acts, (self.btn_accept, self.btn_conv, self.btn_one, self.btn_approve, self.btn_reclean, self.btn_original,
+        for fr_, every_, want_ in ((self._acts, (self.btn_accept, self.btn_conv, self.btn_one, self.btn_reclean, self.btn_original,
                                                 self.lbl_acts_run), getattr(self, "_acts_want", None)),
                                    (self._todo_row, (self.btn_more, self.btn_clean_issue, self.btn_conv_all, self.btn_conv_every, self.btn_all), getattr(self, "_book_want", None))):
             if want_ is not None:
@@ -11803,7 +13645,7 @@ class App(_TkBase):
     # -- decisions
     def _canvas_for(self, job):
         """What the saver needs to put the page on the era canvas (None = off): the choice, the folder's scans (for the era vote of 'Auto'), the cleaning report and whether it is a cover."""
-        if getattr(self, "canvas_era", "off") == "off":
+        if getattr(self, "canvas_era", "off") == "off" or getattr(job, "raw", False):
             return None
         key = job.rel.parts[0] if len(job.rel.parts) > 1 else ""
         paths = [j.path for j in self.jobs if (j.rel.parts[0] if len(j.rel.parts) > 1 else "") == key]
@@ -11943,7 +13785,7 @@ class App(_TkBase):
         return False
 
     def _run_view_on(self):
-        """v0.37.5: a Process remaining images run is going on and a page has been cleaned in it: that page stays in the big picture."""
+        """v0.37.5: a Clean all run is going on and a page has been cleaned in it: that page stays in the big picture."""
         return bool(self.auto_accept and getattr(self, "_batch_save", False) and getattr(self, "_run_view", None) is not None)
 
     def _refresh_belts_soon(self):
@@ -11963,7 +13805,7 @@ class App(_TkBase):
         if not on and view is not None:                # v0.37.5: the run is over (stopped, paused, finished): the picture goes back to the page on
             self._run_view = None
             self._run_ref = None                      # TO DO's first place, as before 0.37.5 (Pause lets that page finish and keeps its result)
-            self.pane_c.title = "CLEANED"
+            self.pane_c.title = self._done_title()
             self.after(0, lambda: (0 <= self.idx < len(self.jobs)) and not self.auto_accept and self.show(self.idx))
         self._sync_counts()
         if message:
@@ -11977,7 +13819,7 @@ class App(_TkBase):
         job.trace = job.profile_used = None                 # (the debug log is small, but a long folder would add up)
         job.stages = []                                     # the old step list would look like a cleaning in progress when it is opened again
         job.history, job.spot_box, job.spot_ref, job.peek, job.last_fix = [], None, None, False, None
-        job.reset_snap = None
+        job.reset_snap, job.redo, job.picked, job.pre_tint = None, [], None, None
 
     def finish(self):
         """Process has been through every waiting page: wait until the last results are kept, then say how it went (or finalize at once)."""
@@ -12299,7 +14141,7 @@ class App(_TkBase):
     @staticmethod
     def _close_save_win(w):
         try:
-            if w.winfo_exists():
+            if w is not None and w.winfo_exists():
                 w.destroy()
         except tk.TclError:
             pass                                                       # (the program was closed meanwhile)
@@ -12338,7 +14180,7 @@ class App(_TkBase):
         if done + failed >= total and stopped is not None:     # (v0.37.13: after Stop - say so, not 'All ... saved')
             self._conv_stopped = None
             self._save_lbl.configure(text="Stopped: %d more page(s) saved, %d not saved" % (done, stopped))
-            self.status.configure(text="Converting stopped: %d page(s) not saved - still ticked Convert only (Convert or Process remaining images "
+            self.status.configure(text="Converting stopped: %d page(s) not saved - still ticked Convert only (Convert or Clean all "
                                        "saves them later)." % stopped)
             self._save_sub.configure(text="")
             self._save_pause.pack_forget()
@@ -12396,6 +14238,8 @@ class App(_TkBase):
                              [("Wait, then quit", "wait"), ("Quit anyway", "yes"), ("Keep working", "no")], default=0, cancel="no")
             if ans == "wait":
                 self._quit_when_saved = True
+                if getattr(self, "_conv_paused", False):               # v0.37.54: paused, it waited for ever
+                    self._conv_pause()
                 if not getattr(self, "_conv_batch", None):
                     self._save_progress_start([j for j in self.jobs if self._saving(j)])
                 else:
@@ -12497,9 +14341,9 @@ class WindowCheck:
     def watch(self):
         """Dialogs that pop up by themselves (the end summary) are photographed and closed; the other questions are answered with `_press`."""
         for d in list(self.app.winfo_children()):
-            if id(d) in self._seen or not isinstance(d, (BatchSummaryDialog, ChoiceDialog)):
+            if str(d) in self._seen or not isinstance(d, (BatchSummaryDialog, ChoiceDialog)):
                 continue
-            self._seen.add(id(d))
+            self._seen.add(str(d))                       # (v0.37.63: its Tk name, never used twice; by id() a new question could pass for a closed one, and the check hung)
             self.app.after(300, lambda d=d: self._answer(d))
 
     def _answer(self, d):
@@ -12614,7 +14458,7 @@ class WindowCheck:
             tex = len(job.edits) == n0 + 2 and job.edits[-1].get("src") is not None
             app.toggle_eraser_mode()
             app._brush_stroke([(0.45, 0.7), (0.55, 0.7)])
-            era = app.eraser_mode and (len(job.edits) == n0 + 3 and job.edits[-1]["kind"] == "eraser" or "Nothing erased" in app.status.cget("text"))
+            era = app.eraser_mode and (len(job.edits) == n0 + 3 and job.edits[-1]["kind"] == "eraser" or app.status.cget("text").startswith(("That is the paper colour", "There are only black lines", "There is next to nothing")))
             shown = bool(app.brush_row.winfo_manager())
             for _ in range(len(job.edits) - n0):
                 app.undo_fix()
@@ -12796,7 +14640,7 @@ class WindowCheck:
             app.pick_group("clean")
             self.pump((lambda t: lambda: time.time() - t > 0.3)(time.time()))
             grp = app._cur_tool() is not None and TOOL_GROUP.get(app._cur_tool()) == "clean" and app.var_group.get() == "clean"
-            subs = bool(app.brush_row.winfo_manager()) and len(app.sub_btns) == len(GROUP_TOOLS["clean"]) == 3   # (v0.36.98: Stain, Spots, Eraser)
+            subs = bool(app.brush_row.winfo_manager()) and len(app.sub_btns) == len(GROUP_TOOLS["clean"]) == 4   # (v0.36.98: Stain, Spots, Eraser; v0.37.60: Remove tint)
             app.pick_sub("specks")
             app.var_mark.set("fill")                                                    # v0.37.27: Fill area (was Free-form)
             self.pump((lambda t: lambda: time.time() - t > 0.3)(time.time()))
@@ -12847,6 +14691,61 @@ class WindowCheck:
             tone = len(job.edits) == n1 + 1 and job.edits[-1].get("kind") == "tone" and job.edits[-1].get("whole") is True
             self.shot("new toolbar - Colour, Contrast and light on")
             app._tone.update(c0)
+            # v0.37.60: Remove tint: its colour box is shown inside the card, a colour takes effect, Put back returns the page
+            app.pick_group("clean")
+            app.pick_sub("tint")
+            if not app.tint_mode:
+                card_out.append("Remove tint did not come on")
+            self.pump((lambda t: lambda: time.time() - t > 0.3)(time.time()))
+            card_out += in_card() if app.tint_box.winfo_ismapped() else ["Remove tint's colour box not shown"]
+            if app._ltools.winfo_reqwidth() > 360:
+                card_out.append("tools column %d px wide with Remove tint on" % app._ltools.winfo_reqwidth())
+            t0_, was_ = (app.tint_rgb, app.var_tint_strong.get(), app.var_tint_back.get()), job.clean.copy()
+            app.tint_rgb = tuple(int(v) for v in cc.pick_colour(job.clean, (0.5, 0.04))[:3])      # (v0.37.67: the page's own cream: chosen itself, it goes to neutral)
+            app.var_tint_strong.set(False)
+            app.var_tint_back.set(False)
+            app._show_tint()
+            app.tint_marked(None)
+            took_ = job.edits[-1].get("kind") == "untint" and bool((job.clean != was_).any())
+            self.shot("new toolbar - Clean, Remove tint on")
+            # v0.37.61: the slider changes that fix, Undo and Redo, and the fix clicked in the list
+            if app.tint_mode and app._live_ok() is not None and app.lbl_live.winfo_manager():
+                card_out += in_card()
+                full_, n_ = job.clean.copy(), len(job.edits)
+                app.var_pct.set(40)
+                app._strength_moved()
+                self.pump(lambda: app._live_id is None)
+                half_ = job.clean.copy()
+                app.undo_fix()
+                gone_ = np.array_equal(job.clean, was_)
+                app.focus_force()
+                app.ent_tint.focus_force()
+                self.pump((lambda t: lambda: time.time() - t > 0.2)(time.time()))
+                app.pane_c._keys_back()                            # (as a click on the page does: the keys leave the Hex box)
+                self.pump((lambda t: lambda: time.time() - t > 0.2)(time.time()))
+                app.event_generate("<Control-y>")
+                self.pump((lambda t: lambda: time.time() - t > 0.3)(time.time()))
+                app.box_action("pick", job.edits[-1].get("id"))
+                line_ = next((x for x in app.assistant.m_items if x.get("picked")), None)
+                shown_ = app.pane_c.mark_edit is job.edits[-1] and line_ is not None and line_["tune"][1] == "40%" and line_["w_line"].winfo_exists()
+                self.shot("new toolbar - a fix clicked in the list")
+                app.box_action("pick", job.edits[-1].get("id"))
+                fine_ = (not np.array_equal(half_, full_), gone_, np.array_equal(job.clean, half_) and len(job.edits) == n_, shown_)
+                if not all(fine_):
+                    card_out.append("the slider changed the last fix %s, Undo %s, Ctrl + Y %s, clicked in the list %s" % fine_)
+                app._pct["tint"] = 100
+                app._sync_tools()
+            else:
+                card_out.append("no 'changes the last fix' after a fix")
+            app.var_tint_back.set(True)
+            app.tint_marked(None)
+            if not took_ or not np.array_equal(job.clean, was_):
+                card_out.append("Remove tint took out %s, Put back returned the page %s" % (took_, np.array_equal(job.clean, was_)))
+            app.tint_rgb = t0_[0]
+            app.var_tint_strong.set(t0_[1])
+            app.var_tint_back.set(t0_[2])
+            app.var_tint_hex.set("")
+            app._show_tint()
             for _ in range(len(job.edits) - n0):
                 app.undo_fix()
             app.var_mark.set(mark0)
@@ -12875,7 +14774,7 @@ class WindowCheck:
                      and app.belt_done.shown == slots[:nrev] and (nrev > 0) == bool(slots) and app.lbl_comp.cget("text") == str(len(done)))
             x = lambda w: w.winfo_rootx()
             y = lambda w: w.winfo_rooty()
-            order = (x(app.belt_todo) < x(app._bar2) < x(app.btn_next) < x(app._centre) < x(app.btn_back) < x(app._details) < x(app.comp_box)   # v0.37.23 layout
+            order = (x(app.belt_todo) < x(app._bar2) < x(app._centre) < x(app._details) < x(app.comp_box)   # v0.37.23 layout
                      and abs(x(app.belt_done) - x(app.belt_todo)) < 10 and y(app.belt_todo) < y(app.belt_done)                  # (v0.37.28: QUEUE over NEEDS REVIEW)
                      and y(app._centre) < y(app._acts) < y(app._todo_row) < y(app._page_card))                                 # (picture, its buttons, TO DO's, THIS PAGE)
             right = app.winfo_rootx() + app.winfo_width()
@@ -12904,8 +14803,8 @@ class WindowCheck:
             self.pump((lambda t: lambda: time.time() - t > 0.4)(time.time()))
             bad = []
             right = app.winfo_rootx() + app.winfo_width()
-            for nm in ("btn_back", "btn_next", "btn_accept", "btn_all", "btn_more", "btn_conv", "btn_one", "comp_box", "belt_todo", "belt_done", "btn_view_slider", "btn_view_side", "btn_page", "btn_review",
-                       "rb_brush", "rb_box", "rb_lasso", "btn_str_minus", "btn_str_plus", "btn_size_minus", "btn_size_plus", "btn_undo", "btn_full", "btn_peek", "btn_why",
+            for nm in ("btn_back", "btn_next", "btn_accept", "btn_all", "btn_more", "btn_conv", "btn_one", "comp_box", "belt_todo", "belt_done", "btn_view_slider", "btn_view_side", "btn_restart", "btn_review",
+                       "rb_brush", "rb_box", "rb_lasso", "btn_str_minus", "btn_str_plus", "btn_size_minus", "btn_size_plus", "btn_undo", "btn_redo", "btn_full", "btn_peek", "btn_why",
                        "grp_clean", "grp_repair", "grp_colour", "grp_letter", "grp_shape", "grp_revert"):     # (v0.36.83: the new toolbar; v0.37.36: Page type,
                 w = getattr(app, nm, None) if not nm.startswith("grp_") else app.group_btns.get(nm[4:])   # Match, Enrich and Test sample are in Page)
                 if w is None:
@@ -13014,28 +14913,29 @@ class WindowCheck:
             app._acts._wrap_key = None
             app._place_acts(); pause(0.3)
             slot1 = (app._acts.grid_slaves(row=0, column=1) or [None])[0]
-            a_page, a_slot = pos(app.btn_page), (pos(slot1) if slot1 is not None else None)
-            dbg0 = "normal widths %s; " % [w_.winfo_width() for w_ in (app.lbl_row_page, app.btn_one, app.btn_conv, app._slot_gap[1], app.btn_page)]
+            a_page, a_slot = pos(app.btn_conv), (pos(slot1) if slot1 is not None else None)
+            dbg0 = "normal widths %s; " % [w_.winfo_width() for w_ in (app.lbl_row_page, app.btn_one, app.btn_conv)]
             t_one, t_conv = str(app.btn_one.cget("text")), str(app.btn_conv.cget("text"))
             app.btn_one.configure(text="Clean 12 pages"); app.btn_conv.configure(text="Convert only (12)")
             app._acts._wrap_key = None
             app._place_acts(); pause(0.3)
-            b_page = pos(app.btn_page)
-            review = [app.lbl_row_page, app.btn_approve, app.btn_reclean, app.btn_original, app.btn_page]   # (what a page waiting for an OK shows)
-            every = (app.lbl_row_page, app.btn_accept, app.btn_conv, app.btn_one, app.btn_approve, app.btn_reclean, app.btn_original, app.btn_page,
+            b_page = pos(app.btn_conv)
+            review = [app.lbl_row_page, app.btn_reclean, app.btn_original]   # (what a page waiting for an OK shows)
+            every = (app.lbl_row_page, app.btn_accept, app.btn_conv, app.btn_one, app.btn_reclean, app.btn_original,
                      app.lbl_acts_run) + tuple(app._slot_gap)
             app._acts._wrap_key = None
             app._wrap_into(app._acts, every, review); pause(0.3)
-            c_page, c_appr = pos(app.btn_page), pos(app.btn_approve)
+            c_page, c_re = pos(app.btn_original), pos(app.btn_reclean)    # (v0.37.55: Re-clean where it is on every cleaned page, Original in Convert only's slot)
             dbg = "review widths %s grid %s; " % ([w_.winfo_width() for w_ in review], [w_.grid_info().get("column") for w_ in review])
             app.btn_one.configure(text=t_one); app.btn_conv.configure(text=t_conv)
             app._acts._wrap_key = None
             app._place_acts(); pause(0.3)
-            steady = a_page is not None and a_page == b_page == c_page and c_appr == a_slot
+            near = lambda p, q: p is not None and q is not None and p[0] == q[0] and abs(p[1] - q[1]) <= 6   # (a tick box is lower than a button: centred in its row)
+            steady = near(a_page, b_page) and near(a_page, c_page) and c_re == a_slot
             return (shown and on and panned and tool_ends and steady,
-                    "Move over the picture %s; on with no tool, the view pans %s and nothing changes %s; a tool picked ends it %s; THIS PAGE: Page at %s / "
-                    "%s with longer words / %s with Approve, Approve where the first button was %s %s" % (shown, on, panned, tool_ends, a_page, b_page, c_page,
-                                                                                                        c_appr == a_slot, ("" if steady else dbg0 + dbg)))
+                    "Move over the picture %s; on with no tool, the view pans %s and nothing changes %s; a tool picked ends it %s; THIS PAGE: the second button at %s / "
+                    "%s with longer words / %s on a page to review, Re-clean where the first button was %s %s" % (shown, on, panned, tool_ends, a_page, b_page, c_page,
+                                                                                                        c_re == a_slot, ("" if steady else dbg0 + dbg)))
         self.step("Move button over the picture; THIS PAGE buttons keep their place", look_and_slots)
 
         def why_and_similar():                             # v0.37.31: Why? lists the steps that changed a spot; Apply to similar pages opens with the book's pages
@@ -13094,8 +14994,10 @@ class WindowCheck:
                 job = app._page()
             pause(0.8)
             w = app.assistant
+            w.m_fold("unused", True); pause(0.3)               # (v0.37.53: the steps this page did not need are folded away at first)
             items = list(w.m_items)
-            shown = w.m_scroll.winfo_ismapped() and len(items) >= 10
+            said = str(app.lbl_pc_info.cget("text"))
+            shown = w.m_scroll.winfo_ismapped() and len(items) >= 10 and any(t_ in said for t_, _k in CHANGE_TYPES)
             done_n = sum(1 for e in items if e["on"] and e["kind"] != "note")
             not_n = sum(1 for e in items if not e["on"] and e["kind"] != "note")
             sw = next((e for e in items if e["kind"] == "switch" and e["on"] and e["act"]), None)
@@ -13270,7 +15172,7 @@ class WindowCheck:
                 app._sync_counts()
                 left = len(app._left_to_clean()) + 1
                 label = str(app.btn_all.cget("text"))
-                main = str(app.btn_all.cget("style")) == "Book.TButton" and app.btn_all.winfo_rootx() < app.btn_conv_all.winfo_rootx()   # (v0.37.36: first in
+                main = str(app.btn_all.cget("style")) == "Book.TButton" and (app.btn_all.winfo_rooty() // 20, app.btn_all.winfo_rootx()) < (app.btn_conv_all.winfo_rooty() // 20, app.btn_conv_all.winfo_rootx())   # (v0.37.36: first in
                 #                                                                           WHOLE BOOK, blue - only Push to Completed is green)
                 waiting = not app._saved_now(app.jobs[1])  # page 2 (left waiting by the step before) is not saved ...
                 app.btn_all.invoke()                       # ... v0.36.91: one click runs everything at once, nothing to look at first
@@ -13287,7 +15189,7 @@ class WindowCheck:
                     and not kept and set(words()) == {"Saved"},
                     "button %r (expected %d), main button first in WHOLE BOOK %s, page 2 not saved before %s, ran at once %s, converted page first %s, %d files (%s), working copies left: %s" % (
                         label, left, main, waiting, ran, conv_first, len(got), sorted({p.suffix for p in got}), kept[:4]))
-        self.step("Process remaining images: one click saves the converted pages and cleans and saves every other page", cleanall)
+        self.step("Clean all: one click saves the converted pages and cleans and saves every other page", cleanall)
 
         def pausestop():                                   # v0.36.94: the running row - how far, about N min left, Pause / Resume, Stop
             box = messagebox.showinfo
@@ -13315,8 +15217,8 @@ class WindowCheck:
                 fits = all(w.winfo_rootx() + w.winfo_width() <= edge + 2 and w.winfo_width() >= w.winfo_reqwidth() - 2 for w in (app.lbl_run, app.btn_pause, app.btn_stop))
                 app._page_menu_states()                    # v0.37.44: Page is beside Stop; only the test sample can be picked, and it takes the
                 st_ = [str(app._page_menu.entrycget(i_, "state")) for i_ in (0, 1, 2, 4, 5, 6, 7, 8)]    # page in the picture
-                in_run = app.btn_page.winfo_ismapped() and app.btn_page.winfo_rootx() + app.btn_page.winfo_width() <= edge + 2 and \
-                    app.btn_page.winfo_rooty() + app.btn_page.winfo_height() <= app.winfo_rooty() + app.winfo_height() and \
+                b4_ = app._page_menu.buttons[4]            # (v0.37.53: a button in FIX TOOLS)
+                in_run = b4_.winfo_ismapped() and b4_.winfo_rooty() + b4_.winfo_height() <= app.winfo_rooty() + app.winfo_height() and \
                     st_ == ["disabled"] * 3 + ["normal"] + ["disabled"] * 4
                 asked, real_dlg = [], globals()["TestSampleDialog"]
                 globals()["TestSampleDialog"] = lambda a_, cb_: asked.append(a_._cur())
@@ -13347,7 +15249,7 @@ class WindowCheck:
                         "running row under the picture shown %s and fits %s (%r); last cleaned page in the picture, the page being cleaned first on TO DO %s; "
                         "Pause went back to the page being cleaned %s; paused %s, resumed with the same count %s, stopped %s, some pages saved and some waiting %s") % (
                 shown, fits, run_txt, view, opened, paused, resumed, stopped, some)
-        self.step("Process remaining images: how far, time left, Pause / Resume and Stop", pausestop)
+        self.step("Clean all: how far, time left, Pause / Resume and Stop", pausestop)
 
         def belt():                                        # v0.37.36: the page belt - Return to Queue (left), Push to Completed (right, green)
             pause = lambda s_: self.pump((lambda t: lambda: time.time() - t > s_)(time.time()))
@@ -13361,17 +15263,19 @@ class WindowCheck:
             app.pull_completed(); pause(0.4)
             second = app.idx == order0[1]                  # ... pressed again, the one saved before it
             side = (str(app.btn_back.cget("text")) == PUSH_DONE_TEXT and str(app.btn_back.cget("style")) == "Save.TButton"
-                    and app.btn_next.winfo_rootx() < app._centre.winfo_rootx() < app.btn_back.winfo_rootx())
+                    and app._ccol.winfo_rootx() <= app.btn_next.winfo_rootx() < app.btn_back.winfo_rootx()      # v0.37.53: under the picture
+                    and min(app.btn_next.winfo_rooty(), app.btn_back.winfo_rooty()) >= app._centre.winfo_rooty() + app._centre.winfo_height()
+                    and all(b_.winfo_height() >= b_.winfo_reqheight() - 2 for b_ in (app.btn_next, app.btn_back)))
             here = app.idx
             app.btn_next.invoke(); pause(0.4)              # Return to Queue: the next page waiting, nothing saved
-            pulled = app.idx == app._next_unsaved(here) and app._saved_now(app.jobs[here])
-            not_clean = str(app.btn_back.cget("text")) == "Next page\n(waiting)" and str(app.btn_back.cget("style")) == "TButton"
+            pulled = app.idx == app._next_unsaved(here) and app._saved_now(app.jobs[here]) and here in app._line_parts()[0]    # (v0.37.57: ... and it is in QUEUE)
+            not_clean = str(app.btn_back.cget("text")) == "Next page (waiting)" and str(app.btn_back.cget("style")) == "TButton"
             app._goto(order0[1]); pause(0.4)
             seq0 = int(getattr(app.jobs[order0[1]], "push_seq", 0))
             app.btn_back.invoke()                          # Push to Completed: saved again, and now the last one saved
             self.pump(lambda: not app._want_save and not app._direct and not app.saver.pending(), 120)
             pushed = int(getattr(app.jobs[order0[1]], "push_seq", 0)) > seq0 and app._completed_order()[0] == order0[1] and app.idx != order0[1]
-            in_row = app.btn_accept not in getattr(app, "_acts_want", []) and app.btn_page in getattr(app, "_acts_want", [app.btn_page])
+            in_row = app.btn_accept not in getattr(app, "_acts_want", [])
             self.shot("page belt: Return to Queue, Push to Completed")
             ok = first and second and side and pulled and not_clean and pushed and in_row
             return ok, ("Pull from Completed brought back the last page saved %s, then the one before %s; Push to Completed green on the right, Pull from "
@@ -13406,14 +15310,16 @@ class WindowCheck:
             if job.clean is not None:
                 app._release(job)                          # (as after a run, or a few pages further on)
             app._goto(0 if k else 1); pause(0.3)
-            app._goto(k); pause(0.5)
-            lazy = app._tools_lazy and app._cur() is None
             asked, real, opts_ = [], cc.clean_array, app.opts
             cc.clean_array = lambda *a, **kw: (asked.append(app.cleaner.is_active(job)), real(*a, **kw))[1]     # (this page, not one still in line)
             try:
                 app.opts = replace(app.opts, vibrance=1.6)
                 app.cleaner.set_options(app.opts)          # Settings changed since: the page must not change with them
+                app._goto(k)
+                lazy = app._tools_lazy and app._cur() is None
                 t0 = time.time()
+                self.pump(lambda: app._cur() is job and job.clean is not None and not app._tools_lazy, 60)   # v0.37.53: no click needed
+                lazy = lazy and app._cur() is job and app.btn_restart.winfo_ismapped() and str(app.btn_restart.cget("state")) == "normal"
                 app.toggle_pencil_mode()
                 self.pump(lambda: app.pencil_mode and app._cur() is job, 120)
                 took = time.time() - t0
@@ -13431,7 +15337,7 @@ class WindowCheck:
                 cc.clean_array = real
                 app.opts = opts_
                 app.cleaner.set_options(opts_)
-            return lazy and none and same and works and back, "opened from its saved copy %s; the pencil was ready in %.1f s with no cleaning %s; still saved and unchanged %s; it paints %s, undone %s" % (
+            return lazy and none and same and works and back, "opened from its saved copy, its tools ready without a click, Re-clean in sight %s; the pencil was ready in %.1f s with no cleaning %s; still saved and unchanged %s; it paints %s, undone %s" % (
                 lazy, took, none, same, works, back)
         self.step("a fix tool on a COMPLETED page carries on from the page as it is", fromnow)
 
@@ -13479,7 +15385,7 @@ class WindowCheck:
                 messagebox.showinfo = box
             return not shown1 and all(seen) and total == 3 and one and went and held and two and grey and rest, (
                 "not shown with nothing open %s; the four buttons in full %s; 3 pages in the run %s; only that issue cleaned %s; next issue up %s (%r); paused in its "
-                "issue %s, Resume stayed in it %s; greyed when the issue is done %s; Process remaining images did the rest %s") % (
+                "issue %s, Resume stayed in it %s; greyed when the issue is done %s; Clean all did the rest %s") % (
                 not shown1, seen, total, one, went, said, held, two, grey, rest)
         self.step("Clean issue: one issue is cleaned and saved, the others wait", oneissue)
         return self.finish()

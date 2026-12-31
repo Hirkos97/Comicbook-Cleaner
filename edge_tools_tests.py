@@ -1351,7 +1351,7 @@ def tools_on_demand():
     check("tools on demand: clicking a tool gets them ready first and switches that tool on afterwards", "_prepare_tools(name)" in tog and "cleaner.request" in prep and "_pending_tool" in wait and "_toggle_tool(want)" in wait, None)
     fixb = seg("_set_fix_buttons")
     check("tools on demand: Test sample, Trim / rotate and Match colour stay clickable on a saved copy and run once the page is ready",
-          all('self.btn_%s.configure(state="normal" if tools else "disabled")' % b in fixb for b in ("sample", "trim", "match"))
+          all('self.btn_%s.configure(state="normal" if %s else "disabled")' % b in fixb for b in (("sample", "tools and not job.conv"), ("trim", "tools"), ("match", "auto_")))
           and all("_when_tools_ready" in seg(f) for f in ("open_test_sample", "open_trim_rotate", "open_colour_match")) and "callable(want)" in wait, None)
 
 
@@ -5206,7 +5206,10 @@ def v129_page_belt_and_tools():
         app = type("R", (), {})()
         app.jobs, app.idx, app.review_only, app.went = jobs, idx, False, []
         app._nav_blocked = lambda: False
-        app._next_unsaved = lambda after, review=True: nxt
+        app._next_unsaved = lambda after, review=True, back=True: nxt
+        app.auto_accept, app._stash, app.ended = False, lambda j: None, []
+        app._can_requeue = lambda j: mod.App._can_requeue(app, j)
+        app._end_view, app._sync_counts = app.ended.append, lambda: None
         app._goto = lambda k: (app.went.append(k), setattr(app, "idx", k))
         app.go = lambda d: app.went.append(("go", d))
         app._saved_now = lambda j: j.saved
@@ -5221,14 +5224,14 @@ def v129_page_belt_and_tools():
     a = stand_in(gm, jobs, 1, nxt=4)
     gm.App.pull_queue(a)
     check("belt: Return to Queue brings the next page waiting (page 5, not page 3 next in the book)", a.went == [4], a.went)
-    a = stand_in(gm, jobs, 1, nxt=None)
+    a = stand_in(gm, [J(saved=True), J(state="pending")], 1, nxt=None)
     gm.App.pull_queue(a)
-    check("belt: with nothing waiting it stays and says so", a.went == [] and "Nothing else waits" in (a.said or ""), a.said)
+    check("belt: with nothing waiting a page not cleaned stays and says so", a.went == [] and "Nothing else waits" in (a.said or ""), a.said)
     a = stand_in(gm, jobs, 1, nxt=4); a.review_only = True
     gm.App.pull_queue(a)
     check("belt: while only the flagged pages are shown it goes to the next flagged page as before", a.went == [("go", 1)], a.went)
-    m = gui_mutant(("        k = self._next_unsaved(self.idx)\n        if k is None or k == self.idx:\n            self.status.configure(text=\"Nothing else waits",
-                    "        k = self.idx + 1\n        if k is None or k == self.idx:\n            self.status.configure(text=\"Nothing else waits"))
+    jobs = [J(saved=True), J(saved=True), J(), J(saved=True), J(), J()]
+    m = gui_mutant(("        k = self._next_unsaved(i, back=False)\n", "        k = self.idx + 1\n"))
     a = stand_in(m, jobs, 1, nxt=4)
     m.App.pull_queue(a)
     check("belt (mutant): the next page in the book instead of the queue - noticed", a.went != [4], a.went)
@@ -5283,13 +5286,13 @@ def v129_page_belt_and_tools():
     t2, s2 = push_side(gm, J(state="pending"))
     t3, s3 = push_side(gm, J(state="saved", conv=True))
     check("belt: a cleaned page - 'Push to Completed', green", (t1, s1) == (gm.PUSH_DONE_TEXT, "Save.TButton"), (t1, s1))
-    check("belt: a page not cleaned yet - Enter only moves on, and the button says so (not green)", (t2, s2) == ("Next page\n(waiting)", "TButton"), (t2, s2))
+    check("belt: a page not cleaned yet - Enter only moves on, and the button says so (not green)", (t2, s2) == ("Next page (waiting)", "TButton"), (t2, s2))
     check("belt: a Convert only page - its original is pushed, green", s3 == "Save.TButton" and "original" in t3, (t3, s3))
     m = gui_mutant(('        self.btn_back.configure(text=side, style="Save.TButton" if saves else "TButton",',
                     '        self.btn_back.configure(text=PUSH_DONE_TEXT, style="Save.TButton",'))
     check("belt (mutant): always 'Push to Completed' in green, even when nothing is saved - noticed", push_side(m, J(state="pending")) != (t2, s2))
     check("belt: the right button pushes (Enter), the left pulls from the queue; Right / Left arrow keys pull",
-          'show_text=PUSH_DONE_TEXT)' in gui and '"Push to Completed  (Enter)", self.accept' in gui and "self.pull_queue, self._icons, px=30, show_text=PULL_QUEUE_TEXT" in gui
+          'show_text=PUSH_DONE_TEXT)' in gui and '"Push to Completed  (Enter)", self.accept' in gui and "self.pull_queue, self._icons, px=22, show_text=PULL_QUEUE_TEXT" in gui
           and 'self.bind("<Right>", hk(self.pull_queue' in gui and 'self.bind("<Left>", hk(self.pull_completed' in gui and 'self.bind("<Return>", hk(self.accept))' in gui)
 
     # the FIX TOOLS card: only the lines that apply
@@ -5303,7 +5306,7 @@ def v129_page_belt_and_tools():
     check("tools: Select with shows only the tool's own ways, Move last (Eraser: Brush, Fill area, Move; Contrast: Box, Fill area, Move)",
           mc("eraser") == ["brush", "fill", "move"] and mc("tone") == ["box", "fill", "move"] and mc("fix") == ["brush", "box", "fill", "move"], (mc("eraser"), mc("tone")))
     check("tools: True black (a click) says 'none' in their place, and no tool shows nothing", mc("black") == ["none", "move"] and mc(None) == [])
-    m = gui_mutant(('    return {0: True, "sub": on, 1: on, 2: on and cur in STRENGTH_UI, 3: on and mode in ("brush", "fill")}',
+    m = gui_mutant(('    return {0: True, "sub": on and cur != "protect", 1: on, 2: on and cur in STRENGTH_UI, 3: on and mode in ("brush", "fill")}',
                     '    return {0: True, "sub": on, 1: on, 2: on, 3: on}'))
     check("tools (mutant): every line shown for every tool (the old 'Strength (none)') - noticed", m.card_rows_for("tone", "box") != r("tone", "box"))
     m = gui_mutant(('    ways = [m for m in ("brush", "box", "fill") if m in TOOL_MODES.get(cur, ())]', '    ways = ["brush", "box", "fill"]'))
@@ -5312,12 +5315,11 @@ def v129_page_belt_and_tools():
           "self.sub_box = ttk.Frame(card)" in gui and "ttk.Button(self._view_box, text=\"Before\"" in gui and "ttk.Checkbutton(self._view_box, text=\"Why?\"" in gui)
 
     # the rows under the picture and the menus
-    check("rows: THIS PAGE / WHOLE BOOK labels; the page row has no second Push; Process remaining images first and blue, More last",
-          "want = [w for w in [self.lbl_row_page, (self.btn_one if" in gui and "self.btn_conv, gap[1], self.btn_page] if w is not None]" in gui
+    check("rows: THIS PAGE / WHOLE BOOK labels; the page row has no second Push; Clean all first and blue, More last",
+          "want = [w for w in [self.lbl_row_page, (self.btn_one if" in gui and "self.btn_conv] if w is not None]" in gui
           and "([self.lbl_row_book, self.btn_all] + ([self.btn_clean_issue] if many else []) + [self.btn_conv_all] +" in gui and 'style="Book.TButton")   # v0.36.92' in gui)
-    check("menus: Page has the page type, Enrich colour, Match colour and Save a test sample; More has Start over, in red; the top bar does not",
-          'add_cascade(label="Page type: Automatic"' in gui and 'label="Enrich colour..."' in gui and 'label="Match colour to another page..."' in gui
-          and 'label="Save a test sample..."' in gui and 'label="Start over...", command=lambda: self.start_over(), foreground="#ff8a80"' in gui
+    check("menus: the page's choices are in FIX TOOLS (v0.37.53: buttons, see v148); More has Start over, in red; the top bar does not",
+          "self._page_menu = PageButtons(self.page_box" in gui and 'label="Start over...", command=lambda: self.start_over(), foreground="#ff8a80"' in gui
           and "self.btn_startover.pack(" not in gui)
 
     # the card's lines really hide and come back (a real window)
@@ -5479,7 +5481,7 @@ def v79_paint_box_tools():
     gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
     check("window: a painted edit replays under its stroke; live edits go through the same limit; Keep colour is not guarded; Tab switches",
           "r = _apply_edit_box(clean, ref, base, e, aux)" in gui and "cc.limit_to_strokes(" in gui and "new, edit = self._painted(job.clean, new, edit)" in gui
-          and 'PAINT_UNGUARDED = {"keepcol"}' in gui and 'self.bind("<Tab>", self._tab_mark)' in gui and "cc.stroke_box(job.clean.shape" in gui)
+          and 'PAINT_UNGUARDED = {"keepcol", "protect"}' in gui and 'self.bind("<Tab>", self._tab_mark)' in gui and "cc.stroke_box(job.clean.shape" in gui)
 
 
 def v78_goldenage():
@@ -5712,7 +5714,7 @@ def v71_process_then_finalize():
 
     def ns_of(text):
         tree = ast.parse(text)
-        ns = {"threading": threading, "queue": queue, "traceback": traceback, "os": os, "Path": Path, "cc": cc, "time": time, "log_error": lambda *_a: None, "shutil": __import__("shutil"),
+        ns = {"sys": sys, "threading": threading, "queue": queue, "traceback": traceback, "os": os, "Path": Path, "cc": cc, "time": time, "log_error": lambda *_a: None, "shutil": __import__("shutil"),
               "tempfile": tempfile, "WORK_PREFIX": "ComicPageCleaner_work_", "WORK_LOCK": "in_use.lock", "json": __import__("json"), "job_sig": lambda j: j.sig}
         want = {"Saver", "needs_check", "drop_work", "clear_old_work"}
         app = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "App")
@@ -6935,7 +6937,7 @@ def v113_next_flagged():
     r.jobs[3].reviewed = True
     check("nothing left to look at: None", g.App._next_unsaved(r, 1) is None)
     r.jobs[3].reviewed = False
-    m = gui_mutant(("    def _next_unsaved(self, after, review=True):", "    def _next_unsaved(self, after, review=False):"))
+    m = gui_mutant(("    def _next_unsaved(self, after, review=True, back=True):", "    def _next_unsaved(self, after, review=False, back=True):"))
     check("mutant: flagged saved pages not counted - Save & next stays put - noticed", m.App._next_unsaved(r, 1) is None)
     gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
     check("the summary check passes review=False", "self._next_unsaved(-1, review=False) is None" in gui)
@@ -7038,6 +7040,7 @@ def v110_reprocess_when_asked():
         job.conv, job.error, job.state, job.clean = False, None, "saved", None
         job.done = threading.Event(); job.done.set()
         r.jobs, r.idx, r._tools_lazy, r.prepared = [job], 0, True, []
+        r._raw_blocks = lambda *a: False
         r._convert_blocks = lambda *a: False
         r._cur = lambda: None
         r._lazy_step_job = lambda: mod.App._lazy_step_job(r)
@@ -7400,6 +7403,7 @@ def v104_clean_only_when_asked():
     class J:
         def __init__(self, rel, state="pending"):
             self.rel, self.state, self.conv, self.resave, self.mark = PP(rel), state, False, False, "Waiting"
+            self.edits, self.baked = [], []
 
     class St:
         def __init__(self): self.text = ""
@@ -7415,13 +7419,16 @@ def v104_clean_only_when_asked():
         r.show = lambda i: r.log.append(("show", i))
         r._busy_now = lambda: False
         r._sync_counts = r._tools_off = r.refresh_strip = lambda *a: None
+        r._unraw = lambda j: None
         r._stash = lambda j: None
         r._page = lambda: jobs[r.idx]
         r._due = lambda j: True                                         # (v0.37.7-10: Convert issue saves the ticked pages at once)
         r._saving = lambda j: False
         r._queue_save = lambda j: r.log.append(("save", jobs.index(j)))
         r._save_progress_start = lambda js: r.log.append(("progress", len(js)))
-        for name in ("_issue_key", "_many_issues", "_issue_jobs", "_set_conv", "_issue_keys", "_goto_next_issue"):
+        r._saved_now = lambda j: j.conv                                 # (converted here = saved; v0.37.66)
+        r._ask_redo = lambda q, yes: (r.log.append(("ask", yes)), True)[1]
+        for name in ("_issue_key", "_many_issues", "_issue_jobs", "_set_conv", "_issue_keys", "_goto_next_issue", "_handled"):
             fn = getattr(mod.App, name)
             setattr(r, name, (lambda f: (lambda *a: f(*a)))(fn) if name == "_issue_key" else (lambda f: (lambda *a: f(r, *a)))(fn))
         return r
@@ -7461,7 +7468,7 @@ def v104_clean_only_when_asked():
     check("... and the status names the issue (%r)" % r.status.text, "Issue 2" in r.status.text and "3 page" in r.status.text, r.status.text)
     r.idx = 3                                                          # (back on Issue 2: Convert issue went on to Issue 1)
     g.App.toggle_conv_issue(r)
-    check("Convert issue again unticks them (%s)" % [j.conv for j in jobs], not any(j.conv for j in jobs))
+    check("Convert issue again asks (v0.37.66), then unticks them (%s)" % [j.conv for j in jobs], not any(j.conv for j in jobs) and ("ask", "Put them back") in r.log, r.log)
     g.App.toggle_conv_every(r)
     check("Convert all issues ticks every page", all(j.conv for j in jobs))
     one = [J("Book/p1.png"), J("Book/p2.png")]
@@ -7727,7 +7734,7 @@ def v98_white_gap():
     check("spots (mutant): Spots that only removes specks is noticed - the check can fail", m.spots_fix(sp, box)[0][410, 311].min() > 0.95)
     gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
     check("spots: the Clean group is Stain, Spots, Eraser; D opens Spots (v0.37.29: H is Move)",
-          [t for t, _l, _k in g.GROUP_TOOLS["clean"]] == ["fix", "specks", "eraser"] and g.TOOL_LABEL["specks"] == "Spots"
+          [t for t, _l, _k in g.GROUP_TOOLS["clean"]] == ["fix", "specks", "eraser", "tint"] and g.TOOL_LABEL["specks"] == "Spots"
           and '("h", self.toggle_move)' in gui and '("d", self.toggle_specks_mode)' in gui)
 
 
@@ -7823,7 +7830,7 @@ def v96_one_list():
     def entries(text):
         tree = ast.parse(text)
         panel = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "AssistantPanel")
-        cls = ast.ClassDef(name="R", bases=[], keywords=[], body=[x for x in panel.body if isinstance(x, ast.FunctionDef) and x.name == "merged_entries"],
+        cls = ast.ClassDef(name="R", bases=[], keywords=[], body=[x for x in panel.body if isinstance(x, ast.FunctionDef) and x.name in ("merged_entries", "fix_entry")],
                            decorator_list=[], type_params=[])
         ns = {"STEP_HELP": {}}
         mod = ast.Module([cls], []); ast.fix_missing_locations(mod); exec(compile(mod, "one", "exec"), ns)
@@ -7881,6 +7888,9 @@ def v96_one_list():
             self.name, self.on = name, False
         def winfo_manager(self):
             return "grid" if self.on else ""
+        def winfo_reqheight(self):
+            return 30
+
         def winfo_reqwidth(self):
             return 100
         def grid(self, **k):
@@ -7891,14 +7901,16 @@ def v96_one_list():
     class F:
         def columnconfigure(self, *a, **k):
             pass
+
+        rowconfigure = columnconfigure
     r = ns["R"]()
     r._acts, r._centre = F(), type("C", (), {"cget": lambda self, k: 600})()
-    r.btn_approve, r.btn_reclean, r.btn_original = W("approve"), W("clean"), W("original")
+    r.btn_reclean, r.btn_original = W("clean"), W("original")
     r.btn_accept, r.btn_conv, r.btn_one, r.lbl_acts_run = W("enter"), W("convert"), W("one"), W("note")
-    r.lbl_row_page, r.btn_page = W("label"), W("page")                   # (v0.37.36: THIS PAGE row; Push to Completed is beside the picture)
+    r.lbl_row_page = W("label")                                          # (v0.37.36: THIS PAGE row; Push to Completed is beside the picture)
     r.auto_accept = r._batch_save = r._paused = False
     r._fit_centre = lambda: None
-    r._slot_gap = [W("gap1"), W("gap2")]
+    r._slot_gap = [W("gap1")]
     r._one_shown = False
     r._place_acts()
     shown = [w.name for w in (r.btn_accept, r.btn_conv, r.btn_one, r.lbl_acts_run) if w.on]
@@ -7906,7 +7918,7 @@ def v96_one_list():
     r._one_shown = True
     r._place_acts()
     shown = [w.name for w in (r.btn_accept, r.btn_conv, r.btn_one, r.lbl_acts_run) if w.on]
-    check("page buttons: a cleaned page also shows Clean again", shown == ["convert", "one"], shown)
+    check("page buttons: a cleaned page also shows Re-clean", shown == ["convert", "one"], shown)
     r._place_acts(True)
     shown = [w.name for w in (r.btn_accept, r.btn_conv, r.btn_one, r.lbl_acts_run) if w.on]
     check("page buttons: during Finish remaining images only the note shows", shown == ["note"], shown)
@@ -7957,16 +7969,16 @@ def v95_construction_line():
     check("line: cleaned, kept-original and failed pages wait on CLEANED; a saved page that still needs a check stays there", cleaned == [3, 2, 1, 9], cleaned)
     check("line: saved pages (and a cleaned one being saved) leave the line for the COMPLETED count", done == [0, 4], done)
     check("line: every page is in one place (the page on screen in the middle)", sorted(todo + cleaned + done + [5]) == list(range(10)))
-    bad = gui.replace("(self._saved_now(j) or self._saving(j)) and not needs_check(j) and k not in left]", "(self._saved_now(j) or self._saving(j))]", 1)
+    bad = gui.replace("(self._saved_now(j) or self._saving(j)) and not needs_check(j) and k not in left and k not in own]", "(self._saved_now(j) or self._saving(j))]", 1)
     check("line (mutant): a flagged saved page that falls off the line is noticed - the check can fail", 1 not in parts(bad)[1])
-    bad2 = gui.replace("done_now = [k for k, j in enumerate(self.jobs) if (self._saved_now(j) or self._saving(j)) and not needs_check(j) and k not in left]",
+    bad2 = gui.replace("done_now = [k for k, j in enumerate(self.jobs) if (self._saved_now(j) or self._saving(j)) and not needs_check(j) and k not in left and k not in own]",
                        "done_now = []", 1)
     check("line (mutant): saved pages that stay on CLEANED are noticed - the check can fail", parts(bad2)[1] != [3, 2, 1, 9])
     # (v0.37.0: left to right - TO DO | Next | the page | Back | CLEANED | COMPLETED; the tools under the belts)
     for txt, what in (("lcol.grid(row=0, column=0, rowspan=4", "QUEUE (over NEEDS REVIEW) at the left (v0.37.23 / 0.37.28)"), ("lwrap.grid(row=1, column=1, rowspan=3", "the tools beside it, the column's whole height (v0.37.28)"),
-                      ("self.btn_next.grid(row=1, column=2, rowspan=3", "Next beside the tools, at the picture's middle (v0.37.6)"),
+                      ("self.btn_next.grid(row=0, column=0, sticky=\"ew\"", "Return to Queue under the picture, left (v0.37.53)"),
                       ("ccol.grid(row=1, column=3, rowspan=3", "the picture's column in the middle (v0.37.6)"),
-                      ("self.btn_back.grid(row=1, column=4, rowspan=3", "Back right of the picture (v0.37.6)"),
+                      ("self.btn_back.grid(row=0, column=1, sticky=\"ew\"", "Push to Completed under the picture, right (v0.37.53)"),
                       ("self.belt_done.grid(row=1, column=0, sticky=\"nsew\", pady=(8, 0))", "NEEDS REVIEW under QUEUE (v0.37.28)"),
                       ('self._rtools.pack(side="bottom", fill="x"', "THIS PAGE under the picture (v0.37.6)"),
                       ("comp.grid(row=0, column=6, rowspan=4", "COMPLETED at the right end, the window's height (v0.37.6)"),
@@ -8013,7 +8025,7 @@ def v94_bottom_row():
         app = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "App")
         cls = ast.ClassDef(name="R", bases=[], keywords=[], body=[x for x in app.body if isinstance(x, ast.FunctionDef) and x.name in names],
                            decorator_list=[], type_params=[])
-        ns = {"time": _t, "CLEAN_ALL_TEXT": "Process remaining images"}
+        ns = {"time": _t, "CLEAN_ALL_TEXT": "Clean all"}
         mod = ast.Module([cls], []); ast.fix_missing_locations(mod); exec(compile(mod, "row", "exec"), ns)
         return ns["R"]()
 
@@ -8061,7 +8073,7 @@ def v94_bottom_row():
     check("Save & next (mutant): the old Enter that only went to the next page is noticed - the check can fail", did2 == ["next"], did2)
 
     check("names: Push to Completed (v0.37.36: was Save & next), Convert only (v0.36.99: the owner's word again), Next unsaved, Finish remaining images",
-          g.SAVE_NEXT_TEXT.startswith("Push to Completed") and g.CONV_TEXT == "Convert only" and g.START_TEXT == "Next unsaved" and g.CLEAN_ALL_TEXT == "Process remaining images")
+          g.SAVE_NEXT_TEXT.startswith("Push to Completed") and g.CONV_TEXT == "Convert only" and g.START_TEXT == "Next unsaved" and g.CLEAN_ALL_TEXT == "Clean all")
     check("names (mutant): the 0.36.94-98 name Keep original is noticed - the check can fail",
           gui_mutant(('CONV_TEXT, CONV_ALL_TEXT = "Convert only"', 'CONV_TEXT, CONV_ALL_TEXT = "Keep original"')).CONV_TEXT != "Convert only")
     # (v0.36.95: the groups moved onto the construction line: this page's buttons under the picture, the whole book's on the TO DO belt)
@@ -8120,9 +8132,11 @@ def v91_clean_all_direct():
     # v0.36.92: 'change the blue button in the lower right to "Finish remaining images" and then it would convert first (if needed) and clean second'
     g = gui_mutant()
     if g is not None:
-        named = lambda m: m.CLEAN_ALL_TEXT == "Process remaining images"
-        check("finish: the button is called Process remaining images (v0.37.27; was Finish remaining images)", named(g))
-        check("finish (mutant): the old name is noticed - the check can fail", not named(gui_mutant(('"Process remaining images", "Push to Completed', '"Finish remaining images", "Push to Completed'))))
+        named = lambda m: m.CLEAN_ALL_TEXT == "Clean all"
+        check("finish: the button is called Clean all, like Convert all beside it (v0.37.56; was Process remaining images)", named(g))
+        src_ = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+        check("finish: no message or hover text says the old name (v0.37.56)", src_.count("Process remaining images") == 1 and 'was "Process remaining images"' in src_ and g.CONV_ALL_TEXT == "Convert all")
+        check("finish (mutant): the old name is noticed - the check can fail", not named(gui_mutant(('"Clean all", "Push to Completed', '"Process remaining images", "Push to Completed'))))
         src = gui
         check("finish: it is the main button of WHOLE BOOK (v0.37.36: blue - only Push to Completed is green), and Start cleaning is not",
               'command=self.clean_all_remaining, style="Book.TButton")' in src and 'command=self.start_walk)\n' in src)
@@ -8264,7 +8278,7 @@ def v88_next_unsaved():
         app = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "App")
         cls = ast.ClassDef(name="R", bases=[], keywords=[], body=[m for m in app.body if isinstance(m, ast.FunctionDef) and m.name in ("start_walk", "_next_unsaved")],
                            decorator_list=[], type_params=[])
-        ns = {"CLEAN_ON_OPEN": False, "CLEAN_ALL_TEXT": "Process remaining images",   # (v0.37.5)
+        ns = {"CLEAN_ON_OPEN": False, "CLEAN_ALL_TEXT": "Clean all",   # (v0.37.5)
               "needs_check": lambda j: bool(getattr(j, "review", None) and not getattr(j, "reviewed", False) and not getattr(j, "conv", False))}   # (v0.37.21)
         mod = ast.Module([cls], []); ast.fix_missing_locations(mod); exec(compile(mod, "walk", "exec"), ns)
         r = ns["R"]()
@@ -8385,7 +8399,7 @@ def v115_layout_queue_review_completed():
                        ('self._view_box = ttk.Frame(info)', "the view buttons beside the page's name"),
                        ("self._page_card_shown(anyon)", "THIS PAGE follows the tools"),
                        ('self._end_view("All pages are done.', "the main window empties after the last page"),
-                       ("want = [self.lbl_row_page, self.btn_approve, self.btn_reclean, self.btn_original, self.btn_page]", "Approve / Clean / Original on a page waiting for an OK"),
+                       ("want = [self.lbl_row_page, self.btn_reclean, self.btn_original]", "Re-clean / Original on a page waiting for an OK"),
                        ("self._goto_page(k)\n        self.comp_box.active = k", "one activation path for the strips")):
         check("layout: " + what, txt_ in gui)
     check("layout: the TO DO belt and its title are gone", 'Belt(line, "TO DO"' not in gui)
@@ -8588,7 +8602,7 @@ def v118_banner_edge_and_tall_tools():
 def v119_fill_area_slider_enrich():
     """v0.37.27: Fill area replaces Free-form ('perform the cleaning item within the section that is contained by black ink or is all the same contiguous
     color set'); a page processed in a run keeps its lined-up original for the slider ('When I pause and select an already processed image, I should see
-    the slider'); Process remaining images; Enrich levels with a much deeper Rich. Broken copies must fail."""
+    the slider'); Clean all; Enrich levels with a much deeper Rich. Broken copies must fail."""
     import cv2
     import numpy as np
     import comic_cleaner as cc
@@ -8670,7 +8684,7 @@ def v119_fill_area_slider_enrich():
     check("slider (mutant): none during a run (0.37.26) - noticed", "00001_o.png" not in fake.saver.paths)
     check("slider: the cleanup after saving keeps the slider's original (only a Convert only page loses it)",
           "for p in (self._dst(job),) if not job.conv else (self._dst(job), self._dst_o(job)):" in gui)
-    check("name: Process remaining images", g.CLEAN_ALL_TEXT == "Process remaining images")
+    check("name: Clean all", g.CLEAN_ALL_TEXT == "Clean all")
     # Enrich
     check("enrich: Gentle is the default every page gets, Medium the old Rich, Rich much deeper",
           dict(g.ENRICH_LEVELS) == {"Off": 0.0, "Gentle": 0.7, "Medium": 1.0, "Rich": 1.8} and cc.Options().vibrance == 0.7)
@@ -9193,7 +9207,7 @@ def v130_pen_marks():
         rbox = gm._apply_edit_box(d8, None, None, {"kind": "pen", "box": fb(190, 220, 296, 440)})
         rpaint = gm._apply_edit_box(d8, None, None, {"kind": "pen", "box": fb(190, 220, 296, 440), "pts": [(0.4, 0.4)], "width": 0.02})
         check("pen tool: a saved edit replays (box strict, painted not)", rb is not None and rbox is None and rpaint is not None)
-        gm2 = gui_mutant(('strict=not e.get("pts"))', 'strict=True)'))
+        gm2 = gui_mutant(('strict=not (e.get("pts") or e.get("poly")))', 'strict=True)'))
         bad = gm2._apply_edit_box(d8, None, None, {"kind": "pen", "box": fb(190, 220, 296, 440), "pts": [(0.4, 0.4)], "width": 0.02})
         check("pen tool mutant (replay always strict) fails", bad is None)
 
@@ -9288,7 +9302,7 @@ def v131_apply_choices_to_similar():
     _n, d2, _w, _a = run(m)
     check("similar choices (mutant): options not given - noticed", d2.overrides != ov)
     gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
-    check("similar choices: in the Page menu (Shift+M)", 'label="Apply to similar pages...  (Shift+M)", command=lambda: self.apply_to_similar()' in gui)
+    check("similar choices: a button in FIX TOOLS (v0.37.53; Shift+M)", 'PageButtons(' in gui and '5: "Similar pages..."' in gui and "(5, lambda: self.apply_to_similar())" in gui)
     check("similar choices: from Trim / rotate only the trim / rotate goes", "ov, tone = ({}, []) if own_only else copyable_choices(job)" in gui)
 
 
@@ -9471,7 +9485,7 @@ def v133_book_recipes():
         a._recipes = lambda: recs
         a._default_opts = lambda: a.opts
         a.cleaner = type("C", (), {"set_options": lambda s_, o: setattr(a, "set_to", o)})()
-        a.fmt = type("F", (), {"set": lambda s_, v: setattr(a, "fmt_to", v)})()
+        a.fmt = type("F", (), {"set": lambda s_, v: setattr(a, "fmt_to", v), "get": lambda s_: a.fmt_to or "webp"})()
         a._job_opts = lambda j: ("opts", dict(j.overrides))
         a.set_to = a.fmt_to = None
         return a
@@ -9542,14 +9556,14 @@ def v134_find_damage():
     gm = gui_mutant()
     if gm is not None:
         a = page(); wave(a, 150, 200); a8 = cc.to_u8(a)
-        job = type("J", (), {"clean": a8})()
-        app = type("A", (), {})()
+        job = type("J", (), {"clean": a8, "edits": []})()
+        app = type("A", (), {"_damage_fix": staticmethod(gm.App._damage_fix), "DAMAGE_KEY": gm.App.DAMAGE_KEY})()
         app._cur = lambda: job
         app.made = []
 
         def commit(out, key, msg, edit, **k):
             job.clean = cc.to_u8(out)
-            app.made.append(edit)
+            app.made.append(edit); job.edits.append(edit)
         app._commit_edit = commit
         app.status = type("S", (), {"configure": lambda s_, **k: None})()
         sug = cc.find_damage(a8)
@@ -9560,7 +9574,7 @@ def v134_find_damage():
         other = type("J", (), {"clean": a8})()
         check("find damage: nothing is fixed when another page is on screen", gm.App._fix_damage(app, other, sug) == 0)
         gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
-        check("find damage: in the Page menu with F", 'label="Find damage...  (F)", command=lambda: self.find_damage()' in gui and '("f", self.find_damage)' in gui)
+        check("find damage: a button in FIX TOOLS (v0.37.53), and F", '6: "Find damage  (F)"' in gui and "(6, lambda: self.find_damage())" in gui and '("f", self.find_damage)' in gui)
 
     src = Path(__file__).resolve().parent / "regress_pages" / "terrytoons066_pen" / "original.jpg"
     if not src.exists():
@@ -9602,6 +9616,9 @@ def v135_steady_page_row_and_move():
         def winfo_reqwidth(self):
             return self.w
 
+        def winfo_reqheight(self):
+            return 30
+
         def grid(self, row=0, column=0, **k):
             self.at = (row, column)
 
@@ -9612,13 +9629,15 @@ def v135_steady_page_row_and_move():
         def columnconfigure(self, *a, **k):
             pass
 
+        rowconfigure = columnconfigure
+
     def lay(R, review, one_shown, widths):
         r = R()
         r._acts, r._centre = F(), type("C", (), {"cget": lambda s_, k: 1000})()
-        r.btn_approve, r.btn_reclean, r.btn_original = W("approve", widths[0]), W("clean", widths[1]), W("original")
+        r.btn_reclean, r.btn_original = W("clean", widths[1]), W("original", widths[0])
         r.btn_accept, r.btn_conv, r.btn_one, r.lbl_acts_run = W("enter"), W("convert", widths[2]), W("one", widths[3]), W("note")
-        r.lbl_row_page, r.btn_page = W("label", 60), W("page", 50)
-        r._slot_gap = [W("gap1"), W("gap2")]
+        r.lbl_row_page = W("label", 60)
+        r._slot_gap = [W("gap1")]
         r.auto_accept = r._batch_save = r._paused = False
         r._fit_centre = lambda: None
         r._one_shown = one_shown
@@ -9633,17 +9652,17 @@ def v135_steady_page_row_and_move():
     b = lay(R, False, True, (100, 100, 180, 160))             # longer words in Convert only / Clean again
     c = lay(R, True, True, (120, 100, 100, 100))              # a page waiting for an OK
     d = lay(R, False, False, (100, 100, 100, 100))            # no Clean again
-    check("page row: Page stays in its slot (normal %s, longer words %s, waiting for an OK %s, no Clean again %s)"
-          % (a.btn_page.at, b.btn_page.at, c.btn_page.at, d.btn_page.at),
-          a.btn_page.at is not None and a.btn_page.at == b.btn_page.at == c.btn_page.at == d.btn_page.at)
-    check("page row: Approve takes the first slot (where Clean again is)", a.btn_one.at is not None and c.btn_approve.at == a.btn_one.at)
+    check("page row: the second button stays in its slot (normal %s, longer words %s, waiting for an OK %s, no Re-clean %s)"
+          % (a.btn_conv.at, b.btn_conv.at, c.btn_original.at, d.btn_conv.at),
+          a.btn_conv.at is not None and a.btn_conv.at == b.btn_conv.at == c.btn_original.at == d.btn_conv.at)
+    check("page row: Re-clean is in the first slot on a page to review too (v0.37.55: Approve, which did what Push to Completed does, was there)", a.btn_one.at is not None and c.btn_reclean.at == a.btn_one.at)
     check("page row: an empty slot holds Clean again's place (Convert only does not move)",
           d.btn_conv.at == a.btn_conv.at and d._slot_gap[0].at == a.btn_one.at)
-    old = 'else gap[0]),   # slot where a button is'
+    old = 'else gap),   # slot where a button is'
     bad = build(gui.replace(old, 'else None),   # slot where a button is')) if gui.count(old) == 1 else None
     if bad is not None:
         a2, d2 = lay(bad, False, True, (100,) * 4), lay(bad, False, False, (100,) * 4)
-        check("page row (mutant): no empty slot - the buttons move, noticed", a2.btn_page.at != d2.btn_page.at)
+        check("page row (mutant): no empty slot - the buttons move, noticed", a2.btn_conv.at != d2.btn_conv.at)
     else:
         check("page row (mutant): the line to break was found", False)
     check("move: a Move (H) button over the picture follows the way of selecting, and picking a tool ends Move",
@@ -10064,7 +10083,7 @@ def v117_bold_text_and_layout():
           and "self.bold_marked((x0, y0, x1, y1))" in gui and g.STRENGTH_UI.get("bold") == (30, 170, "strength") and g.PAINTABLE.get("bold") == "bold")
     check("bold: it is an edit like the others (Z undoes it, Reset page takes it off)", 'self._commit_edit(out, "bold_boxes"' in gui)
     # Revert gone
-    check("revert: no Revert group, no R / K key", all(gk != "revert" for gk, _l, _i in g.TOOL_GROUPS) and "revert" not in g.GROUP_TOOLS
+    check("revert: no Revert group, no key for it (R is Remove tint since v0.37.60)", all(gk != "revert" for gk, _l, _i in g.TOOL_GROUPS) and "revert" not in g.GROUP_TOOLS
           and '("r", self.toggle_keep_mode)' not in gui and '("k", self.toggle_keep_mode)' not in gui)
     check("revert: an old Revert edit on a saved page still replays (kind 'keep')", 'if k == "keep":' in gui)
     # layout
@@ -10097,8 +10116,8 @@ def v114_hex_brush_letters():
     check("brush (mutant): a colour that does not follow the strength - noticed", mb.brush_ring_colour("#ff3b30", 0.0) == "#ff3b30")
     check("Letters: the group button fits (7 letters) and keeps its key and action", ("letter", "Letters", "clean_text") in g.TOOL_GROUPS)
     gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
-    check("keys: number keys, Z / V / L and F stand aside while typing in a text box",
-          "row_key = hk(lambda n=_n: self.assistant.toggle_row_number(n))" in gui and "win.bind(key, hk(fn))" in gui and 'self.bind("f", hk(self.fit))' in gui)
+    check("keys: number keys, Z / V / L and 0 stand aside while typing in a text box",
+          "row_key = hk(lambda n=_n: self.assistant.toggle_row_number(n))" in gui and "win.bind(key, hk(fn))" in gui and 'self.bind("0", hk(self.fit))' in gui)
     check("brush outline: a dark ring under the coloured one and the clamp", 'outline="#000000", width=3, tags="brushcur"' in gui
           and "r = brush_radius_clamped(r, self.winfo_width(), self.winfo_height())" in gui)
 
@@ -10388,7 +10407,7 @@ def v136_settings_fits_screen():
 
 
 def v137_page_menu_in_run():
-    """v0.37.44 ('how do I create a sample now?'): the Page menu stays beside Pause / Resume and Stop; while the run goes only the test sample
+    """v0.37.44 ('how do I create a sample now?'): the page's choices (v0.37.53: in FIX TOOLS) stay in sight; while the run goes only the test sample
     can be picked (the picture shows another page than the one being cleaned). The pausing itself is checked by --window-check."""
     g = gui_mutant()
     if g is None:
@@ -10403,7 +10422,7 @@ def v137_page_menu_in_run():
                 self.st[i] = state
 
     def app(mod, live, paused):
-        names = ("btn_accept", "btn_conv", "btn_one", "btn_approve", "btn_reclean", "btn_original", "btn_page", "lbl_acts_run", "lbl_row_page")
+        names = ("btn_accept", "btn_conv", "btn_one", "btn_reclean", "btn_original", "lbl_acts_run", "lbl_row_page")
         a = type("A", (), {k: getattr(mod.App, k) for k in ("_place_acts", "_page_menu_live", "_run_view_on")})()
         for n in names:
             setattr(a, n, n)
@@ -10415,12 +10434,10 @@ def v137_page_menu_in_run():
         return a
     only = {0: "disabled", 1: "disabled", 2: "disabled", 4: "normal", 5: "disabled", 6: "disabled", 7: "disabled", 8: "disabled"}
     go, held = app(g, True, False), app(g, False, True)
-    check("v137 Page is beside Pause / Stop while a run goes and while it is paused",
-          go._acts_want == held._acts_want == ["lbl_acts_run", "btn_page"], (go._acts_want, held._acts_want))
+    check("v137 under the picture only Pause / Stop while a run goes and while it is paused (v0.37.53)",
+          go._acts_want == held._acts_want == ["lbl_acts_run"], (go._acts_want, held._acts_want))
     check("v137 while the run goes only the test sample can be picked; paused, nothing is taken off", go._page_menu.st == only
           and set(held._page_menu.st.values()) == {"normal"}, (go._page_menu.st, held._page_menu.st))
-    m = app(gui_mutant(("want = [self.lbl_acts_run, self.btn_page]", "want = [self.lbl_acts_run]")), True, False)
-    check("v137 (mutant): without Page in the row - noticed", "btn_page" not in m._acts_want)
     m = app(gui_mutant(("            if live:\n                for i_ in (0, 1, 2, 5, 6, 7, 8):", "            if live:\n                for i_ in ():")), True, False)
     check("v137 (mutant): the choices that change a page left on - noticed", m._page_menu.st != only)
 
@@ -10570,8 +10587,8 @@ def v140_remove_typing():
     if g is None:
         return
     src = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
-    check("v140 Typing is in Repair, and both choices are in Page", ("typing", "Typing...", "") in g.GROUP_TOOLS["repair"]
-          and 'label="Remove Internet Archive text and logo"' in src and 'label="Remove typing..."' in src)
+    check("v140 Typing is in Repair, and both choices are buttons in FIX TOOLS (v0.37.53)", ("typing", "Typing...", "") in g.GROUP_TOOLS["repair"]
+          and "(7, lambda: self.remove_ia())" in src and "(8, lambda: self.open_typing())" in src and g.PageButtons.TEXT[7] == "Remove Internet Archive logo")
 
 
 def v141_picture_to_the_edge():
@@ -10809,8 +10826,8 @@ def v144_queue_while_converting():
           said(r) == ("5 to do", "3", "2 being saved...") and r.belt_todo.ks == [3, 4, 5, 6, 7] and r.belt_done.ks == [], (said(r), r.belt_todo.ks, r.belt_done.ks))
     r = draw(g, n=8, written=range(5), batch=(), idx=4)
     check("v144 stopped, and the last ones written: 3 to do", said(r) == ("3 to do", "5", "") and r.belt_done.ks == [], (said(r), r.belt_done.ks))
-    r = draw(g, n=8, written=range(2), writing=range(2, 8), batch=(), idx=1)           # Process remaining images saves the rest: all handed over at once
-    check("v144 saved later by Process remaining images: 6 to do, the first 4 are being written", said(r) == ("6 to do", "2", "4 being saved...")
+    r = draw(g, n=8, written=range(2), writing=range(2, 8), batch=(), idx=1)           # Clean all saves the rest: all handed over at once
+    check("v144 saved later by Clean all: 6 to do, the first 4 are being written", said(r) == ("6 to do", "2", "4 being saved...")
           and r.belt_todo.ks == list(range(2, 8)), (said(r), r.belt_todo.ks))
     r = draw(g, n=8, written=(0, 2, 3), writing=(4, 5), waiting=(6, 7), idx=3)         # page 2 could not be written
     check("v144 a page that failed to save is still to do, not lost and not completed", said(r) == ("5 to do", "3", "2 being saved...")
@@ -10843,7 +10860,7 @@ def v144_queue_while_converting():
     m = gui_mutant(("        left = set(conv_now + conv_wait)\n", "        conv_wait = []; left = set(conv_now)\n"))
     r = draw(m, **shot)
     check("v144 (mutant): the waiting pages not in QUEUE, as before 0.37.50 - noticed (%r)" % (said(r),), r.belt_todo.sub == "3 to do" and r.comp_box.ks[-1] == 135, said(r))
-    m = gui_mutant((" and not needs_check(j) and k not in left]", " and not needs_check(j)]"))
+    m = gui_mutant((" and not needs_check(j) and k not in left and k not in own]", " and not needs_check(j) and k not in own]"))
     check("v144 (mutant): waiting pages shown in COMPLETED - noticed", draw(m, **shot).comp_box.ks != list(range(62)))
     m = gui_mutant(("        busy = len(done_now) - written + len(conv_set)", "        busy = len(done_now) - written"))
     check("v144 (mutant): the pages being written not counted as being saved - noticed", said(draw(m, **shot))[2] != "3 being saved...")
@@ -10919,12 +10936,12 @@ def v145_quick_convert():
         seen, now, most, lock = [], [0], [0], threading.Lock()
         real, real_s = g.cc.jpeg_to_webp, g.cc.save_image
 
-        def quick(s, d):
+        def quick(s, d, cut=0):
             with lock:
                 seen.append(("quick", Path(d).name)); now[0] += 1; most[0] = max(most[0], now[0])
             try:
                 _t.sleep(0.15)
-                return real(s, d)
+                return real(s, d, cut)
             finally:
                 with lock:
                     now[0] -= 1
@@ -11034,7 +11051,7 @@ def v146_clean_issue():
                 r._run["done"] += 1
             r.next_page()
         r.show = show
-        for nm in ("clean_issue", "clean_all_remaining", "accept_all", "next_page", "finish", "_processed", "_issue_finished", "_issue_written", "_in_run", "_save_converts",
+        for nm in ("clean_issue", "_handled", "clean_all_remaining", "accept_all", "next_page", "finish", "_processed", "_issue_finished", "_issue_written", "_in_run", "_save_converts",
                    "_issue_jobs", "_many_issues", "_issue_keys", "_goto_next_issue", "_busy_now", "_unready", "flagged_pending", "pause_run", "stop_run", "_prefetch"):
             setattr(r, nm, types.MethodType(getattr(mod.App, nm), r))
         r._issue_key = mod.App._issue_key
@@ -11058,7 +11075,7 @@ def v146_clean_issue():
     check("v146 Pause keeps the issue, Resume stays in it wherever you are looking (%s of %s)" % (r.cleaned, total), total == 3 and mid == (True, "Issue A", False) and sorted(set(r.cleaned)) == [0, 1, 2]
           and r._run_issue is None and not r._paused, (r.cleaned, mid, r._run_issue))
     r = world(g, start=0); r.stop_at = 1; r.clean_issue(); r.stop_run(); r.stop_at = 99; r.clean_all_remaining()
-    check("v146 after Stop, Process remaining images takes every issue again", sorted(set(r.cleaned)) == list(range(9)) and r.finalized == [False] and r._run_issue is None, (r.cleaned, r.finalized))
+    check("v146 after Stop, Clean all takes every issue again", sorted(set(r.cleaned)) == list(range(9)) and r.finalized == [False] and r._run_issue is None, (r.cleaned, r.finalized))
 
     def failing(mod):                                      # page 4 cannot be cleaned: its original is saved, and only its
         r = world(mod, start=3, bad=(4,)); r.clean_issue()
@@ -11188,9 +11205,1683 @@ def v147_from_the_current_page():
         check("v147 (mutant): a change of steps is ignored - noticed", not again(m, c2, j2)[0])
 
 
+def v148_pulled_back_page():
+    """v0.37.53 ('When an image is pulled back from the completed section, it should be the cleaned image. It should not reclean the image from scratch and
+    the fix tools should become active immediately ... the user can click re-clean to start the image from the starting point' / 'The page drop-down should
+    be expanded and placed in the box with the fix tools'). The real Cleaner and the window's own code on a made-up page. Broken copies must fail."""
+    import tempfile, threading, time as _t, types
+    from PIL import Image
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+    rng = np.random.default_rng(3)
+    im = np.clip(np.array([226, 205, 160], np.float32) + rng.normal(0, 4, (420, 300, 3)), 0, 255)
+    im[60:200, 40:260] = (70, 90, 150); im[90:98, 60:240] = (20, 20, 20)
+    fix = {"kind": "trim", "frac": [0.05, 0.04, 0.03, 0.02], "keep": False, "id": "f1"}
+    with tempfile.TemporaryDirectory() as td_:
+        td = Path(td_)
+        Image.fromarray(im.astype(np.uint8)).save(td / "p.png")
+
+        def finished(mod, kept):
+            """A page cleaned, trimmed by hand, saved and let go of; the window's part is a stand-in with the real _saved_files."""
+            c = mod.Cleaner()
+            c.keep_path = (lambda j: td / ("%x.kept" % id(j))) if kept else (lambda j: None)
+            j = mod.Job(td / "p.png", Path("B/p.png"))
+            c._do_page(j)
+            assert not j.error, j.error
+            j.edits = [dict(fix)]
+            c._replay(j)
+            w = types.SimpleNamespace(saver=types.SimpleNamespace(busy_for=lambda p: False), _dst=lambda j_: td / "none.png", _dst_o=lambda j_: td / "o.png")
+            w._edit_sig = mod.App._edit_sig
+            w._changed_since_save = lambda j_: mod.App._changed_since_save(w, j_)
+            c.saved_files = lambda j_: mod.App._saved_files(w, j_)
+            out = td / "out.png"
+            Image.fromarray(j.clean).save(out); Image.fromarray(j.ref).save(td / "o.png")
+            j.state, j.saved_sig, j.stage_gone = "saved", mod.App._edit_sig(j), True
+            j.final = ("cleaned", str(out), "png", j.stage_ver, "off")
+            looks = j.clean.copy()
+            mod.App._release(None, j)
+            return c, j, looks
+
+        def pull(mod, c, j):
+            """(brought back?, cleaned?, seconds) - every worker is busy with other pages, as in a run (none is started here)."""
+            asked, real, t0 = [], mod.cc.clean_array, _t.time()
+            mod.cc.clean_array = lambda *a, **k: (asked.append(1), real(*a, **k))[1]
+            try:
+                ok = c.fetch(j)
+                if ok:
+                    j.done.wait(30)
+            finally:
+                mod.cc.clean_array = real
+            return ok, bool(asked), _t.time() - t0
+        for kept in (True, False):
+            c, j, looks = finished(g, kept)
+            ok, cleaned, s = pull(g, c, j)
+            what = "its pictures were put aside" if kept else "nothing was put aside: from its saved file"
+            check("v148 pulled back (%s): the cleaned page, not cleaned again, without waiting for the pages being cleaned (%.1f s)" % (what, s),
+                  ok and not cleaned and j.clean is not None and np.array_equal(j.clean, looks) and not c.active_count(), (ok, cleaned))
+            check("v148 ... the tools have what they work on, and the page does not count as changed",
+                  j.base is not None and j.orig is not None and j.ref is not None and j.ref.shape == j.clean.shape and j.done.is_set()
+                  and j.saved_sig == g.App._edit_sig(j) and j.generation == c.generation and j.done_sig == j.want_sig)
+            check("v148 ... its hand fix is there once (on the list %d, in the picture %d)" % (len(j.edits), len(j.baked)), (len(j.edits), len(j.baked)) == ((1, 0) if kept else (0, 1)))
+        # saved file: a second fix, then a full cleaning (a step was changed): both fixes are back, in order
+        j.edits.append(dict(fix, id="f2")); j.generation = -1; j.clean = None
+        c._do_page(j)
+        check("v148 cleaned again after a step was changed: the fixes that were in the picture come back too, first", [e["id"] for e in j.edits] == ["f1", "f2"] and not j.baked, [e.get("id") for e in j.edits])
+        m = gui_mutant(("            job.edits, job.baked = job.baked + job.edits, []", "            job.baked = []"))
+        c2, j2, _l = finished(m, False); pull(m, c2, j2); j2.generation = -1; j2.clean = None; c2._do_page(j2)
+        check("v148 (mutant): the fixes in the picture lost by the next cleaning - noticed", not j2.edits)
+        # when it cannot be brought back
+        c, j, looks = finished(g, False); j.stage_ver += 1
+        check("v148 a page changed since it was saved is not taken from the old file", pull(g, c, j)[0] is False)
+        c, j, looks = finished(g, False); j.canvas_ref = {"info": "x"}
+        check("v148 a page saved on a larger canvas is not taken from that file", pull(g, c, j)[0] is False)
+        c, j, looks = finished(g, False); (td / "out.png").write_bytes(b"not a picture")
+        ok, cleaned, s = pull(g, c, j)
+        check("v148 a damaged saved file: no error, and not tried again (a tool then cleans the page, as before)", ok and j.clean is None and j.done.is_set() and j.fetch_failed and c.fetch(j) is False and not j.error)
+        c, j, looks = finished(g, False); j.resave = True
+        check("v148 a page that is to be cleaned again is not brought back", c.fetch(j) is False)
+
+        # Re-clean and Undo: the window's own code
+        def reclean(mod):
+            c, j, looks = finished(mod, False)
+            pull(mod, c, j)
+            j.edits.append(dict(fix, id="f2"))
+            r = type("R", (), {})()
+            r.jobs, r.idx, r._rerun_id, r.cleaner, said = [j], 0, None, c, []
+            r._targets, r._page, r._busy_now, r._cur = lambda: [j], lambda: j, lambda: False, lambda: j
+            r._tools_off = r._start_resave = r.refresh_strip = lambda: None
+            r.show, r._persist_edits, r._job_opts = lambda i: None, lambda j_: None, lambda j_: None
+            r.status = types.SimpleNamespace(configure=lambda text: said.append(text))
+            r._show_state = lambda j_, t: said.append(t)
+            r.reprocess_current = lambda: said.append("cleaned once more")
+            mod.App.process_one(r)
+            c.q.get_nowait()
+            n = len(j.edits) + len(j.baked)
+            c._do_page(j)
+            j.resave = False
+            whole = j.clean.shape
+            mod.App._undo_full_reset(r, j)
+            return n, whole, [e["id"] for e in j.edits], j.clean.shape, looks.shape, said
+        n, whole, back, now, looks_, said = reclean(g)
+        check("v148 Re-clean starts from the original scan without the hand fixes (%s, was %s) and says so" % (whole[:2], looks_[:2]), n == 0 and whole != looks_ and "Undo" in said[0], (n, whole, said))
+        check("v148 Undo after Re-clean puts every fix back on the page (%s)" % (now[:2],), back == ["f1", "f2"] and now != whole and "cleaned once more" not in said, (back, now, said))
+        m = gui_mutant(('if go == [cur] and cur.state == "saved" and (cur.baked or cur.edits):', "if False:"))
+        try:
+            kept_fix = reclean(m)[0]
+        except Exception:
+            kept_fix = "stopped"
+        check("v148 (mutant): Re-clean keeps the fixes - noticed", kept_fix != 0, kept_fix)
+
+    # the page's choices as buttons
+    listed = [i for row in g.PageButtons.ROWS for i in row]
+    check("v148 every choice of the old Page menu is a button, with a hint", sorted(listed) == [0, 1, 2, 4, 5, 6, 7, 8] == sorted(g.PageButtons.TEXT) == sorted(g.PageButtons.TIPS), listed)
+
+    # what was done, by type of change
+    import restoration_session as rs
+    of = {}
+    for t, keys in g.CHANGE_TYPES:
+        for k in keys:
+            of.setdefault(k, []).append(t)
+    every = [k for k, _l, _o in rs.AUTO_STEPS] + [k for k, _l, _o in rs.OPTIONAL_STEPS] + list(rs.MAIN_IDS)
+    lost = [k for k in every if len(of.get(k, ())) != 1]
+    check("v148 every step of the cleaner belongs to one type of change (%d steps)" % len(every), not lost, lost)
+    L = lambda kind, on, act, name="x", detail="", flag=False: dict(kind=kind, on=on, act=act, name=name, detail=detail, flag=flag, partial=False)
+    lines = [L("row", True, ("toggle", "step_page_2"), "Stain & Foxing", "1.7% of the page"), L("edit", True, ("box", "f1"), "Fix stain"), L("row", False, ("toggle", "step_colour_2"), "Tint"),
+             L("row", True, ("toggle", "step_colour_5"), "Spot Color"), L("switch", True, ("switch", "levels", False), "Auto lighting (shadows)", "black point 17"),
+             L("switch", False, ("switch", "color", True), "Fix yellowing", "taken off"), L("switch", False, ("force", "deskew", True), "Straighten", "not needed on this page - tick to force it on"),
+             L("switch", False, ("switch", "thin_text", True), "Thin", "optional - not recommended automatically"), L("note", "warn", None, "Safety check"), L("note", None, None, "Note")]
+
+    def seen(mod):
+        used, unused, notes = mod.changes_by_type(lines)
+        return [(t, [e["name"] for e in ls], mod.change_count(ls)) for t, ls in used], [e["name"] for e in unused], len(notes), mod.changes_summary(used)
+    used, unused, notes, said = seen(g)
+    check("v148 the changes are grouped by type; your hand fixes come first (v0.37.61; before, under their step); a step you took off stays in its group", used ==
+          [("Your fixes", ["Fix stain"], "1 hand fix"), ("Paper & stains", ["Stain & Foxing", "Fix yellowing"], "1 change"), ("Colour", ["Tint", "Spot Color"], "1 change"),
+           ("Black ink & light", ["Auto lighting (shadows)"], "1 change")], used)
+    check("v148 steps not needed, and optional ones, are folded away", unused == ["Straighten", "Thin"] and notes == 2, (unused, notes))
+    check("v148 the summary names what was done, by type (%r)" % said, said == "Your fixes:  1 hand fix\nPaper & stains:  Stain & Foxing\nColour:  Spot Color\nBlack ink & light:  Auto lighting", said)
+    m = gui_mutant(("groups.setdefault(where.get(key, OTHER_CHANGES), [])", "groups.setdefault(OTHER_CHANGES, [])"))
+    check("v148 (mutant): everything in one heap - noticed", len(seen(m)[0]) != 4)
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("v148 Return to Queue / Push to Completed share the row under the picture, half each",
+          "self._nav_row = ttk.Frame(ccol)" in gui and 'icon_button(self._nav_row, "next"' in gui and 'icon_button(self._nav_row, "back"' in gui and 'uniform="nav"' in gui)
+
+
+def v149_tools_and_flows():
+    """v0.37.54 ('look deeply at the process flows ... Make sure fix tools work as intended. Look for 15 items that will improve the cleaner'): each of the 15, on made-up pages
+    where the right answer is known. Broken copies must fail."""
+    import contextlib, io, os, tempfile, time as _t, types
+    from PIL import Image
+    H, W = 900, 700
+    yy, xx = np.mgrid[0:H, 0:W]
+    grain = np.random.default_rng(4).normal(0, 1.5, (H, W, 1))
+    spot = np.clip(1.25 - np.hypot(yy - 430, xx - 350) / 60.0, 0, 1)[..., None] * np.array([0.10, 0.24, 0.44])
+    u8 = lambda a: np.clip(a + 0.5, 0, 255).astype(np.uint8)
+    blue = np.full((H, W, 3), (246, 243, 236), np.float32); blue[150:750, 100:600] = (42, 62, 128)              # a dark blue panel (luma 0.25)
+    wall = np.full((H, W, 3), (246, 243, 236), np.float32)                                                      # tan bricks, white between them
+    for r in range(8, H, 50):
+        for c in range(-40 + 45 * ((r // 50) % 2), W, 90):
+            wall[r:r + 40, max(c, 0):max(c + 78, 0)] = (222, 190, 140)
+    box = (0.36, 0.36, 0.64, 0.60)
+    bx = (slice(int(box[1] * H), int(box[3] * H)), slice(int(box[0] * W), int(box[2] * W)))
+
+    def stain(mod, page, ref=None):
+        """(share of the stain that is gone, mean change of the clean part of the box, anything changed outside it, stats)"""
+        page = page + grain
+        dirty = u8(page * (1 - spot))
+        out, st = mod.fix_spot(dirty.astype(np.float32) / 255.0, box, ref)
+        o, core, clean = mod.to_u8(out).astype(int), spot[..., 2] > 0.12, spot[..., 2] <= 0
+        e = lambda a, m: float(np.abs(a - u8(page).astype(int))[m].mean())
+        far = np.abs(o - dirty.astype(int)).max(-1); far[bx] = 0
+        inside = np.zeros((H, W), bool); inside[bx] = True
+        return 1 - e(o, core) / e(dirty.astype(int), core), e(o, clean & inside), int(far.max()), st
+    # 1, 2: the Stain tool
+    g_, harm, far, st = stain(cc, blue)
+    check("v149 Stain: a brown stain on dark blue print is found and lifted (%d%% of it), nothing outside the box" % (100 * g_), g_ > 0.6 and harm < 2 and far == 0 and st["fixed_area"] > 0, (round(g_, 2), round(harm, 2), far))
+    g_, harm, far, st = stain(cc, wall)
+    check("v149 Stain: on a wall of tan bricks the stain goes (%d%%) and the bricks stay tan (moved %.1f of 255)" % (100 * g_, harm), g_ > 0.4 and harm < 3 and far == 0, (round(g_, 2), round(harm, 2), far))
+    a, b = (cc.fix_spot(u8(wall * (1 - spot)).astype(np.float32) / 255.0, box)[0] for _i in range(2))
+    check("v149 Stain: the same box gives the same result (a saved fix is made again when the page is cleaned again)", np.array_equal(a, b))
+    check("v149 Stain: a clean flat colour is left alone", stain(cc, blue * 1.0)[3]["auto"] and cc.fix_spot(u8(blue + grain).astype(np.float32) / 255.0, box)[1]["fixed_area"] == 0)
+    m = mutant(("    return ((Y < 0.09) | ((Y < 0.45) & (thin > 0.10))).astype(np.uint8)", "    return (Y < 0.42).astype(np.uint8)"))
+    check("v149 (mutant): dark print taken for black lines, as before - noticed", stain(m, blue)[0] < 0.2, stain(m, blue)[0])
+    m = mutant(('        found = _fix_stain(rgb, box, None, STAIN_TOOL["other_loose"])', '        found = _fix_stain(rgb, box, None, 99.0)'), ('    found = _fix_stain(rgb, box, ref_xy, STAIN_TOOL["other"])', "    found = None"))
+    odd = blue.copy(); odd[332:372, 258:300] = (215, 190, 150)                                                 # an ink that is nowhere else on the page, and a stain beside it
+    keep = lambda mod: float(np.abs(mod.to_u8(mod.fix_spot(u8((odd + grain) * (1 - spot)).astype(np.float32) / 255.0, box)[0]).astype(int) - u8(odd + grain).astype(int))[335:365, 262:285].mean())
+    check("v149 Stain: a colour found nowhere else on the page is another ink, not a stain (moved %.1f; without that rule %.1f)" % (keep(cc), keep(m)), keep(cc) < 2 < keep(m), (keep(cc), keep(m)))
+
+    dirty = u8((wall + grain) * (1 - spot)).astype(np.float32) / 255.0
+    worse = lambda mod: float(np.abs(mod.to_u8(mod.remove_tape_smudge(dirty, box)[0]).astype(int) - u8(wall + grain).astype(int))[bx].mean())
+    m = mutant(("    one_dE=12.0, one_share=0.7,", "    one_dE=12.0, one_share=0.0,"))
+    check("v149 Tape smudge where several colours meet: lifted, not patched with one of them (error %.1f, was %.1f)" % (worse(cc), worse(m)), worse(cc) < 0.5 * worse(m), (worse(cc), worse(m)))
+
+    # 3, 4: Strengthen colour, Contrast / light
+    f = u8(wall + grain).astype(np.float32) / 255.0
+    t0 = _t.time(); out, share = cc.strengthen_colour(f * np.array([1, .97, .93], np.float32), f, box, 1.5); t0 = _t.time() - t0
+    same = out == f; pad = 60; same[bx[0].start - pad:bx[0].stop + pad, bx[1].start - pad:bx[1].stop + pad] = True
+    check("v149 Strengthen colour: stronger in the box, the rest of the page untouched (%.2f s)" % t0, share > 0.1 and bool(same.all()) and np.abs(out - f)[bx].mean() > 0.005, (share, bool(same.all())))
+    asked, real = [], cc.restore_colour
+    cc.restore_colour = lambda ref, o, *a, **k: (asked.append(o.shape), real(ref, o, *a, **k))[1]
+    try: cc.strengthen_colour(f, f, box, 1.5)
+    finally: cc.restore_colour = real
+    check("v149 ... and only the part round the box is worked on", bool(asked) and asked[0][0] * asked[0][1] < 0.4 * H * W, asked)
+    area = cc.poly_mask(f.shape, [(.3, .3), (.5, .3), (.5, .5), (.3, .5)])
+    outside = cv2.dilate(area, np.ones((81, 81), np.uint8)) == 0
+    pict = np.random.default_rng(5).integers(0, 256, (H, W, 3)).astype(np.uint8)
+    moved = lambda mod: int((mod.to_u8(mod.adjust_tone(pict.astype(np.float32) / 255.0, 20, 10, area=area)[0]) != pict)[outside].sum())
+    m = mutant(("    moved = newL != L ", "    moved = newL > -1 "))
+    check("v149 Contrast / light: not one pixel outside the area changes (before: %d values)" % moved(m), moved(cc) == 0 < moved(m), (moved(cc), moved(m)))
+
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+    # 5: small boxes
+    r = g.room_for_tool((0.5, 0.5, 0.503, 0.502), (3000, 2000))
+    check("v149 a tiny box is widened round its middle to what the tools need", all(abs(v - 0.5015) < 0.008 for v in r[::2]) and round((r[2] - r[0]) * 2000) == g.SMALLEST_BOX == round((r[3] - r[1]) * 3000), r)
+    check("v149 ... at the page's corner it stays on the page; a big box is not touched", g.room_for_tool((0, 0, .001, .001), (3000, 2000))[:2] == (0.0, 0.0) and g.room_for_tool((.1, .2, .5, .6), (3000, 2000)) == (.1, .2, .5, .6))
+    page = u8(blue + grain); page[432:436, 349:353] = 245
+
+    def tiny(mod):
+        got = []
+        p = types.SimpleNamespace(_split_drag=False, _fill_at=None, _stroke=None, _lasso=None, img=object(), _rubber=(100, 100), delete=lambda t: None, on_ref=None, _click=None, _drag=None,
+                                  _to_img=lambda x, y: (0.5 + (x - 103) / 4.0 / W, 0.4817 + (y - 103) / 4.0 / H), on_box=lambda *b: got.append(b))
+        mod.ImagePane._release(p, types.SimpleNamespace(x=112, y=112))                                            # 12 px on the screen, 3 px of the page, 4 times enlarged
+        return got
+    got = tiny(g)
+    n = g.spots_fix(page.astype(np.float32) / 255.0, g.room_for_tool(got[0], page.shape))[1] if got else 0
+    check("v149 a small box dragged round a speck while zoomed in reaches the tool, and the speck goes", n == 1, (got, n))
+    m = gui_mutant(("            else:                                                    # (v0.37.54: a box under half", "            elif abs(a[0] - b[0]) > 0.005 and abs(a[1] - b[1]) > 0.005:                                                    # (v0.37.54: a box under half"))
+    check("v149 (mutant): small boxes dropped - noticed", not tiny(m))
+    # 7: undo
+    rng = np.random.default_rng(6)
+    pics = [rng.integers(0, 256, (400, 300, 3)).astype(np.uint8)]
+    for k in range(12):
+        q = pics[-1].copy(); y, x = int(rng.integers(0, 350)), int(rng.integers(0, 250)); q[y:y + 40, x:x + 40] = rng.integers(0, 256, 3)
+        if k == 5: q = 255 - q                                         # (a change of the whole page)
+        if k == 8: q = q[:, 20:]                                       # (a trim)
+        if k == 10: q = pics[-1].copy()                                # (nothing changed)
+        pics.append(q)
+
+    def undo_all(mod):
+        j = mod.Job(Path("a.png"), Path("a.png"))
+        for q in pics[:-1]: j.history.append((q, {}))
+        size = sum(e[0].part.nbytes if isinstance(e[0], mod.Patch) else e[0].nbytes for e in j.history)
+        j.history = list(j.history)                                    # (Reset page keeps the list and puts it back)
+        return size, all(np.array_equal(j.history.pop()[0], q) for q in reversed(pics[:-1])) and not j.history
+    size, exact = undo_all(g)
+    check("v149 Undo: 12 steps back are exact, and take %d%% of the memory" % (100 * size / sum(q.nbytes for q in pics[:-1])), exact and size < 0.45 * sum(q.nbytes for q in pics[:-1]), (size, exact))
+    m = gui_mutant(("        if self and isinstance(self[-1][0], Patch):", "        if False:"))
+    try: bad = undo_all(m)[1]
+    except Exception: bad = False
+    check("v149 (mutant): Undo gives back a part of a page - noticed", not bad)
+    # 8: Why?
+    sh = (900, 600, 3); cov = g.edit_covers
+    check("v149 Why? knows the hand fix at a spot: a box, a stroke, an outline, the whole page", cov({"box": (.2, .2, .4, .4)}, .3, .3, sh) and not cov({"box": (.2, .2, .4, .4)}, .5, .3, sh)
+          and cov({"pts": [(.2, .2), (.6, .2)], "width": .02}, .4, .205, sh) and not cov({"pts": [(.2, .2), (.6, .2)], "width": .02}, .4, .25, sh) and cov({"pts": [(.5, .5)], "width": .04}, .51, .5, sh)
+          and cov({"poly": [(.1, .1), (.5, .1), (.1, .5)]}, .2, .2, sh) and not cov({"poly": [(.1, .1), (.5, .1), (.1, .5)]}, .45, .45, sh) and cov({"whole": True}, .9, .9, sh))
+
+    # 6: a click with a colour that does not fit
+    def second_click(mod):
+        j = mod.Job(Path("a.png"), Path("a.png")); j.clean, j.report = page.copy(), {}
+        j.history.append((page // 2, {})); j.edits, j.last_fix, said = [{"kind": "fix", "box": box}], box, []
+        w = types.SimpleNamespace(black_mode=False, _paint=None, _cur=lambda: j, _other_tool=lambda: False, pane_c=types.SimpleNamespace(set_marks=lambda *a: None), _persist_edits=lambda q: None,
+                                  status=types.SimpleNamespace(cget=lambda k: "Nothing in the box", configure=lambda text: said.append(text)), _show_state=lambda q, t: said.append(t), fix_marked=lambda: None)
+
+        def undo(): j.clean, _r = j.history.pop(); j.edits.pop(); j.last_fix = None
+        w.undo_fix = undo
+        mod.App._set_ref(w, .5, .5)
+        return np.array_equal(j.clean, page) and len(j.edits) == 1 and len(j.history) == 1 and j.last_fix == box, said
+    ok, said = second_click(g)
+    check("v149 Stain: a clicked colour that does not fit leaves the first fix as it was, and says so", ok and "first fix is kept" in said[-1], said)
+    m = gui_mutant(("        if first is not None and len(job.edits) < len(first[2]):", "        if False:"))
+    check("v149 (mutant): the first fix is lost - noticed", not second_click(m)[0])
+
+    # 9, 10, 11: another folder / Start over / Quit
+    def left_open(mod):
+        shut = []
+        w = types.SimpleNamespace(_direct_after=None, _conv_batch=[1, 2], _conv_paused=True, _conv_next_issue="x", _paused=True, _run={"t0": 1}, _run_issue="x", _save_win="win", _close_save_win=shut.append)
+        mod.App._walk_off(w)
+        return not w._conv_batch and not w._conv_paused and shut == ["win"], not w._paused and w._run is None and w._run_issue is None
+    check("v149 other pages opened: a conversion's window and its lock on Next / Back go", left_open(g)[0])
+    check("v149 other pages opened: a paused run does not carry over", left_open(g)[1])
+    m = gui_mutant(('        if getattr(self, "_conv_batch", None):                          # v0.37.54', '        if False:                          # v0.37.54'),
+                   ("        self._paused, self._run, self._run_issue = False, None, None    # v0.37.54", "        pass    # v0.37.54"))
+    check("v149 (mutant): both carried over - noticed", left_open(m) == (False, False), left_open(m))
+    asked = []
+    real, g.ask_choice = g.ask_choice, lambda *a, **k: (asked.append(a[2]), "no")[1]
+    try:
+        js = [types.SimpleNamespace(conv=k < 55) for k in range(60)]
+        w = types.SimpleNamespace(_finalizing=False, _stash=lambda j: None, _page=lambda: None, _unfinal=lambda: [], jobs=js, _saving=lambda j: j.conv, auto_accept=False)
+        no = g.App._ok_to_drop(w, "Open other pages?", "Open")
+        w._saving = lambda j: False
+        check("v149 other pages while 55 are being converted: asked first (Keep working keeps them); nothing going on: not asked", no is False and len(asked) == 1 and "55 page(s)" in asked[0]
+              and g.App._ok_to_drop(w, "a", "b") is True, asked)
+    finally:
+        g.ask_choice = real
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    q = gui[gui.index('            if ans == "wait":'):][:420]
+    check("v149 Wait, then quit goes on with a paused conversion", 'if getattr(self, "_conv_paused", False):' in q and "self._conv_pause()" in q)
+
+    # 12: awake
+    asked = []
+    check("v149 the computer is kept awake while there is work and may sleep after it", g.keep_awake(True, asked.append) and g.keep_awake(False, asked.append) and asked == [0x80000001, 0x80000000], asked)
+    check("v149 ... a refusal is no error", g.keep_awake(True, lambda v: 1 / 0) is False)
+    work = lambda **k: g.App._working(types.SimpleNamespace(**dict(dict(auto_accept=False, _finalizing=False, _direct=[], _want_save=[], _conv_paused=False, jobs=[]), **k)))
+    check("v149 ... work is a run, a conversion, a save; not a paused conversion, not an open page", work(auto_accept=True) and work(_want_save=[1]) and work(_direct=[1]) and work(jobs=[types.SimpleNamespace(resave=True)])
+          and not work(_want_save=[1], _conv_paused=True) and not work(jobs=[types.SimpleNamespace(resave=False)]))
+
+    # 13: carry on; 14: recipes; 15: leftovers
+    with tempfile.TemporaryDirectory() as td_:
+        td = Path(td_); (td / "in").mkdir(); (td / "out").mkdir()
+
+        def opened(mod, answer, edits=()):
+            js = []
+            for k in range(5):
+                p = td / "in" / ("%d.jpg" % k); p.write_bytes(b"x"); os.utime(p, (1000, 1000))
+                j = mod.Job(p, Path("B") / p.name); js.append(j)
+                o = td / "out" / ("%d.webp" % k)
+                if k < 3: o.write_bytes(b"y"); os.utime(o, (900, 900) if k == 2 else (2000, 2000))              # (page 3's file is older than the page)
+            for k in edits: js[k].edits = [{"kind": "fix"}]
+            said = []
+            mod.ask_choice = lambda *a, **k: (said.append(a[2]), answer)[1]
+            w = types.SimpleNamespace(jobs=js, _out=lambda j: td / "out" / (j.path.stem + ".webp"), cleaner=types.SimpleNamespace(generation=3), canvas_era="off", _edit_sig=mod.App._edit_sig, _final_key=lambda j: ("cleaned", "x", "webp", 0, "off"))
+            w._saved_before = lambda: mod.App._saved_before(w)
+            return mod.App._carry_on(w), [j.state for j in js], said
+        n, st, said = opened(g, "yes")
+        check("v149 a half-done book: the pages saved before count as finished, a file older than its page does not", n == 2 and st == ["saved", "saved", "pending", "pending", "pending"] and "2 of these 5" in said[0], (n, st, said))
+        check("v149 ... Start again (or closing the question): every page is to do, as before", opened(g, "no")[:2] == (0, ["pending"] * 5))
+        check("v149 ... a page with fixes not saved yet is still to do", opened(g, "yes", edits=(0,))[1][:2] == ["pending", "saved"])
+        m = gui_mutant(("st.st_size > 0 and st.st_mtime >= src.stat().st_mtime", "st.st_size > 0"))
+        check("v149 (mutant): an old file counts as this page - noticed", opened(m, "yes")[0] == 3)
+        old = td / (g.WORK_PREFIX + "crash"); old.mkdir(); (old / "a.png").write_bytes(b"x")
+        for p in (old / "a.png", old): os.utime(p, (_t.time() - 1200,) * 2)
+        plat = g.sys.platform
+        try:
+            g.sys.platform = "linux"; a = g.clear_old_work(td)
+            g.sys.platform = "win32"; b = g.clear_old_work(td)
+        finally:
+            g.sys.platform = plat
+        check("v149 what a crash left behind goes at the next start on Windows (where a folder in use cannot be deleted), after a day elsewhere", (a, b, old.exists()) == (0, 1, False), (a, b))
+        Image.fromarray(page).save(td / "p.png")
+
+        def let_go(mod):
+            """The page is let go of (Start over) while the sample pages are measured for it."""
+            c, j = mod.Cleaner(), mod.Job(td / "p.png", Path("B/p.png"))
+            c._ensure_profile = lambda *a, **k: mod.App._release(None, j)
+            said, mod.log_error = [], lambda t_: said.append(t_)
+            with contextlib.redirect_stderr(io.StringIO()): c._do_page(j)
+            return not j.error and not said and j.done.is_set()
+        m = gui_mutant(("cc.clean_array(scan, opts, profile=prof", "cc.clean_array(job._f, opts, profile=prof"))
+        check("v149 a page let go of while it is got ready for cleaning is no error (found by pressing buttons at random)", let_go(g) and not let_go(m))
+    var = types.SimpleNamespace(v="png"); var.get = lambda: var.v; var.set = lambda v: setattr(var, "v", v)
+    own, rec = cc.Options(), cc.Options(vibrance=0.1)
+    w = types.SimpleNamespace(_own=(own, "webp", rec, "png"), opts=rec, fmt=var, cleaner=types.SimpleNamespace(set_options=lambda o: None), _default_opts=lambda: None)
+    g.App._leave_recipe(w)
+    check("v149 a recipe's settings and file type end with its book", w.opts is own and var.v == "webp" and w._own is None)
+    w._own, w.opts, var.v = (own, "webp", rec, "png"), cc.Options(vibrance=0.9), "jpg"
+    g.App._leave_recipe(w)
+    check("v149 ... what was changed by hand meanwhile stays", w.opts.vibrance == 0.9 and var.v == "jpg")
+
+
+def v150_one_ok_button():
+    """v0.37.55 ('What is the difference between approve and push to completed?' - none; 'Yes' to taking Approve out): the green Push to Completed is
+    the one OK button, and on a page in NEEDS REVIEW it still saves the page, marks it as looked at and brings in the next one."""
+    import types
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("v150 there is no Approve button", "btn_approve" not in gui and "approve_page" not in gui and 'text="Approve"' not in gui)
+
+    def flagged(k):
+        j = g.Job(Path("%d.png" % k), Path("%d.png" % k))
+        j.state, j.review = "saved", "check the colours"
+        return j
+
+    def push(mod):
+        js, saved, went = [flagged(0), flagged(1)], [], []
+        w = types.SimpleNamespace(jobs=js, idx=0, auto_accept=False, _finished=False, review_only=False, walk=True, _page=lambda: js[0], _stash=lambda j: None, _queue_save=saved.append,
+                                  _next_unsaved=lambda i: 1, refresh_strip=lambda: None, _goto=went.append, _saved_now=lambda j: True, status=types.SimpleNamespace(configure=lambda **k: None))
+        w._walk_accept = lambda j: mod.App._walk_accept(w, j)
+        mod.App.accept(w)
+        return mod.needs_check(js[0]), saved == [js[0]], went
+
+    def button():
+        got, conf = {}, lambda n: types.SimpleNamespace(configure=lambda **k: got.__setitem__(n, k))
+        j = flagged(0)
+        mod_ = types.SimpleNamespace(_finished=False, auto_accept=False, review_only=False, _page=lambda: j, btn_accept=conf("accept"), btn_back=conf("push"), _conv_locked=lambda: False)
+        g.App._set_decision_buttons(mod_)
+        return got["push"]
+    check("v150 Push to Completed on a page to review: off NEEDS REVIEW, saved, the next page comes in", push(g) == (False, True, [1]), push(g))
+    b = button()
+    check("v150 ... and the button is there for it: green, on, with that name", b == {"text": g.PUSH_DONE_TEXT, "style": "Save.TButton", "state": "normal"}, b)
+    m = gui_mutant(("            job.reviewed = job.reviewed or bool(job.review)\n            self._stash(job) ", "            self._stash(job) "))
+    check("v150 (mutant): the page stays in NEEDS REVIEW - noticed", push(m)[0] is True)
+
+
+def v151_queue_and_wrong_colour():
+    """v0.37.57: 'I hit return to queue. It went to pending review. I did this again for a second page and both disappeared'; and the text page whose yellow was
+    half gone and whose black letters were blue ('I don't think the cleaning buttons are working properly')."""
+    import types
+    rng = np.random.default_rng(5)
+    rgbs = lambda l: np.clip(cv2.cvtColor(l.astype(np.float32), cv2.COLOR_Lab2RGB), 0, 1)
+
+    # 1. a printed yellow block whose tint is weaker in one corner (ageing round it): the whole block is evened, not only its strong part
+    W = H = 1000
+    yy, xx = np.mgrid[0:H, 0:W]
+    block, weak = (xx >= 100) & (xx < 900) & (yy >= 100) & (yy < 900), (xx >= 480) & (yy < 480)
+    def page(paper, strong, pale, noise):
+        lab = np.empty((H, W, 3), np.float32); lab[:] = paper
+        lab[block], lab[block & weak] = strong, pale
+        return rgbs(lab + rng.normal(0, noise, lab.shape))
+    orig, clean = page((82, 12, 20), (83, 11, 29), (83, 11, 25), 0.8), page((94, 0, 8), (94, -1, 22), (94, 0, 9), 0.3)
+    def gap(mod):
+        b = to_lab(mod.even_tint_block(clean, orig, 1.0)[0])[..., 2]
+        return abs(float(b[200:400, 600:800].mean()) - float(b[600:800, 200:400].mean())), abs(float(b[:60].mean()) - 8)
+    g = gap(cc)
+    check("v151 a printed yellow block with a weak corner comes out one yellow (13 apart -> %.1f), the margin stays (%.1f)" % g, g[0] < 3 and g[1] < 1, g)
+    m = mutant(("TINT_RAGGED = 0.85", "TINT_RAGGED = 0.0"))
+    check("v151 (mutant): only the strong part counts - noticed", gap(m)[0] > 8, gap(m))
+    yy2 = np.hypot(yy - 500, xx - 500)
+    blob = np.where((yy2 < 330) & ~(weak & (yy2 > 150)), 1, 0).astype(np.uint8)
+    check("v151 ... a shape that is no rectangle is not made one", cc._whole_tint_block(blob, yy2 < 380, 0.5) is blob)
+    m = mutant(("for xs_ in (slice(x0, x0 + cw), slice(x1 - cw, x1)))[1] < 0.5:", "for xs_ in (slice(x0, x0 + cw), slice(x1 - cw, x1)))[1] < -1:"))
+    check("v151 (mutant): corners not looked at, the round shape is made square - noticed", m._whole_tint_block(blob, yy2 < 380, 0.5) is not blob)
+
+    # 2. black ink on deep orange paper that came out navy: black again, also its soft edge; a printed blue stays
+    ref, out = np.empty((400, 600, 3), np.float32), np.empty((400, 600, 3), np.float32)
+    ref[:], out[:] = (80, 12, 28), (95, 0, 8)
+    for sl, a_, b_ in (((slice(40, 140), slice(40, 240)), (30, 7, 1), (14, 8, -30)), ((slice(140, 141), slice(40, 240)), (52, 9, 13), (45, 3, -16)),
+                       ((slice(40, 140), slice(340, 540)), (34, 2, -22), (24, 6, -40))):
+        ref[sl], out[sl] = a_, b_
+    ref, out = rgbs(ref + rng.normal(0, .3, ref.shape)), rgbs(out + rng.normal(0, .3, out.shape))
+    ref, out = (cv2.resize(v, (1800, 1200), interpolation=cv2.INTER_NEAREST) for v in (ref, out))       # (the letter's edge: 3 px)
+    def darks(mod, chroma):
+        d = to_lab(mod.neutralise_darks(out.copy(), ref, 1.0, paper_chroma=chroma)[0])
+        return [float(np.hypot(*d[y0:y1, x0:x0 + 300, 1:].reshape(-1, 2).mean(0))) for y0, y1, x0 in ((180, 360, 240), (420, 423, 240), (180, 360, 1140))]
+    k = darks(cc, 30.0)
+    check("v151 deep orange paper: black ink that came out navy is black (%.1f), the edge of a letter too (%.1f), printed blue stays (%.1f)" % tuple(k), k[0] < 3 and k[1] < 7 and k[2] > 30, k)
+    check("v151 ... on ordinary aged paper nothing new happens", darks(cc, 18.0)[0] > 25, darks(cc, 18.0))
+    pale, pr = out.copy(), ref.copy()
+    pale[960:1140, 1020:1620], pr[960:1140, 1020:1620] = rgbs(np.full((1, 1, 3), (86, -3, -8), np.float32)), rgbs(np.full((1, 1, 3), (74, 8, 23), np.float32))
+    d = np.abs(cc.neutralise_darks(pale, pr, 1.0, paper_chroma=30.0)[0] - pale)[990:1110, 1050:1590].max()
+    check("v151 ... a pale blue tint on that paper stays pale blue (%.3f)" % d, d < 0.004, d)
+    navy = ref.copy(); navy[120:900, 120:720] = ref[120:420, 1020:1620].mean((0, 1))
+    d = np.abs(cc.neutralise_darks(out.copy(), navy, 1.0, paper_chroma=30.0)[0] - out)[180:360, 240:600].max()
+    check("v151 ... a page printed in dark blue ink stays blue (%.3f)" % d, d < 0.004, d)
+    m = mutant(("conf = np.maximum(conf, deep * own * mix *", "_c = np.maximum(conf, deep * own * mix *"))
+    check("v151 (mutant): the ink's own colour is not looked at - noticed", darks(m, 30.0)[0] > 25, darks(m, 30.0))
+
+    # 3. Stain with a clicked colour: a patch that is PALER than the page round it (a stain only darkens, so nothing was found)
+    pg = np.empty((900, 700, 3), np.float32); pg[:] = (93, 0, 22)
+    pg[100:400, 300:650] = (92, 0, 8)
+    pg[180:240, 380:440] = (60, 45, 30)                                                                    # a red print in the patch
+    for y in range(110, 390, 30):
+        pg[y:y + 5, 320:370] = (12, 0, 0)
+    pic = rgbs(pg + rng.normal(0, .4, pg.shape))
+    box, spot = (0.40, 0.09, 0.96, 0.47), (0.2, 0.7)
+    def stain(mod, ref_):
+        o, st = mod.fix_spot(pic, box, ref_)
+        l, l0 = to_lab(o), to_lab(pic)
+        far = np.abs(o - pic).max(-1); far[80:425, 278:675] = 0
+        return st["fixed_area"], float(l[300:360, 480:600, 2].mean()), float(np.abs(l - l0)[185:235, 385:435].mean()), float(l[111:114, 325:365, 0].mean()), float(far.max())
+    q = stain(cc, spot)
+    check("v151 Stain: a cream patch in a yellow page takes the clicked yellow (b* 8 -> %.1f)" % q[1], q[0] > 0.3 and abs(q[1] - 22) < 2, q)
+    check("v151 ... a red print in it stays (%.2f), letters stay black (L %.0f), nothing outside the box moves" % q[2:4], q[2] < 1.5 and q[3] < 20 and q[4] == 0, q)
+    check("v151 ... without a clicked colour nothing is guessed", stain(cc, None)[0] == 0)
+    blue = pic.copy(); blue[600:700, 50:200] = rgbs(np.full((1, 1, 3), (45, 10, -45), np.float32))[0, 0]
+    check("v151 ... and a colour far from everything in the box changes nothing", cc.fix_spot(blue, box, (0.17, 0.72))[1]["fixed_area"] == 0)
+    m = mutant(("        found = _match_ground(rgb, found, box, ref_xy)\n", "        pass\n"))
+    check("v151 (mutant): only a darker stain is looked for - noticed", stain(m, spot)[0] == 0 or stain(m, spot)[1] < 15, stain(m, spot))
+
+    # 3b. Stain with the mark ON the stain ('The stain remover is barely working': 0.37.54 read the stain beside the mark as clean ink)
+    pg = np.empty((1200, 900, 3), np.float32); pg[:] = (240, 228, 200)
+    for y in range(40, 1160, 40):
+        pg[y:y + 6, 60:840] = np.where((np.arange(780) // 9 % 2 == 0)[None, :, None], (25, 24, 22), pg[y:y + 6, 60:840])
+    pg += rng.normal(0, 1.5, (1200, 900, 1))
+    yy3, xx3 = np.mgrid[0:1200, 0:900]
+    b = np.clip((1 - np.hypot(yy3 - 600, xx3 - 450) / 150) * 2.0, 0, 1)[..., None]
+    good = np.clip(pg + .5, 0, 255).astype(np.uint8)
+    def lifted(mod, half, k):
+        dirty = np.clip(pg * (1 - b * k * np.array([.10, .24, .45])) + .5, 0, 255).astype(np.uint8)
+        o = mod.to_u8(mod.fix_spot(dirty.astype(np.float32) / 255.0, ((450 - half) / 900, (600 - half) / 1200, (450 + half) / 900, (600 + half) / 1200))[0]).astype(int)
+        z = (slice(600 - int(half * .7), 600 + int(half * .7)), slice(450 - int(half * .7), 450 + int(half * .7)))
+        ch = b[z][..., 0] > .3
+        return 1 - np.abs(o - good)[z][ch].mean() / np.abs(dirty.astype(int) - good)[z][ch].mean()
+    q = [lifted(cc, h_, k_) for h_ in (55, 100, 190) for k_ in (1.0, .45)]
+    check("v151 Stain: marked on it, on most of it or round it, strong or faint, a stain on paper goes (%s)" % ", ".join("%.0f%%" % (100 * v) for v in q), min(q) > 0.75, q)
+    m = mutant(("    inks = _drop_stained_inks(inks, small, (X0 * kk, Y0 * kk, X1 * kk, Y1 * kk))\n", ""), ("        found = _lift_paper(rgb, found, box)\n", "        pass\n"))
+    check("v151 (mutant): 0.37.54's tool, marked on the stain - noticed (%.0f%%)" % (100 * lifted(m, 55, 1.0)), lifted(m, 55, 1.0) < 0.5)
+
+    gg = gui_mutant()
+    if gg is None:
+        print("  skipped: tkinter is not installed"); return
+
+    # 3c. the Slider button while a fix tool is on
+    def slider(mod, view="slider", split=None):
+        w = types.SimpleNamespace(view_mode=view, why_mode=False, tool="fix", _split_pos=0.5, auto_accept=False, _finished=False, said="", _page=lambda: types.SimpleNamespace(conv=False, state="saved"))
+        w.pane_c = types.SimpleNamespace(split=split, _split_drawn=False)
+        w.pane_c.redraw = lambda: setattr(w.pane_c, "_split_drawn", w.pane_c.split is not None)
+        w._cur_tool, w._other_tool = lambda: w.tool, lambda: w.tool is not None
+        w._tools_off = lambda: setattr(w, "tool", None)
+        w.set_view = lambda v: setattr(w, "view_mode", v)
+        w.status = types.SimpleNamespace(configure=lambda **k: setattr(w, "said", k["text"]))
+        w._slider_place = lambda *a: mod.App._slider_place(w, *a)
+        mod.App.show_slider(w)
+        return w.pane_c._split_drawn, w.pane_c.split, w.tool, "drag the yellow handle" in w.said
+    check("v151 Slider clicked while a fix tool is on: the tool goes off and the slider is there", slider(gg) == (True, 0.5, None, True) == slider(gg, "side"), slider(gg))
+    check("v151 ... a handle left at the edge comes back to the middle", slider(gg, split=0.02)[1] == 0.5, slider(gg, split=0.02))
+    check("v151 ... the button does that", "command=self.show_slider," in (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8"))
+    m = gui_mutant(("        if self._cur_tool() is not None or self.why_mode:\n            self._tools_off()\n", ""))
+    check("v151 (mutant): the tool stays on and nothing shows - noticed", slider(m)[0] is False, slider(m))
+
+    # 4. Alt + click with Stain on: its clean colour, for the same area (it switched to the Pencil)
+    def alt(mod):
+        got, seen = [], []
+        job = types.SimpleNamespace(clean=np.zeros((9, 9, 3), np.uint8), spot_box=(0, 0, 1, 1), spot_ref=None, last_fix=None, last_paint={"poly": [1]}, edits=[], history=[], report={})
+        w = types.SimpleNamespace(fix_mode=True, tint_mode=False, black_mode=False, pencil_mode=False, _paint=None, _cur=lambda: job, _other_tool=lambda: False, _toggle_tool=got.append, _show_pencil=lambda: None,
+                                  _pencil_hex=lambda: "", var_tex=types.SimpleNamespace(get=lambda: False), status=types.SimpleNamespace(configure=lambda **k: None),
+                                  pane_c=types.SimpleNamespace(pick_next=False, set_marks=lambda *a: None))
+        w._set_ref = lambda x, y: mod.App._set_ref(w, x, y)
+        w.fix_marked = lambda: seen.append((job.spot_ref, w._paint))
+        mod.App.pick_colour(w, .5, .5)
+        return got, seen
+    check("v151 Alt + click with Stain on is its clean colour, in the area just marked", alt(gg) == ([], [((.5, .5), {"poly": [1]})]), alt(gg))
+    m = gui_mutant(("        if self.fix_mode and not self.pane_c.pick_next: ", "        if False: "))
+    check("v151 (mutant): it switches to the Pencil - noticed", alt(m)[0] == ["pencil"], alt(m))
+
+    # 5. Return to Queue: the page goes to QUEUE and stays there
+    def world(mod, states):
+        js = []
+        for k, st in enumerate(states):
+            j = mod.Job(Path("%d.png" % k), Path("%d.png" % k))
+            j.state, j.kept = ("pending" if st == "wait" else "saved"), st == "done"
+            j.mark = "Waiting" if st == "wait" else "Saved" if st == "done" else "Cleaned"
+            js.append(j)
+        w = types.SimpleNamespace(jobs=js, idx=0, auto_accept=False, _finished=False, review_only=False, _want_save=[], _direct=[], _direct_after=1, said=[], stashed=[], _nav_blocked=lambda: False,
+                                  _saved_now=lambda j: j.kept, _saving=lambda j: False, _converting_now=lambda: [], _convert_waiting=lambda: [], _run_view_on=lambda: False, _sync_counts=lambda: None)
+        w.status = types.SimpleNamespace(configure=lambda **k: w.said.append(k.get("text")))
+        w._stash = w.stashed.append
+        w._end_view = lambda t: setattr(w, "_finished", True)
+        w._goto = lambda k: (setattr(w, "idx", k), setattr(w, "_finished", False))
+        for n in ("_next_unsaved", "_can_requeue", "pull_queue", "_line_parts", "_completed_order", "_left_to_clean", "_queue_save"):
+            setattr(w, n, types.MethodType(getattr(mod.App, n), w))
+        return w
+    def back(mod, states=("done", "done", "done", "done")):
+        w, got = world(mod, states), []
+        for k in (1, 2):
+            w._goto(k)
+            if k == 2:
+                w.jobs[k].kept, w.jobs[k].mark = False, "Cleaned"                                       # (changed since it was saved: this one went to NEEDS REVIEW)
+            w.pull_queue()
+            got.append([sorted(x) for x in w._line_parts()])
+        return w, got
+    w, got = back(gg)
+    check("v151 Return to Queue: the page is in QUEUE, not in COMPLETED", got[0] == [[1], [], [0, 2, 3]], got)
+    check("v151 ... a second one (changed) too, not in NEEDS REVIEW, and the first is still there", got[1] == [[1, 2], [], [0, 3]], got)
+    check("v151 ... its change is kept first; with nothing else waiting the picture is empty, and it says where the page is",
+          w.stashed == [w.jobs[1], w.jobs[2]] and w._finished and "Page 3 is back in QUEUE" in w.said[-1], (w._finished, w.said))
+    check("v151 ... Clean all has them, and Pull from Completed does not", w._left_to_clean() == [w.jobs[1], w.jobs[2]] and sorted(w._completed_order()) == [0, 3])
+    w.pull_queue()
+    check("v151 ... pressed again on the empty picture nothing moves", w._finished and [sorted(x) for x in w._line_parts()] == got[1])
+    w._queue_save(w.jobs[1])
+    check("v151 ... pushed to COMPLETED it leaves QUEUE", [sorted(x) for x in w._line_parts()] == [[2], [], [0, 1, 3]], w._line_parts())
+    w, got = back(gg, ("done", "done", "done", "wait"))
+    check("v151 ... a page that waits to be cleaned comes in, not one you put back", w.idx == 3 and not w._finished and w._next_unsaved(3, back=False) == 3, w.idx)
+    w.jobs[3].kept, w.jobs[3].state = True, "saved"
+    check("v151 ... after the last waiting page, Push goes on with the pages you put back", w._next_unsaved(3) == 1, w._next_unsaved(3))
+    _w, bad = back(gui_mutant(("            job.requeued = True\n", "            pass\n")))
+    check("v151 (mutant): it only moves on to another page - noticed", bad[0][0] == [] and bad[1][0] == [], bad)
+    _w, bad = back(gui_mutant(("k in own or (k not in gone and j.mark in", "(k not in gone and j.mark in")))
+    check("v151 (mutant): the page is in no strip at all - noticed", bad[1][0] == [], bad)
+
+
+def v152_white_letters_on_covers():
+    """v0.37.58 (Crime Must Pay the Penalty 040, the cover): 'The tool is not doing anything at all when I use it on the True Cases... True cases should be white as
+    should the word balloon.' The bare paper of an aged cover comes out white by itself, and Stain makes it white when marked."""
+    H, W = 1200, 850
+    rng = np.random.default_rng(9)
+    def cover(paper, red, yellow, black, blue):
+        lab = np.empty((H, W, 3), np.float32); lab[:] = red
+        lab[60:300, 60:790] = yellow                                                                          # yellow title block
+        for k in range(8):                                                                                    # white letters on the red
+            lab[340:400, 80 + 90 * k:140 + 90 * k] = paper
+        lab[450:1150, 30:820] = blue
+        cv2.ellipse(lab, (560, 600), (190, 100), 0, 0, 360, tuple(float(v) for v in black), -1)
+        cv2.ellipse(lab, (560, 600), (182, 92), 0, 0, 360, tuple(float(v) for v in paper), -1)
+        for y in (565, 595, 625):                                                                             # lettering in the balloon
+            for x in range(450, 670, 18):
+                lab[y:y + 14, x:x + 5] = black
+        lab[500:900, 0:9] = paper                                                                             # the worn rim of the page
+        rgb = np.clip(cv2.cvtColor(lab, cv2.COLOR_LAB2RGB), 0, 1)
+        return np.clip(cv2.GaussianBlur(rgb, (0, 0), 0.7) + rng.normal(0, .006, rgb.shape).astype(np.float32), 0, 1)
+    scan = cover((75, 3, 12), (50, 50, 40), (74, -2, 50), (22, 1, -6), (52, -4, -18))
+    clean = cover((72, 9, 37), (40, 62, 52), (71, 2, 67), (3, 0, 0), (32, 2, -30))                             # as 0.37.57 left it: the paper three times as yellow
+    med = lambda im, y0, y1, x0, x1: np.median(to_lab(im)[y0:y1, x0:x1].reshape(-1, 3), axis=0)
+    spots = lambda im: [med(im, 345, 395, 85, 135), med(im, 535, 555, 500, 620), med(im, 100, 250, 100, 700), med(im, 1000, 1100, 100, 700), med(im, 550, 850, 2, 6), med(im, 566, 578, 451, 454)]
+    white = lambda c: c[0] > 92 and np.hypot(c[1], c[2]) < 5
+    same = lambda a, b: float(np.abs(a - b).max()) < 1.0
+    o, share = cc.whiten_bare_paper(clean, scan)
+    a, b = spots(clean), spots(o)
+    check("v152 cover: letters and balloon are white (%s, %s)" % tuple(np.round(v).tolist() for v in b[:2]), white(b[0]) and white(b[1]) and share > 0.01, (b[:2], share))
+    check("v152 ... yellow title, blue sky, the worn rim of the page and black lettering stay", all(same(a[k], b[k]) for k in (2, 3, 4)) and b[5][0] < 12, (a[2:], b[2:]))
+    gap = o[595:609, 455:670].reshape(-1, 3); q = cv2.cvtColor(gap[None].astype(np.float32), cv2.COLOR_RGB2LAB)[0]
+    check("v152 ... and no tan stays between the letters", float((np.hypot(q[:, 1], q[:, 2]) > 14).mean()) < 0.02, float((np.hypot(q[:, 1], q[:, 2]) > 14).mean()))
+    modern = scan.copy(); modern[100:120, 60:790] = 0.99
+    lid = scan.copy(); lid[:, -20:] = 0.99
+    check("v152 ... a white strip of scanner lid at the side does not count as that", cc.bare_paper(lid)[0] is not None)
+    check("v152 ... a page with a real white on it keeps its printed cream", cc.bare_paper(modern)[0] is None)
+    m = mutant(("    if col[0] > BARE_AGED_L or float(((L > col[0] + 4.0) & (C < 6.0))[my:-my, mx:-mx].mean()) > 0.003:", "    if False:"))
+    check("v152 (mutant): the printed cream is whitened - noticed", m.bare_paper(modern)[0] is not None)
+
+    mark = (0.10, 370 / 1200.0, 0.40, 385 / 1200.0)                                                           # a thin box along the middle of the first letters, as the owner drew it
+    o, st = cc.fix_spot(clean, mark, None, orig=scan)
+    check("v152 Stain on the letters: they come out white, whole, also where the box only crosses them", st.get("white") and white(med(o, 343, 350, 85, 135)) and white(med(o, 390, 397, 85, 135)), (st, med(o, 343, 350, 85, 135)))
+    check("v152 ... the letters and the balloon not marked stay as they were", same(med(o, 345, 395, 625, 680), med(clean, 345, 395, 625, 680)) and same(spots(o)[1], a[1]))
+    done = cc.whiten_bare_paper(clean, scan)[0]
+    check("v152 ... on white letters there is nothing more to do", not cc.fix_spot(done, mark, None, orig=scan)[1].get("white"))
+    m = mutant(("        found = _whiten_marked(rgb, orig, box)\n", "        found = None\n"))
+    check("v152 (mutant): 0.37.57's tool does nothing there - noticed", not white(med(m.fix_spot(clean, mark, None, orig=scan)[0], 345, 395, 85, 135)))
+    real = cc._fix_stain
+    try:
+        cc._fix_stain = lambda rgb, *k: (rgb + 0.004, 0.3)
+        check("v152 a change nobody can see is not called a fix", cc.fix_spot(np.full((400, 400, 3), 0.5, np.float32), (.2, .2, .6, .6))[1]["fixed_area"] == 0)
+    finally:
+        cc._fix_stain = real
+    src = Path(cc.__file__).read_text(encoding="utf-8")
+    k = src.index("out, bf = whiten_bare_paper(out, _refb)")
+    check("v152 the automatic step is for covers only", "if opts.cover and opts.color and not analyze_only" in src[k - 1400:k])
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("v152 the window gives Stain the original scan, when it is marked and when the page is cleaned again", gui.count("cc.fix_spot(") == 2 and gui.count(", orig=") == 2)
+
+
+def v158_printed_tint_is_not_paper():
+    """v0.37.64 (the owner's golden run on 0.37.63): Secret Romances 22, a printed pale green oval came out white with ragged grey patches; Secret Romances 21, a tan
+    strip stayed beside the white where the spine's shade falls; Air Force 15, the sky beside a whitened box turned pink."""
+    H, W = 1200, 850
+    rng = np.random.default_rng(21)
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    def cover(paper, tint, ground, black, shade=0.0):
+        lab = np.empty((H, W, 3), np.float32); lab[:] = ground
+        cv2.ellipse(lab, (420, 420), (330, 260), 0, 0, 360, tuple(float(v) for v in black), -1)
+        oval = np.zeros((H, W), np.uint8); cv2.ellipse(oval, (420, 420), (320, 250), 0, 0, 360, 1, -1)
+        drift = 2.5 * np.sin(xx / 60.0) * np.cos(yy / 70.0)                                                  # a tint is never quite even: part of it is nearer to paper
+        lab[oval > 0] = (np.array(tint, np.float32) + np.stack([drift, 0.6 * drift, 0 * drift], -1))[oval > 0]
+        lab[800:1100, 26:600] = black
+        lab[806:1094, 32:594] = paper
+        lab[806:1094, 32:594, 0] -= shade * np.clip((90.0 - xx[806:1094, 32:594]) / 58.0, 0, 1)              # the shade of the spine
+        for x in range(200, 560, 30):
+            lab[900:940, x:x + 8] = black
+        rgb = np.clip(cv2.cvtColor(lab, cv2.COLOR_LAB2RGB), 0, 1)
+        return np.clip(cv2.GaussianBlur(rgb, (0, 0), 0.7) + rng.normal(0, .005, rgb.shape).astype(np.float32), 0, 1)
+    scan = cover((82, 2, 21.5), (79, -6.5, 24.4), (72, 8, 62), (18, 1, 0), shade=15.0)
+    clean = cover((82, 5, 32), (90, -3, 4), (80, -4, 85), (3, 0, 0), shade=10.0)
+    med = lambda im, y0, y1, x0, x1: np.median(to_lab(im)[y0:y1, x0:x1].reshape(-1, 3), axis=0)
+    o = cc.whiten_bare_paper(clean, scan)[0]
+    inside = np.zeros((H, W), np.uint8); cv2.ellipse(inside, (420, 420), (305, 235), 0, 0, 360, 1, -1)
+    moved = lambda im: float((np.abs(im - clean).max(-1)[inside > 0] > 0.02).mean())
+    check("v158 a printed pale green oval is left alone, all of it", moved(o) < 0.001, moved(o))
+    white = lambda c: c[0] > 90 and np.hypot(c[1], c[2]) < 6
+    box, strip = med(o, 820, 880, 200, 560), med(o, 960, 1080, 37, 50)
+    check("v158 ... the bare paper on the same cover is white, up to its edge in the shade of the spine (%s, %s)" % (np.round(box).tolist(), np.round(strip).tolist()), white(box) and white(strip), (box, strip))
+    m = mutant(("            tint[c] = col[1] - ma > BARE_TINT and", "            tint[c] = False and"))
+    check("v158 (mutant): without the rule the oval is changed - noticed", moved(m.whiten_bare_paper(clean, scan)[0]) > 0.05)
+    m = mutant(("    for _ in range(int(round(0.04 * w.shape[1]))):\n        more = cv2.dilate(grown", "    for _ in range(0):\n        more = cv2.dilate(grown"))
+    check("v158 (mutant): the strip in the shade stays tan - noticed", not white(med(m.whiten_bare_paper(clean, scan)[0], 960, 1080, 37, 50)))
+    lab = np.empty((H, W, 3), np.float32); lab[:] = (45, -5, -30)
+    lab[200:500, 100:600] = (82, 1, 21.5); lab[700:850, 100:500] = (82, 6.5, 24)                              # paper, and paper that aged redder in one place
+    red = np.clip(cv2.cvtColor(lab, cv2.COLOR_LAB2RGB), 0, 1)
+    w, _c = cc.bare_paper(red)
+    check("v158 paper that has aged redder is still paper", w is not None and float(w[220:480, 120:580].mean()) > 0.9 and float(w[720:830, 120:480].mean()) > 0.5)
+    m = mutant(("            tint[c] = col[1] - ma > BARE_TINT and", "            tint[c] = abs(ma - col[1]) > BARE_TINT and"))
+    check("v158 (mutant): redder counted as print too (Startling 43, the title's outline) - noticed", float(m.bare_paper(red)[0][720:830, 120:480].mean()) < 0.1)
+
+    # the pale sky beside a box that was just made white
+    lab = np.empty((H, W, 3), np.float32); lab[:] = (68, -8, 9)
+    lab[:, :, 2] += 4 * np.sin(yy / 90.0)
+    lab[100:1100, 180:830] = (97, 0, 2)
+    sky = np.clip(cv2.cvtColor(lab, cv2.COLOR_LAB2RGB), 0, 1)
+    a0, a1, a2 = (float(np.median(to_lab(im)[150:1050, 90:160, 1])) for im in (sky, cc.even_cover_ground(sky, whitened=True)[0], cc.even_cover_ground(sky)[0]))
+    check("v158 the sky beside a whitened box keeps its colour (a %.1f -> %.1f)" % (a0, a1), abs(a1 - a0) < 1.0)
+    check("v158 (as in 0.37.63): counted as sky, the white pulls it to pink - noticed (%.1f)" % a2, a2 - a0 > 1.5, a2)
+    src = Path(cc.__file__).read_text(encoding="utf-8")
+    check("v158 the cleaning tells that step when it has whitened paper", 'even_cover_ground(out, whitened=rep.get("cover_paper", 0) > 0)' in src)
+
+
+def v159_black_ink_page():
+    """v0.37.65 (Love Tales 51, page 35: 'The Stain Tool is not removing any of this'): an advert in black ink, its paper yellow in patches with the pink print of the other
+    side showing through. Stain did next to nothing, and the cleaning made the yellow and pink stronger."""
+    H, W = 1500, 1030
+    rng = np.random.default_rng(35)
+    lab1 = lambda c: cv2.cvtColor(np.array([[c]], np.float32), cv2.COLOR_LAB2RGB)[0, 0]
+    def page(stain=True, panel=None, solid=True, blue=False):
+        im = np.empty((H, W, 3), np.float32); im[:] = lab1((84, 1, 6))
+        if stain:
+            m = np.zeros((H, W), np.float32); cv2.ellipse(m, (560, 700), (330, 520), 0, 0, 360, 1, -1)
+            m = cv2.GaussianBlur(m, (0, 0), 40)[..., None]
+            im = im * (1 - m) + lab1((85, -3, 27)) * m
+            t = np.zeros((H, W), np.uint8)
+            for y in (430, 520, 610):
+                cv2.putText(t, "HUORHT", (300, y), cv2.FONT_HERSHEY_DUPLEX, 3.0, 255, 14)
+            t = cv2.GaussianBlur(t.astype(np.float32) / 255.0, (0, 0), 2.5)[..., None]
+            im = im * (1 - t * (1 - lab1((86, 12, 4)) / lab1((92, 0, 4))))
+        if panel is not None:
+            im[90:1400, 80:950] = lab1(panel)
+        ink = np.zeros((H, W), np.uint8)
+        for y in range(400, 1360, 26):
+            cv2.putText(ink, "How to build a mighty body in only ten thrilling minutes a day", (110, y), cv2.FONT_HERSHEY_SIMPLEX, 0.72, 255, 2, cv2.LINE_AA)
+        if solid:
+            ink[110:330, 90:940] = 255
+            cv2.putText(ink, "HE-MAN", (190, 270), cv2.FONT_HERSHEY_DUPLEX, 5.0, 0, 26, cv2.LINE_AA)
+            ink[1100:1300, 700:900] = 0
+            ink[1100:1300:6, 700:900] = 255; ink[1101:1300:6, 700:900] = 255; ink[1102:1300:6, 700:900] = 255                    # a grey ground
+        ink = ink.astype(np.float32) / 255.0
+        im = im * (1 - ink[..., None]) + np.array([.09, .085, .085], np.float32) * ink[..., None]
+        if blue:
+            im[1370:1450, 100:900] = lab1((60, -8, -28))
+        return np.clip(cv2.GaussianBlur(im, (0, 0), 0.7) + rng.normal(0, .008, im.shape).astype(np.float32), 0, 1)
+    scan = page()
+    check("v159 the stained advert is a page in black ink", cc.black_ink_page(scan))
+    check("v159 ... a story page on a printed yellow panel is not, nor a page with a blue title", not cc.black_ink_page(page(False, (84, -4, 32), solid=False)) and not cc.black_ink_page(page(blue=True)))
+    box = (0.24, 0.24, 0.90, 0.46)
+    y0, y1, x0, x1 = 360, 690, 260, 910
+    paper = lambda im, a=y0, b=y1, c=x0, d=x1: (lambda l: l[l[:, 0] > 70])(to_lab(im)[a:b, c:d].reshape(-1, 3))
+    colour = lambda im: float(np.percentile(np.hypot(*(paper(im)[:, 1:] - np.median(paper(im)[:, 1:], axis=0)).T), 95))
+    out, st = cc.fix_spot(scan, box, orig=scan)
+    dark = to_lab(scan)[y0:y1, x0:x1, 0] < 25
+    check("v159 Stain takes the yellow and the pink off the paper (spread of colour %.1f -> %.1f)" % (colour(scan), colour(out)), st["fixed_area"] > 0.3 and colour(scan) > 9 and colour(out) < 3.0, st)
+    m_ = np.ones((H, W), bool); m_[int(box[1] * H) - 2:int(box[3] * H) + 2, int(box[0] * W) - 2:int(box[2] * W) + 2] = False
+    check("v159 ... the lettering stays, and nothing outside the mark moves", float(np.abs(to_lab(out)[y0:y1, x0:x1, 0] - to_lab(scan)[y0:y1, x0:x1, 0])[dark].mean()) < 3 and float(np.abs(out - scan)[m_].max()) == 0.0)
+    twice, st2 = cc.fix_spot(out, box, orig=scan)
+    check("v159 ... a second mark has next to nothing left to do", float((np.abs(twice - out).max(-1) > 0.03).mean()) < 0.01, st2)
+    m = mutant(("    found = _stain_on_black_page(rgb, orig, box, ref_xy)", "    found = None"))
+    check("v159 (mutant): 0.37.64's tool leaves the colour - noticed", colour(m.fix_spot(scan, box, orig=scan)[0]) > 6.0)
+
+    opts = cc.Options()
+    res, rep = cc.clean_array(scan.copy(), opts)
+    C = lambda im: float(np.percentile(np.hypot(*(lambda l: (l[l[:, 0] > 75][:, 1:] - np.median(l[l[:, 0] > 75][:, 1:], axis=0)).T)(to_lab(cv2.GaussianBlur(np.asarray(im, np.float32), (0, 0), 2)).reshape(-1, 3))), 97))
+    check("v159 the cleaning: one colour of paper all over (%.1f)" % C(res), rep.get("black_page", 0) > 0.02 and C(res) < 4.0, rep.get("black_page"))
+    check("v159 ... no warning, not taken for an almost empty page", not (rep.get("art_changed") or {}).get("flag") and "writing_darkened" not in rep)
+    m = mutant(("            if black_ink_page(rgb):\n                _l", "            if False:\n                _l"))
+    old = m.clean_array(scan.copy(), m.Options())[0]
+    check("v159 (mutant): without the step the stain stays in the cleaned page - noticed (%.1f)" % C(old), C(old) > 8.0)
+    grey = np.repeat(cv2.cvtColor(scan, cv2.COLOR_RGB2GRAY)[..., None], 3, 2)
+    white = np.clip(grey / 0.7, 0, 1)
+    check("v159 a page with pure white on it is not 'almost empty'", cc.page_line_share(white) > cc.FIDELITY_EMPTY_LINES)
+    m = mutant(("float(y.max()) <= 1.01 else 1.0", "float(y.max()) <= 0.999 else 1.0"))
+    check("v159 (mutant): the scale misread - noticed", m.page_line_share(white) < cc.FIDELITY_EMPTY_LINES)
+    import comic_cleaner_gui as g
+    u = lambda a: (np.clip(a, 0, 1) * 255 + 0.5).astype(np.uint8)
+    got = g.apply_edit(u(scan), u(scan), None, {"kind": "fix", "box": box, "ref": None})
+    check("v159 the same through the window's edit list", got is not None and colour(got[0].astype(np.float32) / 255.0) < 3.0)
+
+
+def v161_stain_down_to_the_paper():
+    """v0.37.66 ('The stain removal fix tool is still not right. It barely removes anything whereas earlier versions did a great job ... The goal is to restore the image
+    to its original state'): what is paper is read from the scan and goes all the way back to the page's clean paper; inks, flesh and grey print stay."""
+    H, W = 1000, 760
+    rng = np.random.default_rng(7)
+    rgbs = lambda l: np.clip(cv2.cvtColor(np.asarray(l, np.float32), cv2.COLOR_Lab2RGB), 0, 1)
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    st = np.clip(1.25 - xx / 330.0, 0, 1) * (0.75 + 0.25 * cv2.GaussianBlur(rng.random((H, W)).astype(np.float32), (0, 0), 30) / 0.5)       # the stain: strong at the left
+    def page(dl, da, db, base):
+        lab = np.empty((H, W, 3), np.float32); lab[:] = base
+        lab[..., 0] -= dl * st; lab[..., 1] += da * st; lab[..., 2] += db * st
+        return lab
+    scan, now = page(9, 5, 17, (90, 1, 10)), page(7, -3, 34, (93, 0, 6))             # (the cleaning leaves the stain yellow, as on the owner's page)
+    areas = dict(hair=(120, 240, 90, 230, (86, -7, 62), (88, -12, 82)), flesh=(300, 420, 90, 230, (76, 17, 26), (76, 19, 32)), green=(480, 600, 90, 230, (58, -24, 14), (56, -30, 16)),
+                 grey=(660, 780, 90, 230, (64, 1, 9), (64, 0, 5)))
+    for y0, y1, x0, x1, a, b in areas.values():
+        scan[y0:y1, x0:x1], now[y0:y1, x0:x1] = a, b
+    for im in (scan, now):
+        for y in range(840, 960, 24):
+            im[y:y + 8, 60:600] = (12, 0, 2)
+        im[60:62, 50:700] = im[960:962, 50:700] = (12, 0, 2)
+    n = rng.normal(0, .004, (H, W, 1)).astype(np.float32)
+    scan, now = np.clip(rgbs(scan) + n, 0, 1), np.clip(rgbs(now) + n, 0, 1)
+    med = lambda im, r: np.median(to_lab(im)[r[0]:r[1], r[2]:r[3]].reshape(-1, 3), axis=0)
+    paper, clean = (250, 780, 15, 70), (250, 780, 560, 740)
+    box = (0.0, 0.0, 0.62, 1.0)
+    off = lambda im: float(np.abs(med(im, paper) - med(now, clean)).max())
+    o, s = cc.fix_spot(now, box, None, orig=scan)
+    check("v161 a stained margin comes down to the page's own clean paper (%.0f away -> %.1f)" % (off(now), off(o)), off(o) < 6 and s and s.get("paper"), (med(now, paper), med(o, paper), med(now, clean), s))
+    moved = lambda im: {k: round(float(np.abs(med(im, a[:4]) - med(now, a[:4])).max()), 1) for k, a in areas.items()}
+    check("v161 ... yellow hair, flesh, green and grey print stay as they are", max(moved(o).values()) < 5, moved(o))
+    ink = np.s_[842:846, 80:440]
+    check("v161 ... black lettering stays black", float(o[ink].mean()) < 0.2, float(o[ink].mean()))
+    d = np.abs(o - now).max(-1); d[:, :int(0.62 * W) + 1] = 0
+    check("v161 ... nothing outside the box changes", float(d.max()) == 0)
+    o2, _s2 = cc.fix_spot(now, box, None, orig=None)
+    check("v161 without the scan nobody can tell paper from print: the older, careful way is used", not (_s2 or {}).get("paper"), _s2)
+    m = mutant(("    paper = _stain_off_paper(rgb, orig, box, ref_xy) ", "    paper = None "))
+    check("v161 (mutant): the paper step left out (0.37.65) - the stain stays, noticed", off(m.fix_spot(now, box, None, orig=scan)[0]) > 8, off(m.fix_spot(now, box, None, orig=scan)[0]))
+
+    pick = tuple(np.median(now[250:780, 15:70].reshape(-1, 3), axis=0) * 255)
+    t = cc.remove_tint(now, pick)[0]
+    check("v161 Remove tint leaves the page's own cream, not a cold grey (%.1f)" % med(t, paper)[2], med(t, paper)[2] > 3.5, med(t, paper))
+    mt = mutant(("    paper, clean = _tint_paper(f)\n", "    paper, clean = np.array([92.0, 0.0, 0.0], np.float32), True\n"))
+    check("v161 (mutant): taken down to grey (0.37.65) - noticed", med(mt.remove_tint(now, pick)[0], paper)[2] < 3.5, med(mt.remove_tint(now, pick)[0], paper))
+
+
+def v162_convert_cuts_the_website_banner():
+    """v0.37.66: 'If I convert an issue, it should still check if the "Read Comics Online" banner is at the bottom and needs to be removed'."""
+    import tempfile
+    from PIL import Image
+    H, W, B = 1600, 1069, 83
+    rng = np.random.default_rng(3)
+    def page(band):
+        a = np.full((H, W, 3), (200, 176, 148), np.uint8)
+        a = np.clip(a + rng.normal(0, 5, a.shape), 0, 255).astype(np.uint8)
+        cv2.rectangle(a, (60, 60), (W - 60, H - 160), (20, 20, 20), 3); cv2.rectangle(a, (63, 63), (W - 63, H - 163), (150, 190, 225), -1)
+        if band:
+            a[H - B:] = 0
+            cv2.putText(a, "Read more FREE comics on ReadComicOnline", (33, H - 30), cv2.FONT_HERSHEY_SIMPLEX, 1.4, (255, 255, 255), 3, cv2.LINE_AA)
+        return a
+    g = gui_mutant()
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        with_, without = page(True), page(False)
+        dark = without.copy(); dark[H - 400:] = 12                                                       # dark art to the foot of the page
+        for n_, a in (("b", with_), ("p", without), ("d", dark)):
+            Image.fromarray(a).save(td / (n_ + ".jpg"), quality=92); Image.fromarray(a).save(td / (n_ + ".png"))
+        found = {n_ + e: cc.footer_banner_px(td / (n_ + e)) for n_ in "bpd" for e in (".jpg", ".png")}
+        check("v162 the banner is found in the file, JPG and PNG; a plain page and dark art have none", all(abs(found["b" + e] - B) <= 3 and found["p" + e] == found["d" + e] == 0 for e in (".jpg", ".png")), found)
+        turned = Image.fromarray(np.rot90(with_).copy()); ex = Image.Exif(); ex[274] = 6
+        turned.save(td / "t.jpg", quality=92, exif=ex)
+        check("v162 ... also in a photo stored on its side", abs(cc.footer_banner_px(td / "t.jpg") - B) <= 3, cc.footer_banner_px(td / "t.jpg"))
+
+        def convert(mod, src, dst):
+            sv = mod.Saver(workers=1); sv.start()
+            sv.submit(dst, None, {}, cc.quality_for(dst.suffix[1:]), src.name, src=src, load="original", **({"copy_from": src} if cc.same_file_type(src, dst) else {}))
+            sv.q.join(); sv.quick.join()
+            return np.asarray(Image.open(dst).convert("RGB")), sv
+        if g is None:
+            print("  skipped: tkinter is not installed")
+        else:
+            for src, dst in (("b.jpg", "o1/b.webp"), ("b.png", "o2/b.webp"), ("b.jpg", "o3/b.jpg"), ("b.png", "o4/b.png")):
+                a, sv = convert(g, td / src, td / dst)
+                want = np.asarray(Image.open(td / src).convert("RGB"))[:H - B]
+                k = min(len(a), len(want))
+                off = float(np.abs(a[:k].astype(int) - want[:k]).mean())
+                check("v162 %s converted to %s: the banner is gone, the page above it is as it was (%.1f of 255 away)" % (src, dst[-4:], off), abs(len(a) - (H - B)) <= 3 and off < 4 and "website banner" in str(sv.done),
+                      (a.shape, off, sv.done, sv.errors))
+            convert(g, td / "p.jpg", td / "o5/p.jpg")
+            check("v162 a page without a banner of the wanted type is still the very same file", (td / "o5/p.jpg").read_bytes() == (td / "p.jpg").read_bytes())
+            a, _sv = convert(g, td / "p.jpg", td / "o6/p.webp")
+            check("v162 ... and converted whole to another type", a.shape[0] == H, a.shape)
+            m = gui_mutant(("cut = cc.footer_banner_px(src) if load == \"original\" and src is not None else 0", "cut = 0"))
+            check("v162 (mutant): Convert not looking for the banner (0.37.65) - noticed", convert(m, td / "b.jpg", td / "o7/b.webp")[0].shape[0] == H)
+            j = g.Job(td / "b.jpg", Path("b.jpg")); j.raw, j.conv, j.state = True, False, "saved"
+            c = types_ns(_unbake=lambda j: None, _replay=lambda j: None)
+            g.Cleaner._do_raw(c, j, 1, None)
+            check("v162 the fix tools on a converted page start from the page without the banner too", j.error is None and abs(j.clean.shape[0] - (H - B)) <= 3 and j.clean.shape == j.orig.shape and "website banner" in g.App._describe(j.report),
+                  (j.error, j.report))
+        o, rep = cc.clean_array(with_.astype(np.float32) / 255, cc.Options(convert_only=True))
+        check("v162 command line, --convert-only: cut there as well", abs(o.shape[0] - (H - B)) <= 3 and rep.get("footer_banner"), (o.shape, rep.get("notes")))
+
+
+def types_ns(**k):
+    import types
+    return types.SimpleNamespace(**k)
+
+
+def v163_the_tint_in_the_box_and_nothing_else():
+    """v0.37.67: 'We want to remove the color tint predominantly captured in the box but nothing else.' The box decides which tint; the paper goes all the way back;
+    skin, gold, green and hair of a near hue are not touched."""
+    import types
+    H, W = 1000, 760
+    rng = np.random.default_rng(11)
+    lab = np.empty((H, W, 3), np.float32); lab[:] = (93, 0, 6)                                  # the page's own cream
+    lab[:, :420] = (87, 1, 26)                                                                   # yellowed at the left (darker too)
+    lab[:, 420:560] = (91, 9, 4)                                                                 # pink show-through beside it
+    at = dict(flesh=(150, 270, 90, 230, (76, 18, 27)), gold=(320, 440, 90, 230, (70, 9, 46)), green=(490, 610, 90, 230, (74, -17, 24)), hair=(660, 780, 90, 230, (86, -7, 66)), flesh2=(150, 270, 260, 400, (83, 13, 25)))
+    for y0, y1, x0, x1, c in at.values():
+        lab[y0:y1, x0:x1] = c
+    for y in range(840, 960, 24):
+        lab[y:y + 8, 60:400] = (12, 0, 2)
+    truth = lab.copy(); g_ = np.ones((H, W), bool)
+    for y0, y1, x0, x1, _c in at.values():
+        g_[y0:y1, x0:x1] = False
+    g_[830:970] = False; g_[:, 420:] = False
+    f = np.clip(cv2.cvtColor(lab, cv2.COLOR_Lab2RGB) + rng.normal(0, .004, (H, W, 1)).astype(np.float32), 0, 1)
+    med = lambda im, r: np.median(to_lab(im)[r[0] + 6:r[1] - 6, r[2] + 6:r[3] - 6].reshape(-1, 3), axis=0)
+    box = (0.0, 0.0, 0.62, 1.0)                                                                  # mostly the yellow, a little of the pink
+    c = cc.find_tint(f, box)
+    cl = to_lab(np.float32([[c]]) / 255)[0, 0]
+    check("v163 the tint that covers most of the box is the yellow one", abs(cl[2] - 26) < 5 and abs(cl[1] - 1) < 3, (c, cl))
+    c2 = cc.find_tint(f, (0.56, 0.0, 0.73, 1.0)); cl2 = to_lab(np.float32([[c2]]) / 255)[0, 0]
+    check("v163 ... in a box on the pink it is the pink", cl2[1] > 6 and cl2[2] < 9, (c2, cl2))
+    check("v163 ... clean paper and white: none", cc.find_tint(f, (0.8, 0.1, 0.98, 0.9)) is None and cc.find_tint(np.ones((400, 300, 3), np.float32)) is None)
+    ar = np.zeros((H, W), np.uint8); ar[100:900, 430:470] = 255
+    c3 = cc.find_tint(f, box, ar)
+    check("v163 ... with the brush only what is under the stroke counts", c3 is not None and to_lab(np.float32([[c3]]) / 255)[0, 0][1] > 6, c3)
+
+    def after(mod):
+        o = mod.remove_tint(f, None, box)[0]
+        paper = np.median(to_lab(o)[g_], axis=0)
+        return o, float(np.abs(paper - (93, 0, 6)).max()), {k: round(float(np.abs(med(o, a) - med(f, a)).max()), 1) for k, a in at.items()}
+    o, off, moved = after(cc)
+    check("v163 the paper is the page's own paper again, its darkness gone as well (%.1f away)" % off, off < 2.5, off)
+    check("v163 ... skin (dark and pale), gold, green and hair stay exactly as they are", max(moved.values()) < 1.0, moved)
+    pk = np.s_[100:900, 440:465]
+    check("v163 ... the other tint in the box stays", float(np.abs(o[pk] - f[pk]).max()) < 0.03, float(np.abs(o[pk] - f[pk]).max()))
+    check("v163 ... lettering stays black", float(o[842:846, 80:380].mean()) < 0.2)
+    m = mutant(("    off=(3.5, 6.0), ", "    off=(35.0, 60.0), "))
+    check("v163 (mutant): any near hue counted as the tint (as before) - noticed", max(after(m)[2].values()) > 5, after(m)[2])
+    m = mutant(("    drop = float(np.clip((paper[0] - c[0]) / ct, 0.0, 1.0)) ", "    drop = 0.0 "))
+    check("v163 (mutant): the darkness of the tint left behind (as before) - noticed", after(m)[1] > 4, after(m)[1])
+
+    # the window: the mark decides while no colour is chosen; a chosen one goes first; the code box emptied: the mark decides again
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+    u8 = cc.to_u8(f)
+    def win(mod, rgb=None):
+        job = types.SimpleNamespace(clean=u8, ref=None, edits=[], baked=[], pre_tint=None)
+        w = types.SimpleNamespace(said=[], _paint=None, _cur=lambda: job, tint_rgb=rgb, tint_found=None, update_idletasks=lambda: None, _new_mark=lambda: None, BROAD=mod.App.BROAD, _cur_tool=lambda: "tint", _pct_of=lambda n: 100,
+                                  var_tint_back=types.SimpleNamespace(get=lambda: False), var_tint_strong=types.SimpleNamespace(get=lambda: True), shown=[])
+        w.status = types.SimpleNamespace(configure=lambda **k: w.said.append(k["text"])); w._show_tint = lambda: w.shown.append(w._tint_hex())
+        w._commit_edit = lambda new, key, msg, edit, **k: (job.edits.append(edit), w.said.append(msg))
+        w._shows, w._tint_hex = types.MethodType(mod.App._shows, w), types.MethodType(mod.App._tint_hex, w)
+        fn = getattr(mod.App.tint_marked, "__wrapped__", mod.App.tint_marked)
+        return w, job, lambda b: fn(w, b)
+    w, job, mark = win(g); mark(box)
+    check("v163 window: a box alone is enough; the fix holds the tint it found and the colour box shows it", len(job.edits) == 1 and tuple(job.edits[0]["rgb"]) == c and w.tint_rgb is None and w.shown == ["#%02X%02X%02X" % c], (job.edits, w.shown))
+    mark((0.56, 0.0, 0.73, 1.0))
+    check("v163 ... the next box decides anew", tuple(job.edits[1]["rgb"]) == c2, job.edits)
+    w, job, mark = win(g, c2); mark(box)
+    check("v163 ... a colour you chose is the one that goes", tuple(job.edits[0]["rgb"]) == c2, job.edits)
+    t = types.SimpleNamespace(tint_rgb=c2, tint_found=None, said=[], _show_tint=lambda: None, var_tint_hex=types.SimpleNamespace(get=lambda: "  ", set=lambda v: None), ent_tint=types.SimpleNamespace(configure=lambda **k: None))
+    t.status = types.SimpleNamespace(configure=lambda **k: t.said.append(k["text"]))
+    g.App._tint_typed(t, True)
+    check("v163 ... the Hex box emptied: the mark decides again", t.tint_rgb is None and "what you mark" in t.said[-1], t.said)
+
+
+def v160_finished_issue_left_alone():
+    """v0.37.66: 'If I do a Convert issue or clean issue and then after do a convert all or clean all... the already processed issue should not be retouched unless I tell
+    it to do so.' Convert all wrote the originals over the cleaned pages; a second Convert all un-converted every page, and Clean all then cleaned them."""
+    import types
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+
+    def world(mod, states, at=0, answer=False):
+        """states: per page "c" cleaned, "C" converted, "f" cleaned with a fix, "-" waiting, "q" cleaned and put back in QUEUE. Three pages an issue."""
+        js = []
+        for k, c in enumerate(states):
+            j = mod.Job(Path("x"), Path("Issue %d/p%d.png" % (k // 3 + 1, k)))
+            j.state, j.conv, j.requeued = ("saved" if c in "cfq" else "pending"), c == "C", c == "q"
+            j.edits = [{"kind": "fix", "box": (0, 0, 1, 1)}] if c == "f" else []
+            js.append(j)
+        w = types.SimpleNamespace(jobs=js, idx=at, _conv_batch=None, said=[], asked=[], queued=[], runs=[], auto_accept=False, _paused=False, canvas_era="off", out_dir=Path("out"),
+                                  fmt=types.SimpleNamespace(get=lambda: "webp"), _busy_now=lambda: False, _tools_off=lambda: None, _sync_counts=lambda: None, _stash=lambda j: None,
+                                  refresh_strip=lambda: None, show=lambda k: None, _save_progress_start=lambda q: None, _unraw=lambda j: None, _saving=lambda j: False)
+        w.status = types.SimpleNamespace(configure=lambda **k: w.said.append(k.get("text")), cget=lambda n: (w.said or [""])[-1])
+        w._page = lambda: js[w.idx]
+        w._ask_redo = lambda q, yes: (w.asked.append(yes), answer)[1]
+        w._queue_save = lambda j: w.queued.append(js.index(j))
+        w.clean_all_remaining = lambda issue=None: w.runs.append(issue)
+        w._issue_key, w._edit_sig = mod.App._issue_key, (lambda j: j.saved_sig)
+        for n in ("_final_key", "_due", "_out", "_changed_since_save", "_saved_now", "_handled", "_many_issues", "_issue_jobs", "_set_conv", "toggle_conv_issue", "toggle_conv_every", "clean_issue"):
+            setattr(w, n, types.MethodType(getattr(mod.App, n), w))
+        for j, c in zip(js, states):
+            j.final = w._final_key(j) if c in "cCfq" else None
+        return w
+    now = lambda w: "".join("C" if j.conv else "c" if j.state == "saved" else "-" for j in w.jobs)
+
+    def after_clean(mod):
+        w = world(mod, "ccc------"); w.toggle_conv_every(); return now(w), w.queued, w.asked
+    def after_all(mod):
+        w = world(mod, "CCCCCC"); w.toggle_conv_every(); return now(w), w.queued
+    check("v160 Clean issue, then Convert all: the cleaned issue is left alone, the others are converted", after_clean(g) == ("cccCCCCCC", [3, 4, 5, 6, 7, 8], []), after_clean(g))
+    w = world(g, "CCC------"); w.toggle_conv_every()
+    check("v160 Convert issue, then Convert all: the converted pages are not written again, and it says so", (now(w), w.queued) == ("CCCCCCCCC", [3, 4, 5, 6, 7, 8]) and "3 page(s) already cleaned or converted" in w.said[-1], (now(w), w.queued, w.said))
+    check("v160 Convert all a second time takes nothing off", after_all(g) == ("CCCCCC", []), after_all(g))
+    w = world(g, "cccCCC"); w.toggle_conv_every()
+    check("v160 everything done, some cleaned, some converted: Convert all changes nothing and does not ask", (now(w), w.queued, w.asked) == ("cccCCC", [], []) and "nothing is changed" in w.said[-1], w.said)
+    w = world(g, "c-c---"); w.toggle_conv_issue()
+    check("v160 Convert issue on a half-done issue takes the page that waits", (now(w), w.queued) == ("cCc---", [1]), (now(w), w.queued))
+    w = world(g, "qcc---"); w.toggle_conv_every()
+    check("v160 a page put back in QUEUE is taken", now(w) == "CccCCC" and 0 in w.queued, (now(w), w.queued))
+    w = world(g, "ccc---"); w.toggle_conv_issue()
+    y = world(g, "cfc---", answer=True); y.toggle_conv_issue()
+    check("v160 Convert issue on a cleaned issue asks; no leaves it, yes converts it, but never a page with your fixes", (now(w), w.queued, w.asked) == ("ccc---", [], ["Convert them"])
+          and (now(y), y.queued) == ("CcC---", [0, 2]), (now(w), w.asked, now(y), y.queued))
+    w = world(g, "CCC---"); w.clean_issue()
+    y = world(g, "CCC---", answer=True); y.clean_issue()
+    check("v160 Clean issue on a converted issue asks; no leaves it, yes cleans it", (now(w), w.runs, w.asked) == ("CCC---", [], ["Clean them"]) and (now(y), y.runs) == ("------", ["Issue 1"]), (now(w), w.runs, now(y), y.runs))
+    w = world(g, "C--CCC"); w.clean_issue()
+    check("v160 ... with pages still waiting it cleans those, without asking", (now(w), w.runs, w.asked) == ("C--CCC", ["Issue 1"], []), (now(w), w.runs, w.asked))
+    m = gui_mutant(("[j for j in pages if not self._handled(j)], len(pages), True, 0\n        if waits:", "list(pages), len(pages), True, 0\n        if waits:"))
+    check("v160 (mutant): as before, Convert all takes the cleaned pages too - noticed", after_clean(m) != after_clean(g))
+    m = gui_mutant(("            elif self._ask_redo(\"%s are already converted.", "            elif True or self._ask_redo(\"%s are already converted."))
+    check("v160 (mutant): a second Convert all un-converts without asking - noticed", after_all(m) != after_all(g))
+
+
+def v153_fix_tools_apart_from_cleaning():
+    """v0.37.59 ('Think about auto cleaning or converting as a separate process from the fix tools. ... The fix tools are used to further enhance the image'): the
+    tools work on a converted page as on a cleaned one, and do what they are pointed at."""
+    import json, tempfile, types
+    from PIL import Image
+    rng = np.random.default_rng(12)
+    rgbs = lambda l: np.clip(cv2.cvtColor(l.astype(np.float32), cv2.COLOR_Lab2RGB), 0, 1)
+
+    # 1. the plain version of each tool (cc.insist) where the careful one sees nothing to do
+    pg = np.empty((900, 700, 3), np.float32); pg[:] = (92, 0, 8)
+    pg[100:400, 60:340] = (55, 62, 45)                                                                        # rich red
+    pg[100:400, 380:640] = (70, 0, 0)                                                                         # grey
+    pg[500:800, 60:340] = (86, 2, 20)                                                                         # a pale tan patch
+    pg[500:800, 380:640] = (35, 10, -40)                                                                      # dark blue with white letters
+    for x in range(400, 620, 24):
+        pg[600:640, x:x + 7] = (95, 0, 0)
+    f = np.clip(rgbs(pg) + rng.normal(0, .004, (900, 700, 1)).astype(np.float32), 0, 1)
+    fr = lambda y0, y1, x0, x1: (x0 / 700.0, y0 / 900.0, x1 / 700.0, y1 / 900.0)
+    red, grey, tan, blue = fr(150, 350, 100, 300), fr(150, 350, 420, 600), fr(540, 760, 100, 300), fr(580, 660, 390, 630)
+    med = lambda im, b: np.median(to_lab(im)[int(b[1] * 900):int(b[3] * 900), int(b[0] * 700):int(b[2] * 700)].reshape(-1, 3), axis=0)
+    ch = lambda c: float(np.hypot(c[1], c[2]))
+    o, say = cc.insist("colour", f, red)
+    check("v153 Strengthen on a colour that is rich already makes it stronger (%.0f -> %.0f)" % (ch(med(f, red)), ch(med(o, red))), ch(med(o, red)) > ch(med(f, red)) + 3, say)
+    o, say = cc.insist("colour", f, grey)
+    check("v153 ... on grey there is no colour to strengthen, and it says so", o is None and "no colour" in say, say)
+    o, say = cc.insist("fix", f, tan)
+    check("v153 Stain on a patch that is only a little darker brings it to the colour round it or white", o is not None and med(o, tan)[0] > 89 and ch(med(o, tan)) < 12, (say, None if o is None else med(o, tan)))
+    out = np.abs(o - f).max(-1); out[530:770, 90:310] = 0
+    check("v153 ... and nothing outside the mark", float(out.max()) == 0)
+    o, say = cc.insist("setblack", f, None, pt=((red[0] + red[2]) / 2, (red[1] + red[3]) / 2))
+    check("v153 True black on a red patch turns that patch black, only that one", med(o, red)[0] < 5 and abs(med(o, blue)[0] - med(f, blue)[0]) < 1, med(o, red))
+    m_ = np.zeros((900, 700), np.uint8); m_[150:350, 100:300] = 255
+    o, say = cc.insist("eraser", f, mask=m_)
+    check("v153 Eraser on printed colour erases it", o is not None and ch(med(o, red)) < 14, say)
+    o, say = cc.insist("bold", f, blue)
+    check("v153 Bold text on white letters on blue: they grow", o is not None and float((to_lab(o)[600:640, 400:616, 0] > 60).mean()) > 1.15 * float((to_lab(f)[600:640, 400:616, 0] > 60).mean()), say)
+    check("v153 a change of a few pixels does not count as one", not cc.seen(f, f + 0.001) and not cc.seen(f, np.where((np.arange(700) < 3)[None, :, None], f + 0.1, f), np.ones((900, 700), np.uint8), 0.03))
+
+    # 2. Fill area on printed dots, on solid black
+    dots = np.full((600, 600, 3), 0.9, np.float32)
+    yy, xx = np.mgrid[0:600, 0:600]
+    dots[(yy > 60) & (yy < 540) & (xx > 60) & (xx < 540) & (np.hypot(yy % 16 - 8, xx % 16 - 8) < 6.0)] = (0.3, 0.5, 0.8)
+    dots[250:350, 300:420] = 0.05
+    u = cc.to_u8(dots)
+    area = lambda fn, x, y: 0.0 if fn(u, x, y) is None else float((fn(u, x, y) > 0).mean())
+    any_ = lambda u_, x, y: cc.fill_area_any(u_, x, y, 12.0)
+    old = lambda u_, x, y: cc.fill_area(u_, x, y, tol=12.0)
+    check("v153 Fill area on printed dots takes the dotted area, not one dot (%.2f%% -> %.0f%% of the page)" % (100 * area(old, .2, .2), 100 * area(any_, .2, .2)), area(old, .2, .2) < 0.01 and area(any_, .2, .2) > 0.3)
+    check("v153 ... on solid black it takes the black shape (%.1f%%)" % (100 * area(any_, .6, .5)), area(old, .6, .5) == 0 and 0.028 < area(any_, .6, .5) < 0.04, (area(old, .6, .5), area(any_, .6, .5)))
+
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+
+    # 3. a converted page opened for the tools: the original, pixel for pixel, no cleaning
+    def convert(mod):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "p1.png"
+            Image.fromarray(cc.to_u8(f)).save(p)
+            j = mod.Job(p, Path("p1.png"))
+            j.raw, j.state, j.edits = True, "saved", [{"kind": "colour", "box": red, "anyway": 1, "strength": 1.0}]
+            j.want_sig = mod.job_sig(j)
+            c = types.SimpleNamespace(generation=3, opts=cc.Options(), _from_kept=lambda *a: False, _unbake=lambda j: None, _replay=mod.Cleaner._replay, cleaned=[], _group={}, profile=None,
+                                      _ensure_profile=lambda *a: None, _profile_note=lambda *a: None, _keep=lambda *a: None, on_flagged=None)
+            c._do_raw = lambda *a: mod.Cleaner._do_raw(c, *a)
+            mod.Cleaner._do_page(c, j)
+            return j, bool(np.array_equal(j.base, cc.to_u8(f))), float(np.abs(j.clean.astype(int) - j.base).max())
+    j, same, moved = convert(g)
+    check("v153 a converted page under a fix tool: its picture is the original, exactly; the fixes are on it", same and moved > 5 and len(j.edits) == 1 and not j.error and j.done.is_set(), (same, moved, j.error))
+    m = gui_mutant(('            if getattr(job, "raw", False):\n                self._do_raw(job, gen, want)\n                return\n', ""))
+    check("v153 (mutant): the automatic cleaning runs on it - noticed", convert(m)[1] is False)
+    a = g.Job(Path("a.png"), Path("a.png")); s0 = g.job_sig(a); a.raw = True
+    check("v153 a cleaned picture is never taken for the converted one", s0 != g.job_sig(a))
+
+    def app(mod, **kw):
+        js = [mod.Job(Path("%d.png" % k), Path("%d.png" % k)) for k in range(3)]
+        for j_ in js:
+            j_.conv = True
+        w = types.SimpleNamespace(jobs=js, idx=0, auto_accept=False, _finished=False, _conv_batch=None, said=[], opened=[], queued=[], _edits_db={}, fmt=types.SimpleNamespace(get=lambda: "webp"),
+                                  _conv_locked=lambda: False, _saving=lambda j_: False, _tools_off=lambda: None, _sync_counts=lambda: None, _out=lambda j_: Path("out") / j_.rel, _busy_now=lambda: False,
+                                  _stash=lambda j_: None, refresh_strip=lambda: None, show=lambda k: None, canvas_era="off", _save_progress_start=lambda q: None, fmt_label=types.SimpleNamespace(get=lambda: "WebP"))
+        w.status = types.SimpleNamespace(configure=lambda **k: w.said.append(k.get("text")), cget=lambda n: (w.said or [""])[-1])
+        w._prepare_tools = w.opened.append
+        w._queue_save = w.queued.append
+        w._edit_sig, w._persist_edits = mod.App._edit_sig, lambda j_: None
+        w._handled = lambda j_: False                                                                       # (v0.37.66: every page asked for; v160 is about which are)
+        for n in ("_page", "_fix_converted", "_unraw", "_final_key", "_due", "_changed_since_save", "_convert_blocks", "_raw_blocks", "_set_conv"):
+            setattr(w, n, types.MethodType(getattr(mod.App, n), w))
+        return w
+    w = app(g)
+    j = w.jobs[0]; j.final = w._final_key(j)
+    ok = w._fix_converted("fix")
+    check("v153 Stain clicked on a converted page opens it for the tool; it still counts as converted and saved", ok and w.opened == ["fix"] and j.raw and not j.conv and not w._due(j), (w.opened, j.raw, w._due(j)))
+    check("v153 ... the automatic settings stay off it", w._raw_blocks() and "converted, not cleaned" in w.said[-1])
+    w._unraw(j)
+    check("v153 ... left without a fix it is a converted page again", j.conv and not j.raw and not w._due(j))
+    w._fix_converted("fix"); j.edits = [{"kind": "fix", "box": (0, 0, 1, 1)}]; w._unraw(j)
+    check("v153 ... with a fix it stays, and is to be saved", j.raw and not j.conv and w._due(j))
+    w._set_conv(list(w.jobs), "all") if not all(k.conv for k in w.jobs) else None
+    check("v153 Convert all does not write over the page with your fixes", j.raw and not j.conv and j not in w.queued and len(j.edits) == 1 and "left as they are" in w.said[-1], w.said[-1])
+    m = gui_mutant(("        pages = [j for j in pages if not any(j is k for k in kept_)]\n", ""))
+    w = app(m); j = w.jobs[0]; w._fix_converted("fix"); j.edits = [{"kind": "fix", "box": (0, 0, 1, 1)}]; w._set_conv(list(w.jobs), "all")
+    check("v153 (mutant): it does - noticed", j.conv)
+
+    # 4. in the window's tools: nothing to see from the careful tool, so the plain one works, is noted as such, and gives the same again on a re-clean
+    def strengthen(mod):
+        u8 = cc.to_u8(f)
+        job = types.SimpleNamespace(clean=u8, ref=None, base=u8, keepcol=None, edits=[], history=[], report={}, last_fix=None)
+        w = types.SimpleNamespace(_paint=None, said=[], _cur=lambda: job, _strength=lambda: 1.0, _cur_tool=lambda: "colour", update_idletasks=lambda: None, BROAD=mod.App.BROAD)
+        w.status = types.SimpleNamespace(configure=lambda **k: w.said.append(k["text"]))
+        def commit(new, key, msg, edit, **k):
+            job.clean = cc.to_u8(new); job.edits.append(edit); w.said.append(msg)
+        w._commit_edit = commit
+        w._insist = types.MethodType(mod.App._insist, w) if hasattr(mod.App, "_insist") else None
+        w._shows = types.MethodType(mod.App._shows, w)
+        real = cc.strengthen_colour
+        try:
+            cc.strengthen_colour = lambda ref_, cur, box, s: (cur + 0.0005, 0.5)                              # ('already at its strongest')
+            mod.App.colour_marked.__wrapped__(w, red) if hasattr(mod.App.colour_marked, "__wrapped__") else mod.App.colour_marked(w, red)
+        finally:
+            cc.strengthen_colour = real
+        return job, u8
+    job, u8 = strengthen(g)
+    check("v153 the window: a tool that would change nothing you can see does it anyway", len(job.edits) == 1 and job.edits[0].get("anyway") and cc.seen(u8.astype(np.float32) / 255, job.clean.astype(np.float32) / 255), job.edits)
+    r_ = g.apply_edit(u8, None, u8, json.loads(json.dumps(job.edits[0])))
+    check("v153 ... and the remembered fix gives the same picture when it is put back", r_ is not None and np.array_equal(r_[0], job.clean))
+    m = gui_mutant(('            self._insist("colour", box, strength)\n', '            pass\n'))
+    check("v153 (mutant): it says something and does nothing - noticed", not strengthen(m)[0].edits)
+
+
+def v154_remove_tint():
+    """v0.37.60 ('would we benefit from a color removal option? For example, something like removal of yellow tint'; 'I would prefer a picker box like we use for
+    color'): the colour the person picked is taken out where they mark; nothing is guessed."""
+    import json, types
+    rng = np.random.default_rng(4)
+    rgbs = lambda l: np.clip(cv2.cvtColor(l.astype(np.float32), cv2.COLOR_Lab2RGB), 0, 1)
+    pg = np.empty((900, 700, 3), np.float32); pg[:] = (92, 1, 20)                    # yellowed paper
+    pg[60:260, 60:330] = (82, 0, 66)                                                 # a printed yellow title
+    pg[60:260, 370:640] = (52, 64, 46)                                               # red
+    pg[320:520, 60:330] = (45, 4, -38)                                               # blue
+    pg[320:520, 370:640] = (95, 0, 0)                                                # white already
+    for y in range(600, 840, 24):
+        pg[y:y + 9, 80:620] = (6, 1, 2)                                              # black lettering
+    f = np.clip(rgbs(pg) + rng.normal(0, .004, (900, 700, 1)).astype(np.float32), 0, 1)
+    at = dict(paper=(560, 590, 80, 600), title=(90, 230, 90, 300), red=(90, 230, 400, 610), blue=(350, 490, 90, 300), white=(350, 490, 400, 610))
+    med = lambda im, n: np.median(to_lab(im)[at[n][0]:at[n][1], at[n][2]:at[n][3]].reshape(-1, 3), axis=0)
+    ch = lambda c: float(np.hypot(c[1], c[2]))
+    pick = cc.pick_colour(f, (0.5, 0.64))
+    o, share, why = cc.remove_tint(f, pick)
+    check("v154 the picked yellow goes out of the paper (colour %.0f -> %.1f), and it gets no darker" % (ch(med(f, "paper")), ch(med(o, "paper"))), ch(med(o, "paper")) < 2 and med(o, "paper")[0] >= med(f, "paper")[0] and not why, why)
+    moved = {n: float(np.abs(med(o, n) - med(f, n)).max()) for n in ("title", "red", "blue", "white")}
+    check("v154 ... a printed yellow title, red, blue and white stay as they are", max(moved.values()) < 1.5, moved)
+    ink = np.s_[600:609, 100:600]
+    check("v154 ... black lettering stays black", float(np.abs(o[ink] - f[ink]).max()) < 0.02)
+    o2, _s, _w = cc.remove_tint(f, pick, None, 1.0, False)
+    check("v154 'Keep strong colour' off: the yellow title loses its yellow too (%.0f -> %.0f); blue still stays" % (ch(med(f, "title")), ch(med(o2, "title"))), ch(med(o2, "title")) < 6 and np.abs(med(o2, "blue") - med(f, "blue")).max() < 1.5)
+    o3, _s, _w = cc.remove_tint(f, pick, None, 0.5)
+    check("v154 Strength 50 takes about half of it (%.0f -> %.0f)" % (ch(med(f, "paper")), ch(med(o3, "paper"))), 0.4 < ch(med(o3, "paper")) / ch(med(f, "paper")) < 0.6)
+    b = (0.1, 0.61, 0.5, 0.66)
+    o4, _s, _w = cc.remove_tint(f, pick, b)
+    out = np.abs(o4 - f).max(-1); out[int(.61 * 900):int(np.ceil(.66 * 900)) + 1, 70:351] = 0
+    check("v154 a box: nothing outside it changes, inside the tint goes", float(out.max()) == 0 and ch(np.median(to_lab(o4)[560:585, 100:320].reshape(-1, 3), axis=0)) < 3)
+    for c, n in (((128, 128, 128), "grey"), ((250, 250, 250), "white"), ((3, 3, 4), "black")):
+        o5, s5, w5 = cc.remove_tint(f, c)
+        check("v154 %s picked: nothing changes and it says there is no tint in that colour" % n, s5 == 0 and np.array_equal(o5, f) and "no tint" in w5, w5)
+    _o, s6, w6 = cc.remove_tint(f, pick, (at["blue"][2] / 700., at["blue"][0] / 900., at["blue"][3] / 700., at["blue"][1] / 900.))
+    check("v154 marked where none of that colour is: it says so", s6 == 0 and "none of that colour" in w6, w6)
+    m = mutant(("            w = w * np.clip(1.0 - (t - more_strong * (st[0] * ct + st[1])) / (st[2] * ct + st[3]), 0, 1)\n", "            pass\n"))
+    check("v154 (mutant): strong colour not kept - noticed", np.abs(med(m.remove_tint(f, pick)[0], "title") - med(f, "title")).max() > 20)
+    faded = f.copy(); faded[60:260, 60:330] = rgbs(np.full((200, 270, 3), (78, -3, 47), np.float32))          # (the title of the owner's cover: faded print, only twice the tint)
+    keep_ = lambda mod: ch(np.median(to_lab(mod.remove_tint(faded, (194, 164, 130))[0])[90:230, 90:300].reshape(-1, 3), axis=0))
+    check("v154 a faded printed yellow, a little over twice the picked tint, stays whole (47 -> %.0f)" % keep_(cc), keep_(cc) > 46)
+    m = mutant(("    strong=(1.15, 3.0, 0.25, 4.0), ", "    strong=(2.5, 4.0, 0.5, 8.0), "), ("    off=(3.5, 6.0), ", "    off=(35.0, 60.0), "))
+    check("v154 (mutant): a loose limit takes much of it - noticed", keep_(m) < 42)
+    m = mutant(("    off=(3.5, 6.0), ", "    off=(350.0, 600.0), "), ("    dark=(9.0, 17.0), ", "    dark=(90.0, 170.0), "))
+    check("v154 (mutant): every hue loses some of it - noticed", np.abs(med(m.remove_tint(f, pick)[0], "red") - med(f, "red")).max() > 1.5 or np.abs(m.remove_tint(f, pick, None, 1.0, False)[0][ink] - f[ink]).max() > 0.004)
+
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+    # the panel
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    check("v154 Remove tint (R) is in the Clean group, with Brush, Box and Fill area and a Strength", ("tint", "Remove tint", "R") in g.GROUP_TOOLS["clean"] and g.TOOL_MODES["tint"] == g.TOOL_MODES["fix"]
+          and g.STRENGTH_UI["tint"] == (10, 100, "strength") and g.PAINTABLE["tint"] == "untint" and '("r", self.toggle_tint_mode)' in gui)
+
+    # the window's tool: what it does is remembered, put back the same, and Put back brings the page back as it was
+    u8 = cc.to_u8(f)
+
+    def win(mod):
+        job = types.SimpleNamespace(clean=u8, ref=None, base=u8, base_report={}, plain=None, keepcol=None, pre_tint=None, edits=[], baked=[], history=[], report={}, last_fix=None)
+        w = types.SimpleNamespace(said=[], _paint=None, _cur=lambda: job, tint_rgb=None, back=False, strong=True, pct=100, update_idletasks=lambda: None, _new_mark=lambda: None, BROAD=mod.App.BROAD, _cur_tool=lambda: "tint")
+        w.var_tint_back = types.SimpleNamespace(get=lambda: w.back); w.var_tint_strong = types.SimpleNamespace(get=lambda: w.strong)
+        w.status = types.SimpleNamespace(configure=lambda **k: w.said.append(k["text"]))
+        w._pct_of = lambda n: w.pct
+        def commit(new, key, msg, edit, **k):
+            job.clean = cc.to_u8(new); job.edits.append(edit); w.said.append(msg)
+        w._commit_edit = commit
+        for n in ("_shows", "_tint_hex"):
+            setattr(w, n, types.MethodType(getattr(mod.App, n), w))
+        fn = getattr(mod.App.tint_marked, "__wrapped__", mod.App.tint_marked)
+        w.mark = lambda box=None: fn(w, box)
+        return w, job
+    w, job = win(g)
+    w._show_tint = lambda: None
+    w.mark((at["white"][2] / 700., at["white"][0] / 900., at["white"][3] / 700., at["white"][1] / 900.))
+    check("v154 no colour chosen and no tint in the mark: it says so and changes nothing", not job.edits and "No pale tint" in w.said[-1], w.said)
+    w.back = True; w.mark((.1, .1, .5, .5))
+    check("v154 Put back before anything was taken out: says so", not job.edits and "no tint has been taken out" in w.said[-1], w.said)
+    w.back = False; w.tint_rgb = pick; w.mark(None)
+    taken = job.clean
+    check("v154 Apply to whole page: one fix, with the picked colour in it", len(job.edits) == 1 and job.edits[0].get("whole") is True and tuple(job.edits[0]["rgb"]) == tuple(pick) and job.pre_tint is u8, job.edits)
+    w.back = True; bx = (0.2, 0.62, 0.6, 0.66); w.mark(bx)
+    inner = np.s_[565:588, 160:400]
+    check("v154 Put back: the marked place is as it was, the rest stays without the tint", len(job.edits) == 2 and np.array_equal(job.clean[inner], u8[inner]) and np.array_equal(job.clean[:500], taken[:500]), job.edits)
+    live = job.clean.copy()
+
+    def again(mod, edits):
+        j = mod.Job(Path("p.png"), Path("p.png")); j.base = j.clean = u8.copy(); j.base_report = {}; j.report = {}
+        j.edits = json.loads(json.dumps(edits)); mod.Cleaner._replay(j)
+        return j.clean
+    check("v154 saved and put on again: the same picture", np.array_equal(again(g, job.edits), live))
+    check("v154 a Put back whose 'take out' has been removed from the list changes nothing", np.array_equal(again(g, job.edits[1:]), u8))
+    m = gui_mutant(("                        job.pre_tint = job.clean\n", "                        pass\n"))
+    check("v154 (mutant): the page before it is not kept on a re-clean - noticed", not np.array_equal(again(m, job.edits), live))
+    names = [g.edit_label(e) for e in job.edits]
+    check("v154 the list of fixes names them", "taken out" in names[0] and "#" in names[0] and "put back" in names[1].lower(), names)
+    check("v154 turning or trimming the page keeps Put back lined up", "pre_tint" in g.ALIGNED)
+
+    # Alt + click with Remove tint on fills ITS colour box, and leaves Add colour's alone
+    def alt(mod):
+        w = types.SimpleNamespace(tint_mode=True, fix_mode=False, tint_rgb=None, pencil_rgb=(1, 2, 3), said=[], _cur=lambda: types.SimpleNamespace(clean=u8), var_tint_back=types.SimpleNamespace(set=lambda v: None), toggled=[])
+        w._show_tint = lambda: None; w._show_pencil = lambda: None; w.pencil_mode = True; w._tint_hex = types.MethodType(mod.App._tint_hex, w)
+        w.toggle_pencil_mode = lambda: w.toggled.append(1); w.after_idle = lambda *a: None; w._sync_tools = lambda: None
+        w.status = types.SimpleNamespace(configure=lambda **k: w.said.append(k["text"]))
+        w._pencil_hex, w.var_tex = (lambda: "#000000"), types.SimpleNamespace(get=lambda: False)
+        getattr(mod.App.pick_colour, "__wrapped__", mod.App.pick_colour)(w, 0.5, 0.64)
+        return w
+    w = alt(g)
+    check("v154 Alt + click fills Remove tint's colour box, not Add colour's", w.tint_rgb == tuple(pick) and w.pencil_rgb == (1, 2, 3) and not w.toggled, (w.tint_rgb, w.pencil_rgb))
+    m = gui_mutant(("        if self.tint_mode:                                             # v0.37.60\n", "        if False:\n"))
+    check("v154 (mutant): it goes to Add colour - noticed", alt(m).tint_rgb is None)
+
+
+def v155_change_a_fix():
+    """v0.37.61 ('Give me 10 improvements specific to the fix tools' - 'I want them all'; 1 - 3): the strength of the last fix follows the slider, Undo has a
+    Redo, and any fix can be clicked in the list, seen on the page and made stronger or weaker with the later ones kept on top."""
+    import types
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    rng = np.random.default_rng(6)
+    pg = np.full((700, 520, 3), 240, np.uint8); pg[80:300, 60:460] = (214, 190, 120); pg[380:620, 60:460] = (70, 110, 180)
+    for y in range(100, 280, 30):
+        pg[y:y + 6, 90:430] = 12
+    pg = np.clip(pg + rng.integers(-3, 4, pg.shape[:2] + (1,)), 0, 255).astype(np.uint8)
+    B1, B2 = (0.12, 0.12, 0.88, 0.42), (0.12, 0.55, 0.88, 0.88)
+
+    # where each tool keeps its strength
+    R = g.RECOVER_DEFAULT
+    kinds = [({"kind": "fix", "box": B1}, 100), ({"kind": "fix", "box": B1, "pct": 40}, 40), ({"kind": "colour", "box": B1, "strength": R * .5}, 50), ({"kind": "recover", "box": B1, "strength": R}, 100),
+             ({"kind": "untint", "rgb": (1, 2, 3), "strength": .3}, 30), ({"kind": "bold", "box": B1, "strength": 1.2}, 120), ({"kind": "pencil", "amount": .7}, 70), ({"kind": "spots", "box": B1}, 100),
+             ({"kind": "tape", "box": B1, "sens": 1.5}, 150), ({"kind": "tape", "box": B1, "anyway": 1, "strength": .8}, 80), ({"kind": "repair", "poly": [(0, 0)], "sens": 2.0}, 200), ({"kind": "text", "box": B1, "pct": 60}, 60)]
+    wrong = [(e, g.edit_pct(e)) for e, p in kinds if g.edit_pct(e) != p]
+    check("v155 the strength of a fix is read back from what was recorded, for every kind of fix that has one", not wrong, wrong)
+    back = [(e["kind"], p) for e, _p in kinds for p in (50, 80) if g.edit_pct(g.edit_with_pct(e, p)) != p]
+    check("v155 ... and set again to what was asked", not back, back)
+    check("v155 ... within what the tool allows", g.edit_pct(g.edit_with_pct(kinds[0][0], 900)) == 100 and g.edit_pct(g.edit_with_pct(kinds[8][0], 1)) == g.STRENGTH_UI["tape"][0])
+    none = [e for e in ({"kind": "eraser", "pts": [(0, 0)]}, {"kind": "repair", "pts": [(0, 0)]}, {"kind": "trim"}, {"kind": "untint", "back": True}, {"kind": "redraw"}, {"kind": "keep"}) if g.edit_pct(e) is not None]
+    check("v155 ... Eraser, a painted crease, Trim, Put back have none", not none, none)
+
+    def win(mod, edits=()):
+        job = mod.Job(Path("p.png"), Path("p.png")); job.base = job.clean = pg.copy(); job.base_report = {}; job.report = {}; job.done.set()
+        job.edits = [dict(e) for e in edits]; mod.Cleaner._replay(job)
+        w = types.SimpleNamespace(said=[], idx=0, _tool="tint", _paint=None, _live=None, _live_id=None, _live_fill=False, _refilling=False, LIVE_MS=220, _tone={"contrast": 0, "light": 0}, pct=100, timers=[],
+                                  var_match=types.SimpleNamespace(get=lambda: 24.0))
+        w.lbl_live = w.lbl_live_match = types.SimpleNamespace(winfo_manager=lambda: "", pack=lambda **k: None, pack_forget=lambda: None)
+        w.status = types.SimpleNamespace(configure=lambda **k: w.said.append(k["text"]), cget=lambda k: w.said[-1])
+        w.pane_c = types.SimpleNamespace(mark_edit=None, redraw=lambda: None, title="", set_image=lambda i: None)
+        for n, v in dict(_cur=lambda: job, _cur_tool=lambda: w._tool, _pct_of=lambda t: w.pct, _convert_blocks=lambda: False, _persist_edits=lambda j: None, update_idletasks=lambda: None, _set_fix_buttons=lambda: None,
+                         _refresh_changes=lambda j, i: None, fit=lambda: None, after=lambda ms, fn: (w.timers.append(fn), len(w.timers))[1], after_cancel=lambda i: w.timers.clear(), _done_title=lambda: "", _set_info=lambda t: None,
+                         _describe=lambda r: "", _show_state=lambda j, t: (setattr(j, "last_fix", None), w.said.append(t))).items():
+            setattr(w, n, v)
+        for n in ("_change_edit", "_made", "_new_mark", "_live_ok", "_live_off", "_show_live", "_live_later", "_live_go", "_live_refill", "redo_fix", "undo_fix", "tune_fix", "pick_fix", "_show_picked"):
+            fn = getattr(mod.App, n); setattr(w, n, types.MethodType(getattr(fn, "__wrapped__", fn), w))
+        w._redo_ok = mod.App._redo_ok
+        return w, job
+    tint = {"kind": "untint", "rgb": (214, 190, 120), "box": B1, "strength": 1.0, "strong": True, "id": "e1"}
+    pen = {"kind": "pencil", "poly": [(.2, .6), (.7, .6), (.7, .8), (.2, .8)], "rgb": (200, 40, 40), "amount": 1.0, "guard": False, "id": "e2"}
+    fresh = lambda *es: win(g, es)[1].clean
+
+    # 1: the slider changes the fix just made
+    def slide(mod, pct):
+        w, job = win(mod, (tint,)); w._made(job, job.edits[0]); job.last_fix = B1; w.pct = pct; w._live_later()
+        n = len(w.timers); [w._live_go() for _t in w.timers[:1]]
+        return w, job, n
+    w, job, n = slide(g, 40)
+    check("v155 slider: the last fix is made again at the new strength on the page as it was before it", n == 1 and g.edit_pct(job.edits[0]) == 40 and len(job.edits) == 1 and len(job.history) == 1
+          and np.array_equal(job.clean, fresh(g.edit_with_pct(tint, 40))) and not np.array_equal(job.clean, fresh(tint)), (n, job.edits))
+    check("v155 ... its number in the page's report stays right, and a click for the right colour still works on it", job.report.get("tint_boxes") == 1 and job.last_fix == B1, (job.report, job.last_fix))
+    w.pct = 100; w._live_later(); w._live_go()
+    check("v155 ... and back at 100 it is exactly the fix as first made", np.array_equal(job.clean, fresh(tint)))
+    ends = {}
+    for what in ("another tool", "a new mark", "undone", "another page"):
+        w, job = win(g, (tint,)); w._made(job, job.edits[0])
+        if what == "another tool":
+            w._tool = "fix"
+        elif what == "a new mark":
+            w._new_mark()
+        elif what == "undone":
+            w.undo_fix()
+        else:
+            w._cur = lambda: win(g, (tint,))[1]
+        w.timers.clear(); w.pct = 40; w._live_later(); ends[what] = len(w.timers)
+    check("v155 the slider lets go of the fix: another tool, a new mark (also when nothing is found there), Undo, another page", not any(ends.values()), ends)
+    marks = [n for n in ("_set_box", "_brush_stroke", "_fill_done", "black_marked") if "self._new_mark()" not in gui.split("    def %s(self" % n)[1].split("\n    def ")[0]]
+    check("v155 ... every way of marking says so", not marks, marks)
+    w, job = win(g, (tint,)); w._made(job, job.edits[0]); before = job.clean
+    was = g.apply_edit
+    g.apply_edit = lambda *a, **k: None
+    w.pct = 20; w._live_later(); w._live_go()
+    g.apply_edit = was
+    check("v155 a strength that leaves nothing to change: the fix stays as it was, and it says so", job.clean is before and job.edits == [tint] and "kept as it was" in w.said[-1], w.said[-1:])
+    w, job = win(g, ({"kind": "tone", "contrast": 10, "light": 0, "whole": True, "id": "e1"},)); w._tool = "tone"; w._made(job, job.edits[0]); w._tone.update(contrast=30, light=10); w._live_later(); w._live_go()
+    check("v155 Contrast / light: - / + change the last one too", job.edits[0]["contrast"] == 30 and job.edits[0]["light"] == 10 and len(job.edits) == 1, job.edits)
+    m = gui_mutant(("            res = apply_edit(before[0], job.ref, job.base, new,", "            res = apply_edit(job.clean, job.ref, job.base, new,"))
+    pw, pj = win(m, (dict(pen, amount=.5),)); pw._tool = "pencil"; pw._made(pj, pj.edits[0]); pw.pct = 30; pw._live_later(); pw._live_go()
+    check("v155 (mutant): the change is made on top of the fix instead of under it - noticed", not np.array_equal(pj.clean, fresh(dict(pen, amount=.3))))
+
+    # Colour match: the same click again
+    def refill(found):
+        w, job = win(g, (tint, pen)); w._tool = "pencil"; w._made(job, job.edits[1]); w._live["at"] = (.4, .7); clicks = []
+        def fill(x, y):
+            clicks.append((x, y, len(job.edits)))
+            if found:
+                job.history.append((job.clean, dict(job.report))); job.edits.append(dict(pen, amount=.9)); w._made(job, job.edits[-1])
+        w._fill_done = fill; w.said.append("-"); a0 = job.clean; w._live_later(fill=True); w._live_go()
+        return job, clicks, a0
+    job, clicks, _a = refill(True)
+    check("v155 Colour match moved: the fix is taken off and the same spot clicked again", clicks == [(.4, .7, 1)] and len(job.edits) == 2 and len(job.history) == 2 and job.edits[1]["amount"] == .9, clicks)
+    job, clicks, a0 = refill(False)
+    check("v155 ... nothing found there with it: the fix is as it was", len(job.edits) == 2 and len(job.history) == 2 and job.clean is a0, job.edits)
+
+    # 2: Redo
+    def undo_redo(mod):
+        w, job = win(mod, (tint, pen)); c2, r2 = job.clean, dict(job.report); w.undo_fix(); w.undo_fix(); c0 = job.clean
+        w.redo_fix(); one = (len(job.edits), np.array_equal(job.clean, fresh(tint)), job.pre_tint is c0); w.redo_fix()
+        return one, np.array_equal(job.clean, c2) and job.report == r2 and [e["id"] for e in job.edits] == ["e1", "e2"] and len(job.history) == 2, w, job
+    one, two, w, job = undo_redo(g)
+    check("v155 Undo twice, Redo twice: both fixes back, in order, the page and its report the same", one == (1, True, True) and two, (one, two))
+    w.redo_fix()
+    check("v155 ... then there is nothing more to redo, and it says so", len(job.edits) == 2 and "Nothing to redo" in w.said[-1])
+    w.undo_fix(); w.tune_fix(-1, "e1"); n = len(job.edits); w.redo_fix()
+    check("v155 another change after Undo ends Redo", len(job.edits) == n == 1 and not job.redo)
+    w, job = win(g, (tint, {"kind": "trim", "frac": (.05, 0, 0, 0), "id": "e2"})); shape, ref_ = job.clean.shape, job.base.shape; w.undo_fix(); mid = job.clean.shape; w.redo_fix()
+    check("v155 a trim: Undo, Redo, and the pictures kept beside the page go with it", mid == pg.shape and job.clean.shape == shape == job.base.shape == ref_ and shape[1] < pg.shape[1], (mid, shape, job.base.shape))
+    w.undo_fix()
+    check("v155 ... and Undo again", job.clean.shape == pg.shape == job.base.shape)
+    m = gui_mutant(("        if job.redo and (job.clean is None or job.clean is not job.redo[-1][\"before\"]):", "        if False:"))
+    w, job = win(m, (tint, pen)); w.undo_fix(); w.tune_fix(-1, "e1"); w.redo_fix()
+    check("v155 (mutant): Redo after another change - noticed", len(job.edits) == 2)
+    check("v155 Redo is on Ctrl + Y (Y alone is Why?), beside Undo", 'for k_ in ("<Control-y>", "<Control-Y>"):' in gui and 'text="Redo (Ctrl+Y)"' in gui)
+
+    # 3: any fix in the list
+    w, job = win(g, (tint, pen)); w.pick_fix("e1")
+    check("v155 a click on a fix in the list: it is the one worked on, and outlined on the page", job.picked == "e1" and (w._show_picked(job), w.pane_c.mark_edit is job.edits[0])[1])
+    c0 = job.clean; w.tune_fix(-1, "e1"); w.tune_fix(-1, "e1")
+    want = fresh(g.edit_with_pct(tint, 80), pen)
+    check("v155 - / + on an older fix: it gets weaker and the later fix is still on top", g.edit_pct(job.edits[0]) == 80 and len(job.edits) == 2 and np.array_equal(job.clean, want) and not np.array_equal(job.clean, c0), job.edits)
+    w.undo_fix()
+    check("v155 ... Undo puts its strength back in one go and takes no fix off", len(job.edits) == 2 and g.edit_pct(job.edits[0]) == 100 and np.array_equal(job.clean, c0))
+    w.pick_fix("e1")
+    check("v155 ... clicked again: done with it", job.picked is None and (w._show_picked(job), w.pane_c.mark_edit is None)[1])
+    w, job = win(g, (tint, {"kind": "trim", "frac": (.05, 0, 0, 0), "id": "e2"})); job.picked = "e1"; w._show_picked(job)
+    check("v155 a page trimmed after the fix: no outline in the wrong place", w.pane_c.mark_edit is None and job.picked == "e1")
+    P = g.AssistantPanel
+    line = P.fix_entry(dict(edit_id="e1", on=True, label="Tint", index=0, picked=True, strength=80, range=(10, 100)))
+    plain = P.fix_entry(dict(edit_id="e1", on=True, label="Tint", index=0, picked=False, strength=80, range=(10, 100)))
+    top = P.fix_entry(dict(edit_id="e1", on=True, label="Tint", index=0, picked=True, strength=100, range=(10, 100)))
+    check("v155 the list: - 80% + shows beside the fix that was clicked, only there, and + is off at the top", line["tune"] == (("edit", "e1"), "80%", True, True) and plain["tune"] is None and top["tune"][2] is False, line)
+    m = gui_mutant(("            ok = len(job.edits) == len(was) and len(job.history) == n\n", "            ok = True\n"))
+    lost = {"kind": "untint", "back": True, "box": B1, "id": "e2"}
+    res = []
+    for mod in (g, m):
+        w, job = win(mod, (tint, lost)); real = mod.apply_edit
+        mod.apply_edit = lambda c, r, b, e, a=None, real=real: None if e.get("back") and g.edit_pct(job.edits[0] if job.edits else tint) != 100 else real(c, r, b, e, a)
+        w.tune_fix(-1, "e1"); mod.apply_edit = real; res.append((len(job.edits), g.edit_pct(job.edits[0])))
+    check("v155 a change that would lose a later fix is not made", res[0] == (2, 100), res)
+    check("v155 (mutant): the later fix is dropped - noticed", res[1][0] == 1, res)
+
+    # every hand fix is listed, together (those of Remove tint, Spots, Eraser ... belong to no cleaning step and were not listed on a cleaned page)
+    def listed(mod):
+        p = types.SimpleNamespace(highlight=set(), _row_flag=lambda r: False, fix_entry=mod.AssistantPanel.fix_entry, loose=[dict(edit_id="e1", on=True, label="Tint", index=0), dict(edit_id="e3", on=True, label="Spots", index=2)])
+        row = dict(id="page_2", tool_id="page_2", active=True, label="Stain", detail="d", badge="", pct=None, tunable=False, can_up=False, can_down=False, partial=False, help="", boxes=[dict(edit_id="e2", on=True, label="Stain fixed", index=1)])
+        used, _u, _n = mod.changes_by_type(mod.AssistantPanel.merged_entries(p, [row], [], []))
+        return [(t, [e["name"] for e in es]) for t, es in used]
+    got = listed(g)
+    check("v155 the list: all hand fixes under 'Your fixes', on top, in the order they were made", got[0] == ("Your fixes", ["Tint", "Stain fixed", "Spots"]) and got[1][1] == ["Stain"], got)
+    none = [k for ks in g.rs.TOOL_KINDS.values() for k in ks if not g.rs.KIND_TO_ROW.get(k)]
+    check("v155 ... the window hands over the fixes that belong to no step (%d kinds)" % len(none), len(none) >= 8 and "w.loose = [b for b in self._fix_lines(job) if not rs.KIND_TO_ROW.get(b[\"kind\"])]" in gui, none)
+    m = gui_mutant(('        for b in getattr(self, "loose", None) or ():', '        for b in ():'))
+    check("v155 (mutant): they are left out - noticed", "Tint" not in str(listed(m)))
+
+    # found on the way: the keys after a Hex colour was typed, and the key of Find damage
+    press = gui.split("    def _alt_pick(self, e):")[1][:600]
+    check("v155 a click on the page takes the keyboard back from the Hex box (Z and the tool keys went into it)", press.count("self._keys_back()") == 2 and gui.count("self.pane_c.focus_set(), \"break\")[2]") == 2)
+    keys = [l for l in gui.split("\n") if 'self.bind("f", ' in l]
+    check("v155 F is Find damage, as its button says (it showed the whole page); 0 shows the whole page", not keys and '("f", self.find_damage)' in gui and 'self.bind("0", hk(self.fit))' in gui, keys)
+
+
+def v156_aim():
+    """v0.37.62 (4 - 6 of the ten improvements to the fix tools): Fill area shows its area before the click, protected areas no fix tool changes, straight
+    brush lines with Shift."""
+    import json, types
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    rng = np.random.default_rng(8)
+    pg = np.full((700, 520, 3), 240, np.uint8); pg[80:300, 60:460] = (214, 190, 120); pg[380:620, 60:460] = (70, 110, 180)
+    pg = np.clip(pg + rng.integers(-3, 4, pg.shape[:2] + (1,)), 0, 255).astype(np.uint8)
+    ring = [[(.3, .15), (.6, .15), (.6, .35), (.3, .35)]]
+    safe = cc.poly_mask(pg.shape, ring) > 0
+
+    # 5: what is protected stays, for every kind of fix, also when it is put on again
+    B = (.1, .1, .9, .9)
+    kinds = [{"kind": "untint", "rgb": (214, 190, 120), "whole": True, "strong": False}, {"kind": "tone", "contrast": 30, "light": 20, "whole": True}, {"kind": "pencil", "poly": [(.1, .1), (.9, .1), (.9, .9), (.1, .9)], "rgb": (200, 30, 30), "amount": 1.0, "guard": False},
+             {"kind": "colour", "box": B, "strength": 2.0, "anyway": 1}, {"kind": "repair", "pts": [(.1, .25), (.9, .25)], "width": .05}, {"kind": "eraser", "pts": [(.1, .25), (.9, .25)], "width": .05, "paper": (240, 240, 240), "guard": False}]
+    wrong, did = [], 0
+    for e in kinds:
+        free, held = g.apply_edit(pg, pg, pg, e), g.apply_edit(pg, pg, pg, dict(e, safe=ring))
+        if free is None or not (free[0][safe] != pg[safe]).any():
+            continue                                                  # (it would not have changed anything there)
+        did += 1
+        if held is None or not np.array_equal(held[0][safe], pg[safe]) or not np.array_equal(held[0][~safe], free[0][~safe]):
+            wrong.append(e["kind"])
+    check("v156 protected: %d kinds of fix that would change it leave it bit for bit, and do the same as ever outside" % did, did >= 5 and not wrong, (did, wrong))
+    m = gui_mutant(("    out[safe] = before[safe]\n", "    pass\n"))
+    check("v156 (mutant): the protected pixels are not put back - noticed", not np.array_equal(m.apply_edit(pg, pg, pg, dict(kinds[1], safe=ring))[0][safe], pg[safe]))
+    check("v156 a fix all inside a protected area does nothing", g.apply_edit(pg, pg, pg, {"kind": "tone", "contrast": 30, "light": 20, "poly": [(.35, .2), (.5, .2), (.5, .3), (.35, .3)], "safe": ring}) is None)
+
+    def page(mod, edits=()):
+        job = mod.Job(Path("p.png"), Path("p.png")); job.base = job.clean = pg.copy(); job.base_report = {}; job.report = {}; job.done.set()
+        job.edits = [dict(e) for e in edits]; mod.Cleaner._replay(job); return job
+
+    def win(mod, job):
+        w = types.SimpleNamespace(said=[], _paint=None, protect_mode=True, _pct_of=lambda t: 100, _cur=lambda: job, _persist_edits=lambda j: None, _show_protect=lambda: None)
+        w.status = types.SimpleNamespace(configure=lambda **k: w.said.append(k["text"]))
+        for n in ("_painted", "_painted_only", "protect_marked", "_unprotect_at", "clear_protect"):
+            fn = getattr(mod.App, n); setattr(w, n, types.MethodType(getattr(fn, "__wrapped__", fn), w))
+        return w
+    job = page(g); w = win(g, job); w.protect_marked((.3, .15, .6, .35)); w._paint = {"pts": [(.2, .8), (.4, .8)], "width": .05}; w.protect_marked((.1, .7, .5, .9)); w._paint = None
+    rings, n = g.protect_rings(job); mask = cc.poly_mask(pg.shape, rings) > 0
+    check("v156 Protect with a box and with the brush: two areas, where they were marked", n == 2 and mask[175, 230] and mask[560, 156] and not mask[560, 260] and not mask[20, 20], n)
+    new = np.clip(pg.astype(np.float32) / 255.0 * .5, 0, 1)
+    out, e = w._painted(job.clean, new, {"kind": "tone"})
+    check("v156 a fix made in the window: held back there, and the fix remembers what was protected", np.array_equal(cc.to_u8(out)[mask], pg[mask]) and (cc.to_u8(out)[~mask] != pg[~mask]).any() and e.get("safe") == rings)
+    only = pg.astype(np.float32) / 255.0; only[mask] = 0
+    out, _e = w._painted(job.clean, only, {"kind": "tone"})
+    check("v156 ... nothing but the protected area marked: no fix, and it knows why", out is None and w._all_safe and "protected" in g.ALL_SAFE_TEXT)
+    check("v156 a click inside takes that one off, a click beside none", not w._unprotect_at(.95, .95) and len(job.protect) == 2 and w._unprotect_at(.45, .25) and len(job.protect) == 1 and g.protect_rings(job)[1] == 1)
+    w.protect_mode = False
+    check("v156 ... only while Protect is on", not w._unprotect_at(.3, .8) and len(job.protect) == 1)
+    w.clear_protect()
+    check("v156 Clear", job.protect == [] and g.protect_rings(job) == ([], 0))
+
+    # ... and it follows a trim made after it
+    def moved(mod):
+        job = page(mod); win(mod, job).protect_marked((.3, .15, .6, .35)); job.edits = [{"kind": "trim", "frac": (.1, 0, 0, 0)}]; mod.Cleaner._replay(job)
+        rs_, k = mod.protect_rings(job); xs = [p[0] for r in rs_ for p in r]
+        job.edits = []; mod.Cleaner._replay(job); back = [p[0] for r in mod.protect_rings(job)[0] for p in r]
+        return k, (min(xs) if xs else None), min(back)
+    k, x, back = moved(g)
+    check("v156 10%% cut off the left after it: the protected area is still on the same picture (%.3f), and back again without the cut" % x, k == 1 and abs(x - (.3 - .1) / .9) < .005 and abs(back - .3) < .005, (k, x, back))
+    m = gui_mutant(('        for e in geo[len(a["geo"]):]:', "        for e in ():"))
+    k, x, _b = moved(m)
+    check("v156 (mutant): it does not follow the cut - noticed", k != 1 or abs(x - .2222) > .02, (k, x))
+    job = page(g, [{"kind": "trim", "frac": (.1, 0, 0, 0)}]); win(g, job).protect_marked((.3, .15, .6, .35)); a = g.protect_rings(job)[1]; job.edits = []; g.Cleaner._replay(job)
+    check("v156 marked on a trimmed page whose trim is then taken off: not guessed, it does not count", a == 1 and g.protect_rings(job)[1] == 0 and len(job.protect) == 1)
+    tone = types.SimpleNamespace(overrides={}, edits=[dict(kinds[1], safe=ring)])
+    check("v156 Apply to similar pages does not take this page's protected areas along", "safe" not in g.copyable_choices(tone)[1][0])
+    db = {}
+    w = types.SimpleNamespace(_edits_db=db, _due=lambda j: True); real, g.save_edits = g.save_edits, lambda d: None
+    job = page(g, [kinds[1]]); win(g, job).protect_marked((.3, .15, .6, .35)); g.App._persist_edits(w, job); g.save_edits = real
+    kept = next(iter(db.values()), [])
+    check("v156 kept with the page's fixes if the program is closed", [x["kind"] for x in kept] == [g.PROTECT_MARK, "tone"] and kept[0]["areas"][0]["rings"] and 'e["kind"] not in (RAW_MARK, PROTECT_MARK)' in gui, kept and [x["kind"] for x in kept])
+
+    # 4: the area shown is the area taken
+    art = np.full((500, 400, 3), 235, np.uint8); cv2.rectangle(art, (60, 60), (200, 220), (0, 0, 0), 5); cv2.rectangle(art, (240, 60), (360, 220), (0, 0, 0), 5); art[300:420, 60:360] = (200, 60, 50)
+    cache, diff = {}, []
+    for x, y, tol in ((.3, .25, 12.), (.75, .25, 12.), (.5, .7, 12.), (.3, .25, 30.), (.05, .05, 12.)):
+        one, two = cc.fill_area_any(art, x, y, tol), cc.fill_area_any(art, x, y, tol, cache)
+        if not np.array_equal(one, two):
+            diff.append((x, y, tol))
+    check("v156 Fill area gives the same area with and without what it keeps between places", not diff and cache.get("of") is art, diff)
+    other = art.copy(); other[100:180, 90:170] = (40, 90, 200)
+    check("v156 ... and does not use it for another picture", np.array_equal(cc.fill_area_any(other, .32, .28, 12., cache), cc.fill_area_any(other, .32, .28, 12.)) and cache["of"] is other)
+    m = mutant((' and cache.get("of") is rgb and cache.get("gap") == gap', ' and "of" in cache'))
+    c2 = {}; m.fill_area(art, .3, .25, cache=c2)
+    check("v156 (mutant): kept for another picture too - noticed", not np.array_equal(m.fill_area(other, .32, .28, cache=c2), cc.fill_area(other, .32, .28)))
+    dots = np.full((900, 700, 3), 245, np.uint8)
+    for yy in range(8, 900, 16):
+        for xx in range(8, 700, 16):
+            cv2.circle(dots, (xx, yy), 5, (90, 150, 220), -1, cv2.LINE_AA)
+    cv2.rectangle(dots, (100, 100), (600, 800), (0, 0, 0), 6)
+    a = cc.fill_area_any(dots, .5, .5, 12.)
+    check("v156 coarse printing dots: the whole panel is the area, not a dot", a is not None and (a[120:780, 120:580] > 0).mean() > .97 and not (a[:90] > 0).any())
+
+    def hover(mod):
+        job = types.SimpleNamespace(clean=art, keepcol=None, peek=False, edits=[], history=[], protect=[])
+        w = types.SimpleNamespace(why_mode=False, auto_accept=False, protect_mode=False, tol=12., calls=[], timers=[], shown=[], _area_shown=None, _area_id=None, _area_want=None, _area_at=None, AREA_MS=0, _area_cache={}, said=[], tool="tint")
+        w.var_match = types.SimpleNamespace(get=lambda: w.tol); w._cur = lambda: job; w._cur_tool = lambda: w.tool; w._eff_mode = lambda c: "fill"
+        w.after = lambda ms, fn: (w.timers.append(fn), len(w.timers))[1]; w.after_cancel = lambda i: w.timers.clear()
+        w.pane_c = types.SimpleNamespace(set_area=w.shown.append); w.status = types.SimpleNamespace(configure=lambda **k: w.said.append(k["text"]), cget=lambda k: w.said[-1] if w.said else "")
+        class Pool:
+            def submit(self, fn, *a):
+                v = fn(*a); return types.SimpleNamespace(done=lambda: True, result=lambda: v)
+        w._area_pool = Pool(); w._same_area = mod.App._same_area; w._new_mark = lambda: None; w._unprotect_at = lambda x, y: False; w._live_ok = lambda: None
+        w._lasso_done = lambda rings: w.calls.append(rings)
+        for n in ("_fill_mask", "_area_key", "_area_hover", "_area_off", "_area_again", "_area_go", "_area_wait", "_fill_done"):
+            fn = getattr(mod.App, n); setattr(w, n, types.MethodType(getattr(fn, "__wrapped__", fn), w))
+        w.run = lambda: [f() for f in list(w.timers) if (w.timers.clear() or True)]
+        return w, job
+    w, job = hover(g); w._area_hover(.3, .25); w.run(); m0 = w._area_shown[1]
+    check("v156 the mouse rests in a panel: its area is shown", np.array_equal(m0, cc.fill_area_any(art, .3, .25, 12.)) and w.shown[-1] is m0)
+    w._area_hover(.35, .3)
+    check("v156 ... it stays while the mouse is inside it", w._area_shown is not None and not w.timers)
+    w._fill_mask = lambda *a, **k: 1 / 0
+    w._fill_done(.35, .3)
+    check("v156 the click takes the very area that was shown (it is not looked for again)", len(w.calls) == 1 and w.calls[0] == cc.fill_rings(m0) and w._area_shown is None)
+    w, job = hover(g); w._area_hover(.3, .25); w.run(); w._area_hover(.75, .25)
+    check("v156 out of it: gone at once, then the next one", w._area_shown is None and w.shown[-1] is None and (w.run(), g.mask_at(w._area_shown[1], .75, .25))[1])
+    w.tol = 30.; w._area_again(); w.run()
+    check("v156 Colour match moved: shown again with it", w._area_shown[0][2] == 30.)
+    job.clean = other
+    calls = []; w._fill_mask = lambda j, c, x, y, t, cache=None: (calls.append((x, y)), cc.fill_area_any(j.clean, x, y, t))[1]; w._fill_done(.75, .25)
+    check("v156 the page changed since: the shown area is not used", calls == [(.75, .25)])
+    m = gui_mutant(("        return a is not None and b is not None and a[0] is b[0] and a[1:] == b[1:]\n", "        return a is not None and b is not None\n"))
+    w, job = hover(m); w._area_hover(.75, .25); w.run(); job.clean = other; calls = []; w._fill_mask = lambda j, c, x, y, t, cache=None: (calls.append(1), None)[1]; w._fill_done(.75, .25)
+    check("v156 (mutant): an area of the page as it was is used - noticed", not calls)
+
+    # 6: straight lines
+    def pane(mod):
+        P = mod.ImagePane; got = []; key = ["a"]
+        p = types.SimpleNamespace(img=types.SimpleNamespace(size=(100, 100)), pick_next=False, split=None, fix_mode=True, brush=True, fill=False, lasso=None, on_lasso=None, brush_w=.02, _map=(0, 0, 1.0), brush_fill="red", _stroke=None, _stroke_xy=[], _split_drag=False, _fill_at=None,
+                                  _drag=None, _line_from=None, straight=False, line_key=lambda: key[0], delete=lambda *a: None, create_line=lambda *a, **k: None, _hover=lambda e: None, _keys_back=lambda: None, _to_img=lambda x, y: (x / 100., y / 100.), _to_canvas=lambda x, y: (x * 100, y * 100))
+        p.on_stroke = lambda pts: got.append((p.straight, list(pts)))
+        for n in ("_press", "_move", "_release", "_line_start"):
+            setattr(p, n, types.MethodType(getattr(P, n), p))
+        def go(x, y, shift, *via):
+            ev = lambda a, b: types.SimpleNamespace(x=a, y=b, state=1 if shift else 0)
+            p._press(ev(x, y)); [p._move(ev(*v)) for v in via]; p._release(ev(*(via[-1] if via else (x, y))))
+        return go, got, key
+    go, got, key = pane(g); go(10, 10, False); go(80, 40, True); go(80, 90, True, (60, 70), (50, 95))
+    check("v156 click, Shift + click: one straight line between the two; again: on from its end, also when the mouse wanders", got == [(False, [(.1, .1)]), (True, [(.1, .1), (.8, .4)]), (True, [(.8, .4), (.5, .95)])], got)
+    key[0] = "b"; go(20, 20, True)
+    check("v156 another page or tool: no line from the old place", got[-1] == (False, [(.2, .2)]), got[-1])
+    m = gui_mutant(("            if self.straight:                                         # (its end", "            if False:                                         # (its end"))
+    go, got, key = pane(m); go(10, 10, False); go(80, 90, True, (60, 70), (50, 95))
+    check("v156 (mutant): the line follows the hand - noticed", len(got[-1][1]) != 2)
+
+    def dab(found):
+        job = page(g, [{"kind": "repair", "pts": [(.2, .25)], "width": .05, "id": "e1"}]); c1 = job.clean
+        w = types.SimpleNamespace(_cur=lambda: job, _paint_tool=lambda: None, _cur_tool=lambda: "repair", _persist_edits=lambda j: None, _show_state=lambda j, t: None, status=types.SimpleNamespace(cget=lambda k: "", configure=lambda **k: None))
+        w._stroke_kind = types.MethodType(g.App._stroke_kind, w)
+        w._stroke_done = lambda pts: (job.history.append((job.clean, dict(job.report))), job.edits.append({"kind": "repair", "pts": pts, "width": .05})) if found else None
+        r = g.App._line_from_dab(w, [(.2, .25), (.7, .3)])
+        return r, job, c1
+    r, job, _c = dab(True)
+    check("v156 the first end was already a fix (a dot): there is one fix in the end, the line", r and len(job.edits) == 1 and len(job.edits[0]["pts"]) == 2 and len(job.history) == 1, job.edits)
+    r, job, c1 = dab(False)
+    check("v156 ... nothing to fix along the line: the dot stays", r and len(job.edits) == 1 and job.edits[0]["id"] == "e1" and job.clean is c1, job.edits)
+
+
+def v157_find_and_share():
+    """v0.37.63 (8 - 10 of the ten improvements): Find damage also suggests stains, tape and folds; Remove tint for similar pages; recent colours of the book."""
+    import types
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+    gui = (Path(__file__).resolve().parent / "comic_cleaner_gui.py").read_text(encoding="utf-8")
+    rng = np.random.default_rng(3)
+    H, W = 1500, 1050
+    page = np.empty((H, W, 3), np.float32); page[:] = (226, 208, 170); page *= np.linspace(1.0, .93, W, dtype=np.float32)[None, :, None]            # yellowed, darker to one side
+    art = [((80, 80), (500, 560), (90, 140, 190)), ((560, 80), (980, 560), (200, 70, 60)), ((80, 1000), (500, 1420), (110, 160, 90))]
+    for a, b, c in art:
+        cv2.rectangle(page, a, b, c, -1); cv2.rectangle(page, a, b, (15, 12, 12), 6)
+    for y in range(640, 940, 34):
+        for x in range(90, 960, 22):
+            if rng.random() < .85:
+                cv2.rectangle(page, (x, y), (x + 13, y + 16), (20, 18, 18), 3)
+    page = np.clip(page + rng.normal(0, 1.5, (H, W, 1)), 0, 255)
+    clean = page.astype(np.uint8)
+
+    def stain(p, x0, y0, x1, y1, square=False):
+        m = np.zeros((H, W), np.float32)
+        (cv2.rectangle(m, (x0, y0), (x1, y1), 1.0, -1) if square else cv2.ellipse(m, ((x0 + x1) // 2, (y0 + y1) // 2), ((x1 - x0) // 2, (y1 - y0) // 2), 0, 0, 360, 1.0, -1))
+        m = cv2.GaussianBlur(m, (0, 0), 2.0)[..., None]
+        return p * (1 - m * (1 - np.float32([.88, .78, .58])))
+    hit = lambda d, x, y: d["box"][0] <= x / W <= d["box"][2] and d["box"][1] <= y / H <= d["box"][3]
+    dirty = np.clip(stain(stain(page, 640, 1080, 760, 1180), 600, 1290, 940, 1350, True), 0, 255).astype(np.uint8)
+    got = cc.find_stains(dirty)
+    kinds = {d["kind"]: d for d in got}
+    check("v157 a stain and a strip of tape glue on yellowed paper are found, and told apart", len(got) == 2 and "stain" in kinds and "tape" in kinds and hit(kinds["stain"], 700, 1130) and hit(kinds["tape"], 770, 1320), got)
+    check("v157 ... the same page without them: nothing (yellowed paper, print and lettering are not stains)", cc.find_stains(clean) == [], cc.find_stains(clean))
+    red = np.clip(page.copy(), 0, 255); cv2.ellipse(red, (700, 1130), (60, 50), 0, 0, 360, (205, 120, 110), -1)
+    check("v157 ... nor is a patch of pale red print", cc.find_stains(red.astype(np.uint8)) == [])
+    m = mutant(("             & (da < 1.1 * np.maximum(db, 0) + 3.5) & (line == 0))", "             & (line == 0))"))
+    check("v157 (mutant): red print taken for a stain - noticed", len(m.find_stains(red.astype(np.uint8))) >= 1)
+
+    def fold(p, y0, y1, dark=False):
+        p = p.copy(); cv2.line(p, (0, y0), (W, y1), (30, 28, 28) if dark else (244, 236, 218), 3, cv2.LINE_AA); return np.clip(p, 0, 255).astype(np.uint8)
+    f = cc.find_folds(fold(page, 300, 370))
+    mid = lambda d, x: (d["poly"][0][1] + d["poly"][3][1]) / 2 * (1 - x) + (d["poly"][1][1] + d["poly"][2][1]) / 2 * x
+    check("v157 a pale fold right across the page, over panels and lines: found, with its slant", len(f) == 1 and abs(mid(f[0], 0) - 300 / H) < .006 and abs(mid(f[0], 1) - 370 / H) < .006, f)
+    up = np.clip(page.copy(), 0, 255); cv2.line(up, (300, 0), (360, H), (244, 236, 218), 3, cv2.LINE_AA)
+    f2 = cc.find_folds(up.astype(np.uint8))
+    check("v157 ... and one from top to bottom", len(f2) == 1 and abs(f2[0]["box"][0] - .285) < .02 and f2[0]["box"][3] == 1.0, f2)
+    half = page.copy(); cv2.line(half, (0, 300), (W // 3, 300), (244, 236, 218), 3)
+    check("v157 no fold: the clean page, a dark rule across it, a pale line over a third of it", not cc.find_folds(clean) and not cc.find_folds(fold(page, 610, 610, True)) and not cc.find_folds(np.clip(half, 0, 255).astype(np.uint8)))
+
+    # what is suggested is what is done
+    job = types.SimpleNamespace(clean=np.clip(fold(stain(stain(page, 640, 1080, 760, 1180), 600, 1290, 940, 1350, True), 300, 370), 0, 255), ref=None, base=None)
+    sug = cc.find_folds(job.clean) + cc.find_stains(job.clean)
+    done = {d["kind"]: g.App._damage_fix(job, d) for d in sug}
+    same = [k for k, r in done.items() if r is not None and not np.array_equal(cc.to_u8(r[0]), g.apply_edit(job.clean, None, None, r[1])[0])]
+    check("v157 each suggestion is fixed by its own tool, and put on again the same", set(done) == {"crease", "tape", "stain"} and all(done.values()) and not same, (list(done), same))
+    pap = lambda im, x, y: im[y - 8:y + 8, x - 8:x + 8].reshape(-1, 3).mean(0)
+    left = np.abs(pap(cc.to_u8(done["stain"][0]), 700, 1130) - pap(clean, 700, 1130)).max() if done.get("stain") else 99
+    check("v157 ... the stain is back to paper (off by %.0f of 255, was %.0f)" % (left, np.abs(pap(job.clean, 700, 1130) - pap(clean, 700, 1130)).max()), left < 12)
+    check("v157 a suggestion its tool can do nothing with is not shown", g.App._damage_fix(types.SimpleNamespace(clean=clean, ref=None, base=None), {"kind": "stain", "box": (.6, .72, .72, .79)}) is None)
+    check("v157 only pen marks are ticked at first: the others you tick", 'v = tk.BooleanVar(value=r.get("kind", "pen") == "pen")' in gui)
+
+    # Remove tint for similar pages
+    whole = {"kind": "untint", "rgb": (226, 208, 170), "strength": .8, "strong": True, "whole": True, "id": "e9", "safe": [[(0, 0), (1, 0), (1, 1)]]}
+    part = {"kind": "untint", "rgb": (1, 2, 3), "box": (0, 0, .5, .5)}
+    J = lambda edits: types.SimpleNamespace(overrides={}, edits=edits, report={"page_kind": "paper"})
+    ov, tone = g.copyable_choices(J([whole, part, {"kind": "untint", "back": True, "whole": True}, {"kind": "tone", "contrast": 10, "light": 0, "whole": True}]))
+    check("v157 what goes to similar pages: the whole-page tint and contrast; not a part, not Put back, not this page's own marks", [e["kind"] for e in tone] == ["untint", "tone"] and "id" not in tone[0] and "safe" not in tone[0] and tone[0]["strength"] == .8, tone)
+    check("v157 ... said in words", "tint #E2D0AA taken out" in g.choices_text({}, tone) and "contrast +10" in g.choices_text({}, tone), g.choices_text({}, tone))
+    check("v157 a page that has its own keeps it", g.choice_verdict(J([whole]), J([dict(whole)]), {}, tone[:1])[0] is False and "Remove tint" in g.choice_verdict(J([whole]), J([dict(whole)]), {}, tone[:1])[1])
+    white = np.full((300, 200, 3), 246, np.uint8)
+    check("v157 a page with the tint is told from one without it", g.tint_there(clean, tone[:1]) > .3 and g.tint_there(white, tone[:1]) == 0, (g.tint_there(clean, tone[:1]), g.tint_there(white, tone[:1])))
+
+    def send(mod, conv):
+        j = mod.Job(Path("p.png"), Path("p.png")); j.conv, j.state = conv, "pending" if conv else "saved"; j.overrides = {"x": 1} if not conv else {}
+        w = types.SimpleNamespace(_stash=lambda j: None, _page=lambda: None, _ensure_ids=lambda j: None, _persist_edits=lambda j: None, _start_resave=lambda: None, _sync_counts=lambda: None, status=types.SimpleNamespace(configure=lambda **k: None))
+        mod.App._apply_similar(w, [{"job": j}], [], {}, [dict(whole)]); return j
+    a, b = send(g, True), send(g, False)
+    check("v157 a converted page that gets it: the original with that fix, made again; a cleaned one keeps its own choices", a.raw and not a.conv and a.resave and len(a.edits) == 1 and a.edits[0]["copied"] and not b.raw and b.overrides == {"x": 1} and b.resave and len(b.edits) == 1, (a.raw, a.conv, b.raw))
+    m = gui_mutant(("            if getattr(j, \"conv\", False):                         # v0.37.63", "            if False:                         # v0.37.63"))
+    check("v157 (mutant): it stays a page that is only converted - noticed", not send(m, True).raw)
+
+    # recent colours
+    store = {}
+    real = (cc.load_config, cc.save_config)
+    g.cc.load_config, g.cc.save_config = (lambda: dict(store)), (lambda d: store.update(d))
+    try:
+        book = ["Terry 01"]
+        w = types.SimpleNamespace(_page=lambda: types.SimpleNamespace(rel=Path(book[0]) / "p.png", path="x"), _recent_drawn=[], _recent_rows=[], _show_recent=lambda: None)
+        for n in ("_book_key", "_book_colours", "_used_colour"):
+            setattr(w, n, types.MethodType(getattr(g.App, n), w))
+        for k in range(10):
+            w._used_colour((k, 0, 0))
+        w._used_colour((5, 0, 0)); one = w._book_colours(); book[0] = "Terry 02"; two = w._book_colours(); w._used_colour((9, 9, 9)); book[0] = "Terry 01"
+        check("v157 recent colours: the last %d, the last used first, no colour twice, each book its own" % g.RECENT_COLOURS, one[0] == "#050000" and len(one) == g.RECENT_COLOURS == len(set(one)) and two == [] and w._book_colours() == one, one)
+        for k in range(g.RECENT_BOOKS + 5):
+            book[0] = "B%d" % k; w._used_colour((1, 1, 1))
+        check("v157 ... and the list of books does not grow for ever", len(store["recent_colours"]) == g.RECENT_BOOKS)
+    finally:
+        g.cc.load_config, g.cc.save_config = real
+    import ast
+    tree = next(n for n in ast.parse(gui).body if isinstance(n, ast.ClassDef) and n.name == "App")
+    names = [n.name for n in tree.body if isinstance(n, ast.FunctionDef)]
+    twice = sorted({n for n in names if names.count(n) > 1})
+    put = {t.attr for n in ast.walk(tree) if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Attribute) and getattr(t.value, "id", "") == "self"}
+    fields = sorted(put & set(names))
+    check("v157 no method of the window is there twice or covered by a value of the same name", not twice and not fields, (twice, fields))
+
+
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v153_fix_tools_apart_from_cleaning, v154_remove_tint, v155_change_a_fix, v156_aim, v157_find_and_share, v158_printed_tint_is_not_paper, v159_black_ink_page, v160_finished_issue_left_alone, v161_stain_down_to_the_paper, v162_convert_cuts_the_website_banner, v163_the_tint_in_the_box_and_nothing_else, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

@@ -1,3 +1,336 @@
+0.37.67 REMOVE TINT TAKES OUT THE TINT IN THE BOX AND NOTHING ELSE.
+        1. WHAT WAS WRONG ('want to remove the color tint predominantly captured in the box but nothing else'). Known tints (yellow, tan, pink, blue) were laid on eight
+           of the owner's clean pages, taken out with the tool, and compared with the page as it was:
+           a) It took the picked hue out of every colour within some 50 degrees of it: skin turned pink, gold, yellow and green paled (moved by about 6 of 100, and no
+              closer to the true colour).
+           b) Only the colour of the tint went; the darkness that comes with a tint stayed as a grey patch (paper 19.4 off before, 9.0 after).
+           c) It did nothing until a colour was picked, and then the colour picked at one spot decided, not what the box held.
+        2. THE FIX. comic_cleaner.py:
+           a) find_tint: the pale colour that covers most of the mark (the box, or what is under the stroke). Lines, lettering, clean paper and strong print do not count.
+           b) remove_tint: a place changes only when it IS that tint on paper: its colour lies on the way from the page's own paper to the tint, and it is as light as
+              paper with that much tint. It goes back to the paper, colour and darkness. Paper is now 3.0 off; skin, green, blue, red and black move by 0.2 at most,
+              printed yellow by 2.0 (it was 5.9 - 7.7).
+           c) The window: a box alone is enough. The colour box shows the tint that was found. A colour you choose (Alt + click, or its code) still goes first; empty
+              the Hex box and the mark decides again. Apply to whole page uses the tint last found.
+        3. WHAT IS NOT CHANGED. The automatic cleaning. Strength, Keep strong colour, Put back, Undo, Similar pages.
+        4. LIMITS. One tint at a time: another tint in the box (a brown corner beside a yellow margin) needs a second box. A tint lying over printed colour is not taken off
+           the print. A pale yellow printed exactly like the tint goes with it (Put back). On a very brown page with no clean paper at all it goes to white, and pale skin
+           may lose some colour: clean the page first. Fixes remembered for pages not saved yet are done the new way when the page is opened.
+        5. TESTS. edge_tools_tests.py v163_the_tint_in_the_box_and_nothing_else, with broken copies that must fail; compared by eye on nine places of the owner's pages,
+           cleaned and as scanned. The golden set was NOT run here.
+
+0.37.66 STAIN GOES DOWN TO THE PAPER AGAIN; REMOVE TINT KEEPS THE CREAM; CONVERT CUTS THE WEBSITE BANNER; A FINISHED ISSUE IS LEFT ALONE.
+        A. STAIN ('It barely removes anything whereas earlier versions did a great job ... The goal is to restore the image to its original state')
+        1. WHAT WAS WRONG. The seven marks on the owner's page were run through 0.37.52, 53, 54, 57 and 65. The rewrite of 0.37.54, made to stop Stain from bleaching
+           faces and arms, asks which clean ink was darkened; for stained PAPER it then took off about a quarter of what 0.37.53 did. 0.37.53 itself left the paper
+           lavender in places and faces white, so going back to it was no answer.
+        2. THE FIX. comic_cleaner.py, _stain_off_paper: the paper in the mark is done first, on its own, and goes all the way back to the clean paper of the page (or the
+           paper you click after it), its brown and olive flecks too. What is paper is read from the ORIGINAL scan: old paper goes a little toward red as it yellows,
+           yellow ink toward green; after the cleaning the two look alike. The stain on the inks is then taken off as in 0.37.54 - 0.37.65.
+        3. LIMITS. A printed yellow panel with pink show-through can come out paler in patches when it is marked (Justice 11, page 20). Very dark brown paper (a burnt
+           corner) is only partly cleaned. Yellow printed no stronger than the stain, and not greener, is taken for stain. Put back brings any place back.
+        B. REMOVE TINT. It took the picked colour down to a cold grey. It now stops at the page's own clean paper (cream stays cream), also in a small mark. When that
+           clean paper's own colour is what you pick, it goes to neutral as before.
+        C. CONVERT ('it should still check if the "Read Comics Online" banner is at the bottom and needs to be removed'). A converted page was written as it came. Now the
+           same check as in the cleaning is made and the banner cut off; nothing else on the page changes. Convert in the window, a converted page opened for the
+           fix tools, and --convert-only. A small grey copy of the page is looked at first (about 0.05 s a page), so converting stays quick. LIMITS: a JPG that stays a
+           JPG is encoded again when a banner was cut (quality 95); without a banner it is still copied as it is. Issues converted before this version keep the
+           banner until you convert them again. Fixes made earlier on a converted page WITH a banner sit a little lower or higher than before: look at those pages.
+        D. A FINISHED ISSUE IS LEFT ALONE.
+        1. WHAT WAS WRONG ('If I do a Convert issue or clean issue and then after do a convert all or clean all... the already processed issue should not be
+           retouched unless I tell it to do so'), tried in the window with three issues:
+           a) Clean issue, then Convert all: every page was ticked, and the originals were written over the cleaned pages.
+           b) Convert all pressed when every page was converted took all the ticks off without a word; Clean all then cleaned every page.
+           Clean all after Clean issue or Convert issue, and Convert all after Convert issue, already left the finished issue alone.
+        2. THE FIX. comic_cleaner_gui.py, _handled: a page that is cleaned, converted or being saved is finished. Convert all takes only the others and says how many
+           it left. With everything finished it changes nothing.
+        3. TELLING IT. On a finished issue Convert issue asks 'Convert them instead?' and Clean issue (now also live on a converted issue) asks 'Clean them now?'.
+           When everything is converted, Convert issue / Convert all ask whether to put the pages back in QUEUE. 'Leave as is' is the default, and Esc. A page put back with
+           Return to Queue counts as waiting. The tick 'Convert only' on a page works as before.
+        4. WHAT IS NOT CHANGED. The cleaning itself (no page comes out differently). Pages with your own fixes are never converted by these buttons.
+        5. LIMITS. After the file type or the output folder is changed, finished pages count as not saved there yet, as before: Clean all saves them again in the new
+           type or place (the same picture, not cleaned anew).
+        6. TESTS. edge_tools_tests.py v160_finished_issue_left_alone, v161_stain_down_to_the_paper and v162_convert_cuts_the_website_banner, with broken copies that must fail; eleven cases of D in the real window, comparing the saved files.
+           Stain also compared by eye on nine of the owner's pages. The golden set was NOT run here.
+
+0.37.65 PAGES IN BLACK INK: YELLOW PATCHES AND PINK SHOW-THROUGH COME OFF.
+        1. WHAT WAS WRONG ('The Stain Tool is not removing any of this': Love Tales 51, page 35, an advert printed in black, its paper yellow in patches with the pink
+           title of the other side showing through):
+           a) Stain changed 0.2% and 1% of the page with the two marks. It asks which clean ink beside the mark was darkened; here nearly all the paper is
+              stained, yellow and pink mixed, and there is no clean ink to find.
+           b) The cleaning took that yellow and pink for faded printed colour and made it STRONGER. Page 2 of the same book as well (an orange face).
+        2. THE FIX. comic_cleaner.py:
+           a) black_ink_page: solid black on the page, and no blue, green or strong colour anywhere. Then all the colour on its paper is stain or show-through.
+           b) Stain on such a page takes all of it off inside the mark, to the colour of the page's cleanest paper (or the paper you click after it).
+           c) The cleaning takes it off the whole page before the colour steps (new line 'Black ink page' in What was done), when more than 2% of the paper is uneven.
+           d) An older slip: on a page with pure neutral white the test 'is this page almost empty?' misread the scale (1.0000001), and its print was darkened as
+              if it were handwriting on a blank page.
+        3. WHAT IS NOT CHANGED. Pages with any printed colour, covers, story text on a printed yellow panel, pages set by hand to another kind than paper. Golden set:
+           two pages are in black ink (nast1890_0039 and 0087): to the pixel the same.
+        4. LIMITS. A page with printed colour as well: Stain works there as before; for show-through on its white parts use Remove tint. Grey print showing through is
+           only made fainter. A black advert with little solid black (Girls' Life 3, page 35) is not recognised. A pale yellow PRINTED on an advert with solid black,
+           no stronger than old paper, would be taken off too: Page kind 'Printed ground' keeps it.
+        5. TESTS. edge_tools_tests.py v159_black_ink_page, with broken copies that must fail. Checked on the owner's pages: 493 pages of ten books looked through for
+           pages wrongly taken for black ink, eight adverts cleaned with 0.37.64 and with this version and compared by eye. The golden set was NOT run here.
+
+0.37.64 OLD COVERS: A PRINTED PALE GREEN IS NOT BARE PAPER.
+        1. WHAT WAS WRONG. The owner's golden run on 0.37.63: 10 of 80 pages changed too much. Three covers changed through the step 'Cover paper' of 0.37.58, and
+           looked at closely it had faults on each:
+           a) Secret Romances 22: the printed pale green oval behind the couple came out white with ragged grey patches. The step went by the colour of each spot,
+              and this tint lies right at the limit.
+           b) Secret Romances 21: a ragged tan strip stayed beside the white box, where the shade of the spine falls on the paper.
+           c) U.S. Fighting Air Force 15: part of the sky turned slightly pink. The step 'Cover ground colour' took the box just made white for part of the sky.
+        2. THE FIX. comic_cleaner.py:
+           a) bare_paper: an area is paper or print as a whole. Greener than the paper and not paler: a printed tint, left alone, with the scraps joined to it.
+           b) bare_paper goes on into the paper's own shade (up to 4% of the page's width); whiten_bare_paper evens that shade.
+           c) even_cover_ground(whitened=True) leaves the white out.
+        3. WHAT IS NOT CHANGED. Inside pages. The white letters and balloon of Crime Must Pay the Penalty 040. Nine other covers of the golden set: two (Air Force 11
+           and 16) differ from 0.37.63 by a hair, seven not at all.
+        4. LIMITS. A printed pale pink or cream as light as the old paper is still taken for paper: aged paper has those colours too. A cover saved before keeps what it
+           has: clean it again.
+        5. THE OTHER SEVEN PAGES. cag006_020, cag008_041 and valkyrie1_008 are the results accepted at 0.37.48, to the pixel the same since 0.37.49; the reference in that
+           folder is older (Dec 11 to 14). usfaf010_025, usfaf015_013 and usfaf017_013 were over the limit against it with 0.37.48 as well. usfaf011_025: the
+           black ink without a navy cast (0.37.57).
+        6. TESTS. edge_tools_tests.py v158_printed_tint_is_not_paper, with broken copies that must fail. Checked by eye: the three covers and six covers of the
+           owner's folder. The whole golden set was NOT run here.
+
+0.37.63 FIND DAMAGE FINDS STAINS, TAPE AND FOLDS; REMOVE TINT FOR SIMILAR PAGES; RECENT COLOURS.
+        1. WHAT WAS ASKED. Numbers 8 to 10 of the ten improvements to the fix tools ('I want them all').
+        2. THE CHANGE.
+           a) Find damage (F) looks for stains and tape glue on bare paper (cc.find_stains) and for folds right across the page (cc.find_folds) besides pen marks.
+              Each is shown before and after, made by its own tool (Stain, Tape smudge, Tear / crease); one its tool cannot improve is not shown. Only pen marks
+              are ticked at first; the others are less certain, so you tick them. Protected areas are left out.
+           b) Remove tint > Similar pages...: this page's whole-page tint for the other pages of the book. Pages that have the tint on 10% or more are ticked.
+              Works between cleaned pages and between converted ones. Similar pages... in Page and Shift + M take it along too.
+           c) Recent: the last 8 colours used in this book, in Remove tint and Add colour, kept when the program is closed.
+           d) The window check (--window-check) could wait for ever on a question it took for one it had answered. Fixed; the program itself was not affected.
+        3. WHAT IS NOT CHANGED. The automatic cleaning. No golden page is affected.
+        4. LIMITS. Tried on 22 of the owner's pages: 32 of 38 stains put on them were found, 11 of 22 faint folds, with 7 false stains and 2 false folds in all
+           (small brown figures, mostly). Stains over printed art, dark folds and folds that do not cross the page are not looked for. On a page that is already
+           cleaned there is little left to find.
+        5. TRIED AND NOT DONE. Number 7, a stronger Stain tool over printed art: measured on 60 stains put on real pages the tool takes out 56% of a stain on
+           average; two other ways to find it reached 58 to 60%, one with more harm beside the stain. Not clearly better, so Stain is as it was. What does
+           help: click the right colour after the fix (65%). Using Stain twice on the same place does not.
+        6. TESTS. edge_tools_tests.py v157_find_and_share, with broken copies that must fail; the owner's pages in the real window, cleaned and converted.
+
+0.37.62 BETTER AIM: SEE THE AREA BEFORE THE CLICK, PROTECTED AREAS, STRAIGHT BRUSH LINES.
+        1. WHAT WAS ASKED. Numbers 4 to 6 of the ten improvements to the fix tools ('I want them all').
+        2. THE CHANGE.
+           a) Fill area: rest the mouse on the page and the area shows in blue; the click takes exactly that area. Moving Colour match shows it again with the new
+              value. It is found at full size on a thread of its own, so the window does not wait for it.
+           b) Protect an area (FIX TOOLS, under Colour match): mark with Brush, Box or Fill area; no fix tool changes those pixels, to the last bit. Striped green
+              while a tool is on. A click in one takes it off, Clear takes all off; the button again goes back to the tool you had. Each fix remembers what was
+              protected when it was made ('safe'), so changing its strength, Redo and a re-clean respect it. An area follows a trim / turn made after it.
+           c) Brush: click one end, Shift + click the other: a straight line; Shift + click again goes on from its end. The first dot becomes part of the line.
+        3. FOUND ON THE WAY. Fill area on coarse printing dots took up to 17 s on a big scan (also before this version): now 1 to 5 s, a plain area about 0.4 s
+           (was 1.2 s). The areas are the same (at most 0.1% of the page different on dots).
+        4. WHAT IS NOT CHANGED. The automatic cleaning. No golden page is affected.
+        5. LIMITS. Protection does not hold back cleaning, Trim / rotate, Reset page or typing put over the scan. An area marked on a trimmed page does not count
+           once that trim is taken off. Protected areas are kept until the page is saved, not after. Blue shows where a tool looks; what it changes there is
+           up to the tool.
+        6. TESTS. edge_tools_tests.py v156_aim, with broken copies that must fail; 14 tools over a protected face on the owner's cover and text page in the real
+           window.
+
+0.37.61 CHANGE A FIX THAT IS ALREADY MADE: STRENGTH FOLLOWS THE SLIDER, REDO, AND ANY FIX CAN BE CLICKED IN THE LIST.
+        1. WHAT WAS ASKED. 'Give me 10 improvements specific to the fix tools' - 'I want them all'. These are numbers 1 to 3 of the ten; 4 to 10 follow.
+           Until now Strength only counted for the next mark: another strength meant Undo and marking again. Undo had no Redo. The list could only take a fix off.
+        2. THE CHANGE.
+           a) Strength changes the fix you just made, on the page as it was before it (LIVE_MS after the slider rests). 'changes the last fix' beside the name
+              says so. It ends when you mark somewhere new (also when nothing is found there), take another tool, undo, or click that text; then it is for the
+              next fix. The same for Contrast / Light, and for Colour match after a Fill area click (the same spot is clicked again with it).
+           b) Redo (Ctrl + Y) puts back the fixes Undo took off, up to 20, also a trim or turn. Any other change to the page ends it.
+           c) A click on a fix in WHAT WAS DONE outlines it on the page in yellow and shows - / + for its strength; later fixes are put on again on top. Undo puts
+              the strength back. Converted pages show their fixes in the same list (they were plain text).
+           d) A change that would leave a fix, or a later one, with nothing to do is not made, and it says so.
+           e) The buttons: Undo and Redo, under them Reset page and Re-clean from original.
+           f) All hand fixes of a page are under 'Your fixes' at the top of the list, in the order made.
+        3. FOUND ON THE WAY. On a cleaned page the fixes of Remove tint, Spots, Eraser, Tear / crease, Pen, Add colour, Contrast / light and Bold were never
+           in the list, so they could not be taken off one by one. F did not open Find damage although its button says (F): an older line gave F to 'show the
+           whole page'. F is Find damage now and 0 shows the whole page. After a Hex colour was typed the keys (Z, the tool letters) kept going into that box:
+           a click on the page, or Enter, takes them back. A painted or filled-in fix put on again after a re-clean could differ from the first by 1 of 255 in
+           places; now it is the same.
+        4. WHAT IS NOT CHANGED. The automatic cleaning, and what each tool does. No golden page is affected.
+        5. LIMITS. Eraser, a crease painted with the brush, Redraw, Trim and Put back have no strength to change. Redo is for fixes, not for steps ticked in the
+           list. Changing an old fix on a page with many fixes takes as long as making the later ones again. No outline when the page was trimmed after the fix.
+        6. TESTS. edge_tools_tests.py v155_change_a_fix, with broken copies that must fail; 13 tools on the owner's cover (converted) and text page in the real
+           window: changed, put back to 100, undone, redone and put on again, each compared bit for bit.
+
+0.37.60 NEW TOOL IN THE CLEAN GROUP: REMOVE TINT (R).
+        1. WHAT WAS ASKED. 'Would we benefit from a color removal option? For example, something like removal of yellow tint would further remove some staining.'
+           and: 'I would prefer a picker box like we use for color.'
+        2. THE CHANGE.
+           a) Remove tint has a colour box like Add colour's: a swatch, Pick (or Alt + click on the page) and a Hex box. Nothing is guessed: without a colour it
+              asks for one. Mark where with Brush, Box or Fill area, or press Apply to whole page.
+           b) comic_cleaner.py remove_tint: each marked place loses the part of its colour that has the picked hue, and the little darkness that came with it.
+              Other hues, white and black ink stay. Strength (10 - 100) sets how much goes.
+           c) 'Keep strong colour' (on): colour clearly stronger than the picked one, such as a yellow title when pale yellow was picked, is print and stays.
+              Off: all of that colour goes.
+           d) Take out / Put back: Put back returns the marked place to the page as it was before the first Remove tint, printing dots and all.
+           e) Works on cleaned and converted pages; saved, listed, undone (Z) and put on again after a re-clean like every other fix.
+        3. WHAT IS NOT CHANGED. The automatic cleaning, and every other tool. R was free: Revert, which once used it, left the toolbar in 0.37.25.
+        4. LIMITS. Pick the tint where it is strongest: places with clearly more of it than the picked spot count as print. Print as pale as the tint and of
+           the same hue (skin next to cream paper) loses some colour too: use Put back there, or mark smaller areas. It takes a colour out; it does not even
+           out light and dark, so the grey edge of a stain can stay. On a page saved without its tint and opened again later, Put back gives the colour of the
+           original scan.
+        5. TESTS. edge_tools_tests.py v154_remove_tint, with broken copies that must fail; the owner's text page and cover in the real window.
+
+0.37.59 THE FIX TOOLS ARE A SEPARATE STEP: THEY WORK ON CONVERTED PAGES TOO, AND DO WHAT YOU POINT THEM AT.
+        1. WHAT WAS ASKED. 'Think about auto cleaning or converting as a separate process from the fix tools. They should behave unique from each other. The fix
+           tools are used to further enhance the image. The auto tools are to try to get the best image possible on the first pass.'
+        2. WHAT WAS IN THE WAY. On a converted page every fix tool was switched off. And the tools judged for themselves whether something needed doing: 'already
+           at its strongest', 'nothing to clean there', 'no stain found' - or they changed a handful of pixels and called it done.
+        3. THE CHANGE.
+           a) Converted pages (comic_cleaner_gui.py Job.raw, _fix_converted): click any fix tool and the page opens for it. Its picture is the original, pixel for
+              pixel; nothing automatic runs. Your fixes are saved with it, undone with Z, and remembered. Left without a fix it is a converted page as before.
+              Re-clean runs the automatic cleaning on it (Undo brings your version back). The automatic settings stay off such a page.
+           b) Every tool first works with the care it had. When that changes nothing you can see where you marked, it now does the plain version of its job there
+              (comic_cleaner.py insist): Strengthen and Recover raise a colour that is rich already; Stain and Tape bring the marked colour to the one round it, or
+              pale paper to white; Bold text and Clean text also work on coloured or dark ground; Pen fills in what you painted over; Spots and Tear / crease
+              look for fainter ones by themselves; Keep colour takes the scan's colour; True black blackens the patch you click; Eraser takes printed
+              colour off too; Contrast / light also moves paper and black. Strength sets how much, Undo takes it back.
+           c) It says 'nothing' only when the place is like that already, and why.
+           d) Fill area: on printed dots it took one dot, on solid black it refused. Now: the dotted area, the black shape.
+           e) Convert all / Convert issue leave pages with your fixes alone and say how many (the tick on the page itself still converts it).
+           f) Pencil and Eraser take areas up to 90% of the page (a bigger one than a quarter did nothing).
+        4. WHAT IS NOT CHANGED. The automatic cleaning: every page comes out as in 0.37.58. 'Leave black lines alone' still keeps black lines.
+        5. LIMITS. A page that has a cleaned version WITH fixes and is then ticked Convert only: untick it to go on with that version. Brush repairs still stop at 8%
+           of the page. A plain version is blunter than the careful one: on shaded art use a lower Strength.
+        6. TESTS. edge_tools_tests.py v153_fix_tools_apart_from_cleaning, with broken copies that must fail; every tool, with box, brush and Fill area, on the
+           owner's cover (converted) and text page (cleaned) in the real window.
+
+0.37.58 WHITE LETTERS AND BALLOONS ON OLD COVERS; STAIN WHITENS YELLOWED PAPER.
+        1. WHAT WAS WRONG (Crime Must Pay the Penalty 040, the cover: 'The tool is not doing anything at all when I use it on the True Cases... True cases should
+           be white as should the word balloon').
+           a) Stain looks for a stain beside a clean spot of the same colour. All bare paper of this cover has yellowed, so there was no clean spot: it changed
+              0.03% of the page and still said 'Stain fixed'.
+           b) The automatic cleaning had made it worse: no paper was found on this cover, so the colour steps took the bare paper for pale print and
+              strengthened it to three times its yellow.
+        2. THE FIX. comic_cleaner.py bare_paper / whiten_bare_paper: bare paper is read in the ORIGINAL scan, where it is far paler than any printed yellow.
+           a) New step 'Cover paper': on an aged cover the bare paper (white letters, balloons, highlights) comes out white.
+           b) Stain on yellowed bare paper makes the letters or balloon it touches white, whole. Brush and Fill area: only what is painted or clicked. On a page
+              whose other bare paper is already lighter it takes that colour.
+           c) A change nobody can see is no longer called a fix: Stain says it found nothing.
+        3. WHAT IS NOT CHANGED. Inside pages (their paper tone is a step of its own), covers with a real white on them, the worn rim of the page.
+        4. LIMITS. Highlights left unprinted (shine on glass) turn white too. A printed colour as pale as the old paper cannot be told from it. A cover that is
+           mostly bare paper (over 30%) is left alone. A page already saved is only changed by Stain or Re-clean.
+        5. TESTS. edge_tools_tests.py v152_white_letters_on_covers, with broken copies that must fail; the owner's cover, his own box, in the real window. The
+           golden set was NOT run here: 2 a) changes the automatic cleaning of old covers, so please run it on the PC.
+
+0.37.57 RETURN TO QUEUE PUTS THE PAGE IN QUEUE; STAIN TAKES THE COLOUR YOU CLICK; HALF-YELLOW TEXT PAGES AND BLUE LETTERS.
+        1. WHAT WAS WRONG.
+           a) 'I moved an image from completed to the picture... then I hit return to queue. It went to pending review. I did this again for a second page
+              and both disappeared'. The button only moved on to another page: the page itself stayed in COMPLETED, or went to NEEDS REVIEW when something
+              had been changed on it, and with nothing else waiting it did nothing at all.
+           b) 'I don't think the cleaning buttons are working properly' (Crime Must Pay the Penalty 040, page 26). Stain only looked for something DARKER
+              than the clean colour, also when the clean colour was clicked, so a pale or wrongly tinted patch stayed as it was. With the brush or Fill
+              area the colour could not be chosen at all: the click it asked for marked another spot, and Alt + click switched to the Pencil.
+           c) The same page came out half yellow, half cream: of its printed yellow block only the most strongly tinted part was counted as the block.
+           d) ... and its black letters had navy blotches: dividing out deep orange paper leaves a blue cast as strong as a printed blue, which was kept.
+           e) 'Something definitely broke in 0.37.54. The stain remover is barely working'. True: the Stain tool made anew in 0.37.54 read the colours round
+              the mark as clean ink. With a mark drawn round a stain that is right; painted or clicked ON the stain, the stain itself was beside the mark and
+              was taken for clean. On plain paper 13% of a strong stain went, 78% in 0.37.53. It had been measured only with marks drawn round stains.
+           f) 'when I am on an image and click slider it does not appear': while a fix tool is on the divider stands aside, and a click on Slider did
+              nothing and said nothing (so in 0.37.53 too).
+        2. THE FIX.
+           a) comic_cleaner_gui.py: Return to Queue (or the Right arrow) puts a cleaned page in QUEUE with its changes, and it stays there until Push to
+              Completed or Clean all. A page still to be cleaned comes in next; pages you put back do not come in by themselves, so with nothing else
+              waiting the picture is empty. Opened from QUEUE it is the cleaned page with the tools ready; it is not cleaned again.
+           b) comic_cleaner.py _match_ground: when Stain finds no real stain, the paper or flat colour in the marked area takes the clicked colour, paler or
+              not. Ink and clearly different colours stay. Box: click the colour. Brush and Fill area: Alt + click it. The messages say so.
+           c) even_tint_block / _whole_tint_block: a ragged block that is really a rectangle is evened as a whole.
+           d) neutralise_darks: on deep orange or tan paper, what scanned as the page's black ink (or its soft edge into the paper) has no blue left in it.
+           e) _drop_stained_inks: a colour found beside the mark and hardly anywhere else on the page, that is a more common colour darkened as a stain does it,
+              is the stain. _lift_paper: on the page's plain paper what is left of the stain is lifted to the paper colour. Made-up stains, removed on
+              average (marked on it / on most of it / round it / far round it), 0.37.53 -> 0.37.54 -> now:
+                paper, strong   78 89 82 74 -> 13 35 87 87 -> 95 95 94 92 %
+                paper, faint    75 81 68 48 -> 18 38 84 85 -> 88 81 91 90 %
+                art, strong     29 43 37 37 -> 22 48 56 48 -> 49 62 55 47 %
+           f) show_slider: a click on Slider puts the tool off and shows the slider; with nothing to compare it says why.
+        3. WHAT IS NOT CHANGED. A file saved before stays in the output folder while its page is in QUEUE. Pages without such a yellow block, and ordinary aged paper, clean as before.
+        4. LIMITS. A stain over printed art is only about half lifted, over coarse printing dots about a quarter (more than before, not all). QUEUE forgets which pages you put back when the program is closed (unchanged ones are then in COMPLETED). Stain does not guess on a pale
+           patch: click the right colour. Whether a page like this should be yellow or cream is read from the original; if you want the other, use Stain with
+           Fill area and Alt + click the margin.
+        5. TESTS. edge_tools_tests.py v151_queue_and_wrong_colour, each part with a broken copy that must fail. The golden set was NOT run here:
+           2 c) and d) change the automatic cleaning, so please run it on the PC.
+
+0.37.56 PROCESS REMAINING IMAGES IS NOW CLEAN ALL.
+        1. WHAT WAS ASKED. 'Change Process remaining images to "Clean all" so that it matches "Convert All"'.
+        2. THE CHANGE. comic_cleaner_gui.py: the button, its hover text and every message that names it say Clean all.
+        3. WHAT IS NOT CHANGED. What the button does: the Convert only pages are saved first, then every other page not saved yet is cleaned and saved.
+        4. LIMITS. Older notes in this file and in README.txt keep the old name.
+        5. TESTS. edge_tools_tests.py: the name (mutant: the old one), and that no text says the old name.
+
+0.37.55 ONE OK BUTTON: APPROVE IS GONE, PUSH TO COMPLETED DOES IT.
+        1. WHAT WAS WRONG. 'What is the difference between approve and push to completed?' None: a page in NEEDS REVIEW showed two buttons that did the
+           same thing (Approve only called what Push to Completed calls).
+        2. THE FIX. comic_cleaner_gui.py: the Approve button and approve_page are taken out. The green Push to Completed under the picture (or Enter) saves the
+           page, takes it off NEEDS REVIEW and brings in the next one, as before; its hover text says so. On a page to review THIS PAGE shows Re-clean
+           and Original; Re-clean is now in the first place, where it is on every other cleaned page.
+           The empty third place in that row, which only Approve needed, is gone too: a line of room for the picture on every page.
+        3. WHAT IS NOT CHANGED. What Push to Completed, Enter, Re-clean and Original do; the cleaning.
+        4. LIMITS. While a conversion is being saved Push to Completed is greyed, as on every page (Approve was not).
+        5. TESTS. edge_tools_tests.py v150_one_ok_button (mutant: the page stays in NEEDS REVIEW); the page row checks and the window check updated.
+
+0.37.54 THE STAIN TOOL IS MADE ANEW; TAPE, STRENGTHEN, UNDO, SMALL BOXES AND WHY? IMPROVED; A HALF-DONE BOOK CAN BE CARRIED ON; NOTHING IS LOST WITHOUT A
+        QUESTION WHEN ANOTHER FOLDER IS OPENED.
+        1. WHAT WAS WRONG. 'Look deeply at the process flows and find and fix areas that need improvements. Make sure fix tools work as intended. Look for
+           15 items that will improve the cleaner'. Each was reproduced first, on the person's own sample pages and in the real window.
+           FIX TOOLS: (1) Stain found nothing on dark blue, purple or red print: everything darker than a mid grey was taken for black lines. (2) Stain
+           pulled the whole box to one clean colour: tan bricks and hair went white. (3) Tape smudge copied one colour's texture where several meet: worse than
+           the smudge in 12 of 23 tries. (4) Strengthen colour did the whole page for a small box: up to 6 s. (5) Contrast / light moved pixels
+           outside its area by 1 of 255. (6) A small box, dragged round a speck while zoomed in, was dropped without a word. (7) A click with a colour
+           that did not fit the stain took the first fix away. (8) Undo kept a whole page for every brush stroke (40 strokes: 647 MB). (9) Why? never
+           named the hand fix at the spot ('a hand fix'), and an error in Fill area was not caught.
+           PROCESS FLOWS: (10) Another folder opened (or Start over) while pages were being converted: the pages not written yet were dropped without
+           a word (55 of 60 in the test), and Next / Back stayed locked. (11) A paused run stayed 'Paused' in the next book, with the old count.
+           (12) Quit > Wait while converting was paused: it waited for ever. (13) A book done half in an earlier session began again from page 1.
+           (14) The computer could go to sleep in the middle of a run. (15) A book recipe's settings and file type stayed for every book after it.
+           (16) What a crash left in the temporary folder (up to several GB) stayed for a day.
+           DEBUGGING: a robot that presses buttons at random in the real window found one more: a page let go of (Start over) while it was got ready
+           for cleaning gave an error in error.log; so did one that was finished after another folder had been opened. 900 presses since: no error, nothing stuck.
+        2. THE FIX. comic_cleaner.py: fix_spot / _fix_stain (STAIN_TOOL): the inks round the box and on the page are read, and at each place the tool
+           asks which of them, darkened by how strong a stain, looks like what is there; the strength may only change smoothly. remove_tape_smudge
+           uses it where the ground is not even (one_share). strengthen_colour works on the part round the box (TOOL_PAD). comic_cleaner_gui.py:
+           room_for_tool, edit_covers, Patch / History (an undo step keeps only what changed), _set_ref, _walk_off, _ok_to_drop, _carry_on (asks when pages of the
+           book are already in the output folder, newer than the originals), keep_awake, _leave_recipe, clear_old_work.
+        3. WHAT IS NOT CHANGED. The automatic cleaning: none of its steps were touched. The buttons and where they are.
+        4. LIMITS. Stain: brown things (wood, hair) next to a stain can still be lightened a little; lower Strength, or click a spot with the right colour. On pages
+           printed in dots it removes about as much as before (a third), with far less harm. A Stain or Tape fix saved by an older version is made anew by
+           the new method when its page is cleaned again. Carry on: the pages saved before have no step list until they are cleaned again, a flag for
+           a check is not remembered, and it cannot tell a page that was converted from one that was cleaned. Tape smudge and Recover faded still take
+           some seconds. Staying awake and the quicker clearing after a crash are for Windows only, and were tested here with a stand-in. Not run on Windows.
+        5. TESTS. edge_tools_tests.py v149_tools_and_flows (mutants that fail: dark print taken for lines, no 'another ink' rule, tape on mixed ground, pixels
+           outside moved, small boxes dropped, a part of a page undone, the first fix lost, paused run and conversion carried over, an old file taken
+           for the page). Measured on 180 made-up stains on 10 real pages (half of them not used while the method was made): 24-28% of a stain removed before,
+           59-60% now; change to the clean part of the box 4.9-5.2 before, 0.8-0.9 now (of 255); with a click for the colour 34% before, 69% now.
+           The golden set was not run: no step of the automatic cleaning changed.
+
+0.37.53 A PAGE FROM COMPLETED IS READY TO WORK ON; RE-CLEAN; THE PAGE MENU IS IN FIX TOOLS; THE ARROW BUTTONS ARE UNDER THE PICTURE; THE
+        CHANGES ARE LISTED BY TYPE.
+        1. WHAT WAS WRONG. 'When an image is pulled back from the completed section, it should be the cleaned image. It should not reclean the image
+           from scratch and the fix tools should become active immediately'. 0.37.52 did this only for pages whose pictures were still put aside
+           (4 GB of them), only after a click on a tool, and in the same line as the pages being cleaned. Any other page was cleaned again, after
+           the page the paused run was busy with: 35 s in the test here. 'The page drop-down should be expanded and placed in the box with the
+           fix tools'. 'Put the return to and move to Below the picture where the page drop-down had been. You can use the extra space on the
+           sides to widen the fields to the left and right'. 'Give more width to What was done', 'summarized by type of change enacted'.
+        2. THE FIX. comic_cleaner_gui.py: (a) Cleaner.fetch brings a finished page back in a thread of its own, by itself when the page is opened:
+           from the pictures put aside, or else from its saved file as it is (_from_saved). It is never cleaned for that. (b) Re-clean (was
+           Clean again; also in FIX TOOLS, so it is in sight while a run is paused) starts the page from the original scan. Its hand fixes are
+           taken off; Undo (Z) puts them back. (c) The Page menu under the picture is gone: each of its choices is a button in FIX TOOLS
+           (PageButtons); on a low window the column scrolls, as before. Return to Queue / Push to Completed are right under the picture, half its
+           width each; the step list got the room beside it. What was done is listed by type of change (Page shape & edges, Paper & stains, Colour,
+           Black ink & light, Lettering & balloons, Noise & sharpness), each with its count, and summed up the same way at the top. Steps the page
+           did not need, and the cleaner's notes, are folded into one line each; a warning never is. (d) A click on a finished page during a run said nothing; now the line
+           at the bottom says to press Pause first. (e) Closing the program kept the fixes on the list only; the ones in the picture are kept too.
+        3. WHAT IS NOT CHANGED. How a page is cleaned. A change in the step list, and Reset page, work as before. Clean N pages (several picked)
+           puts the hand fixes back, as before. A run is not paused by a click.
+        4. LIMITS. A page brought back from its saved file: Revert goes back to that file, not to the first cleaning; its earlier fixes are not in
+           the list one by one; saved again as WebP (small files) or JPG it is compressed a second time. A page saved on the 300 DPI canvas whose
+           pictures are gone is still cleaned again. Only pages of this session are in COMPLETED. Not run on Windows.
+        5. TESTS. edge_tools_tests.py v148_pulled_back_page (mutants that fail: the fixes in the picture lost by the next cleaning, Re-clean keeps
+           the fixes). Checks changed: v95, v129, v135, v137 and those of the page's buttons. Real window, a run paused while another page took 25 s to clean: a
+           tool worked 0.8 s after the click, with and without the pictures put aside. The golden set was not run: no cleaning code changed.
+
 0.37.52 CLEAN ISSUE; TOOLS START FROM THE FINISHED PAGE; SMALLER FILES; THE SAFETY CHECKS PASS ON WINDOWS AGAIN.
         1. WHAT WAS WRONG. (a) 'We have convert issue but not clean issue': one issue could be converted by itself, but Process remaining images
            always cleans every issue open. (b) 'When I pull an image from completed for cleaning... it recleans the full image. Could it just
