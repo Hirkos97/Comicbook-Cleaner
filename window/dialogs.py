@@ -920,7 +920,7 @@ class TrimRotateDialog(tk.Toplevel):
         side = ttk.Frame(body)
         side.grid(row=0, column=1, sticky="n")
         ttk.Label(side, text="Trim a strip off each side", font=FONT_B).pack(anchor="w", pady=(0, 2))
-        ttk.Label(side, text="A negative number adds a border of plain paper instead", foreground=MUTED).pack(anchor="w", pady=(0, 6))
+        ttk.Label(side, text="A negative number adds plain paper in the page's own colour", foreground=MUTED).pack(anchor="w", pady=(0, 6))
         grid = ttk.Frame(side)
         grid.pack(anchor="w")
         for r, (name, key) in enumerate(self.SIDES):
@@ -1028,8 +1028,7 @@ class TrimRotateDialog(tk.Toplevel):
             self.view.delete("all")
             if al or at or ar or ab:
                 try:
-                    px_ = np.asarray(img.convert("RGB"))
-                    paper = "#%02x%02x%02x" % tuple(int(v) for v in np.median(np.concatenate([px_[0], px_[-1], px_[:, 0], px_[:, -1]]), axis=0))
+                    paper = "#%02x%02x%02x" % tuple(int(round(255 * float(v))) for v in cc.page_paper_colour(np.asarray(img.convert("RGB"))))
                 except Exception:
                     paper = "#f4f1e8"
                 self.view.create_rectangle(x0 - al * w, y0 - at * h, x0 + w + ar * w, y0 + h + ab * h, fill=paper, outline="#30d158", dash=(4, 3))

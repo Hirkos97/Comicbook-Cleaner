@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 from cleaning.basics import WEDGE_INK_DE, WEDGE_MIN_PAPER, _as_float, _edge_profiles, _page_paper_lab, to_u8
+from cleaning.paper import analyze_paper
 
 # ==== the code ====
 
@@ -514,12 +515,36 @@ def rotate_image(rgb: np.ndarray, angle: float, mode="pad") -> np.ndarray:
     return np.clip(m * warped + (1.0 - m) * fill, 0, 1).astype(np.float32)
 
 
-def geometry_edit(rgb, e):
+def page_paper_colour(rgb: np.ndarray) -> np.ndarray:
+    """v0.37.72: THE paper colour of a page, one colour (r, g, b, 0..1): what its bare paper is (balloons, gutters, margins), read from the margin when the margin shows
+    it, so that paper added beside it matches. White when the page shows no paper at all (printed to the edges, no gutters)."""
+    f, _back = _as_float(rgb)
+    if f is None:
+        return np.ones(3, np.float32)
+    info = analyze_paper(f)
+    paper = np.array([info["L0"], info["a0"], info["b0"]], np.float32) if info is not None else _page_paper_lab(f)
+    if paper is None:
+        return np.ones(3, np.float32)
+    H, W = f.shape[:2]
+    b = max(2, min(12, H // 8, W // 8))
+    rim = np.concatenate([x.reshape(-1, 3) for x in (f[:b], f[H - b:], f[:, :b], f[:, W - b:])])
+    lab = cv2.cvtColor(np.ascontiguousarray(rim[None]), cv2.COLOR_RGB2LAB)[0]
+    own = np.linalg.norm(lab - paper, axis=1) <= PAPER_RIM[0]
+    if float(own.mean()) >= PAPER_RIM[1]:
+        paper = np.median(lab[own], axis=0)
+    return np.clip(cv2.cvtColor(np.asarray(paper, np.float32).reshape(1, 1, 3), cv2.COLOR_LAB2RGB), 0, 1).reshape(3)
+
+
+PAPER_RIM = (8.0, 0.05)       # page_paper_colour: the margin counts where it is this close (Lab) to the page's paper, when that is at least this share of the outermost 12 px
+
+
+def geometry_edit(rgb, e, fill=None):
     """Apply one hand geometry edit to a page (float or 8-bit RGB) and return the new picture, or None when it cannot be done.
       {"kind": "rotate", "quarter": k, "angle": degrees, "mode": "pad" | "same" | "crop"}   k quarter turns (counter-clockwise), then a
           fine straighten by `angle` (about the centre; the empty wedges take the page's own edge colour, nothing is invented);
       {"kind": "trim", "frac": (left, top, right, bottom), "keep": bool}   each side as a share of that side's length; the strip is cut
-          off. With `keep` the page keeps its size: paper colour taken from the page's own edge is added where the strip was.
+          off. With `keep` the page keeps its size: plain paper is added where the strip was. v0.37.72: whatever is added is ONE colour, the
+          page's paper (page_paper_colour), or `fill` (r, g, b in the numbers of `rgb`) when that is given.
     Never takes more than 40% of the page across, and never leaves less than 64 px."""
     f, back = _as_float(rgb)
     if f is None or not isinstance(e, dict):
@@ -555,9 +580,11 @@ def geometry_edit(rgb, e):
             return None
         out = np.ascontiguousarray(f[t:H - b, l:W - r])
         if e.get("keep"):
-            out = extend_page(out, (l, t, r, b))
+            al, at, ar, ab = al + l, at + t, ar + r, ab + b
         if al or at or ar or ab:
-            out = extend_page(out, (al, at, ar, ab))
+            # v0.37.72 ('it often pulls colors into the edge'): the strip was filled row by row from the page's edge, so art that touches the edge ran on into it
+            paper = page_paper_colour(out) if fill is None else _as_float(np.asarray(fill, rgb.dtype).reshape(1, 1, 3))[0].reshape(3)
+            out = cv2.copyMakeBorder(out, at, ab, al, ar, cv2.BORDER_CONSTANT, value=[float(v) for v in paper])
         return back(np.ascontiguousarray(out))
     return None
 

@@ -435,7 +435,7 @@ def protect_rings(job):
         m = cc.poly_mask(tuple(a["shape"]), a["rings"])
         for e in geo[len(a["geo"]):]:
             ee = rs.trim_effective(e, (m.shape[1], m.shape[0])) if e.get("kind") == "trim" else e
-            m2 = cc.geometry_edit(np.repeat(m[..., None], 3, axis=2), ee) if ee is not None else None
+            m2 = cc.geometry_edit(np.repeat(m[..., None], 3, axis=2), ee, fill=(0, 0, 0)) if ee is not None else None
             m = ((m2[..., 0] > 127) * 255).astype(np.uint8) if m2 is not None else m
         if m.shape == total.shape:
             total |= ((m > 0) * 255).astype(np.uint8)
