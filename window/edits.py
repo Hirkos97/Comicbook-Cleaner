@@ -959,9 +959,16 @@ def strip_select(sel, anchor, cur, k, mode):
     return {k}, k, k
 
 
+ASKED = "asked"                   # Job.thumb_saved: the small picture of the saved file is being made
+
+
 def after_thumb(j):
-    """The small picture of how a page comes out: the cleaned one, or the original when it is only converted."""
-    return j.thumb if j.conv else (j.thumb_clean if j.state == "saved" else None)
+    """The small picture of how a page comes out: the cleaned one; of a converted page its saved file (v0.37.78: that can differ from the original, a website's
+    banner is cut off), or the original as long as there is none."""
+    if j.conv:
+        made = getattr(j, "thumb_saved", None)
+        return made if made and made is not ASKED else j.thumb
+    return (j.thumb_clean if j.state == "saved" else None)
 
 
 def room_for_tool(box, shape, least=SMALLEST_BOX):

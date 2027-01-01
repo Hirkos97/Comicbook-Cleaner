@@ -12,7 +12,7 @@ import numpy as np
 # ==== the code ====
 
 
-__version__ = "0.37.77"   # bump on every iteration; add a line to CHANGELOG.txt
+__version__ = "0.37.78"   # bump on every iteration; add a line to CHANGELOG.txt
 
 
 def _cmax(x):
