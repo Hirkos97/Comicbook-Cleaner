@@ -1,11 +1,11 @@
-0.37.76 THE TESTS ON GITHUB RUN ONCE PER VERSION. THE PROGRAM ITSELF IS THE SAME AS 0.37.75.
+0.37.77 THE TESTS ON GITHUB RUN ONCE PER VERSION. THE PROGRAM ITSELF IS THE SAME AS 0.37.75.
         1. WHAT WAS WRONG. Tests (about 30 minutes on a Windows computer of GitHub) ran after every push: on the branch, and again on main after the merge. The
            merges of 0.37.46 to 0.37.75 left main with exactly the files of the branch, so the second run tested the same thing again.
         2. THE FIX. .github/workflows/tests.yml runs on a pull request, not on every push. A newer push to the same pull request stops the older run.
         3. WHAT IS NOT CHANGED. What is tested. Release still runs the same tests and the setup test itself and publishes nothing when one fails.
         4. LIMITS. The tests only protect main when the merge waits for the green tick; GitHub does not force that here. A push straight to main, or a branch
            without a pull request, is not tested until Release (or Actions tab > Tests > Run workflow). If main moved on since the run, the mix of both is not tested.
-        5. TESTS. edge_tools_tests.py v173_tests_run_once_per_version, with broken copies that must fail.
+        5. TESTS. edge_tools_tests.py v174_tests_run_once_per_version, with broken copies that must fail.
 
 0.37.75 PALE TAN PAPER: CLEAR YELLOWS, EVEN SKIN AND SKY, WHOLE REDS. ADD COLOUR: TEXTURE PAINTS THE TEXTURE, NOT THE ART BESIDE IT.
         A. PALE TAN PAPER
