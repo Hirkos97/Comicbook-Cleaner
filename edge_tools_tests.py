@@ -13373,6 +13373,8 @@ def v173_saved_picture_and_open_books():
         check("v173 the folders of the open books, where they come from and where they go, each once", json.loads(file.read_text(encoding="utf-8"))["folders"] == want, want)
         os.utime(file, (1, 1)); ob.tell()
         check("v173 ... the file is touched, so a list of a crashed window can be told from a live one", file.stat().st_mtime > 1000)
+        app._packed = [str(d / "Book 3.cbz")]; ob.tell()
+        check("v173 ... and a .cbz that is open", json.loads(file.read_text(encoding="utf-8"))["folders"] == sorted(want + [str(d / "Book 3.cbz")]))
         app.jobs = []; ob.tell()
         check("v173 ... no books open, none in the list", json.loads(file.read_text(encoding="utf-8"))["folders"] == [])
         app, ob, file = told(gm, _closing=True); ob.tell()
@@ -13380,6 +13382,7 @@ def v173_saved_picture_and_open_books():
         app, ob, file = told(gui_mutant(("            os.utime(file)\n", ""))); ob.tell(); os.utime(file, (1, 1)); ob.tell()
         check("v173 (mutant): the file is not touched - noticed", file.stat().st_mtime < 1000)
         app, ob, file = told(gui_mutant(("        out.add(os.path.abspath(j.path.parent))\n", ""))); ob.tell()
+        check("v173 opening remembers the .cbz files", 'self._packed = [str(i) for i in inputs if str(i).lower().endswith(".cbz")]' in src)
         check("v173 (mutant): only the output folders - noticed", json.loads(file.read_text(encoding="utf-8"))["folders"] != want)
 
 

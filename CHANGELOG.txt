@@ -5,7 +5,7 @@
         2. WHAT WAS WRONG ('Then it stopped and wouldn't process and I noticed everything was gone'). Finish a book in the Ink & Order Toolkit moved the folders of books
            away while they were open here. It had no way to know.
         3. THE FIX. a) The small picture of a converted page is made from its saved file as soon as that is written, and again when it is saved again.
-           b) The folders of the open books (where the pages come from and where they are saved) are kept in open_books.json in this window's temporary folder,
+           b) The folders of the open books (where the pages come from and where they are saved), and an opened .cbz, are kept in open_books.json in this window's temporary folder,
            touched every 3 seconds. Ink & Order Toolkit 2.7.1 and later leaves those books where they are. The file goes when the program closes.
         4. WHAT IS NOT CHANGED. The cleaning, the converting and the saved pages.
         5. LIMITS. The Toolkit has to be 2.7.1 or later. A book counts as open until the images are cleared, other pages are opened or the program is closed, also when

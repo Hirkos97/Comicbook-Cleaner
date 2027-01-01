@@ -353,6 +353,7 @@ class OpenPart:
         self.cleaner.clear()
         self.cleaner.set_batch([p for p, _ in pairs], [rel.parts[0] for _, rel in pairs])
         self.out_dir = out
+        self._packed = [str(i) for i in inputs if str(i).lower().endswith(".cbz")]      # v0.37.76: for OpenBooks
         self.jobs = [Job(p, rel) for p, rel in pairs]
         for k, j in enumerate(self.jobs):
             j.work = "%05d" % (k + 1)

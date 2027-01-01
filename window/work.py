@@ -154,9 +154,9 @@ def drop_work(folder, fh=None):
         pass
 
 
-def open_folders(jobs, out_dir):
-    """v0.37.76: the folders the open pages are read from and saved to, each once."""
-    out = set()
+def open_folders(jobs, out_dir, packed=()):
+    """v0.37.76: the folders the open pages are read from and saved to, and the .cbz files they came out of, each once."""
+    out = {os.path.abspath(p) for p in packed} if jobs else set()
     for j in list(jobs):
         out.add(os.path.abspath(j.path.parent))
         if out_dir is not None:
@@ -179,7 +179,7 @@ class OpenBooks(threading.Thread):
         if work is None or getattr(self.app, "_closing", False):
             return
         file = Path(work) / OPEN_BOOKS
-        now = (str(file), open_folders(jobs, getattr(self.app, "out_dir", None)))
+        now = (str(file), open_folders(jobs, getattr(self.app, "out_dir", None), getattr(self.app, "_packed", ())))
         if now == self._was:
             os.utime(file)
             return
