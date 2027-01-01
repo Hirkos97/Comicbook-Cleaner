@@ -265,3 +265,79 @@ def neutralise_darks(rgb: np.ndarray, ref: np.ndarray, strength: float = 1.0, pa
     out = np.clip(out, 0, 1).astype(rgb.dtype)
     changed = float((_cmax(np.abs(out.astype(np.float32) - f)) > 0.02).mean())
     return out, changed
+
+
+GRAIN_PAGE = (20.0, 0.05)                        # v0.37.80: a page printed in colour: more than this share of the cleaned page has at least this much colour (Lab chroma); colour pages have 0.2 and up, an engraving or a grey wash drawing 0.01
+GRAIN_CUT = 0.38                                 # v0.37.80: how far from the scan's ink (0) to its paper (1), in Lab L, a pixel still counts as ink
+GRAIN_SPECK = 24.0                               # ... a light mark inside black that is shorter than this (px on an 1800 px page) is a speck of bare paper; a longer one is drawn (a strand of hair, a fold)
+GRAIN_DARK = (0.28, 0.33)                        # ... how light a black area is as a whole, on the same scale: surely solid ... a dot screen, too much paper between its dots
+GRAIN_NEAR = 0.33                                # ... and how light the surroundings of a spot in it may be (the edge of a dark coat beside a black one is not filled)
+GRAIN_COLOUR = 10.0                              # ... a spot whose surroundings still have this much colour in the RESULT (Lab chroma) is a dark blue dress or a purple coat, not black ink
+GRAIN_AREA = 600.0                               # ... the smallest black area looked at (px on an 1800 px page)
+GRAIN_SOLID = 0.12                               # ... the blackest areas of the page, which show how warm its own black ink scanned
+GRAIN_KEEP = 0.25                                # ... share of its lightness above the black that a speck keeps (some grain stays: it is print, not paint)
+GRAIN_WARM = (3.5, 5.0)                          # ... this much yellower in the scan (Lab b) than a quarter of its paper's own yellow: still black ink ... surely printed brown
+BROWN_RED = (1.0, 3.0)                           # ... printed brown is red as well (Lab a): less is a black beside green or an olive ... surely
+BROWN_DARK = (0.42, 0.52)                        # ... dark brown print as a whole, on the scale above ... too light (lettering on tan paper, a screen of brown dots)
+BROWN_GAIN = 0.55                                # ... share of its scanned colour it gets back (the colour steps after this one strengthen it)
+
+
+def fill_black_grain(rgb: np.ndarray, ref: np.ndarray, strength: float = 1.0):
+    """v0.37.80 (Girls' Love Stories 75, page 15: 'Colour washed out', the black suits came out a speckled grey and the brown hair plain grey). Dry printing leaves specks of bare paper in solid
+    black ink. In the scan they are dim; taking the paper's tint out lights them up, and Deep black ink passes over them because each speck by itself is not dark. The solid black areas are found
+    in the SCAN (`ref`, in the result's geometry) and judged one by one, each as a whole; the specks in them are taken down close to the black around them. Marks longer than a speck, dot
+    screens, dark colours and thin lines are left alone. Dark print that scanned brown gets some of the brown back that went out with the paper's tint. Asked on pale tan paper only: there black ink
+    scans without any yellow, so brown can be told from black, and only on a page printed in colour: in an engraving or a wash drawing the light between the black is shading (yellowed newsprint has even_black_level). Nothing gets lighter. Returns (image, share of the page filled, share given its brown back)."""
+    if strength <= 0 or rgb.ndim != 3 or ref is None or ref.shape[:2] != rgb.shape[:2] or min(rgb.shape[:2]) < 300:
+        return rgb, 0.0, 0.0
+    small = cv2.cvtColor(np.ascontiguousarray(rgb[::4, ::4], np.float32), cv2.COLOR_RGB2LAB)
+    if float((cv2.blur(np.hypot(small[..., 1], small[..., 2]), (3, 3)) > GRAIN_PAGE[0]).mean()) < GRAIN_PAGE[1]:
+        return rgb, 0.0, 0.0                                                                  # (black and white: what is between its black is shading, not specks)
+    sc = max(rgb.shape[:2]) / 1800.0
+    s = min(float(strength), 1.0)
+    ell = lambda d: cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * max(2, int(round(d * sc))) + 1,) * 2)
+    ramp = lambda v, lo_hi: np.clip((v - lo_hi[0]) / (lo_hi[1] - lo_hi[0]), 0, 1)
+    r0 = cv2.cvtColor(np.ascontiguousarray(ref, np.float32), cv2.COLOR_RGB2LAB)
+    L0 = cv2.GaussianBlur(r0[..., 0], (0, 0), max(0.7, 1.0 * sc))
+    ink, paper = (float(v) for v in np.percentile(L0[::3, ::3], (3, 80)))
+    if ink > 45 or paper - ink < 25:
+        return rgb, 0.0, 0.0
+    warm0 = 0.25 * float(np.median(r0[::3, ::3, 2][L0[::3, ::3] >= paper]))                  # (the little of the paper's yellow that shows through black ink)
+    cs = cv2.GaussianBlur(r0, (0, 0), max(2.0, 4.0 * sc))
+    light = (cs[..., 0] - ink) / (paper - ink)
+    solid = light[::3, ::3] < GRAIN_SOLID
+    if solid.any():
+        warm0 = max(warm0, float(np.median(cs[::3, ::3, 2][solid])))                          # (a scan whose blackest ink is warm itself: brown is what is warmer than that)
+    dark = (L0 < ink + GRAIN_CUT * (paper - ink)).astype(np.uint8)
+    dark0 = dark.astype(np.float32)
+    _n, marks, st, _c = cv2.connectedComponentsWithStats(1 - dark, connectivity=8)
+    small = np.maximum(st[:, cv2.CC_STAT_WIDTH], st[:, cv2.CC_STAT_HEIGHT]) <= max(6.0, GRAIN_SPECK * sc)
+    small[0] = False
+    filled = (small[marks] | (dark > 0)).astype(np.uint8) & cv2.dilate((light <= GRAIN_NEAR).astype(np.uint8), ell(5))
+    f = np.ascontiguousarray(rgb, np.float32)
+    lab = cv2.cvtColor(f, cv2.COLOR_RGB2LAB)
+    L = lab[..., 0]
+    tint = cv2.GaussianBlur(lab[..., 1:], (0, 0), max(2.0, 4.0 * sc))
+    filled &= (np.hypot(tint[..., 0], tint[..., 1]) < GRAIN_COLOUR).astype(np.uint8)
+    filled &= (cs[..., 2] - warm0 < GRAIN_WARM[1]).astype(np.uint8)                           # (brown hair in front of a black bridge: two areas)
+    area = cv2.morphologyEx(filled, cv2.MORPH_OPEN, ell(4.5))                                 # (each area up to its own edge, without thin lines)
+    n, which, st, _c = cv2.connectedComponentsWithStats(area, connectivity=4)
+    fill = np.zeros(n, np.float32)
+    for i in range(1, n):
+        if st[i, cv2.CC_STAT_AREA] < GRAIN_AREA * sc * sc:
+            continue
+        x, y, w_, h_ = st[i, :4]
+        box = (slice(y, y + h_), slice(x, x + w_))
+        here = which[box] == i
+        fill[i] = (1.0 - ramp(float(np.median(light[box][here])), GRAIN_DARK)) * (1.0 - ramp(float(np.median(cs[box][..., 2][here])) - warm0, GRAIN_WARM))
+    w = cv2.GaussianBlur(fill[which], (0, 0), 0.6) * filled * s
+    share = cv2.GaussianBlur(dark0, (0, 0), max(2.0, 4.0 * sc)) + 1e-3
+    own = [cv2.GaussianBlur(r0[..., i] * dark0, (0, 0), max(2.0, 4.0 * sc)) / share for i in (1, 2)]   # (the colour of the dark print by itself: a black line beside an orange table is black)
+    bw = ramp(own[1] - warm0, GRAIN_WARM) * ramp(own[0], BROWN_RED) * (1.0 - ramp(light, BROWN_DARK)) * (1.0 - ramp(L, (60.0, 80.0))) * (1.0 - w) * s
+    bw = cv2.GaussianBlur(bw.astype(np.float32), (0, 0), max(0.7, 1.0 * sc))
+    L1 = L + (np.minimum(L, 8.0 + GRAIN_KEEP * np.maximum(L - 8.0, 0.0)) - L) * w
+    k = 1.0 - 0.7 * w
+    a1, b1 = (lab[..., i] * k + np.maximum(BROWN_GAIN * np.maximum(cs[..., i], 0.0) - lab[..., i] * k, 0.0) * bw for i in (1, 2))
+    out = np.clip(cv2.cvtColor(np.stack([L1, a1, b1], -1).astype(np.float32), cv2.COLOR_LAB2RGB), 0, 1).astype(rgb.dtype)
+    moved = _cmax(np.abs(out.astype(np.float32) - f)) > 0.02
+    return out, float((moved & (w > bw)).mean()), float((moved & (bw >= w)).mean())

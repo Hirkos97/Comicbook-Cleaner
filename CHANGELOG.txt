@@ -1,3 +1,27 @@
+0.37.80 SOLID BLACK INK WITHOUT SPECKS, BROWN HAIR STAYS BROWN (PALE TAN PAPER). A YELLOW COVER IS NO LONGER TAKEN FOR OLD PAPER.
+        A. BLACKS AND BROWNS
+        1. WHAT WAS WRONG (a page of Girls' Love Stories 75 marked 'Colour washed out or lost' and 'Too dark or too light'). Black suits came out a speckled grey and
+           brown hair plain grey. Dry printing left specks of bare paper in the black. In the scan they are dim; taking the paper's tint out lit them up. Deep black
+           ink passed over them, because a speck by itself is not dark. The brown of the hair went out together with the tint of the paper.
+        2. THE FIX. cleaning/blacks.py, fill_black_grain, a part of the step Deep black ink. Solid black areas are found in the SCAN and judged as a whole; the specks in them are taken
+           down close to the black. Dark print that scanned brown gets some of its brown back. What counts as brown is measured against the page's own
+           paper and its own black ink. Strength 0 of Deep black ink turns this off too.
+           A page without printed colour (an engraving, a grey wash drawing, a black and white advertisement) is left alone: there the light between the black is shading.
+        B. YELLOW COVERS
+        1. WHAT WAS WRONG (Girls' Love Stories 99). When a yellow sky or title band was the largest light area of a cover it was taken for the paper: the yellow was
+           bleached white and the rest turned pink and blue. 0.37.79 named this as a limit.
+        2. THE FIX. cleaning/paper.py, printed_light: old paper tints the whole sheet. When something on the cover is as light and much less yellow (a badge, a balloon), the
+           yellow is print. The cover is then treated as Page type 'Printed background', without having to set it.
+        C. WHAT IS NOT CHANGED. White paper and yellowed newsprint do not get the new black step. Covers that are not yellow. Light lines drawn in black, hatching, dot screens, dark blue
+           and purple clothes. The user guide no longer shows the yellow cover as an example.
+        D. LIMITS. Other books on pale tan paper change too: deeper blacks, warmer browns. Of the 80 golden
+           pages one changes: valkyrie1_016 (dark shadows on a sepia page brown instead of grey). A grey wash drawing on a page with colour print can lose shading in its darkest parts.
+           A dark fold in a coloured coat can become solid black up to its edge. In hair, some parts can come out browner than others. A yellow cover with nothing white on it
+           is still taken for paper: set Page type to 'Printed background'.
+        E. TESTS. edge_tools_tests.py v176_grainy_blacks_and_yellow_covers, with nine broken copies that must fail. Compared by eye: the page, twelve pages of other issues, and
+           ten covers. The 80 golden pages were cleaned with and without the
+           two changes and compared; the golden check itself was NOT run here. Nothing was run on Windows by hand.
+
 0.37.79 DOCUMENTATION: A USER GUIDE WITH PICTURES AND A FRONT PAGE ON GITHUB. THE PROGRAM ITSELF IS THE SAME AS 0.37.78.
         1. WHAT WAS WRONG. The front page on GitHub (README.md) was one line. README.txt still described buttons that are gone (Process images, Finalize images).
         2. WHAT IS NEW. README.md: what the program does, download, the first comic, for developers. docs/USER-GUIDE.md: the window with numbers, cleaning, every fix
