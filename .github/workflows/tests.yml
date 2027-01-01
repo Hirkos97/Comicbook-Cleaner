@@ -1,14 +1,21 @@
-# Runs the automatic tests after every push (Actions tab: a green tick means they all passed).
+# Runs the automatic tests once per version: on its pull request (a green tick there means they all passed).
+# They do not run again after the merge: main then holds the same files. Merge after the green tick.
+# A newer push to the same pull request stops the older run. To test a branch without a pull request:
+# Actions tab > Tests > Run workflow. Release (release.yml) always runs these tests itself before it publishes.
 # The golden set and the real-page tests need the private test pages, which are not on GitHub:
 # those parts print "skipped" here and still have to be run on your own computer.
 name: Tests
 
 on:
-  push:
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   test:

@@ -963,7 +963,7 @@ ASKED = "asked"                   # Job.thumb_saved: the small picture of the sa
 
 
 def after_thumb(j):
-    """The small picture of how a page comes out: the cleaned one; of a converted page its saved file (v0.37.76: that can differ from the original, a website's
+    """The small picture of how a page comes out: the cleaned one; of a converted page its saved file (v0.37.78: that can differ from the original, a website's
     banner is cut off), or the original as long as there is none."""
     if j.conv:
         made = getattr(j, "thumb_saved", None)

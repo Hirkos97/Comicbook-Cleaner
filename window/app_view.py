@@ -183,7 +183,7 @@ class ViewPart:
         self.belt_done.redraw([item(k) for k in shown_], ("%d of %d waiting for your OK%s" % (len(shown_), len(cleaned), "  \u00b7  %d flagged" % nflag_ if nflag_ else ""))
                               if cleaned else "")
         self.comp_box.active = None if self._finished else self.idx     # v0.37.23 #2: the saved pages, the one open highlighted
-        for k in done_now:                                             # v0.37.76 ('in the picture, the image did not have a border even though the completed did')
+        for k in done_now:                                             # v0.37.78 ('in the picture, the image did not have a border even though the completed did')
             j = self.jobs[k]
             if j.conv and j.thumb_saved is None and self._saved_now(j) and not self._saving(j):
                 self.thumbs.add_saved(j, self._out(j))

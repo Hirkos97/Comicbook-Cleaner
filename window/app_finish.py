@@ -380,7 +380,7 @@ class FinishPart:
                 res = self.saver.result.get(str(out))
             if res and res[0] == "ok" and out.exists():
                 j.final = key
-                j.thumb_saved = None                        # (v0.37.76: its small picture is made from the new file)
+                j.thumb_saved = None                        # (v0.37.78: its small picture is made from the new file)
                 self._persist_edits(j)
                 self._drop_stage(j)
             else:
@@ -529,7 +529,7 @@ class FinishPart:
                 res = self.saver.result.get(str(out))
             if res and res[0] == "ok" and out.exists():
                 j.final = key
-                j.thumb_saved = None                        # (v0.37.76: its small picture is made from the new file)
+                j.thumb_saved = None                        # (v0.37.78: its small picture is made from the new file)
                 self._persist_edits(j)
                 self._drop_stage(j)
         changed, self._final = len(left) != len(self._final), left

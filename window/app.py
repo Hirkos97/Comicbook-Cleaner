@@ -832,7 +832,7 @@ class App(PagesPart, FinishPart, OpenPart, StepsPart, ToolsPart, PaintPart, Undo
         self.strip = ThumbStrip(self._spare, self._goto_page, self._strip_hover, on_select=self._strip_select)   # (v0.36.95: not shown; the belts show the pages)
         self.thumbs = ThumbMaker()
         self.thumbs.start()
-        OpenBooks(self).start()                                       # v0.37.76: tells the Ink & Order Toolkit which books are open
+        OpenBooks(self).start()                                       # v0.37.78: tells the Ink & Order Toolkit which books are open
         self._strip_after = None
         # v0.36.94 ('this is a huge improvement'): the row in three groups - MOVE AROUND | THIS PAGE | WHOLE BOOK - under a progress line. Buttons used rarely are
         # in the ... menu (their old widgets stay, unshown, in self._spare: the keys and the window check still use them).

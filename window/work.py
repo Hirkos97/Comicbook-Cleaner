@@ -113,7 +113,7 @@ class Job:
         self.reset_snap = None        # what Full reset took away (edits, step choices, strength, picture), so Undo can bring it back
         self._ref_img = None
         self.saved_sig = None                  # edits + settings at the moment the page was saved (to tell if it changed since)
-        self.thumb_saved = None      # v0.37.76: a converted page: the small picture of its saved file (ASKED while it is being made)
+        self.thumb_saved = None      # v0.37.78: a converted page: the small picture of its saved file (ASKED while it is being made)
         self.thumb = self.thumb_clean = None   # small pictures for the strip / contact sheet
         self.cover = False            # the first page of a folder: crop its pale paper strip (covers are printed to the edge)
         self.resave = False           # re-clean finished -> save again (colour matching of an already saved page)
@@ -155,7 +155,7 @@ def drop_work(folder, fh=None):
 
 
 def open_folders(jobs, out_dir, packed=()):
-    """v0.37.76: the folders the open pages are read from and saved to, and the .cbz files they came out of, each once."""
+    """v0.37.78: the folders the open pages are read from and saved to, and the .cbz files they came out of, each once."""
     out = {os.path.abspath(p) for p in packed} if jobs else set()
     for j in list(jobs):
         out.add(os.path.abspath(j.path.parent))
@@ -165,7 +165,7 @@ def open_folders(jobs, out_dir, packed=()):
 
 
 class OpenBooks(threading.Thread):
-    """v0.37.76 ('it stopped and wouldn't process and I noticed everything was gone'): keeps a small list of the open books' folders in this window's temporary
+    """v0.37.78 ('it stopped and wouldn't process and I noticed everything was gone'): keeps a small list of the open books' folders in this window's temporary
     folder, so the Ink & Order Toolkit does not move a book away that is still being worked on. The file is touched every few seconds: one that
     was not (after a crash) counts for nothing. It goes with the temporary folder. `app`: only plain values are read, nothing of the window."""
     EVERY = 3.0

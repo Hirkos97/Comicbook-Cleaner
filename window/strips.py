@@ -35,7 +35,7 @@ class ThumbMaker(threading.Thread):
             self.q.put(p)
 
     def add_saved(self, job, path):
-        """v0.37.76: the small picture of a converted page's saved file (put in job.thumb_saved)."""
+        """v0.37.78: the small picture of a converted page's saved file (put in job.thumb_saved)."""
         job.thumb_saved = ASKED
         self.q.put((job, path))
 
