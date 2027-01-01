@@ -10833,6 +10833,7 @@ def v144_queue_while_converting():
         r._conv_batch = [j for j in r._conv_batch if j.conv]
         r.idx, r._finished, r.sel = idx, finished, set()
         r.thumbs = types.SimpleNamespace(done={}, add_saved=lambda *a: None)
+        r._out = lambda j: None
         r._saved_now = lambda j: j.n in written
         r._run_view_on, r._sync_view_box = lambda: False, lambda: None
         r._quick_page = lambda j: False                                    # (v0.37.51: JPG pages are v145)
