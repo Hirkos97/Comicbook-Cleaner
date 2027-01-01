@@ -10825,14 +10825,14 @@ def v144_queue_while_converting():
     def draw(mod, n=136, written=(), writing=(), waiting=(), batch=None, asked=None, idx=0, plain=(), finished=False):
         """`n` pages of an issue being converted; `plain`: pages of another issue that wait to be cleaned (not converted). Returns what the window shows."""
         r = type("R", (), {})()
-        r.jobs = [types.SimpleNamespace(n=k, conv=k not in plain, conv_asked=k not in plain if asked is None else k in asked, review=None, reviewed=False,
+        r.jobs = [types.SimpleNamespace(n=k, conv=k not in plain, conv_asked=k not in plain if asked is None else k in asked, review=None, reviewed=False, thumb=None, thumb_saved=None,
                                         state="pending", path=k, thumb_clean=None) for k in range(n)]
         J = lambda ks: [r.jobs[k] for k in ks]
         r._direct, r._want_save = [(j, None, None) for j in J(writing)], [(j, None) for j in J(waiting)]
         r._conv_batch = J(range(n)) if batch is None else J(batch)
         r._conv_batch = [j for j in r._conv_batch if j.conv]
         r.idx, r._finished, r.sel = idx, finished, set()
-        r.thumbs = types.SimpleNamespace(done={})
+        r.thumbs = types.SimpleNamespace(done={}, add_saved=lambda *a: None)
         r._saved_now = lambda j: j.n in written
         r._run_view_on, r._sync_view_box = lambda: False, lambda: None
         r._quick_page = lambda j: False                                    # (v0.37.51: JPG pages are v145)
@@ -13334,9 +13334,57 @@ def v170_the_toolkits_look():
     check("v170 (broken): a style nobody makes - noticed", unknown(used | {"Nobody.TButton"}) == ["Nobody.TButton"])
 
 
+def v173_saved_picture_and_open_books():
+    """v0.37.76: 'in the completed images a black border was on an image; in the picture it did not have one': COMPLETED shows a converted page's saved file. And 'it stopped and
+    everything was gone': the folders of the open books are told to the Ink & Order Toolkit."""
+    import json, os, tempfile, types
+    from PIL import Image
+    gm = gui_mutant()
+    if gm is None:
+        print("  skipped: tkinter is not installed"); return
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        scan = np.full((400, 300, 3), 230, np.uint8); scan[370:] = 0                 # the original has a black strip along the bottom ...
+        Image.fromarray(scan).save(d / "a.png"); Image.fromarray(scan[:370]).save(d / "a.webp")      # ... its saved file does not
+        dark = lambda im: float(np.asarray(im.convert("L"))[-4:].mean()) < 60
+
+        def small(g, file):
+            j = types.SimpleNamespace(conv=True, state="pending", thumb=g.ThumbMaker._small(d / "a.png"), thumb_clean=None, thumb_saved=None)
+            th = g.ThumbMaker(); first = g.after_thumb(j)
+            th.add_saved(j, file); waiting = (j.thumb_saved is g.ASKED, g.after_thumb(j) is j.thumb)
+            th.start(); t0 = __import__("time").time()
+            while j.thumb_saved is g.ASKED and __import__("time").time() - t0 < 10:
+                __import__("time").sleep(0.01)
+            return dark(first), waiting, dark(g.after_thumb(j))
+        check("v173 a converted page: the original until its file is saved, then the saved file", small(gm, d / "a.webp") == (True, (True, True), False), small(gm, d / "a.webp"))
+        check("v173 a saved file that cannot be read: the original stays", small(gm, d / "gone.webp")[2])
+        check("v173 (mutant): always the original, as before - noticed", small(gui_mutant(("return made if made and made is not ASKED else j.thumb", "return j.thumb")), d / "a.webp")[2])
+        src = gui_source()
+        check("v173 COMPLETED uses it, and it is made again when the page is saved again",
+              "(after_thumb(self.jobs[k]) if self.jobs[k].conv else self.jobs[k].thumb_clean)" in src and src.count("j.final = key\n") == src.count("j.final = key\n                j.thumb_saved = None") == 2)
+
+        def told(g, **more):
+            work = Path(tempfile.mkdtemp(dir=d)); job = lambda a, n: types.SimpleNamespace(path=d / "in" / a / n, rel=Path(a) / n)
+            app = types.SimpleNamespace(_work=work, out_dir=d / "out", jobs=[job("Book 1", "1.jpg"), job("Book 1", "2.jpg"), job("Book 2", "1.jpg")], **more)
+            return app, g.OpenBooks(app), work / g.OPEN_BOOKS
+        app, ob, file = told(gm); ob.tell()
+        want = sorted(str(d / a / b) for a in ("in", "out") for b in ("Book 1", "Book 2"))
+        check("v173 the folders of the open books, where they come from and where they go, each once", json.loads(file.read_text(encoding="utf-8"))["folders"] == want, want)
+        os.utime(file, (1, 1)); ob.tell()
+        check("v173 ... the file is touched, so a list of a crashed window can be told from a live one", file.stat().st_mtime > 1000)
+        app.jobs = []; ob.tell()
+        check("v173 ... no books open, none in the list", json.loads(file.read_text(encoding="utf-8"))["folders"] == [])
+        app, ob, file = told(gm, _closing=True); ob.tell()
+        check("v173 ... nothing is written while the window closes", not file.exists())
+        app, ob, file = told(gui_mutant(("            os.utime(file)\n", ""))); ob.tell(); os.utime(file, (1, 1)); ob.tell()
+        check("v173 (mutant): the file is not touched - noticed", file.stat().st_mtime < 1000)
+        app, ob, file = told(gui_mutant(("        out.add(os.path.abspath(j.path.parent))\n", ""))); ob.tell()
+        check("v173 (mutant): only the output folders - noticed", json.loads(file.read_text(encoding="utf-8"))["folders"] != want)
+
+
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (v170_the_toolkits_look, v171_pale_tan_paper_colours, v172_texture_is_only_texture, v169_skin_colours, v168_added_trim_is_plain_paper, v167_the_parts_of_the_cleaning, v166_skin_printed_in_pink, v165_the_parts_of_the_window, v164_hand_edits_not_saved, batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v153_fix_tools_apart_from_cleaning, v154_remove_tint, v155_change_a_fix, v156_aim, v157_find_and_share, v158_printed_tint_is_not_paper, v159_black_ink_page, v160_finished_issue_left_alone, v161_stain_down_to_the_paper, v162_convert_cuts_the_website_banner, v163_the_tint_in_the_box_and_nothing_else, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (v173_saved_picture_and_open_books, v170_the_toolkits_look, v171_pale_tan_paper_colours, v172_texture_is_only_texture, v169_skin_colours, v168_added_trim_is_plain_paper, v167_the_parts_of_the_cleaning, v166_skin_printed_in_pink, v165_the_parts_of_the_window, v164_hand_edits_not_saved, batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v153_fix_tools_apart_from_cleaning, v154_remove_tint, v155_change_a_fix, v156_aim, v157_find_and_share, v158_printed_tint_is_not_paper, v159_black_ink_page, v160_finished_issue_left_alone, v161_stain_down_to_the_paper, v162_convert_cuts_the_website_banner, v163_the_tint_in_the_box_and_nothing_else, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

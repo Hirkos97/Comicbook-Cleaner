@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import heapq
+import json
 import os
 import pickle
 import sys
@@ -20,7 +21,7 @@ from PIL import Image
 
 import comic_cleaner as cc
 import restoration_session as rs
-from window.basics import KEPT_FREE_GB, KEPT_GB, WORK_LOCK, WORK_PREFIX, log_error
+from window.basics import KEPT_FREE_GB, KEPT_GB, OPEN_BOOKS, WORK_LOCK, WORK_PREFIX, log_error
 from window.edits import ALIGNED, GEOM_KINDS, apply_edit, edit_applied, edit_sig, geometry_job, job_sig, merge_report
 
 # ==== the code ====
@@ -112,6 +113,7 @@ class Job:
         self.reset_snap = None        # what Full reset took away (edits, step choices, strength, picture), so Undo can bring it back
         self._ref_img = None
         self.saved_sig = None                  # edits + settings at the moment the page was saved (to tell if it changed since)
+        self.thumb_saved = None      # v0.37.76: a converted page: the small picture of its saved file (ASKED while it is being made)
         self.thumb = self.thumb_clean = None   # small pictures for the strip / contact sheet
         self.cover = False            # the first page of a folder: crop its pale paper strip (covers are printed to the edge)
         self.resave = False           # re-clean finished -> save again (colour matching of an already saved page)
@@ -150,6 +152,49 @@ def drop_work(folder, fh=None):
         shutil.rmtree(folder, ignore_errors=True)
     except Exception:
         pass
+
+
+def open_folders(jobs, out_dir):
+    """v0.37.76: the folders the open pages are read from and saved to, each once."""
+    out = set()
+    for j in list(jobs):
+        out.add(os.path.abspath(j.path.parent))
+        if out_dir is not None:
+            out.add(os.path.abspath(Path(out_dir) / j.rel.parent))
+    return sorted(out)
+
+
+class OpenBooks(threading.Thread):
+    """v0.37.76 ('it stopped and wouldn't process and I noticed everything was gone'): keeps a small list of the open books' folders in this window's temporary
+    folder, so the Ink & Order Toolkit does not move a book away that is still being worked on. The file is touched every few seconds: one that
+    was not (after a crash) counts for nothing. It goes with the temporary folder. `app`: only plain values are read, nothing of the window."""
+    EVERY = 3.0
+
+    def __init__(self, app):
+        super().__init__(daemon=True)
+        self.app, self._was = app, None
+
+    def tell(self):
+        work, jobs = self.app._work, self.app.jobs
+        if work is None or getattr(self.app, "_closing", False):
+            return
+        file = Path(work) / OPEN_BOOKS
+        now = (str(file), open_folders(jobs, getattr(self.app, "out_dir", None)))
+        if now == self._was:
+            os.utime(file)
+            return
+        part = file.with_suffix(".part")
+        part.write_text(json.dumps({"program": "Comic Page Cleaner", "folders": now[1]}), encoding="utf-8")
+        os.replace(part, file)
+        self._was = now
+
+    def run(self):
+        while not getattr(self.app, "_closing", False):
+            try:
+                self.tell()
+            except Exception:              # (the folder was just replaced, or the file is being read: the next round writes it)
+                self._was = None
+            time.sleep(self.EVERY)
 
 
 def clear_old_work(base=None, max_age=None):

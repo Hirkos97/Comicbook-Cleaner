@@ -14,7 +14,7 @@ from PIL import Image
 import comic_cleaner as cc
 from window.basics import APP_TITLE, CONV_AHEAD, EDITS_UNSAVED_TEXT, FINAL_TEXT, FIT_MARGIN, _edits_file, log_error, save_edits
 from window.edits import (
-    CANVAS_LABELS, KIND_SHORT, MARK_COLOURS, PROTECT_MARK, RAW_MARK, STATE_COLOURS, describe_changes, edit_label, job_sig, needs_check
+    ASKED, CANVAS_LABELS, KIND_SHORT, MARK_COLOURS, PROTECT_MARK, RAW_MARK, STATE_COLOURS, after_thumb, describe_changes, edit_label, job_sig, needs_check
 )
 from window.strips import (
     CARD_TALL, COMP_W, COMP_W_NARROW, PC_INFO_LINES, PICTURE_SHARE, REVIEW_SLOTS, SHEET_BUTTON_TEXT, STRIP_W, belt_order, review_order,
@@ -116,7 +116,7 @@ class ViewPart:
             self.strip.sel = set(self.sel)
             self.strip.redraw(self.jobs, -1 if self._finished else self.idx, self.thumbs.done)
             self._draw_line()
-            if any(j.path not in self.thumbs.done for j in self.jobs):          # more thumbnails still coming
+            if any(j.path not in self.thumbs.done or j.thumb_saved is ASKED for j in self.jobs):          # more thumbnails still coming
                 self._strip_after = self.after(700, lambda: (setattr(self, "_strip_after", None), self.refresh_strip()))
         self._strip_after = self.after(400 if getattr(self, "_conv_batch", None) else 60, go)   # (v0.37.51: converted pages come several a second)
 
@@ -183,7 +183,11 @@ class ViewPart:
         self.belt_done.redraw([item(k) for k in shown_], ("%d of %d waiting for your OK%s" % (len(shown_), len(cleaned), "  \u00b7  %d flagged" % nflag_ if nflag_ else ""))
                               if cleaned else "")
         self.comp_box.active = None if self._finished else self.idx     # v0.37.23 #2: the saved pages, the one open highlighted
-        self.comp_box.redraw([(k, self.jobs[k].thumb_clean if (not self.jobs[k].conv and self.jobs[k].thumb_clean is not None) else th.get(self.jobs[k].path),
+        for k in done_now:                                             # v0.37.76 ('in the picture, the image did not have a border even though the completed did')
+            j = self.jobs[k]
+            if j.conv and j.thumb_saved is None and self._saved_now(j) and not self._saving(j):
+                self.thumbs.add_saved(j, self._out(j))
+        self.comp_box.redraw([(k, (after_thumb(self.jobs[k]) if self.jobs[k].conv else self.jobs[k].thumb_clean) or th.get(self.jobs[k].path),
                                STATE_COLOURS["saved"], "%d" % (k + 1), False) for k in sorted(done_now)])
         self._sync_view_box()
         # v0.37.10 ('the completed box is showing 34 pages saved so I exited. The images were still being written'): the count is the pages whose

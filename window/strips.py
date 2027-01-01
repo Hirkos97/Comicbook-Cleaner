@@ -11,7 +11,7 @@ from tkinter import ttk
 from PIL import Image, ImageTk
 
 from window.basics import ACCENT, BG, EMPTY_THUMB, INK, LINE, TITLE_FONT, FG, MUTED, PAGE_MENU_TEXT, PANEL, hover_text, tip_position
-from window.edits import MARK_COLOURS, STATE_COLOURS, THUMB_H, needs_check
+from window.edits import ASKED, MARK_COLOURS, STATE_COLOURS, THUMB_H, needs_check
 
 # ==== the code ====
 
@@ -34,20 +34,30 @@ class ThumbMaker(threading.Thread):
         for p in paths:
             self.q.put(p)
 
+    def add_saved(self, job, path):
+        """v0.37.76: the small picture of a converted page's saved file (put in job.thumb_saved)."""
+        job.thumb_saved = ASKED
+        self.q.put((job, path))
+
+    @staticmethod
+    def _small(p):
+        try:
+            with Image.open(p) as im:
+                try:
+                    im.draft("RGB", (400, 400))
+                except Exception:
+                    pass
+                return make_thumb(im.convert("RGB"), 160)
+        except Exception:
+            return None
+
     def run(self):
         while True:
             p = self.q.get()
-            if p in self.done:
-                continue
-            try:
-                with Image.open(p) as im:
-                    try:
-                        im.draft("RGB", (400, 400))
-                    except Exception:
-                        pass
-                    self.done[p] = make_thumb(im.convert("RGB"), 160)
-            except Exception:
-                self.done[p] = None
+            if isinstance(p, tuple):
+                p[0].thumb_saved = self._small(p[1]) or ""       # ("": it cannot be read, so the original is shown)
+            elif p not in self.done:
+                self.done[p] = self._small(p)
 
 
 STRIP_BAR_H = 22                 # v0.36.81: the bar under the thumbnails (the plain scrollbar was too thin to grab)

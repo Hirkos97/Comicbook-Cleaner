@@ -143,6 +143,7 @@ WAITING_TEXT = "Not processed yet. Nothing runs until you click Process."
 AWAKE_EVERY = 5000           # v0.37.54: how often (ms) the window looks whether the computer must stay awake
 SMALLEST_BOX = 26            # v0.37.54: px of the page: a box dragged smaller than this is widened to it (the largest least-size any fix tool has is 24)
 WORK_PREFIX, WORK_LOCK = "ComicPageCleaner_work_", "in_use.lock"
+OPEN_BOOKS = "open_books.json"        # v0.37.76: beside the lock: the folders of the books that are open (the Ink & Order Toolkit reads it, see OpenBooks)
 BRUSH_W = 0.0035        # repair brush width, as a fraction of the page width
 FIX_OFF_TEXT, FIX_ON_TEXT = "Fix stain on art  (X)", "Fixing stain on art - click to stop  (X)"
 KEEP_OFF_TEXT, KEEP_ON_TEXT = "Revert  (R)", "Reverting - click to stop  (R)"
