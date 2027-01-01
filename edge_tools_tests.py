@@ -5159,7 +5159,7 @@ def v74_pencil_eraser():
             ("a texture that copies from the wrong spot", "        fill = out[np.clip(ys + y0 + dy, 0, H - 1), np.clip(xs + x0 + dx, 0, W - 1)]",
              "        fill = out[np.clip(ys + y0 - dy, 0, H - 1), np.clip(xs + x0 - dx, 0, W - 1)]"),
             ("an eraser that ignores the recorded paper colour", "    if paper is None:\n        k = max(", "    if True:\n        k = max("),
-            ("no size limit", "    if area == 0 or area > BRUSH_MAX_SHARE * H * W or (rgb is None and src is None):", "    if area == 0 or (rgb is None and src is None):")):
+            ("no size limit", "    if area == 0 or area > BRUSH_MAX_SHARE * H * W or (rgb is None and src is None and tex is None):", "    if area == 0 or (rgb is None and src is None and tex is None):")):
         check("pencil / eraser (mutant): %s is caught" % name, run(mutant((old, new))) != want)
     gui = gui_source()
     check("pencil / eraser: strokes are recorded and replayed (with the colour / spot / paper colour used), keys I O U [ ], Alt + click picks",
@@ -13183,6 +13183,120 @@ def v169_skin_colours():
     check("v169 (mutant): Texture stays on, so the colour is never used - noticed", not choose(m))
 
 
+def v171_pale_tan_paper_colours():
+    """v0.37.75 'Colour washed out or lost' (Girls' Love Stories 75, 0015 - 0017): on pale tan paper yellow went olive, light skin and sky blotched, faded reds came out bright in the middle
+    and dull at the rim."""
+    rgbs = lambda l: np.clip(cv2.cvtColor(np.asarray(l, np.float32), cv2.COLOR_Lab2RGB), 0, 1)
+    med = lambda im, r: np.median(to_lab(im)[r[0]:r[1], r[2]:r[3]].reshape(-1, 3), axis=0)
+    hx = lambda c: {"paper_before": "#%02X%02X%02X" % tuple(int(round(float(v) * 255)) for v in rgbs(np.float32([[c]]))[0, 0])}
+    check("v171 pale tan paper: this book's is, yellowed newsprint, white paper and a page without paper are not",
+          cc._tan_page({"paper_before": "#E1C7B0"}) and not cc._tan_page(hx((80, 5, 27))) and not cc._tan_page(hx((95, 0, 5))) and not cc._tan_page({}) and not cc._aged_page({"paper_before": "#E1C7B0"}))
+
+    just_over, book = hx((80, 6, 22)), {"ref": [0.882, 0.780, 0.690]}
+    check("v171 ... in a book the book's paper decides for a page just over the limit; a page far from it is judged alone",
+          not cc._tan_page(just_over) and cc._tan_page(just_over, book) and not cc._tan_page(hx((95, 0, 5)), book), just_over)
+    H, W = 1000, 760
+    at = dict(yellow=(60, 260, 60, 360, (91, -8, 35)), red=(60, 260, 420, 700, (58, 35, 15)), skin=(320, 620, 60, 360, (88, 9, 0)), blue=(320, 620, 420, 700, (60, -12, -20)))
+    lab = np.empty((H, W, 3), np.float32); lab[:] = (98, 0, 0)
+    for y0, y1, x0, x1, c in at.values():
+        lab[y0 - 4:y1 + 4, x0 - 4:x1 + 4] = (12, 0, 0); lab[y0:y1, x0:x1] = c
+    page = rgbs(lab)
+    tanp = np.float32([0.882, 0.780, 0.690])
+    scan = page * tanp                                                                            # the same page on this paper
+    got = lambda mod, **k: mod.enrich_colour(mod.match_palette(page, 1.0, ref=scan, **k)[0], 1.0 + 0.8 * (cc.ENRICH_TAN if k.get("tan") else 1.0), **k)[0]
+    new, old = got(cc, tan=True), got(cc)
+    inner = lambda n: (at[n][0] + 30, at[n][1] - 30, at[n][2] + 30, at[n][3] - 30)
+    yL = float(med(new, inner("yellow"))[0]); oL = float(med(old, inner("yellow"))[0])
+    check("v171 a light yellow stays light (%.0f; the usual way takes it to %.0f) and gets stronger" % (yL, oL), yL > 86 and oL < yL - 6 and med(new, inner("yellow"))[2] > 50, (med(new, inner("yellow")), med(old, inner("yellow"))))
+    rim = lambda im: float(np.abs(med(im, (at["red"][0] + 5, at["red"][0] + 9, 460, 660)) - med(im, inner("red"))).max())
+    check("v171 a faded red is one red from rim to middle (%.0f apart)" % rim(new), rim(new) < 6 and med(new, inner("red"))[1] > 50, (rim(new), med(new, inner("red"))))
+    check("v171 light skin stays light and no stronger than skin", med(new, inner("skin"))[0] > 80 and float(np.hypot(*med(new, inner("skin"))[1:])) < 26, med(new, inner("skin")))
+    m = mutant(("        dL = np.where(dL < 0, dL * (1.0 - np.clip((mL - PAL_LIGHT_L[0])", "        dL = np.where(dL < 99, dL * (1.0 - 0.0 * np.clip((mL - PAL_LIGHT_L[0])"), ("* (1.0 - 0.9 * yel)      # (the lift", "* 1.0      # (the lift"))
+    mL = float(med(got(m, tan=True), inner("yellow"))[0])
+    check("v171 (mutant): light inks darkened as before - noticed", mL < yL - 3, (mL, yL))
+    m = mutant(("        skin_area = skin_area * np.clip((ENRICH_TAN_SKIN_C[1] - C2)", "        skin_area = skin_area * np.clip(99.0 + (ENRICH_TAN_SKIN_C[1] - C2)"))
+    check("v171 (mutant): a faded red taken for skin - noticed", med(got(m, tan=True), inner("red"))[1] < med(new, inner("red"))[1] - 5, (med(got(m, tan=True), inner("red")), med(new, inner("red"))))
+
+    # the faint dots of light skin are evened; a thin faint line, a hatched place and strong dots stay
+    yy, xx = np.mgrid[0:H, 0:W]
+    dots = ((np.sin(xx * 2 * np.pi / 4.0) * np.sin(yy * 2 * np.pi / 4.0)) > 0.3).astype(np.float32)
+    lab = np.empty((H, W, 3), np.float32); lab[:] = (88, 9, 0)
+    lab[..., 0] -= 20 * dots * (0.6 + 0.4 * np.sin(xx / 20.0) * np.sin(yy / 20.0))                # (they beat with the scan: stronger in spots)
+    lab[500:, :, 0] = 92 - 50 * ((np.sin(xx * 2 * np.pi / 4.0) * np.sin(yy * 2 * np.pi / 4.0)) > 0.0)[500:]
+    line = np.zeros((H, W), bool); line[100:400, 380:382] = True
+    lab[line] = (62, 12, 2)
+    raw = cv2.GaussianBlur(rgbs(lab), (0, 0), 0.5)
+    o, w = cc.even_light_flats(raw, cc.brightness_steps(raw), raw)
+    sd = lambda im, r: float(to_lab(im)[r[0]:r[1], r[2]:r[3], 0].std())
+    soft, strong = (100, 400, 60, 320), (600, 900, 60, 700)
+    check("v171 faint dots in light skin evened (spread %.1f -> %.1f)" % (sd(raw, soft), sd(o, soft)), sd(o, soft) < 0.35 * sd(raw, soft), (sd(raw, soft), sd(o, soft)))
+    dark = lambda im: float(to_lab(im)[120:380, 340:360, 0].mean() - to_lab(im)[120:380, 380:382, 0].mean())
+    check("v171 ... a thin faint line in it stays (%.0f darker, was %.0f)" % (dark(o), dark(raw)), dark(o) > 0.75 * dark(raw), (dark(raw), dark(o)))
+    none_ = np.zeros_like(cc.brightness_steps(raw))                                               # (as if no dot had been taken for a line)
+    hit = lambda mod: float(np.abs(mod.even_light_flats(raw, none_, raw)[0] - raw)[600:900, 60:700].max())
+    check("v171 ... strong dots are left whole", hit(cc) == 0.0 and float(np.abs(o - raw)[600:900, 60:700].max()) == 0.0, hit(cc))
+    big = cv2.resize(raw, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+    check("v171 ... and a big scan is not touched at all", np.array_equal(cc.even_light_flats(big, cc.brightness_steps(big), big)[0], big))
+    m = mutant(("    lines = faint_lines(raw, k)\n", "    lines = np.zeros((H, W), np.float32)\n"))
+    o2 = m.even_light_flats(raw, np.zeros_like(cc.brightness_steps(raw)), raw)[0]; o3 = cc.even_light_flats(raw, np.zeros_like(cc.brightness_steps(raw)), raw)[0]
+    check("v171 (mutant): lines not looked for - the line goes, noticed", dark(o2) < 0.5 * dark(o3), (dark(o2), dark(o3)))
+    m = mutant(("    wgt = wgt * np.clip((DENOISE_DOTS[1] - dots)", "    wgt = wgt * np.clip(99.0 + (DENOISE_DOTS[1] - dots)"))
+    check("v171 (mutant): strong dots evened in part - noticed", hit(m) > 0.03, hit(m))
+
+
+def v172_texture_is_only_texture():
+    """v0.37.75: 'If I do a color pick on a texture with the texture setting on, it pastes in comic art rather than the textured coloring.'"""
+    import types
+    H, W = 1000, 760
+    yy, xx = np.mgrid[0:H, 0:W]
+    f = np.ones((H, W, 3), np.float32) * np.float32([0.95, 0.93, 0.86])
+    dots = (np.sin(xx * 2 * np.pi / 5.0) * np.sin(yy * 2 * np.pi / 5.0)) > 0.15
+    block = np.zeros((H, W), bool); block[100:240, 80:220] = True                                  # a dotted pink patch ...
+    f[block] = (0.95, 0.72, 0.74); f[block & dots] = (0.75, 0.25, 0.35)
+    f[150:152, 80:220] = 0.1                                                                       # ... with a thin line through it ...
+    f[90:250, 225:420] = (0.1, 0.2, 0.8); f[245:330, 60:420] = (0.1, 0.6, 0.2); f[100:240, 220:225] = 0.05      # ... and a drawing in strong blue and green right beside it
+    want = f[170:230, 90:210].reshape(-1, 3)
+    pick, box = (150 / W, 200 / H), (0.1, 0.5, 0.9, 0.9)
+    poly = [(box[0], box[1]), (box[2], box[1]), (box[2], box[3]), (box[0], box[3])]
+    u8 = cc.to_u8(f)
+    area = np.s_[int(box[1] * H) + 5:int(box[3] * H) - 5, int(box[0] * W) + 5:int(box[2] * W) - 5]
+    art = lambda im: float(((im[area][..., 2] > im[area][..., 0] + 0.1) | (im[area][..., 1] > im[area][..., 0] + 0.1) | (im[area].max(-1) < 0.2)).mean())     # blue, green or black
+    g = gui_mutant()
+    if g is None:
+        print("  skipped: tkinter is not installed"); return
+    def win(mod, spot=pick, other=False):
+        job = types.SimpleNamespace(clean=u8, edits=[])
+        w = types.SimpleNamespace(said=[], got=[], _cur=lambda: job, pencil_src=spot, pencil_rgb=(200, 100, 100), pencil_mode=True, var_tex=types.SimpleNamespace(get=lambda: True), _pct_of=lambda n: 100,
+                                  var_guard=types.SimpleNamespace(get=lambda: True), pane_c=types.SimpleNamespace(brush_w=0.03), pencil_src_job=object() if other else job)
+        w.status = types.SimpleNamespace(configure=lambda **k: w.said.append(k["text"]))
+        w._texture_here = types.MethodType(mod.App._texture_here, w)
+        w._commit_edit = lambda new, key, msg, edit, **k: (w.got.append(np.asarray(new, np.float32)), job.edits.append(edit))
+        return w, job
+    call = lambda mod, name, w, a: getattr(getattr(mod.App, name), "__wrapped__", getattr(mod.App, name))(w, a)
+    w, job = win(g); call(g, "pencil_area_marked", w, poly)
+    o = w.got[0] if w.got else None
+    check("v172 an area much larger than the picked patch: nothing of the drawing beside it", o is not None and art(o) == 0.0, None if o is None else art(o))
+    px = o[area].reshape(-1, 3)
+    check("v172 ... the same colour and the same dots as at the spot", float(np.abs(px.mean(0) - want.mean(0)).max()) < 0.03 and abs(float(px.std(0)[1]) / float(want.std(0)[1]) - 1) < 0.25, (px.mean(0), want.mean(0), px.std(0), want.std(0)))
+    check("v172 ... nothing outside the area changes", float(np.abs(o - u8 / 255.0)[:int(box[1] * H) - 4].max()) < 0.003)
+    again = g.apply_edit(u8, None, None, job.edits[0]) if "tex" in job.edits[0] else None
+    check("v172 ... done again from the list (Undo, Strength, reopening) it is the same", again is not None and int(np.abs(again[0].astype(int) - cc.to_u8(o)).max()) <= 1, job.edits[0].keys())
+    w, job = win(g); call(g, "pencil_stroke", w, [(0.1, 0.6), (0.9, 0.6)])
+    st = np.s_[595:605, 100:660]
+    check("v172 the brush the same", bool(w.got) and float((w.got[0][st][..., 2] > w.got[0][st][..., 0] + 0.1).mean()) == 0.0 and float(w.got[0][st][..., 1].std()) > 0.1, w.said)
+    w, job = win(g, (222 / W, 170 / H)); call(g, "pencil_area_marked", w, poly)
+    check("v172 a spot on a line: no texture there, it says so and changes nothing", not w.got and "no clean patch" in w.said[-1], w.said)
+    w, job = win(g, other=True); call(g, "pencil_area_marked", w, poly)
+    check("v172 a spot picked on another page is not used on this one", not w.got and "another page" in w.said[-1], w.said)
+    dx = (pick[0] - box[0], pick[1] - box[1]); mk = cc.poly_mask(f.shape, poly)
+    check("v172 (the old way): the copy stamp brings the drawing along - noticed", art(cc.pencil_strokes(f, [], 0.0, src=dx, mask=mk)[0]) > 0.05)
+    m = mutant(("TEXTURE_DE = 9.0 ", "TEXTURE_DE = 900.0 "))
+    f2 = f.copy(); f2[150:152, 80:220] = f2[170:172, 80:220]; f2[90:250, 220:420] = (0.45, 0.62, 0.95)      # (a flat blue area beside it, no line between)
+    check("v172 another colour right beside it without a line between does not come along", art(cc.pencil_strokes(f2, [], 0.0, tex=(0.27, pick[1]), mask=mk)[0]) == 0.0)
+    a2 = art(m.pencil_strokes(f2, [], 0.0, tex=(0.27, pick[1]), mask=mk)[0])
+    check("v172 (mutant): another colour not seen as the end of the texture - noticed", a2 > 0.02, a2)
+
+
 def v170_the_toolkits_look():
     """v0.37.74 'Let's match the style from Ink & Order to the Comic Page Cleaner' (dark): readable colours, the lettering font goes along, no style name without a style."""
     import re
@@ -13222,7 +13336,7 @@ def v170_the_toolkits_look():
 
 if __name__ == "__main__":
     _TIMES = []
-    for fn in (v170_the_toolkits_look, v169_skin_colours, v168_added_trim_is_plain_paper, v167_the_parts_of_the_cleaning, v166_skin_printed_in_pink, v165_the_parts_of_the_window, v164_hand_edits_not_saved, batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v153_fix_tools_apart_from_cleaning, v154_remove_tint, v155_change_a_fix, v156_aim, v157_find_and_share, v158_printed_tint_is_not_paper, v159_black_ink_page, v160_finished_issue_left_alone, v161_stain_down_to_the_paper, v162_convert_cuts_the_website_banner, v163_the_tint_in_the_box_and_nothing_else, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
+    for fn in (v170_the_toolkits_look, v171_pale_tan_paper_colours, v172_texture_is_only_texture, v169_skin_colours, v168_added_trim_is_plain_paper, v167_the_parts_of_the_cleaning, v166_skin_printed_in_pink, v165_the_parts_of_the_window, v164_hand_edits_not_saved, batch_file, threads, blue_cover, yellow_cover, worn_cover, cover_fixes, printed_border, clean_pages, modern_pages, paper_tone, split_and_sheet, show_all_button, done_question, tools_on_demand, bed, sides, black, geometry, review, fidelity, tint, panel, folders, cover_repair, edge_skin, debug_log, highlights, blue_strip, grey_ground, guard_gentle, cover_ground, v39_trim, v39_deskew_page, v39_cover_band, v39_rim_and_wedge, v39_colour, v40_smudges, v41_specks, v40_blend, v40_tint, v40_art_flag, v40_centre, v41_centre, v41_noise, v41_golden_ceiling, v42_auto_sample, v42_auto_sample_cli, v42_auto_sample_gui, v43_navigation, v43_slant, v43_print_lines, v43_neutral_darks, v43_highlights_lettering, v43_face_tone, v43_pipeline, v43_window, v44_canvas, v44_canvas_files, v44_canvas_cli, v44_canvas_saver, v44_auto_sample_spec, v44_crease, v44_stain, v44_cool, v44_passes_pipeline, v44_window, v45_bed_dark_art, v45_smudge_panel, v45_full_bleed, v45_real_pages, v45_photo, v45_text_ground, v45_printed_ground, v45_real_letters, v45_window, v46_window, v47_black_ground, v47_modern_and_ground, v48_safety_flags, v49_page_kind, v50_modern_colour, v51_repeatable, v52_book_check, v55_speed, v56_record, v57_make_regress, v58_speed2, v59_accounting_and_compare, v60_clean_paper_navy, v61_designed_ground, v62_skip_and_columns, v63_saved_steps_and_deferred_clean, v64_column_fit, v65_no_quick_clean, v66_willie, v67_crypt, v82_golden_age_colour, v83_toolbar, v84_review_flow, v85_tools_fold, v86_strip_size, v88_next_unsaved, v89_face_blotches, v90_quick_golden, v91_clean_all_direct, v93_nearly_empty_pages, v94_bottom_row, v95_construction_line, v96_one_list, v97_forced_steps, v98_white_gap, v102_fewer_counts, v103_stain_art, v104_clean_only_when_asked, v105_webp_small, v106_saving_shown, v107_belt_rows, v108_convert_pause_stop, v109_run_slider, v110_reprocess_when_asked, v111_busy_words_red_tools, v112_convert_copy_as_is, v113_next_flagged, v114_hex_brush_letters, v115_layout_queue_review_completed, v116_banner_and_sides, v117_bold_text_and_layout, v118_banner_edge_and_tall_tools, v119_fill_area_slider_enrich, v120_review_under_queue_and_tool_scroll, v121_move_and_keepcol_fill, v122_trim_adds_paper, v123_banner_grey_text_rows, v124_apply_similar_why_golden, v125_golden_only_changed_code, v126_book_match, v127_spread_halves, v128_harden, v129_page_belt_and_tools, v130_pen_marks, v131_apply_choices_to_similar, v132_cbz_in_and_out, v133_book_recipes, v134_find_damage, v135_steady_page_row_and_move, v136_settings_fits_screen, v137_page_menu_in_run, v138_right_thumbnail, v139_banner_bold_writing, v140_remove_typing, v141_picture_to_the_edge, v142_no_page_open, v143_faded_letters_at_the_edge, v144_queue_while_converting, v145_quick_convert, v146_clean_issue, v147_from_the_current_page, v148_pulled_back_page, v149_tools_and_flows, v150_one_ok_button, v151_queue_and_wrong_colour, v152_white_letters_on_covers, v153_fix_tools_apart_from_cleaning, v154_remove_tint, v155_change_a_fix, v156_aim, v157_find_and_share, v158_printed_tint_is_not_paper, v159_black_ink_page, v160_finished_issue_left_alone, v161_stain_down_to_the_paper, v162_convert_cuts_the_website_banner, v163_the_tint_in_the_box_and_nothing_else, v81_strip_bar, v80_cover_strip, v79_paint_box_tools, v78_goldenage, v77_finalize_box, v76_neutral_print, v75_muted_palette, v74_pencil_eraser, v73_slider_view, v72_pick_pages, v71_process_then_finalize, v70_pick_folders, v70_replace_old_copies, v69_convert_only, v68_update_and_release, v40_pipeline, v40_limits):
         _t0 = __import__("time").time()
         try: fn()
         except Exception as e:

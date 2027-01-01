@@ -95,6 +95,11 @@ def _paper_ab(img: np.ndarray):
 
 
 ENRICH_DEEP_FLOOR = 3.5        # v0.37.27: above amount 1.0 the weak-colour floor comes down toward this (a pale wash counts)
+PAL_LIGHT_L = (62.0, 80.0)     # v0.37.75 (pale tan paper): Newsstand colour takes no lightness from an ink this light (fully from the second), ...
+PAL_LIGHT_EC = (2.0, 5.0)      # ... and takes part from this much colour on (pink only; was 5 to 11: light skin lies right in that range, so one face was moved in part and blotched)
+ENRICH_TAN = 0.325             # ... of Colour enrichment above its normal level (1.0) only this share counts, ...
+ENRICH_TAN_DEPTH = 0.35        # ... and light inks deepen by this share only (a light yellow by a tenth)
+ENRICH_TAN_SKIN_C = (22.0, 30.0)   # ... and skin is what has less colour than this (none from the second on)
 ENRICH_DEPTH = 10.0              # lightness units a strongly coloured area deepens at amount 1.0 (fresh ink is denser than faded ink)
 ENRICH_BLUE_DEPTH = 6.0           # extra lightness units a printed blue deepens (a fresh blue ink is deep, not bright; v0.36.39)
 ENRICH_SKIN_KEEP = 0.5            # share of the lift and deepening a flesh-coloured pixel does NOT get
@@ -489,7 +494,7 @@ def balance_faces(out: np.ndarray, strength: float = 1.0, work: int = 1000):
     return res, info
 
 
-def enrich_colour(rgb: np.ndarray, amount: float = 0.7, yellow_keep: float = 0.0, weak_floor: float = 6.0, flesh_areas: bool = True):
+def enrich_colour(rgb: np.ndarray, amount: float = 0.7, yellow_keep: float = 0.0, weak_floor: float = 6.0, flesh_areas: bool = True, tan: bool = False):
     """Colour-only vibrance for pages that are clean but look flat next to how the book looked when new. Printed colour
     gets more chroma in its own hue: weak colours are lifted more than strong ones and flesh tones get half the lift.
     Pale colours cannot become more colourful without leaving the colour range at the same lightness, so coloured
@@ -546,6 +551,9 @@ def enrich_colour(rgb: np.ndarray, amount: float = 0.7, yellow_keep: float = 0.0
     pink = (np.clip(np.minimum((ha - h0) / (h1 - h0), (h3 - ha) / (h3 - h2)), 0, 1) * np.clip((La - ENRICH_SKIN_AREA_L) / 8.0, 0, 1)
             * np.clip((c2 - Ca) / (c2 - c1), 0, 1) * np.clip((Ca - 10.0) / 6.0, 0, 1))
     skin_area = np.maximum(skin_area, pink)
+    if tan:                                                              # v0.37.75: here skin is pale (chroma 8 - 20) and a faded red only 35 - 40: under the usual limit (44) half of a red
+        C2 = np.hypot(*(cv2.GaussianBlur(x, (0, 0), max(1.5, 0.55 * sg)) for x in (a, b)))      # letter was held back as skin, its rim most: bright middle, dull edge
+        skin_area = skin_area * np.clip((ENRICH_TAN_SKIN_C[1] - C2) / (ENRICH_TAN_SKIN_C[1] - ENRICH_TAN_SKIN_C[0]), 0, 1)
     prot = np.maximum(ENRICH_SKIN_KEEP * skin, (ENRICH_SKIN_AREA_KEEP if flesh_areas else 0.0) * skin_area)       # (flesh_areas False: a cover keeps the enrichment it was approved with, flesh included)
     gain = 1.0 + amount * 1.3 * (1.0 - np.clip(C / 95.0, 0, 1)) * (1.0 - prot) * gate
     gain = np.minimum(gain, 1.0 + 1.1 * amount)
@@ -556,13 +564,17 @@ def enrich_colour(rgb: np.ndarray, amount: float = 0.7, yellow_keep: float = 0.0
     # ground is printed yellow (no paper to measure) the 'ink density' deepening is mostly left off light yellows (v0.36.34); reds, blues and darker colours
     # deepen as before, and so does every page with paper.
     ylw = np.clip(1.0 - np.abs(hue - 85.0) / 28.0, 0, 1) * np.clip((L - 52.0) / 10.0, 0, 1) if yellow_keep > 0 else 0.0
+    if tan:
+        light = np.clip((L - PAL_LIGHT_L[0]) / (PAL_LIGHT_L[1] - PAL_LIGHT_L[0]), 0, 1)
+        yel = np.clip(1.0 - np.abs(hue - 95.0) / 30.0, 0, 1) * np.clip((L - 52.0) / 10.0, 0, 1)
+        prot = 1.0 - (1.0 - prot) * (1.0 - (1.0 - ENRICH_TAN_DEPTH) * light) * (1.0 - 0.9 * yel)      # (the lift is settled: from here on `prot` holds back the deepening only)
     L = L - ENRICH_DEPTH * amount * np.clip((Cg - c0) / 14.0, 0, 1) * np.clip((92.0 - L) / 20.0, 0, 1) * (1.0 - prot) * (1.0 - float(yellow_keep) * ylw) - ENRICH_BLUE_DEPTH * amount * wblue * np.clip((Cg - c0) / 14.0, 0, 1) * np.clip((92.0 - L) / 20.0, 0, 1)   # ink density: coloured areas also go deeper, not only stronger
 
     def fits(Lx, k):
         t = cv2.cvtColor(np.stack([Lx, a * k, b * k], -1).astype(np.float32), cv2.COLOR_Lab2RGB)
         return (_cmin(t) >= -0.002) & (_cmax(t) <= 1.002)
 
-    dl_max = 9.0 * amount * np.clip((Cg - c0) / 14.0, 0, 1)        # how far this pixel may deepen
+    dl_max = 9.0 * amount * np.clip((Cg - c0) / 14.0, 0, 1) * ((1.0 - 0.9 * yel) if tan else 1.0)        # how far this pixel may deepen
     Lnew = L.copy()
     done = fits(L, gain)                                            # fits at its own lightness: nothing to give up
     for step in (0.25, 0.5, 0.75, 1.0):
@@ -1301,7 +1313,7 @@ def _palette_lookup(eL, ea, eb):
     return out[0], out[1], out[2], out[3]
 
 
-def match_palette(rgb: np.ndarray, strength: float = 1.0, ref: np.ndarray = None, art_band: bool = True):
+def match_palette(rgb: np.ndarray, strength: float = 1.0, ref: np.ndarray = None, art_band: bool = True, tan: bool = False):
     """'Newsstand colour': printed colour that is plausibly one of the Golden Age ink colours (COMIC_PALETTE) is moved
     toward it, so a cleaned page reads like the copy that stood on the newsstand, not like a scan of an aged one.
     Which palette colour a patch should be is judged from the ORIGINAL scan with its own paper made white (`ref`; falls
@@ -1309,7 +1321,8 @@ def match_palette(rgb: np.ndarray, strength: float = 1.0, ref: np.ndarray = None
     AVERAGE colour (halftone stays halftone: no dot is moved or blurred) as a small shift of colour and lightness that
     each coloured pixel carries in proportion to how coloured it is, so paper gaps and black ink / linework are not
     touched. A colour that is not near any palette ink is left alone. Colour only: nothing is drawn, no edge moves.
-    strength 0 = off, 1 = full pull. Returns (image, share of the page changed noticeably)."""
+    strength 0 = off, 1 = full pull. `tan` (v0.37.75): pale tan paper; the original read against it with half its tint kept looks darker than its inks are, so
+    light inks keep their lightness and only their hue is moved, and light skin is moved whole. Returns (image, share of the page changed noticeably)."""
     if strength <= 0 or rgb.ndim != 3:
         return rgb, 0.0
     H, W = rgb.shape[:2]
@@ -1355,15 +1368,18 @@ def match_palette(rgb: np.ndarray, strength: float = 1.0, ref: np.ndarray = None
     eL, ea, eb = avg(ev[..., 0]), avg(ev[..., 1]), avg(ev[..., 2])      # the evidence's average colour
     eC = np.hypot(ea, eb)
     Ls = blur(L)
+    pink = np.clip((ma - 1.5) / 2.0, 0.0, 1.0) if tan else 0.0          # (light skin only: a yellow this faint is what the paper kept of its stain)
     grad = np.hypot(cv2.Sobel(Ls, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(Ls, cv2.CV_32F, 0, 1, ksize=3)) / 8.0
-    paperlike = blur(((L > 92.0) & (C < 7.0)).astype(np.float32), 1.5 * sg)              # blank paper (and pale cream) is never recoloured
-    reliable = np.clip(1.0 - grad / 5.0, 0, 1) * np.clip(1.0 - 2.0 * paperlike, 0, 1) * np.clip((np.maximum(eC, np.hypot(ma, mb)) - 5.0) / 6.0, 0, 1) * np.clip((ws - 0.3) / 0.3, 0, 1)
+    paperlike = blur(((L > 92.0) & (C < (7.0 - 3.0 * pink if tan else 7.0))).astype(np.float32), 1.5 * sg)              # blank paper (and pale cream) is never recoloured
+    reliable = np.clip(1.0 - grad / 5.0, 0, 1) * np.clip(1.0 - 2.0 * paperlike, 0, 1) * np.clip((np.maximum(eC, np.hypot(ma, mb)) - 5.0 + pink * (5.0 - PAL_LIGHT_EC[0])) / (6.0 - pink * (6.0 - PAL_LIGHT_EC[1] + PAL_LIGHT_EC[0])), 0, 1) * np.clip((ws - 0.3) / 0.3, 0, 1)
     tL, ta, tb, d2min = _palette_lookup(eL, ea, eb)
     near = np.clip((PAL_NEAR + PAL_NEAR_FADE - np.sqrt(d2min)) / PAL_NEAR_FADE, 0, 1)        # only colours that are plausibly one of the palette inks
     near = blur(near * reliable, 2 * sg) / np.maximum(blur(reliable, 2 * sg), 1e-3)      # the same judgement across a whole area (no patches)
     pull = min(float(strength), 1.0) * near * reliable
     dA, dB = np.clip(ta - ma, -30, 30) * pull, np.clip(tb - mb, -30, 30) * pull      # average-level move, in colour ...
     dL = np.clip(tL - mL, -10.0, 10.0) * pull                                           # ... and lightness
+    if tan:
+        dL = np.where(dL < 0, dL * (1.0 - np.clip((mL - PAL_LIGHT_L[0]) / (PAL_LIGHT_L[1] - PAL_LIGHT_L[0]), 0, 1)), dL)
     sgp = 1.2 * sg
     rel = blur(reliable, sgp)
     ext = lambda x: blur(x * reliable, sgp) / np.maximum(rel, 1e-3)                  # carry the move out to edge pixels
@@ -1371,7 +1387,7 @@ def match_palette(rgb: np.ndarray, strength: float = 1.0, ref: np.ndarray = None
     amount = np.clip(ext(pull) / 1.0, 0, 1) * np.clip(rel / 0.15, 0, 1)
     pc = np.hypot(va, vb)
     carry = np.clip(pc / np.maximum(np.hypot(ma, mb), 3.0), 0, 4.0)                  # a dot carries the move of its whole neighbourhood
-    gate = np.clip((pc - 3.0) / 6.0, 0, 1) * np.clip((L - 30.0) / 12.0, 0, 1)
+    gate = np.clip((pc - 3.0 + 1.5 * pink) / (6.0 - 3.0 * pink) if tan else (pc - 3.0) / 6.0, 0, 1) * np.clip((L - 30.0) / 12.0, 0, 1)
     k = amount * gate
     sa, sb_, sl = fa * k * carry, fb * k * carry, fl * k * np.minimum(carry, 2.0)
 

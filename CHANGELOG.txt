@@ -1,3 +1,33 @@
+0.37.75 PALE TAN PAPER: CLEAR YELLOWS, EVEN SKIN AND SKY, WHOLE REDS. ADD COLOUR: TEXTURE PAINTS THE TEXTURE, NOT THE ART BESIDE IT.
+        A. PALE TAN PAPER
+        1. WHAT WAS WRONG (three pages of Girls' Love Stories 75 marked 'Colour washed out or lost'). Yellow came out olive, faces and sky in pale blotches, red
+           letters bright in the middle and dull at the rim. The paper step had these pages right; the colour steps after it did not. This paper is pale tan
+           (tint about 16): less than yellowed newsprint (22 and up), more than white paper. On it
+           a) Newsstand colour, Black from lettering and Colour enrichment EACH darkened light inks: the yellow title went from lightness 91 to 70.
+           b) Light skin lay right at the limit of what Newsstand colour moves: one part of a face was moved, the next was not, and enrichment multiplied it.
+           c) A faded red (strength 35 - 40) counted half as skin (limit 44), its rim most, and was held back there.
+           d) Noise reduction smoothed the faint printing dots of skin in one spot and left them in the next.
+        2. THE FIX, for inside pages on pale tan paper (tint 12 to 22) only. Newsstand colour corrects the hue of a light ink but does not darken it, and moves light
+           skin whole. Enrichment above its normal level counts for a third, hardly deepens light inks, and tells this book's pale skin from a faded red. On scans up to 1750 px high, light flat
+           colour (skin, sky, grass) is evened inside its own outlines; thin faint lines (the outline of a tear) and strong dots are looked for and kept.
+           Cleaned as a book, the book's typical paper decides, so pages do not come out in two looks.
+        3. WHAT IS NOT CHANGED. Covers, white paper, yellowed newsprint: six such pages cleaned by 0.37.74 and by this version are the same to the last bit.
+        4. LIMITS. Other books on such paper change too: lighter, clearer yellows and somewhat softer colour. So some golden pages can be reported as changed
+           (cag006 and cag008 have this paper). Small single dots of dirt can stay in a face, and dots stay in a narrow ring round some lines. A page
+           cleaned alone is judged alone. A yellow stain on such paper can stay as a pale yellow patch (as before).
+        5. TESTS. edge_tools_tests.py v171_pale_tan_paper_colours, with five broken copies that must fail. Compared by eye: the three pages and eight pages of other
+           books. The golden set was NOT run here. Nothing was run on Windows.
+        B. ADD COLOUR WITH TEXTURE ('If I do a color pick on a texture with the texture setting on, it pastes in comic art rather than the textured coloring')
+        1. WHAT WAS WRONG. Texture was a copy stamp: each painted point took the point of the page that lies as far from the picked spot as the brush had moved. As soon as
+           the stroke or area was larger than the dotted patch that was picked, it ran into whatever is drawn beside it: hands, clothes, balloons.
+        2. THE FIX. cleaning/tools.py, texture_patch and texture_sheet: the largest clean square of texture at the picked spot is found (no line, no other colour) and a
+           sheet of any size is made of it; the area or stroke is filled from that. Strokes side by side continue each other.
+        3. ALSO: a spot picked on one page no longer gives a texture on another page (it took whatever lies at that place there); the window asks for a new pick.
+        4. WHAT IS NOT CHANGED. Flat colour, Coverage, black lines kept. Fixes with Texture made before this version stay as they were.
+        5. LIMITS. A drawing cannot be copied with it any more, only texture. Where the clean patch is very small the dots can look a little regular. Lines closer
+           together than about 10 px (a pin-striped jacket) count as texture. No room at the picked spot: the window says so and changes nothing.
+        6. TESTS. edge_tools_tests.py v172_texture_is_only_texture, with broken copies that must fail.
+
 0.37.74 THE LOOK OF THE INK & ORDER TOOLKIT (DARK).
         1. WHY ('Let's match the style from Ink & Order to the Comic Page Cleaner'; dark, chosen from two pictures of the real window).
         2. WHAT. A yellow band with dots at the top, comic lettering (the font Bangers) for the program's name and the titles of the cards, white ink

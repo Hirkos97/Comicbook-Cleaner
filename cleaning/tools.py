@@ -6,6 +6,7 @@ import math
 import cv2
 import numpy as np
 
+from cleaning.sharpen import faint_lines
 from cleaning.basics import _as_float, _box_px, to_u8
 from cleaning.paper import BARE_WHITE, LUMA
 from cleaning.stains import _page_paper_now, _stain_line_mask, fix_spot
@@ -883,9 +884,84 @@ def pick_colour(img: np.ndarray, pt, radius=None):
     return tuple(int(round(float(v) * 255)) for v in np.clip(m, 0, 1))
 
 
-def pencil_strokes(out: np.ndarray, strokes, width: float, rgb=None, src=None, guard: bool = True, mask=None, amount: float = 1.0):
-    """Pencil: paint the marked pixels. Flat (`rgb`, 0..255): one colour. Texture (`src` = (dx, dy) page fractions): each pixel takes the
-    pixel that far away, as the page was before the stroke (a clone stamp: the dots of the printing come along, so the fill blends in).
+TEXTURE_DE = 9.0            # the texture at a picked spot reaches as far as its average colour stays this close (Lab)
+TEXTURE_REACH = 0.12        # ... and no further from the spot than this (share of the page's long side)
+TEXTURE_MIN, TEXTURE_MAX = 5, 56      # half the side of the square of it that is taken: at least, at most (px)
+TEXTURE_TILE = 288          # a sheet of this size (px) is made of it, and laid over the page mirrored, so that it meets itself without a seam
+
+
+def texture_patch(out: np.ndarray, pt, _stripes: bool = False):
+    """v0.37.75: the largest clean square of printing texture at the picked spot (0..1 floats), without lines or another colour; None when there is no room for one.
+    (`_stripes`: thin lines lie so close together that they belong to the texture, a pin-striped jacket.)"""
+    H, W = out.shape[:2]
+    scale = 255.0 if out.dtype == np.uint8 else 1.0
+    x, y = min(max(int(pt[0] * W), 0), W - 1), min(max(int(pt[1] * H), 0), H - 1)
+    sg = max(1.8, 0.0022 * max(H, W))
+    r = int(max(60, TEXTURE_REACH * max(H, W)))
+    X0, Y0, X1, Y1 = max(0, x - r), max(0, y - r), min(W, x + r + 1), min(H, y + r + 1)
+    win = np.ascontiguousarray(out[Y0:Y1, X0:X1, :3]).astype(np.float32) / scale
+    lab = cv2.cvtColor(win, cv2.COLOR_RGB2LAB)
+    avg = cv2.GaussianBlur(lab, (0, 0), sg)                                                  # (the average over the dots: a line or another colour shows in it, a dot does not)
+    px, py = x - X0, y - Y0
+    q = int(np.ceil(sg))
+    near = avg[max(0, py - q):py + q + 1, max(0, px - q):px + q + 1].reshape(-1, 3)
+    same = (np.linalg.norm(avg - np.median(near, axis=0), axis=-1) < TEXTURE_DE).astype(np.uint8)
+    dots = lab[..., 0] - avg[..., 0]
+    spread = float(np.median(np.abs(dots[max(0, py - 3 * q):py + 3 * q + 1, max(0, px - 3 * q):px + 3 * q + 1])))
+    same[cv2.GaussianBlur((dots < -max(14.0, 5.0 * spread)).astype(np.float32), (0, 0), sg) > 0.12] = 0      # (a thin line, darker than the dots are)
+    if not _stripes:
+        same[cv2.dilate(faint_lines(win, max(1.0, max(H, W) / 1400.0)), np.ones((3, 3), np.uint8)) > 0.5] = 0              # (a floor board, a pin stripe)
+    _n, lbl = cv2.connectedComponents(same, connectivity=4)
+    here = lbl[max(0, py - 2 * q):py + 2 * q + 1, max(0, px - 2 * q):px + 2 * q + 1]
+    ids = np.bincount(here[here > 0]) if (here > 0).any() else None
+    if ids is None:
+        return None if _stripes else texture_patch(out, pt, True)
+    area = np.pad((lbl == int(np.argmax(ids))).astype(np.uint8), 1)
+    room = cv2.distanceTransform(area, cv2.DIST_C, 3)[1:-1, 1:-1]
+    yy, xx = np.mgrid[0:room.shape[0], 0:room.shape[1]]
+    score = np.minimum(room, TEXTURE_MAX) - 0.05 * np.hypot(xx - px, yy - py)                 # big, and near the spot
+    cy, cx = np.unravel_index(int(np.argmax(score)), score.shape)
+    h = int(min(room[cy, cx], TEXTURE_MAX)) - 1
+    if h < TEXTURE_MIN:
+        return None if _stripes else texture_patch(out, pt, True)
+    p = win[cy - h:cy + h + 1, cx - h:cx + h + 1].copy()
+    low = cv2.GaussianBlur(p, (0, 0), max(sg * 1.5, h / 3.0), borderType=cv2.BORDER_REFLECT)    # (no light or dark side: repeated it would show as tiles)
+    return np.clip(p - low + p.reshape(-1, 3).mean(axis=0), 0, 1)
+
+
+def texture_sheet(patch: np.ndarray, size: int = TEXTURE_TILE) -> np.ndarray:
+    """A sheet (size x size) of the patch's texture: small pieces of it side by side, each chosen so that it continues its neighbours. The same patch gives the same sheet."""
+    n = patch.shape[0]
+    b = max(6, int(round(0.55 * n)))                                                          # a piece ...
+    ov = max(2, b // 3)                                                                        # ... lies this far over the ones before it
+    step = b - ov
+    m = int(np.ceil((size - ov) / step)) * step + ov
+    sheet = np.zeros((m, m, 3), np.float32)
+    done = np.zeros((m, m), np.float32)
+    fade = np.linspace(0.0, 1.0, ov + 2)[1:-1].astype(np.float32)
+    for y in range(0, m - b + 1, step):
+        for x in range(0, m - b + 1, step):
+            if x == 0 and y == 0:
+                i = j = (n - b) // 2
+            else:
+                mk = np.repeat(done[y:y + b, x:x + b, None], 3, axis=2)
+                e = cv2.matchTemplate(patch, sheet[y:y + b, x:x + b] * mk, cv2.TM_SQDIFF, mask=mk)
+                j, i = np.unravel_index(int(np.argmin(np.where(np.isfinite(e), e, np.inf))), e.shape)
+            w = np.ones((b, b), np.float32)
+            if x:
+                w[:, :ov] *= fade[None, :]
+            if y:
+                w[:ov, :] *= fade[:, None]
+            w = np.where(done[y:y + b, x:x + b] > 0, w, 1.0)[..., None]
+            sheet[y:y + b, x:x + b] = sheet[y:y + b, x:x + b] * (1.0 - w) + patch[j:j + b, i:i + b] * w
+            done[y:y + b, x:x + b] = 1.0
+    return sheet[:size, :size]
+
+
+def pencil_strokes(out: np.ndarray, strokes, width: float, rgb=None, src=None, guard: bool = True, mask=None, amount: float = 1.0, tex=None):
+    """Pencil: paint the marked pixels. Flat (`rgb`, 0..255): one colour. Texture (`tex` = (x, y) page fractions, v0.37.75): filled with the printing texture at that
+    spot and nothing else of the page. (`src` = (dx, dy): fixes made before v0.37.75; each pixel takes the pixel that far away, a clone stamp, which brought the
+    drawing beside the spot along.)
     `guard`: black linework under the stroke is kept. v0.36.83 (Colour > Add colour): `mask` (uint8 0 / 255, page size) in place of strokes fills
     a box or free-form area; `amount` (0..1, the toolbar's Coverage) lays the colour on partly. Returns (image, painted pixel count)."""
     H, W = out.shape[:2]
@@ -894,7 +970,10 @@ def pencil_strokes(out: np.ndarray, strokes, width: float, rgb=None, src=None, g
     else:
         mask = (np.asarray(mask) > 0).astype(np.uint8) * 255
     area = int((mask > 0).sum())
-    if area == 0 or area > BRUSH_MAX_SHARE * H * W or (rgb is None and src is None):
+    if area == 0 or area > BRUSH_MAX_SHARE * H * W or (rgb is None and src is None and tex is None):
+        return out, 0
+    patch = texture_patch(out, tex) if tex is not None else None
+    if tex is not None and patch is None:
         return out, 0
     scale = 255.0 if out.dtype == np.uint8 else 1.0
     y0, y1, x0, x1 = _mask_box(mask, 2)
@@ -902,7 +981,12 @@ def pencil_strokes(out: np.ndarray, strokes, width: float, rgb=None, src=None, g
     ys, xs = np.nonzero(soft)
     m = soft[ys, xs].astype(np.float32) / 255.0                        # only the pixels the brush touches are worked on
     reg = out[y0:y1, x0:x1][ys, xs].astype(np.float32) / scale
-    if src is not None:
+    if patch is not None:
+        sheet = texture_sheet(patch)
+        n = sheet.shape[0]
+        at = lambda v: np.where(v % (2 * n) < n, v % (2 * n), 2 * n - 1 - v % (2 * n))         # (by the place on the page: strokes side by side continue each other)
+        fill = sheet[at(ys + y0), at(xs + x0)]
+    elif src is not None:
         dx, dy = int(round(src[0] * W)), int(round(src[1] * H))
         fill = out[np.clip(ys + y0 + dy, 0, H - 1), np.clip(xs + x0 + dx, 0, W - 1)].astype(np.float32) / scale
     else:

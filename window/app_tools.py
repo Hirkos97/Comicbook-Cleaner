@@ -505,21 +505,23 @@ class ToolsPart:
             return
         tex, guard = bool(self.var_tex.get()), bool(self.var_guard.get())
         if tex and self.pencil_src is None:
-            self.status.configure(text="Texture copies from a spot you pick: Alt + click a clean spot first, then click inside the area.")
+            self.status.configure(text="Texture fills with the printing dots of a spot you pick: Alt + click inside an even area first, then click inside the area to fill.")
             return
         if not tex and self.pencil_rgb is None:
             self.status.configure(text="Pick a colour first: Alt + click a spot on the cleaned page (or press Pick colour, or Paper).")
             return
-        src = (self.pencil_src[0] - cc.poly_first(poly)[0], self.pencil_src[1] - cc.poly_first(poly)[1]) if tex else None
+        spot = tuple(self.pencil_src) if tex else None
+        if tex and not self._texture_here(job, spot):
+            return
         rgb = None if tex else tuple(int(v) for v in self.pencil_rgb[:3])
         amount = self._pct_of("pencil") / 100.0
-        out, n = cc.pencil_strokes(job.clean.astype(np.float32) / 255.0, [], 0.0, rgb=rgb, src=src, guard=guard,
+        out, n = cc.pencil_strokes(job.clean.astype(np.float32) / 255.0, [], 0.0, rgb=rgb, tex=spot, guard=guard,
                                    mask=cc.poly_mask(job.clean.shape, poly), amount=amount)
         if not n:
             self.status.configure(text="Nothing filled: the area was empty or covers too much of the page (nearly all of it).")
             return
         edit = {"kind": "pencil", "poly": poly, "guard": guard, "amount": round(amount, 2)}
-        edit.update({"src": tuple(src)} if tex else {"rgb": rgb})
+        edit.update({"tex": spot} if tex else {"rgb": rgb})
         self._commit_edit(out, "pencil_strokes", "Area filled%s. Z undoes, V compares." % (" (texture)" if tex else " with " + self._pencil_hex().upper()), edit)
 
     @safe_tool("Contrast / light")

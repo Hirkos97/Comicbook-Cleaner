@@ -208,7 +208,7 @@ class WindowCheck:
             flat = len(job.edits) == n0 + 1 and job.edits[-1].get("rgb") is not None
             app.var_tex.set(True)
             app._brush_stroke([(0.45, 0.6), (0.55, 0.6)])
-            tex = len(job.edits) == n0 + 2 and job.edits[-1].get("src") is not None
+            tex = len(job.edits) == n0 + 2 and job.edits[-1].get("tex") is not None
             app.toggle_eraser_mode()
             app._brush_stroke([(0.45, 0.7), (0.55, 0.7)])
             era = app.eraser_mode and (len(job.edits) == n0 + 3 and job.edits[-1]["kind"] == "eraser" or app.status.cget("text").startswith(("That is the paper colour", "There are only black lines", "There is next to nothing")))

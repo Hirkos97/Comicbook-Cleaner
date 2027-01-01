@@ -290,9 +290,9 @@ class PaintPart:
 
     def _tex_changed(self):
         if self.var_tex.get():
-            self.status.configure(text="Pencil, Texture: paint and the page is copied from the picked spot (keeping the same distance), printing dots and all. "
-                                       "Pick a clean spot a little away from the damage." if self.pencil_src else
-                                       "Pencil, Texture: first Alt + click a clean spot to copy from, then paint.")
+            self.status.configure(text="Pencil, Texture: paints with the printing dots of the spot you picked, and nothing else of the page. "
+                                       "Pick inside an even area, a little away from its lines." if self.pencil_src else
+                                       "Pencil, Texture: first Alt + click inside an even, dotted area, then paint.")
         else:
             self.status.configure(text="Pencil, Flat colour: paints the picked colour (best for small specks and spots).")
         self._sync_tools()
@@ -446,11 +446,22 @@ class PaintPart:
             return
         self.pencil_rgb = cc.pick_colour(job.clean, (x, y))
         self.pencil_src = (min(max(x, 0.0), 1.0), min(max(y, 0.0), 1.0))
+        self.pencil_src_job = job
         if not self.pencil_mode:
             self._toggle_tool("pencil")
         self._show_pencil()
         self.status.configure(text="Picked %s. Paint with it%s." % (self._pencil_hex().upper(),
-                                   " (Texture copies from this spot)" if self.var_tex.get() else "; U switches to Texture, which copies the printing dots too"))
+                                   " (Texture: with the printing dots of this spot)" if self.var_tex.get() else "; U switches to Texture, which paints with the printing dots too"))
+
+    def _texture_here(self, job, spot):
+        """v0.37.75: can the picked spot give a texture on this page? Says why not."""
+        if getattr(self, "pencil_src_job", job) is not job:
+            self.status.configure(text="The texture was picked on another page: Alt + click a spot on this page first.")
+            return False
+        if cc.texture_patch(job.clean, spot) is None:
+            self.status.configure(text="There is no clean patch of texture at the spot you picked (a line or another colour is too close). Alt + click a little further inside the texture.")
+            return False
+        return True
 
     def pencil_paper(self):
         """Paper: the pencil gets the page's paper colour (flat)."""
@@ -474,22 +485,24 @@ class PaintPart:
             return
         tex, guard, w = bool(self.var_tex.get()), bool(self.var_guard.get()), self.pane_c.brush_w
         if tex and self.pencil_src is None:
-            self.status.configure(text="Texture copies from a spot you pick: Alt + click a clean spot first, then paint.")
+            self.status.configure(text="Texture paints with the printing dots of a spot you pick: Alt + click inside an even area first, then paint.")
             return
         if not tex and self.pencil_rgb is None:
             self.status.configure(text="Pick a colour first: Alt + click a spot on the cleaned page (or press Pick colour, or Paper).")
             return
-        src = (self.pencil_src[0] - pts[0][0], self.pencil_src[1] - pts[0][1]) if tex else None
+        spot = tuple(self.pencil_src) if tex else None
+        if tex and not self._texture_here(job, spot):
+            return
         rgb = None if tex else tuple(int(v) for v in self.pencil_rgb[:3])
         amount = self._pct_of("pencil") / 100.0
-        out, n = cc.pencil_strokes(job.clean.astype(np.float32) / 255.0, [pts], w, rgb=rgb, src=src, guard=guard, amount=amount)
+        out, n = cc.pencil_strokes(job.clean.astype(np.float32) / 255.0, [pts], w, rgb=rgb, tex=spot, guard=guard, amount=amount)
         if not n:
             self.status.configure(text="Nothing painted: the stroke was empty or covers too much of the page (nearly all of it).")
             return
         edit = {"kind": "pencil", "pts": [tuple(p) for p in pts], "width": w, "guard": guard}
         if amount < 1.0:
             edit["amount"] = round(amount, 2)
-        edit.update({"src": tuple(src)} if tex else {"rgb": rgb})
+        edit.update({"tex": spot} if tex else {"rgb": rgb})
         self._commit_edit(out, "pencil_strokes", "Painted%s. Z undoes, V compares; the stroke is in the list with a red x to remove it."
                           % (" (texture)" if tex else " with " + self._pencil_hex().upper()), edit)
 
