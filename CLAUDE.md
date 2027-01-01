@@ -13,6 +13,7 @@ Python (OpenCV, Pillow, numpy, tkinter) tool that cleans scanned comic pages. Co
   main window goes in the `app_` file it fits. A new name from another part has to be added to the import at the top (`v165_...` notices when it is missing).
 - The cleaning is in parts the same way (`cleaning/`): imports from earlier parts only, `clean_array` stays whole in `clean_page.py`; `program_text()` in `golden_tests.py` joins
   them for the tests and the golden check, and `v167_...` looks at the real files. `comic_cleaner.X = value` sets X in every part that uses it (needed in tests).
+- GitHub runs the tests once per version, on its pull request (v0.37.76), not again on main: merge only after that run is green (about 30 minutes). Nothing forces this.
 - Before starting: look at the open pull requests and all branches on GitHub, not only main, and at the newest folder in `H:\My Apps\ComicPageCleaner`.
 - The person wants short "what I am doing" status messages during long work, and short final messages. Tell them honestly what is not covered (limits).
 
