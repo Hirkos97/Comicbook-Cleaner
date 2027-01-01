@@ -627,7 +627,7 @@ def _apply_edit_box(clean, ref, base, e, aux=None):
         return (cc.to_u8(out), {"repairs": 1}) if n else None
     if k == "pencil":                                         # v0.36.74
         mask = cc.poly_mask(f.shape, e["poly"]) if e.get("poly") else None
-        out, n = cc.pencil_strokes(f, [e["pts"]] if e.get("pts") else [], float(e.get("width", 0.0)), rgb=e.get("rgb"), src=e.get("src"),
+        out, n = cc.pencil_strokes(f, [e["pts"]] if e.get("pts") else [], float(e.get("width", 0.0)), rgb=e.get("rgb"), src=e.get("src"), tex=e.get("tex"),
                                    guard=e.get("guard", True), mask=mask, amount=float(e.get("amount", 1.0)))
         return (cc.to_u8(out), {"pencil_strokes": 1}) if n else None
     if k == "eraser":
@@ -1039,7 +1039,7 @@ def _edit_label(e):
                        "left" if cx < 0.34 else ("right" if cx > 0.66 else "centre"))
     what = {"fix": "Stain fixed", "text": "Text box cleaned", "bold": "Lettering made bolder", "colour": "Colour strengthened", "recover": "Faded colour recovered", "keepcol": "Colour kept", "specks": "Specks removed", "spots": "Spots removed",
             "repair": "Tear / crease repaired", "redraw": "Lettering redrawn", "keep": "Reverted", "eraser": "Erased to paper",
-            "pencil": "Pencil, texture" if e.get("src") else "Pencil, %s" % ("#%02X%02X%02X" % tuple(e["rgb"][:3]) if e.get("rgb") else "colour"),
+            "pencil": "Pencil, texture" if e.get("src") or e.get("tex") else "Pencil, %s" % ("#%02X%02X%02X" % tuple(e["rgb"][:3]) if e.get("rgb") else "colour"),
             "tape": "Tape smudge removed", "pen": "Pen / pencil mark removed", "untint": "Tint put back" if e.get("back") else "Tint %s taken out" % ("#%02X%02X%02X" % tuple(e["rgb"][:3]) if e.get("rgb") else ""), "whitedots": "White dots filled", "setblack": "True black set",
             "tone": "Contrast %+d / light %+d" % (int(e.get("contrast", 0)), int(e.get("light", 0)))}.get(k, k)
     if k in ("tone", "untint") and e.get("whole"):

@@ -391,6 +391,27 @@ def even_black_level(rgb: np.ndarray, strength: float = 1.0):
     return out, info
 
 
+PAPER_TAN_C = 12.0             # v0.37.75: paper with at least this much tint, but less than aged newsprint (PAPER_AGED_C), is pale tan paper
+
+PAPER_TAN_BOOK = 8.0           # ... a page whose tint is within this of its book's typical paper is judged by the book
+
+
+def _tan_page(rep, profile=None) -> bool:
+    """v0.37.75 'Colour washed out or lost' (Girls' Love Stories 75): the page's paper was pale tan before cleaning: tinted, but not yellowed newsprint. Cleaned as part of a book
+    (`profile`), the book's typical paper decides, so that pages just either side of a limit do not come out in two looks; a page far from it is judged alone."""
+    lab = _hex_lab(rep.get("paper_before")) if rep else None
+    if lab is None:
+        return False
+    c = float(np.hypot(lab[1], lab[2]))
+    book = (profile or {}).get("ref")
+    if book is not None:
+        b = cv2.cvtColor(np.asarray(book, np.float32).reshape(1, 1, 3), cv2.COLOR_RGB2LAB)[0, 0]
+        cb = float(np.hypot(b[1], b[2]))
+        if abs(cb - c) <= PAPER_TAN_BOOK:
+            c = cb
+    return PAPER_TAN_C <= c < PAPER_AGED_C
+
+
 INK_DENSITY_GAIN = 1.22        # v0.36.82 'page 13 still looks washed out' / 'page 08 also looks faded': on yellowed paper the printed colour's distance from the paper (Lab L) x this ...
 INK_DENSITY_PAPER_L = 95.0     # ... measured from this (the cleaned paper; the cream is laid on after) ...
 INK_DENSITY_C = (8.0, 18.0)    # ... for printed colour (chroma from the first, full from the second: paper, greys and black ink are not touched) ...

@@ -129,7 +129,7 @@ class App(PagesPart, FinishPart, OpenPart, StepsPart, ToolsPart, PaintPart, Undo
         self._group_last, self._group_on, self._sub_group = {}, "", None     # the tool last used in each group; the group that is on
         self._tone = {"contrast": 0, "light": 0}
         self.pencil_rgb = None             # the pencil's colour (r, g, b 0..255), picked from the page
-        self.pencil_src = None             # where it was picked (x, y page fractions): Texture copies from there
+        self.pencil_src = None             # where it was picked (x, y page fractions): Texture takes the printing dots there
         self.review_only = False           # show only the pages flagged for a check
         self._batch_failed = []            # pages Process could not clean (listed when it is done)
         self.view = {"fit": True, "zoom": 1.0, "cx": 0.5, "cy": 0.5}
@@ -651,7 +651,7 @@ class App(PagesPart, FinishPart, OpenPart, StepsPart, ToolsPart, PaintPart, Undo
                                      "Shift+M: put this page's trim / rotate, page type, colour choices and whole-page contrast / light on the similar pages of the book"),
                       (self.btn_specks, "Spots (D or H): dust specks are removed and white dots / gaps in colour take that colour"),
                       (self.btn_repair, "Repair tear / crease (B): paint along the damage to fill it in from its surroundings"),
-                      (self.btn_pencil, "Pencil (I): Alt + click to take a colour from the page, then paint spots in; Texture (U) copies the printing dots too"),
+                      (self.btn_pencil, "Pencil (I): Alt + click to take a colour from the page, then paint spots in; Texture (U) paints with the printing dots too"),
                       (self.btn_eraser, "Eraser (O): rub smudges and marks on the paper back to the paper colour (black lines and printed colour are kept)"),
                       (self.btn_redraw, "Redraw lettering (W): type the words of a damaged caption; missing letters are redrawn from the page's own letters")):
             hover_text(b_, lambda s, t=t: self.status.configure(text=s), t + (TUNE_TIP if b_ in tunable else ""), tip=True)

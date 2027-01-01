@@ -177,7 +177,7 @@ PEN_HINT = ("Pen / pencil mark: drag a box round handwriting or a scribble (with
             "black line, paint over it with the Brush. Sensitivity: higher takes fainter marks. Z undoes, V compares. Right-drag pans.")
 PENCIL_OFF_TEXT, PENCIL_ON_TEXT = "Pencil  (I)", "Pencil on - click to stop  (I)"
 PENCIL_HINT = ("Pencil: Alt + click a spot on the cleaned page to take its colour (or use Pick colour), then paint. Flat colour paints that colour; "
-               "Texture (U) copies the page from the picked spot as you paint, printing dots and all, so bigger fills blend in. "
+               "Texture (U) paints with the printing dots of the picked spot (nothing else of the page), so bigger fills blend in. "
                "'Leave black lines alone' keeps the linework under your paint. [ and ] change the brush size. Z undoes. Right-drag pans.")
 PROTECT_HINT = ("Protect: mark a face, a title or anything else that no fix tool may change (striped green while a tool is on). Click inside a protected area to take it "
                 "off. Press the button again to go on with the tool you had.")      # v0.37.62
@@ -270,7 +270,7 @@ SUB_HINT = {"fix": "the stain is replaced with the clean colour of the same ink 
             "recover": "washed-out colour is raised toward the same colour elsewhere on the page.",
             "keepcol": "a dark area that turned black gets its colour back (a navy jacket).",
             "black": "click a spot that should be pure black (a grey black is deepened, dark blue / brown ink turned black).",
-            "pencil": "Alt + click a colour on the page, then paint it in, or drag a box / click inside an area to fill it. Texture copies the printing dots.",
+            "pencil": "Alt + click a colour on the page, then paint it in, or drag a box / click inside an area to fill it. Texture: with its printing dots.",
             "tone": "set Contrast and Light, then drag a box or click inside an area, or press Apply to whole page.",
             "text": "the lettering inside is cleaned; the words are not changed.",
             "bold": "the letters inside are made darker and a little thicker; balloon outlines, frames and drawn art stay as they are.",

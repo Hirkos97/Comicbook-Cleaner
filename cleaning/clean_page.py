@@ -18,6 +18,7 @@ from cleaning.pagekind import (
     PAGE_KINDS, PAPER_MODERN_MIN, designed_ground_page, digital_original, modern_release_page, normalise_page_kind, page_kinds_of
 )
 from cleaning.colour import (
+    ENRICH_TAN,
     RESTORE_HEADROOM, SPREAD_ASPECT, _relaxed, apply_paper_tone, balance_faces, book_tone_for_page, enrich_colour, match_palette,
     match_spread_halves, noise_relax, restore_colour, tame_colour_highlights, vivid_clean_scale
 )
@@ -25,7 +26,7 @@ from cleaning.straighten import (
     ART_FLAG_DE, art_change, centre_blank_margins, estimate_skew, extend_page, rotate_image, rotated_page_cuts, shift_page, trim_blank_edges
 )
 from cleaning.specks import darken_writing, mix_back, remove_smudges
-from cleaning.blend import INK_DENSITY_GAIN, _aged_page, blend_colour, even_black_level, even_pale_areas, even_tint_block, restore_ink_density
+from cleaning.blend import INK_DENSITY_GAIN, _aged_page, _tan_page, blend_colour, even_black_level, even_pale_areas, even_tint_block, restore_ink_density
 from cleaning.stains import (
     BLACK_PAGE, INK_MIN_AREA, _paper_only, black_ink_page, clean_edge_paper, clean_edge_residue, correct_ink_residual, edge_started_only
 )
@@ -33,7 +34,7 @@ from cleaning.lettering import enhance_lettering, thin_strokes
 from cleaning.blacks import (
     BLACK_ANCHOR_CHROMA_MAX, apply_black_anchor, black_ink_core, deepen_black, neutral_print_page, neutralise_darks, paper_tint_kept
 )
-from cleaning.sharpen import deblur, denoise, estimate_blur_sigma, estimate_noise, forced
+from cleaning.sharpen import brightness_steps, even_light_flats, deblur, denoise, estimate_blur_sigma, estimate_noise, forced
 from cleaning.damage import fix_corner_crease, fix_stain_spots, repair_crease, repair_stain, soften_cool_fringe
 from cleaning.guard import FIDELITY_EMPTY_LINES, fidelity, fidelity_ok, page_line_share
 from cleaning.edges import edge_run_mask, edge_smear_sides, edge_smear_stats, trim_bed_edges, trim_scan_edges
@@ -725,10 +726,12 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
         rep["notes"] = "; ".join(notes)
         return out, rep
 
+    tan = not opts.cover and _tan_page(rep, profile if opts.consistency else None)            # v0.37.75: pale tan paper: light inks keep their lightness in the colour steps, flat colour is evened alike
     # --- denoise
     if opts.denoise > 0:
         _p("Noise reduction")
-    out, h = denoise(out, rep.get("noise_sigma", noise), lum_gain if not done else 1.0, opts)
+    before_smoothing = out
+    out, h = denoise(out, rep.get("noise_sigma", noise), lum_gain if not done else 1.0, opts, tan=tan)
     rep["denoise_h"] = None if h is None else round(h, 1)
     if opts.denoise > 0:
         _p("Noise reduction", "applied (strength %.1f)" % h if h is not None else "not needed")
@@ -780,6 +783,8 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
             out, cfrac = restore_colour(ref_c, out, opts.restore_colour, reach=opts.colour_reach, headroom=(RESTORE_HEADROOM_COVER if opts.cover else _relaxed(RESTORE_HEADROOM_COVER, RESTORE_HEADROOM, noise_relax(rep.get("noise_sigma")))))
         except Exception:
             cfrac = 0.0
+        if tan and cfrac > 0 and h is not None:              # (the colour it adds is measured against the paper nearby and can leave a bluish spot on a forehead)
+            out = even_light_flats(out, brightness_steps(out), before_smoothing)[0]
         rep["colour_restored"] = round(cfrac, 4)
         if cfrac > 0:
             notes.append("faded printed colour strengthened (%.1f%% of the page)" % (100 * cfrac))
@@ -950,7 +955,7 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
         pf = 0.0
         try:
             ref_p = None if rep.get("printed_border") else _rot(rgb)       # (the original is judged with its 'paper' made white; a printed yellow border is not paper, and doing so turned faces pink)
-            out, pf = match_palette(out, opts.palette, ref=ref_p, art_band=not opts.cover)   # (v0.37.3: inside pages only - Shadow 2's cover moved)
+            out, pf = match_palette(out, opts.palette, ref=ref_p, art_band=not opts.cover, tan=tan)   # (v0.37.3: inside pages only - Shadow 2's cover moved)
         except Exception:
             pf = 0.0
         rep["palette"] = round(pf, 4)
@@ -1024,6 +1029,8 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
     if forced(opts, "enrich"):
         vib_scale = max(vib_scale, 1.0)                    # v0.36.97: forced on: the full lift, even on a page judged already rich
     vib = opts.vibrance * vib_scale
+    if tan and vib > 1.0 and not forced(opts, "enrich"):
+        vib = 1.0 + (vib - 1.0) * ENRICH_TAN
     rep["vivid_scale"] = round(vib_scale, 3)
     if clean_page and ref_out is not None:
         ref_out["plain"] = out
@@ -1033,7 +1040,7 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
             ref_out["plain"] = out                       # the page before enrichment (to compare levels without piling them up)
         _ykeep = 0.0 if rep.get("paper_before") else ENRICH_YELLOW_KEEP       # a full-bleed cover (no paper found): its yellow ground must not go muddy
         _wfloor = 6.0 if rep.get("paper_before") else ENRICH_COVER_FLOOR       # ... and the faint cast of its greys is not printed colour (v0.36.35)
-        out, ef = enrich_colour(out, vib, _ykeep, _wfloor, flesh_areas=not opts.cover)
+        out, ef = enrich_colour(out, vib, _ykeep, _wfloor, flesh_areas=not opts.cover, tan=tan)
         rep["enriched"] = round(ef, 4)
         if ef > 0.001:
             notes.append("colour enriched (level %.1f, %.0f%% of the page)" % (vib, 100 * ef))
@@ -1055,7 +1062,7 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
         kc = pre_deep                                    # the page as it would be without Deep black ink: dark colour that was taken for black ink keeps its own colour
         if opts.vibrance > 0:
             try:
-                kc, _ = enrich_colour(kc, vib, _ykeep, _wfloor, flesh_areas=not opts.cover)
+                kc, _ = enrich_colour(kc, vib, _ykeep, _wfloor, flesh_areas=not opts.cover, tan=tan)
             except Exception:
                 kc = pre_deep
         ref_out["keepcol"] = kc
