@@ -1,3 +1,15 @@
+0.37.79 DOCUMENTATION: A USER GUIDE WITH PICTURES AND A FRONT PAGE ON GITHUB. THE PROGRAM ITSELF IS THE SAME AS 0.37.78.
+        1. WHAT WAS WRONG. The front page on GitHub (README.md) was one line. README.txt still described buttons that are gone (Process images, Finalize images).
+        2. WHAT IS NEW. README.md: what the program does, download, the first comic, for developers. docs/USER-GUIDE.md: the window with numbers, cleaning, every fix
+           tool, whole books, saving, settings, what to do when a page comes out wrong, keys. The part USING IT of README.txt is short and right again.
+        3. THE PICTURES. Photographs of the real window. The comic in them was drawn for the guide, so no scan of a real comic is published.
+        4. WHAT IS NOT CHANGED. The program. The older notes in README.txt stay as they were.
+        5. LIMITS. The pictures were taken on Linux: the text looks a little different on Windows.
+           Found while making them, not fixed here: a cover whose yellow title band is the only light area can be taken for old paper, and turns blue. Page type
+           'Printed background' puts it right (the guide says so).
+        6. TESTS. edge_tools_tests.py v175_the_guide_is_right: every picture and link is there, and every fix tool is in the guide with its name and key, with
+           two broken copies that must fail.
+
 0.37.78 COMPLETED SHOWS A CONVERTED PAGE AS IT WAS SAVED; THE INK & ORDER TOOLKIT IS TOLD WHICH BOOKS ARE OPEN.
         1. WHAT WAS WRONG ('in the completed images a black border was on an image ... in the picture, the image did not have a border'). The black border is a website's
            banner along the bottom of some scans. Converting cuts it off, so the saved page was right, but COMPLETED and the sheet of all pages showed
