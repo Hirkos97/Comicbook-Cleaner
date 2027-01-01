@@ -12,7 +12,7 @@ from cleaning.basics import Options, _cmax, _hex_to_rgb01, hexcol, to_u8
 from cleaning.paper import (
     LUMA, analyze_paper, bare_paper, correct_paper, correct_paper_field, dark_ground_page, fit_paper_field, full_bleed_page, hold_photo,
     keep_faded_behind_text, page_already_clean, paper_field_grid, paper_network, paper_reaches_edges, photo_mask, printed_border,
-    printed_ground_page, text_ground_mask, tone, whiten_bare_paper
+    printed_ground_page, printed_light, text_ground_mask, tone, whiten_bare_paper
 )
 from cleaning.pagekind import (
     PAGE_KINDS, PAPER_MODERN_MIN, designed_ground_page, digital_original, modern_release_page, normalise_page_kind, page_kinds_of
@@ -32,7 +32,7 @@ from cleaning.stains import (
 )
 from cleaning.lettering import enhance_lettering, thin_strokes
 from cleaning.blacks import (
-    BLACK_ANCHOR_CHROMA_MAX, apply_black_anchor, black_ink_core, deepen_black, neutral_print_page, neutralise_darks, paper_tint_kept
+    BLACK_ANCHOR_CHROMA_MAX, apply_black_anchor, black_ink_core, deepen_black, fill_black_grain, neutral_print_page, neutralise_darks, paper_tint_kept
 )
 from cleaning.sharpen import brightness_steps, even_light_flats, deblur, denoise, estimate_blur_sigma, estimate_noise, forced
 from cleaning.damage import fix_corner_crease, fix_stain_spots, repair_crease, repair_stain, soften_cool_fringe
@@ -550,6 +550,8 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
             try:
                 _pgv, _pgr = printed_ground_page(out)
                 _pg_ = _pgr if _pgv else None
+                if _pg_ is None and opts.cover:
+                    _pg_ = printed_light(out)              # v0.37.80: a yellow sky or title band that was taken for the paper
             except Exception:
                 _pg_ = None
         if not _pb and not _fb and not _pg_ and not opts.cover and _pk in ("auto", "modern"):
@@ -563,6 +565,8 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
             rep["printed_ground"] = _pg_
             if "dark_ground" in _pg_:
                 notes.append("the ground of this page is printed (a shaded wall and floor, %.0f%% of what looked like paper is much darker than the rest): paper colour and stain levelling left alone" % (100 * _pg_["dark_ground"]))
+            elif "light" in _pg_:
+                notes.append("what looked like paper on this cover is printed colour (it is %.0f chroma; %.0f%% of the cover is as light and only %.0f): paper colour left alone" % (_pg_["light"], 100 * _pg_["share"], _pg_["white"]))
             elif _pg_.get("set_by_hand"):
                 notes.append("the ground of this page is printed (set by hand, not paper): paper colour and stain levelling left alone")
             else:
@@ -1013,12 +1017,25 @@ def clean_array(rgb: np.ndarray, opts: Options, analyze_only: bool = False, _gua
             except Exception:
                 nf = 0.0
         rep["neutral_dark"] = round(nf, 4)
+        gf = wf = 0.0
+        if tan and not _dg_ground and not neutral_print_page(rep):
+            try:                                           # v0.37.80: specks of paper in solid black ink, and brown gone grey (see fill_black_grain)
+                out, gf, wf = fill_black_grain(out, _rot(rgb), opts.deep_black)
+            except Exception:
+                gf = wf = 0.0
+        rep["black_grain"] = round(gf, 4)
+        if gf > 0.001:
+            notes.append("specks of paper in solid black ink filled (%.1f%% of the page)" % (100 * gf))
+        if wf > 0.001:
+            notes.append("dark brown print given its brown back (%.1f%% of the page)" % (100 * wf))
         if bf > 0.001:
             notes.append("black ink made a deep neutral black (%.1f%% of the page)" % (100 * bf))
         if nf > 0.001:
             notes.append("blue cast taken out of black ink (%.1f%% of the page)" % (100 * nf))
         _p("Deep black ink", ("black ink made deep and neutral on %.1f%% of the page" % (100 * bf) if bf > 0.001 else "no black ink to deepen")
-           + ("; cast taken out of black ink on %.1f%%" % (100 * nf) if nf > 0.001 else ""))
+           + ("; cast taken out of black ink on %.1f%%" % (100 * nf) if nf > 0.001 else "")
+           + ("; paper specks in black filled on %.1f%%" % (100 * gf) if gf > 0.001 else "")
+           + ("; brown given back on %.1f%%" % (100 * wf) if wf > 0.001 else ""))
     vib_scale = vivid_clean_scale(rgb, rep, cover=bool(opts.cover)) if opts.vibrance > 0 else 1.0     # a clean page that is already richly coloured needs little (v0.36.33)
     if rep.get("modern_release") and opts.vibrance > 0:
         vib_scale *= MODERN_VIBRANCE_SCALE                 # v0.36.50: a modern release is already a new copy's inks: its colour is lifted only gently

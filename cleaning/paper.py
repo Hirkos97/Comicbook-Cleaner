@@ -926,6 +926,29 @@ def printed_border(rgb: np.ndarray):
     return {"margin": round(cm, 1), "white": round(cw, 1), "gap": round(cm - cw, 1)}
 
 
+PL_MIN_CHROMA, PL_MIN_GAP, PL_WHITE_SHARE, PL_DARKER = 28.0, 18.0, 0.02, 6.0
+
+
+def printed_light(rgb: np.ndarray):
+    """v0.37.80 (Girls' Love Stories 99, 'My Buried Heart': its pale yellow sky was bleached white and the whole cover turned pink and blue). On a cover without a margin the largest light area can
+    be printed: a yellow sky, a yellow title band. Aged paper tints the whole sheet, so nothing on it is as light as the paper and much less yellow; beside a printed yellow the white of a box, a
+    balloon or the publisher's badge is. Same limits as printed_border, which looks at the margin. Returns {"light": chroma, "white": chroma, "share": share of that white} or None. Covers only."""
+    small, net, wm = paper_network(rgb)
+    sel = net if float(net.mean()) >= 0.02 else (net | wm)
+    if float(sel.mean()) < 0.02:
+        return None
+    lab = cv2.cvtColor(np.ascontiguousarray(small, np.float32), cv2.COLOR_RGB2LAB)
+    L, a, b = (float(v) for v in np.median(lab[sel], axis=0))
+    c = float(np.hypot(a, b))
+    if c < PL_MIN_CHROMA or b < abs(a):                   # (a printed yellow; a pale pink or blue ground has its own rules)
+        return None
+    C = np.hypot(lab[..., 1], lab[..., 2])
+    white = (lab[..., 0] >= L - PL_DARKER) & (C <= c - PL_MIN_GAP)
+    white = cv2.erode(white.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)          # (not the pale rims of lines and letters)
+    share = float(white.mean())
+    return {"light": round(c, 1), "white": round(float(np.median(C[white])), 1), "share": round(share, 3)} if share >= PL_WHITE_SHARE else None
+
+
 def correct_paper(rgb: np.ndarray, info, opts: Options, notes: list):
     """Neutralise tint and even out tone. Returns (rgb, stats) ; stats may be {}."""
     fit = fit_paper_field(info)

@@ -187,7 +187,7 @@ Click **Apply to this and later pages** to use your changes.
 
 | What you see | What to try |
 |---|---|
-| The whole page turned blue, and yellow turned white | The program took a printed background for old paper. Set **Page type** to **Printed background**. |
+| The whole page turned blue or pink, and yellow turned white | The program took a printed background for old paper. This is rare since version 0.37.80. Set **Page type** to **Printed background**. |
 | A modern comic changed too much | Set **Page type** to **Modern release**: it's never cropped or straightened. **Digital page** isn't cleaned at all, only converted. |
 | The colors are too strong | Click **Enrich colour...** and choose **Gentle** or **Off**. |
 | Dark blue or brown turned black | Use **Keep colour** (N). |
@@ -195,10 +195,6 @@ Click **Apply to this and later pages** to use your changes.
 | A light color disappeared | Press **Y** and click the spot to see which step did it. Then untick that step. |
 | The page is cropped or crooked | Use **Trim / rotate** (M). |
 | You want to start over with this page | Click **Reset page**, or **Re-clean from original**. |
-
-This cover has a yellow title band that was taken for paper. **Printed background** fixed it:
-
-![The same cover with the wrong and the right page type](images/page-type.webp)
 
 ### Report a page
 
