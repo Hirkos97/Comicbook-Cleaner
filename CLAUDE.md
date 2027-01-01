@@ -8,6 +8,7 @@ Python (OpenCV, Pillow, numpy, tkinter) tool that cleans scanned comic pages. Co
 - Every iteration bumps `__version__` in `cleaning/basics.py` and adds an entry at the TOP of `CHANGELOG.txt` (ASCII, LF line endings) plus one
   "Version x.y.z note:" line at the top of that list in `README.txt`. `build_windows.bat` stays CRLF.
 - Edit the existing files; do not add new source files unless asked.
+- The user guide is `docs/USER-GUIDE.md` (v0.37.79). When a button, tool or key changes, change it there too. Its pictures show a comic drawn for the guide; never put a scan of a real comic there.
 - The window is in parts (the person asked for this split). A part only imports from the parts before it in `PARTS`. The code of a part starts at the line
   `# ==== the code ====`; `gui_source()` in `edge_tools_tests.py` joins the parts from there, and the tests read and break that joined text. A new method of the
   main window goes in the `app_` file it fits. A new name from another part has to be added to the import at the top (`v165_...` notices when it is missing).

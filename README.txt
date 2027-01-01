@@ -14,45 +14,14 @@ TO GET THE WINDOWS PROGRAM (ComicPageCleaner-v<version>.exe, 64-bit)
   the "Build Windows exe" action (Actions tab); it produces ComicPageCleaner-v<version>.exe as a download.
 
 USING IT
-  - The app opens empty: choose Open folder... or Add images... when you are ready.
-  - Open folder(s)...  loads one folder of pages, or several at once (Ctrl + click them, or add all the sub-folders of a parent
-    folder; each folder is cleaned as its own comic).   Add images...  lets you pick any files (Ctrl/Shift).
-  - Opening pages runs nothing. Tick "Convert only" (under the picture) on the pages that should only change their file type ("Convert all" in the ... menu ticks every page).
-  - Process images  cleans the pages that wait and are not ticked ("Clean this page" does one). Nothing is saved: you see ORIGINAL and
-    CLEANED side by side, and can check and fix the pages. The word under each thumbnail says where a page stands: Waiting, Cleaned, Check, Convert, Saved.
-  - Finalize images  saves: the cleaned pages, and the originals of the ticked pages, in the "Save as" file type. It is the only button that saves.
-    Pages that were neither processed nor ticked are converted without cleaning, after a question. "Finalize when done" saves by itself after Process images.
-  - Picking several pages: in the thumbnail strip, Ctrl + click adds or takes off a page and Shift + click picks a range (Ctrl + A: all pages,
-    Esc: none). Convert only and "Clean selected" then act on all the picked pages.
-  - Enter = looks good, next page (it does not save).  Every page opens fitted to the window. Zoom: click a spot on the picture to zoom in on it
-    (click again to go closer), right-click to zoom out, mouse wheel zooms about the cursor, + / - step in and out, F or
-    zooming all the way out returns to the whole page. Drag pans. (There are no Fit / 100% buttons any more.)
-  - Left / Right arrows (or the Back / Next buttons) step through the pages. Fixes you make on a page are kept
-    when you leave it; after Finalize you can still change a page and click Finalize again (only changed pages are written).
-  - The Page assistant (Changes button) lists what was changed on the page you are viewing, with tick boxes to leave changes out.
-  The program opens maximised; F11 toggles full screen.
-  - Auto lighting (Settings): evens out shadows and scanner fall-off, restores faded blacks, and lifts or lowers
-    the midtones only if a page is clearly too dark or too bright. Set 'Lighting strength' or untick it to adjust.
-  - Consistency across pages (Settings: 'Match pages to each other'): before cleaning a batch, a few evenly spaced
-    pages are measured. Every page is then brought to the same paper colour and black point, and stains / toning
-    that run across a page (a brown band down one edge, a tan margin) are levelled out. Only paper areas are
-    measured; the artwork and lettering are never repainted. If a page's paper is very different from the rest
-    (different book, different scan), it is corrected on its own and the report says so. CLI: --no-consistency.
-  - Stains on printed colour (Settings: 'Remove stains on printed colour'): where paper staining reaches into the
-    artwork (e.g. brown water in a panel), the tint is removed by matching the colour to the SAME ink elsewhere on
-    the page. It only removes a brown tint, never changes shapes, words or hues, and does nothing on pages whose
-    paper is evenly yellowed. CLI: --no-ink-fix.
-  - Pages that need a second look are marked CHECK THIS PAGE. If a stain is still there: click "Fix a stain" (or
-    press X), then simply drag a box round the stain on the CLEANED view. The tool finds a clean sample of the same
-    colour next to it and fixes the stain at once. If the colour comes out wrong, click a spot that has the correct
-    colour and it redoes the fix with that. Drag more boxes for more stains; press X again to stop (dragging pans
-    the view again; the right mouse button pans at any time). Z undoes the fix, V shows the page as it was before
-    the fix. Nothing is saved until you click Finalize images.
-  - Your originals are never changed. Cleaned pages are saved as WebP in a sub-folder named after the
-    original folder:   <output location>\<original folder name>\page.webp
-  - Output location: choose it any time in
-    Settings > 'Save cleaned pages in'. It is remembered. If left empty, a 'Cleaned' folder is created
-    next to your originals (e.g.  D:\Comics\Issue 01  ->  D:\Comics\Cleaned\Issue 01).
+  The illustrated guide is docs/USER-GUIDE.md: every part of the window, all tools and keys, and what to do when a page comes out wrong.
+  In short:
+  1. Open folder (one or more folders, each its own comic) or Add images (a .cbz or single pages). Opening changes nothing.
+  2. Clean all cleans and saves every page; Clean issue does one comic. Pages the program is not sure about wait under NEEDS REVIEW.
+  3. Press Enter (Push to Completed) when a page is right, or fix it first. Left arrow brings the last saved page back.
+  Your originals are never changed. Cleaned pages go to a 'Cleaned' folder next to them (D:\Comics\Issue 01  ->  D:\Comics\Cleaned\Issue 01), or to
+  the place chosen in Settings > 'Save cleaned pages in'. Convert only / Convert issue / Convert all change the file type without cleaning.
+  The notes below tell how single features came about, oldest versions included; where a button's name differs, the guide is right.
 
 COMMAND LINE (optional)
   python comic_cleaner.py "Issue 01" --compare
@@ -324,6 +293,7 @@ Version 0.36.15 note: a damaged cover loses the straightened corner wedges and a
 Version 0.36.16 note: skin tones and other printed colour that run off the page edge are no longer mistaken for stained paper (they were whitened).
 Version 0.36.17 note: Test sample now includes a step-by-step debug log, the batch profile, problem tags and a "came out right" flag.
 Version 0.36.33 note: CLEAN, VIVID COVERS ARE LEFT ALONE. A yellow cover with no stains and strong colour came out lemon-yellow, blotchy and too dark, with a brown horse crushed to black. Fixed in three places: a page with no paper is no longer stretched until its yellow reaches white (that clipped the red and turned gold into lemon); with no paper and no black read from the lettering, a dark brown is no longer taken for black ink; and a page that is already richly coloured and has no stain or fading to put right gets only a little colour enrichment (10%). Stained, faded or dull pages are cleaned as before. The cover is a new golden page and the 14 earlier ones come out the same. If you still want a clean page richer, pick a higher "Enrich colour" level; to leave colour alone, set it to 0.
+Version 0.37.79 note: a user guide with pictures (docs/USER-GUIDE.md) and a proper front page on GitHub. The program itself is the same as 0.37.78.
 Version 0.37.78 note: COMPLETED shows a converted page as it was saved (a website's black banner that was cut off no longer shows there). The Ink & Order
 Toolkit (2.7.1 and later) is told which books are open here, so Finish a book leaves them where they are.
 Version 0.37.77 note: GitHub tests each version once, on its pull request, instead of a second time after the merge. The program itself is the same as 0.37.75.
